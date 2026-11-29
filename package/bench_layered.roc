@@ -1,0 +1,274 @@
+app [target] { star: platform "../../roc-fuzz/platform/main.roc" }
+
+import star.Bench
+import star.Star
+import star.Target
+import Layered
+import LayeredOrder
+import LayeredPlace
+import LayeredRank
+import Route
+
+## Benchmark workloads for the layered family: what each phase of the
+## pipeline costs and how that cost grows, on graphs of several shapes.
+## Not a CI target: roc-star has no release yet.
+##
+##     roc build --debug package/bench_layered.roc --output=layered-bench
+##     ./layered-bench bench                      # every workload
+##     ./layered-bench bench 'rank grid' --agent  # one, for a coding agent
+##     ./layered-bench --list-targets
+##
+## The size of every case is the node count of the input graph; each shape
+## fixes how many edges, layers and virtual nodes follow from it (see
+## `shape`). Phase workloads build everything the phase reads in `setup`, so
+## only the phase itself is measured; `layout` workloads measure the public
+## one-call layout with the default settings (orthogonal routing).
+target = Star.suite([
+	layout("chain", doubling),
+	layout("tree", doubling),
+	layout("grid", doubling),
+	layout("dag", doubling),
+	layout("dense", doubling),
+	layout("wide", doubling),
+	layout("deep", doubling),
+	prepare("dag", doubling),
+	place("dag", doubling),
+	route("dag", doubling),
+	prepare("wide", doubling),
+	place("wide", doubling),
+	route("wide", doubling),
+	orient("dag_cycles", doubling),
+	rank("tree", doubling),
+	rank("grid", doubling),
+	rank("dag", doubling),
+	rank("dense", doubling),
+	rank("longspan", small),
+	chains("longspan", small),
+	order("chain", doubling),
+	order("grid", doubling),
+	order("dag", doubling),
+	order("dense", doubling),
+	order("wide", doubling),
+	crossings("grid", doubling),
+	crossings("dense", doubling),
+	transpose("chain", doubling),
+	transpose("wide", doubling),
+	compact("dag", doubling),
+	compact("wide", doubling),
+	Bench.scenario({ name: "layout dag 1000", setup: || input(graph("dag", 1000)), run: |i| summary(Layered.layout(i, Layered.default_settings, Layered.default_run)) }),
+])
+
+doubling : List(U64)
+doubling = [125, 250, 500, 1000, 2000]
+
+## For shapes whose split graph grows as the square of the node count.
+small : List(U64)
+small = [32, 64, 128, 256, 512]
+
+Edge : { from : U64, to : U64 }
+
+Graph : { count : U64, edges : List(Edge) }
+
+indices : U64 -> List(U64)
+indices = |n| List.repeat(0, n).map_with_index(|_, i| i)
+
+## A deterministic pseudo-random value for index `i`.
+mix : U64 -> U64
+mix = |i| {
+	x = ((i + 1) * 2654435761) % 4_294_967_296
+	(x.bitwise_xor(x.shr_zf_wrap(13))) % 1_000_003
+}
+
+## A graph of about `n` nodes:
+##
+## - `chain`: a path; n layers of one node.
+## - `tree`: a complete binary tree; log n layers.
+## - `grid`: a k x k grid (k = floor(sqrt n)) with right and down edges;
+##   2k layers, 2n edges, many crossings to reduce.
+## - `dag`: flowchart-like, each node hangs from a nearby earlier node and
+##   every third from a second, farther one; about 1.3n edges.
+## - `dense`: each node points at its next eight successors; 8n edges, n
+##   layers, edges spanning up to eight layers.
+## - `wide`: one root fanning out to every node, all joining one sink; three
+##   layers, the middle one n wide.
+## - `deep`: a chain with a skip edge of five; long edges and n layers.
+## - `dag_cycles`: `dag` with every tenth node pointing back to an ancestor.
+## - `longspan`: a chain of n/2 nodes and n/2 side nodes, each fed by the
+##   chain's head and feeding its tail, so its edges span ~n/2 layers and the
+##   split graph has ~n^2/4 virtual nodes.
+graph : Str, U64 -> Graph
+graph = |name, n| {
+	if name == "chain" {
+		{ count: n, edges: indices(n - 1).map(|i| { from: i, to: i + 1 }) }
+	} else if name == "tree" {
+		{ count: n, edges: indices(n - 1).map(|i| { from: i // 2, to: i + 1 }) }
+	} else if name == "grid" {
+		k = indices(n + 1).keep_if(|r| r * r <= n).len() - 1
+		right = indices(k * k).keep_if(|v| v % k + 1 < k).map(|v| { from: v, to: v + 1 })
+		down = indices(k * k).keep_if(|v| v + k < k * k).map(|v| { from: v, to: v + k })
+		{ count: k * k, edges: right.concat(down) }
+	} else if name == "dense" {
+		{ count: n, edges: indices(n).join_map(|i| indices(8).keep_if(|d| i + d + 1 < n).map(|d| { from: i, to: i + d + 1 })) }
+	} else if name == "wide" {
+		{ count: n, edges: indices(n - 2).map(|i| { from: 0, to: i + 1 }).concat(indices(n - 2).map(|i| { from: i + 1, to: n - 1 })) }
+	} else if name == "deep" {
+		{ count: n, edges: indices(n - 1).map(|i| { from: i, to: i + 1 }).concat(indices(n).keep_if(|i| i + 5 < n).map(|i| { from: i, to: i + 5 })) }
+	} else if name == "longspan" {
+		half = n // 2
+		side = indices(n - half).join_map(|j| [{ from: 0, to: half + j }, { from: half + j, to: half - 1 }])
+		{ count: n, edges: indices(half - 1).map(|i| { from: i, to: i + 1 }).concat(side) }
+	} else {
+		forward = indices(n - 1).join_map(
+			|k| {
+				i = k + 1
+				h = mix(i)
+				parent = i - 1 - h % i.min(4)
+				other = if i > 4 {
+					i - 2 - (h // 7) % (i - 1).min(12)
+				} else {
+					parent
+				}
+				if i % 3 == 0 and other != parent {
+					[{ from: parent, to: i }, { from: other, to: i }]
+				} else {
+					[{ from: parent, to: i }]
+				}
+			},
+		)
+		back = if name == "dag_cycles" {
+			indices(n / 10).keep_if(|k| k > 0).map(|k| { from: k * 10, to: k * 10 - 1 - mix(k) % 6 })
+		} else {
+			[]
+		}
+		{ count: n, edges: forward.concat(back) }
+	}
+}
+
+input : Graph -> Layered.Input
+input = |g| { ..Layered.default_input, graph: { nodes: List.repeat({ width: 24, height: 16 }, g.count), edges: g.edges } }
+
+summary : [Ok(Layered.Result), Err(List(Layered.Problem))] -> U64
+summary = |result| match result {
+	Ok(value) => value.layout.positions.len() + value.layout.routes.len() + value.layers.len()
+	Err(problems) => problems.len()
+}
+
+straight : Layered.Settings
+straight = { ..Layered.default_settings, routing: Straight }
+
+prepared = |g, settings| match Layered.prepare(input(g), settings) {
+	Ok(value) => value
+	Err(_) => crash "the benchmark graph does not prepare"
+}
+
+## Everything one phase reads, computed before it is measured: the
+## acyclic orientation, the ranks, and the graph with its long edges split.
+Staged : { count : U64, oriented : List(Edge), ranks : List(U64), layers : List(List(U64)), unit_edges : List(Edge), widths : List(F64) }
+
+stage : Graph -> Staged
+stage = |g| {
+	oriented = LayeredRank.orient(g.count, g.edges).edges
+	ranks = LayeredRank.rank(g.count, oriented, [], [])
+	extended = LayeredOrder.insert_virtual_chains(ranks, oriented)
+	widths = List.repeat(24, g.count).concat(List.repeat(0, extended.ranks.len() - g.count))
+	{ count: g.count, oriented, ranks, layers: LayeredOrder.group_by_rank(extended.ranks), unit_edges: extended.unit_edges, widths }
+}
+
+## The one-call public layout: every phase, orthogonal routing.
+layout : Str, List(U64) -> Target
+layout = |shape, sizes| Bench.workload({ name: "layout ${shape}", sizes, setup: |n| input(graph(shape, n)), run: |i| summary(Layered.layout(i, Layered.default_settings, Layered.default_run)) })
+
+## Validation, cycle breaking, ranking, virtual chains and layer ordering.
+prepare : Str, List(U64) -> Target
+prepare = |shape, sizes| Bench.workload({
+	name: "prepare ${shape}",
+	sizes,
+	setup: |n| input(graph(shape, n)),
+	run: |i| match Layered.prepare(i, straight) {
+		Ok(_) => 1
+		Err(_) => 0
+	},
+})
+
+## Coordinate assignment and straight routes from a prepared layering.
+place : Str, List(U64) -> Target
+place = |shape, sizes| Bench.workload({ name: "place ${shape}", sizes, setup: |n| prepared(graph(shape, n), straight), run: |p| summary(Ok(Layered.layout_prepared(p, Layered.default_run))) })
+
+## Orthogonal edge routing alone, around the positions a straight layered
+## layout chose.
+route : Str, List(U64) -> Target
+route = |shape, sizes| Bench.workload({
+	name: "route ${shape}",
+	sizes,
+	setup: |n| {
+		g = graph(shape, n)
+		placed = Layered.layout_prepared(prepared(g, straight), Layered.default_run)
+		{ ..Route.default_input, graph: input(g).graph, positions: placed.layout.positions }
+	},
+	run: |i| match Route.layout(i, Route.default_settings) {
+		Ok(value) => value.layout.routes.len()
+		Err(problems) => problems.len()
+	},
+})
+
+orient : Str, List(U64) -> Target
+orient = |shape, sizes| Bench.workload({ name: "orient ${shape}", sizes, setup: |n| graph(shape, n), run: |g| LayeredRank.orient(g.count, g.edges).reversed.len() })
+
+rank : Str, List(U64) -> Target
+rank = |shape, sizes| Bench.workload({
+	name: "rank ${shape}",
+	sizes,
+	setup: |n| {
+		g = graph(shape, n)
+		{ count: g.count, oriented: LayeredRank.orient(g.count, g.edges).edges }
+	},
+	run: |s| LayeredRank.rank(s.count, s.oriented, [], []).len(),
+})
+
+chains : Str, List(U64) -> Target
+chains = |shape, sizes| Bench.workload({
+	name: "virtual chains ${shape}",
+	sizes,
+	setup: |n| stage(graph(shape, n)),
+	run: |s| {
+		extended = LayeredOrder.insert_virtual_chains(s.ranks, s.oriented)
+		extended.unit_edges.len() + LayeredOrder.group_by_rank(extended.ranks).len()
+	},
+})
+
+## The whole crossing reduction, as `Layered` runs it: up to four rounds of
+## median sweeps, each polished by transposition and scored.
+order : Str, List(U64) -> Target
+order = |shape, sizes| Bench.workload({ name: "order ${shape}", sizes, setup: |n| stage(graph(shape, n)), run: |s| LayeredOrder.order(s.layers, s.unit_edges, 4, Median).len() })
+
+crossings : Str, List(U64) -> Target
+crossings = |shape, sizes| Bench.workload({ name: "crossings ${shape}", sizes, setup: |n| stage(graph(shape, n)), run: |s| LayeredOrder.total_crossings(s.layers, s.unit_edges) })
+
+## One adjacent-swap pass over every layer.
+transpose : Str, List(U64) -> Target
+transpose = |shape, sizes| Bench.workload({
+	name: "transpose ${shape}",
+	sizes,
+	setup: |n| {
+		s = stage(graph(shape, n))
+		start = LayeredOrder.flatten(s.layers, s.unit_edges)
+		{ start, outgoing: LayeredRank.adjacency(start.shape.size, s.unit_edges, True), incoming: LayeredRank.adjacency(start.shape.size, s.unit_edges, False), unit_edges: s.unit_edges }
+	},
+	run: |t| LayeredOrder.transpose(t.start.shape, t.start.order, t.outgoing, t.incoming, t.unit_edges).flat.len(),
+})
+
+## Horizontal compaction of the vertical alignment blocks.
+compact : Str, List(U64) -> Target
+compact = |shape, sizes| Bench.workload({
+	name: "compact ${shape}",
+	sizes,
+	setup: |n| {
+		s = stage(graph(shape, n))
+		{ s, roots: LayeredPlace.block_roots(s.widths.len(), s.layers, s.count, s.unit_edges) }
+	},
+	run: |c| LayeredPlace.compact_blocks(c.s.widths.len(), c.s.layers, c.roots, c.s.widths, 24).len(),
+})
+
+expect graph("grid", 16).edges.len() == 24
+expect graph("dense", 10).edges.len() == 8 * 10 - 36
+expect graph("longspan", 8) == { count: 8, edges: [{ from: 0, to: 1 }, { from: 1, to: 2 }, { from: 2, to: 3 }, { from: 0, to: 4 }, { from: 4, to: 3 }, { from: 0, to: 5 }, { from: 5, to: 3 }, { from: 0, to: 6 }, { from: 6, to: 3 }, { from: 0, to: 7 }, { from: 7, to: 3 }] }
