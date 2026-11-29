@@ -1,4 +1,5 @@
 import LayeredBalance
+import LayeredOrder
 import LayeredRank
 
 ## Internal coordinate assignment steps for the layered family: the
@@ -180,12 +181,16 @@ LayeredPlace :: {}.{
 	}
 
 	## Nodes sorted by ascending position (positions within one layer are
-	## distinct).
+	## distinct, so every correct sort gives the same order).
 	by_position : List(U64), List(U64) -> List(U64)
 	by_position = |nodes, pos| {
+		# Insertion sort for short lists, where it is cheapest and the common
+		# already-sorted case is linear; a merge sort for long ones, such as
+		# a node fed by a whole wide layer, where insertion sort is quadratic.
+		if nodes.len() > 32 {
+			return LayeredOrder.sort_by(nodes, |a, b| (pos.get(a) ?? 0) < (pos.get(b) ?? 0))
+		}
 		var $sorted = nodes
-		# Insertion sort: neighbor lists are short, and the common
-		# already-sorted case is linear.
 		for i in 1..<nodes.len().max(1) {
 			var $j = i
 			var $moving = True
@@ -272,3 +277,19 @@ expect LayeredPlace.by_position([3, 1, 2], [0, 2, 1, 0]) == [3, 2, 1]
 
 ## Compaction keeps adjacent centers apart by half widths plus the gap.
 expect LayeredPlace.compact_blocks(3, [[0, 1, 2]], [0, 1, 2], [10, 20, 10], 5) == [0, 20, 40]
+
+## A long neighbor list sorts the same way as by insertion: here a reversed
+## layer of forty nodes.
+expect {
+	nodes = List.repeat(0, 40).map_with_index(|_, i| i)
+	pos = nodes.map(|i| 39 - i)
+	LayeredPlace.by_position(nodes, pos) == nodes.rev()
+}
+
+## A shuffled long list comes out in strictly ascending position.
+expect {
+	nodes = List.repeat(0, 101).map_with_index(|_, i| i)
+	pos = nodes.map(|i| (i * 37) % 101)
+	sorted = LayeredPlace.by_position(nodes, pos)
+	sorted.len() == 101 and sorted.map(|v| pos.get(v) ?? 0) == nodes
+}

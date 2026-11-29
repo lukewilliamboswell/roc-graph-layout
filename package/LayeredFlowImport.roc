@@ -384,19 +384,50 @@ LayeredFlowImport :: {}.{
 		}
 		for ancestor in $ancestors {
 			level = levels.keep_if(|l| l.ancestor == ancestor)
+			# Each id's slot in order of first appearance, through an id-indexed
+			# table, and each slot's outgoing level entries, in level order, as
+			# one flat table: both linear in the level's size.
+			size = level.fold(0, |acc, l| acc.max(l.from + 1).max(l.to + 1))
+			var $slot_of = List.repeat(size, size)
 			var $nodes = []
 			for l in level {
-				if !$nodes.contains(l.from) {
+				if ($slot_of.get(l.from) ?? 0) == size {
+					$slot_of = $slot_of.set(l.from, $nodes.len()) ?? []
 					$nodes = $nodes.append(l.from)
 				}
-				if !$nodes.contains(l.to) {
+				if ($slot_of.get(l.to) ?? 0) == size {
+					$slot_of = $slot_of.set(l.to, $nodes.len()) ?? []
 					$nodes = $nodes.append(l.to)
 				}
 			}
 			nodes = $nodes
-			slot = |id| nodes.find_first_index(|x| x == id) ?? 0
-			successors = nodes.map(|n| level.keep_if(|l| l.from == n))
-			in_degree = nodes.map(|n| level.count_if(|l| l.to == n))
+			slot_of = $slot_of
+			slot = |id| slot_of.get(id) ?? 0
+			var $starts = List.repeat(0, nodes.len() + 1)
+			var $in_degree = List.repeat(0, nodes.len())
+			for l in level {
+				from_slot = slot(l.from)
+				$starts = $starts.set(from_slot + 1, ($starts.get(from_slot + 1) ?? 0) + 1) ?? []
+				$in_degree = $in_degree.set(slot(l.to), ($in_degree.get(slot(l.to)) ?? 0) + 1) ?? []
+			}
+			for k in 0..<nodes.len() {
+				$starts = $starts.set(k + 1, ($starts.get(k + 1) ?? 0) + ($starts.get(k) ?? 0)) ?? []
+			}
+			starts = $starts
+			var $fill = starts
+			var $entries = List.repeat(0, level.len())
+			for position in 0..<level.len() {
+				from_slot = slot((level.get(position) ?? { ancestor: 0, index: 0, from: 0, to: 0, collapsed: False }).from)
+				at = $fill.get(from_slot) ?? 0
+				$entries = $entries.set(at, position) ?? []
+				$fill = $fill.set(from_slot, at + 1) ?? []
+			}
+			entries = $entries
+			successors = |s| {
+				start = starts.get(s) ?? 0
+				entries.sublist({ start, len: (starts.get(s + 1) ?? start) - start })
+			}
+			in_degree = $in_degree
 			roots = nodes.keep_if(|n| (in_degree.get(slot(n)) ?? 0) == 0).concat(nodes)
 			# 0 unseen, 1 on the walk, 2 finished.
 			var $state = List.repeat(0, nodes.len())
@@ -406,13 +437,13 @@ LayeredFlowImport :: {}.{
 					var $stack = [{ node: start, next: 0 }]
 					while !$stack.is_empty() {
 						top = $stack.last() ?? { node: start, next: 0 }
-						out = successors.get(slot(top.node)) ?? []
+						out = successors(slot(top.node))
 						if top.next >= out.len() {
 							$state = $state.set(slot(top.node), 2) ?? []
 							$stack = $stack.drop_last(1)
 						} else {
 							$stack = $stack.set($stack.len() - 1, { node: top.node, next: top.next + 1 }) ?? []
-							l = out.get(top.next) ?? { ancestor: 0, index: 0, from: 0, to: 0, collapsed: False }
+							l = level.get(out.get(top.next) ?? 0) ?? { ancestor: 0, index: 0, from: 0, to: 0, collapsed: False }
 							seen = $state.get(slot(l.to)) ?? 2
 							if seen == 1 {
 								$flags = $flags.set(l.index, l.collapsed) ?? []

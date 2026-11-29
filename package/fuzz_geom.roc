@@ -1,6 +1,6 @@
-app [target] { fuzz: platform "https://github.com/lukewilliamboswell/roc-fuzz/releases/download/0.6.2/3kyiehxxzwAsjM23uCQGJ3Hx7dAAdzSGtK3k9Jq7Egtu.tar.zst" }
+app [target] { star: platform "../../roc-fuzz/platform/main.roc" }
 
-import fuzz.Fuzz
+import star.Fuzz
 import Geom
 
 byte_at = |bytes, i| bytes.get(i) ?? 0

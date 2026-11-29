@@ -1,6 +1,7 @@
-app [target] { fuzz: platform "https://github.com/lukewilliamboswell/roc-fuzz/releases/download/0.6.2/3kyiehxxzwAsjM23uCQGJ3Hx7dAAdzSGtK3k9Jq7Egtu.tar.zst" }
+app [target] { star: platform "../../roc-fuzz/platform/main.roc" }
 
-import fuzz.Fuzz
+import star.Fuzz
+import star.Star
 import Route
 
 byte_at = |bytes, i| bytes.get(i) ?? 0
@@ -450,11 +451,11 @@ scaling! : List(U8) => {}
 scaling! = |bytes| {
 	small = copied(bytes, 1)
 	large = copied(bytes, 8)
-	small_cost = allocation_calls(Fuzz.measure!("allocations", || Route.layout(small, Route.default_settings)).stats)
-	large_cost = allocation_calls(Fuzz.measure!("allocations", || Route.layout(large, Route.default_settings)).stats)
+	small_cost = allocation_calls(Star.measure!("allocations", || Route.layout(small, Route.default_settings)).stats)
+	large_cost = allocation_calls(Star.measure!("allocations", || Route.layout(large, Route.default_settings)).stats)
 	# Results are dropped inside each closure: the dev backend keeps a value
 	# bound to `_` alive until its block ends, which would read as a leak.
-	Fuzz.expect_no_leaks!(
+	Star.expect_no_leaks!(
 		|| {
 			_ = Route.layout(large, Route.default_settings)
 			{}
@@ -520,5 +521,5 @@ expect {
 
 # The previous counter included both allocation and reallocation calls.
 # Keep the existing growth bounds on that same quantity.
-allocation_calls : Fuzz.Stats -> U64
+allocation_calls : Star.Stats -> U64
 allocation_calls = |stats| stats.allocs + stats.reallocs

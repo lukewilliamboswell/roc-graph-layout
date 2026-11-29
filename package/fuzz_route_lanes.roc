@@ -1,6 +1,7 @@
-app [target] { fuzz: platform "https://github.com/lukewilliamboswell/roc-fuzz/releases/download/0.6.2/3kyiehxxzwAsjM23uCQGJ3Hx7dAAdzSGtK3k9Jq7Egtu.tar.zst" }
+app [target] { star: platform "../../roc-fuzz/platform/main.roc" }
 
-import fuzz.Fuzz
+import star.Fuzz
+import star.Star
 import RouteLanes
 
 ## Lane separation agrees with its definition: a movable segment moves by
@@ -74,14 +75,14 @@ test! = |bytes| {
 	if !same_bits(RouteLanes.lanes(stacked, gap), reference(stacked, gap)) {
 		crash "lane separation disagrees with its definition on a crowded line"
 	}
-	small_cost = allocation_calls(Fuzz.measure!("allocations", || RouteLanes.lanes(small, gap)).stats)
+	small_cost = allocation_calls(Star.measure!("allocations", || RouteLanes.lanes(small, gap)).stats)
 	apart = segments(bytes, 8, False)
 	together = segments(bytes, 8, True)
-	apart_cost = allocation_calls(Fuzz.measure!("allocations", || RouteLanes.lanes(apart, gap)).stats)
-	together_cost = allocation_calls(Fuzz.measure!("allocations", || RouteLanes.lanes(together, gap)).stats)
+	apart_cost = allocation_calls(Star.measure!("allocations", || RouteLanes.lanes(apart, gap)).stats)
+	together_cost = allocation_calls(Star.measure!("allocations", || RouteLanes.lanes(together, gap)).stats)
 	# Results are dropped inside each closure: the dev backend keeps a value
 	# bound to `_` alive until its block ends, which would read as a leak.
-	Fuzz.expect_no_leaks!(
+	Star.expect_no_leaks!(
 		|| {
 			_ = RouteLanes.lanes(together, gap)
 			{}
@@ -115,5 +116,5 @@ expect {
 
 # The previous counter included both allocation and reallocation calls.
 # Keep the existing growth bounds on that same quantity.
-allocation_calls : Fuzz.Stats -> U64
+allocation_calls : Star.Stats -> U64
 allocation_calls = |stats| stats.allocs + stats.reallocs

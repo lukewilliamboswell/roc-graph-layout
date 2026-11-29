@@ -1,0 +1,91 @@
+app [target] { star: platform "../../roc-fuzz/platform/main.roc" }
+
+import star.Bench
+import star.Star
+import star.Target
+import LayeredFlow
+import LayeredFlowImport
+import LayeredFlowInput
+import LayeredFlowLabels
+import LayeredFlowLoops
+import LayeredFlowPlace
+import LayeredFlowFixtures
+
+## Benchmark workloads for the coordinated flow layout, phase by phase, on
+## the numeric chain and wide graphs of `flow_phase_bench.roc`: no text,
+## parser or drawing takes part. Not a CI target: roc-star has no release
+## yet.
+##
+##     roc build --debug package/bench_flow.roc --output=flow-bench
+##     ./flow-bench bench
+##     ./flow-bench bench 'labels wide' --agent
+##
+## The size of every case is the edge count. A `chain` is a path of that
+## many edges; `wide` is one node with that many children. Each phase
+## workload builds the phases before it in `setup`, so only the named phase
+## is measured; `label control` runs the label phase with no labels.
+target = Star.suite(
+	["chain", "wide"].join_map(
+		|kind| [
+			phase("construct", kind, |d| LayeredFlowImport.build(d.diagram, d.sizes).model.nodes.len()),
+			Bench.workload({ name: "layers ${kind}", sizes, setup: |n| LayeredFlowImport.build(diagram(kind, n), sizes_of(n)).model, run: |m| LayeredFlow.layered(m).nodes.len() }),
+			Bench.workload({ name: "order ${kind}", sizes, setup: |n| LayeredFlow.layered(LayeredFlowImport.build(diagram(kind, n), sizes_of(n)).model), run: |l| LayeredFlow.order(l, False, []).model.nodes.len() }),
+			Bench.workload({
+				name: "place ${kind}",
+				sizes,
+				setup: |n| LayeredFlow.order(LayeredFlow.layered(LayeredFlowImport.build(diagram(kind, n), sizes_of(n)).model), False, []),
+				run: |o| LayeredFlow.placed(o.model, o.randoms).nodes.len(),
+			}),
+			labels(kind, True),
+			labels(kind, False),
+			phase(
+				"layout",
+				kind,
+				|d| {
+					result = LayeredFlow.layout_raw(d.diagram, d.sizes)
+					result.nodes.len() + result.edges.len()
+				},
+			),
+		],
+	),
+)
+
+sizes : List(U64)
+sizes = [50, 100, 200, 400, 800]
+
+diagram : Str, U64 -> LayeredFlowInput.Input
+diagram = |kind, count| {
+	direction: Down,
+	nodes: List.repeat({ container: Root }, count + 1),
+	edges: List.repeat(0, count).map_with_index(|_, i| { from: Node(if (kind == "chain") i else 0), to: Node(i + 1) }),
+	groups: [],
+	spacing: LayeredFlowFixtures.root_spacing,
+	padding: { top: 12, right: 12, bottom: 12, left: 12 },
+}
+
+sizes_of : U64 -> LayeredFlowInput.Sizes
+sizes_of = |count| { nodes: List.repeat({ width: 51, height: 77 }, count + 1), edge_labels: List.repeat(None, count), group_titles: [] }
+
+phase : Str, Str, ({ diagram : LayeredFlowInput.Input, sizes : LayeredFlowInput.Sizes } -> U64) -> Target
+phase = |name, kind, run| Bench.workload({ name: "${name} ${kind}", sizes, setup: |n| { diagram: diagram(kind, n), sizes: sizes_of(n) }, run })
+
+## Endpoint-label margins for every edge, or the same phase with no labels.
+labels : Str, Bool -> Target
+labels = |kind, with_labels| Bench.workload({
+	name: if (with_labels) "labels ${kind}" else "label control ${kind}",
+	sizes,
+	setup: |n| {
+		ordered = LayeredFlow.order(LayeredFlow.layered(LayeredFlowImport.build(diagram(kind, n), sizes_of(n)).model), False, [])
+		model = LayeredFlowPlace.margins(LayeredFlowPlace.place_ports(LayeredFlowLoops.restore(ordered.model, 0), 0), 0)
+		label = if with_labels {
+			{ from: Some({ width: 16.328125, height: 14 }), to: Some({ width: 28.53125, height: 26 }) }
+		} else {
+			{ from: None, to: None }
+		}
+		{ model, labels: List.repeat(label, n) }
+	},
+	run: |s| {
+		result = LayeredFlowLabels.margins(s.model, 0, s.labels)
+		result.nodes.fold(0.0, |sum, node| sum + node.margin.right + node.margin.bottom).to_u64_try() ?? 0
+	},
+})

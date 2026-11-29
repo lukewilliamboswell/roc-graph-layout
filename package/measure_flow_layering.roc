@@ -1,5 +1,6 @@
-app [target] { fuzz: platform "https://github.com/lukewilliamboswell/roc-fuzz/releases/download/0.6.2/3kyiehxxzwAsjM23uCQGJ3Hx7dAAdzSGtK3k9Jq7Egtu.tar.zst" }
-import fuzz.Fuzz
+app [target] { star: platform "../../roc-fuzz/platform/main.roc" }
+import star.Fuzz
+import star.Star
 import LayeredFlowFuzz
 import LayeredFlowImport
 import LayeredFlow
@@ -32,10 +33,10 @@ property! = |code| {
 	match LayeredFlowFuzz.diagram(witness(code), count) {
 		None => Fuzz.reject
 		Some(d) => {
-			prepared = Fuzz.measure!("prepare", || LayeredFlowImport.build(d.diagram, d.sizes).model)
+			prepared = Star.measure!("prepare", || LayeredFlowImport.build(d.diagram, d.sizes).model)
 			m = prepared.value
-			control = Fuzz.measure!("control", || m.nodes.len())
-			layered = Fuzz.measure!("layering", || LayeredFlow.layered(m))
+			control = Star.measure!("control", || m.nodes.len())
+			layered = Star.measure!("layering", || LayeredFlow.layered(m))
 			if control.value != m.nodes.len() or layered.value.nodes.len() < m.nodes.len() {
 				crash "bad benchmark"
 			}
