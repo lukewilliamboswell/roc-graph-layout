@@ -1077,6 +1077,9 @@ LayeredFlowLayers :: {}.{
 				}
 			}
 			graph = LayeredFlowGraph.graph($m, g)
+			# Clear the graph's layers in the model first, so `graph` holds the
+			# only reference and the update below need not copy every layer.
+			$m = LayeredFlowGraph.set_graph($m, g, { ..graph, layers: [] })
 			$m = LayeredFlowGraph.set_graph($m, g, { ..graph, layers: graph.layers.set(l, sorted_nodes) ?? graph.layers })
 		}
 		$m
