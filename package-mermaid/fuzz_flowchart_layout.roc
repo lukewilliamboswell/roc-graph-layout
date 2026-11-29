@@ -1,9 +1,10 @@
 app [target] {
-	fuzz: platform "https://github.com/lukewilliamboswell/roc-fuzz/releases/download/0.6.2/3kyiehxxzwAsjM23uCQGJ3Hx7dAAdzSGtK3k9Jq7Egtu.tar.zst",
 	layout: "../package/main.roc",
+	star: platform "../../roc-fuzz/platform/main.roc",
 }
 
-import fuzz.Fuzz
+import star.Fuzz
+import star.Star
 import Flowchart
 import FlowGeometry
 import FlowLayout
@@ -27,11 +28,11 @@ test! = |bytes| {
 		(Ok(small), Ok(large)) => {
 			small_sizes = sizes_for(small, bytes)
 			large_sizes = sizes_for(large, bytes)
-			small_cost = Fuzz.measure!("allocations", || FlowLayout.layout(small, small_sizes))
-			large_cost = Fuzz.measure!("allocations", || FlowLayout.layout(large, large_sizes))
+			small_cost = Star.measure!("allocations", || FlowLayout.layout(small, small_sizes))
+			large_cost = Star.measure!("allocations", || FlowLayout.layout(large, large_sizes))
 			# Results are dropped inside each closure: the dev backend keeps a value
 			# bound to `_` alive until its block ends, which would read as a leak.
-			Fuzz.expect_no_leaks!(
+			Star.expect_no_leaks!(
 				|| {
 					_ = FlowLayout.layout(large, large_sizes)
 					{}
@@ -266,5 +267,5 @@ expect {
 
 # The previous counter included both allocation and reallocation calls.
 # Keep the existing growth bounds on that same quantity.
-allocation_calls : Fuzz.Stats -> U64
+allocation_calls : Star.Stats -> U64
 allocation_calls = |stats| stats.allocs + stats.reallocs

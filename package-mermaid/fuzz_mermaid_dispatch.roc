@@ -1,9 +1,9 @@
 app [target] {
-	fuzz: platform "https://github.com/lukewilliamboswell/roc-fuzz/releases/download/0.6.2/3kyiehxxzwAsjM23uCQGJ3Hx7dAAdzSGtK3k9Jq7Egtu.tar.zst",
 	mermaid: "main.roc",
+	star: platform "../../roc-fuzz/platform/main.roc",
 }
 
-import fuzz.Fuzz
+import star.Fuzz
 import mermaid.Drawing
 import mermaid.Mermaid
 import mermaid.Svg

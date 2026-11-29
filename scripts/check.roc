@@ -204,7 +204,7 @@ check_fuzz_targets! = |roc| {
 	Script.section!("Fuzz targets, smoke runs")?
 	system = Script.command("uname").capture_utf8!(["-sm"], ".")?.trim()
 	if system != "Linux x86_64" and system != "Darwin arm64" {
-		return Script.info!("SKIP", "roc-fuzz builds only for Linux x86-64 and Apple Silicon macOS, not ${system}")
+		return Script.info!("SKIP", "roc-star builds only for Linux x86-64 and Apple Silicon macOS, not ${system}")
 	}
 	Env.with_temp_dir!(
 		|build| {
@@ -214,7 +214,7 @@ check_fuzz_targets! = |roc| {
 				if name.starts_with("fuzz_") {
 					executable = Path.join(build, name.drop_suffix(".roc"))
 					roc.run!(["build", "--opt=dev", Path.to_os_str(target), OsStr.from_str("--output=${Path.display(executable)}")])?
-					# A fresh corpus each time: `run` otherwise grows ./.roc-fuzz/corpus,
+					# A fresh corpus each time: `run` otherwise grows ./.roc-star/corpus,
 					# and the next seeded run would start from different inputs.
 					corpus = Path.join(Path.join(build, "corpus"), name)
 					Path.create_all!(corpus)?

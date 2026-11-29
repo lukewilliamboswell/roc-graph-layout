@@ -1,6 +1,7 @@
-app [target] { fuzz: platform "https://github.com/lukewilliamboswell/roc-fuzz/releases/download/0.6.2/3kyiehxxzwAsjM23uCQGJ3Hx7dAAdzSGtK3k9Jq7Egtu.tar.zst" }
+app [target] { star: platform "../../roc-fuzz/platform/main.roc" }
 
-import fuzz.Fuzz
+import star.Fuzz
+import star.Star
 import LayeredOrder
 import LayeredPlace
 import LayeredRank
@@ -115,8 +116,8 @@ test! = |bytes| {
 	phase! = |name, size, run|
 		bounded!(
 			name,
-			{ allocations: allocation_calls(Fuzz.measure!("allocations", || run(small_graph, small)).stats), size: size(small_graph, small) },
-			{ allocations: allocation_calls(Fuzz.measure!("allocations", || run(large_graph, large)).stats), size: size(large_graph, large) },
+			{ allocations: allocation_calls(Star.measure!("allocations", || run(small_graph, small)).stats), size: size(small_graph, small) },
+			{ allocations: allocation_calls(Star.measure!("allocations", || run(large_graph, large)).stats), size: size(large_graph, large) },
 		)
 	_ = phase!("cycle breaking", graph_size, |g, _| LayeredRank.orient(g.count, g.edges).edges.len())
 	_ = phase!("ranking", graph_size, |_, s| LayeredRank.rank(s.count, s.oriented, s.weights, s.spans).len())
@@ -135,43 +136,43 @@ test! = |bytes| {
 	# its parts are checked instead.)
 	# Results are dropped inside each closure: the dev backend keeps a value
 	# bound to `_` alive until its block ends, which would read as a leak.
-	Fuzz.expect_no_leaks!(
+	Star.expect_no_leaks!(
 		|| {
 			_ = LayeredRank.orient(large_graph.count, large_graph.edges).edges.len()
 			{}
 		},
 	)
-	Fuzz.expect_no_leaks!(
+	Star.expect_no_leaks!(
 		|| {
 			_ = LayeredRank.rank(large.count, large.oriented, large.weights, large.spans).len()
 			{}
 		},
 	)
-	Fuzz.expect_no_leaks!(
+	Star.expect_no_leaks!(
 		|| {
 			_ = chains(large)
 			{}
 		},
 	)
-	Fuzz.expect_no_leaks!(
+	Star.expect_no_leaks!(
 		|| {
 			_ = sweep(large, Down, Median).len() + sweep(large, Up, Average).len()
 			{}
 		},
 	)
-	Fuzz.expect_no_leaks!(
+	Star.expect_no_leaks!(
 		|| {
 			_ = polish(large).len()
 			{}
 		},
 	)
-	Fuzz.expect_no_leaks!(
+	Star.expect_no_leaks!(
 		|| {
 			_ = LayeredOrder.total_crossings(large.layers, large.unit_edges)
 			{}
 		},
 	)
-	Fuzz.expect_no_leaks!(
+	Star.expect_no_leaks!(
 		|| {
 			_ = compact(large).len()
 			{}
@@ -224,5 +225,5 @@ expect {
 
 # The previous counter included both allocation and reallocation calls.
 # Keep the existing growth bounds on that same quantity.
-allocation_calls : Fuzz.Stats -> U64
+allocation_calls : Star.Stats -> U64
 allocation_calls = |stats| stats.allocs + stats.reallocs
