@@ -1,3 +1,4 @@
+import EdgeRoutes
 import ForceLayout
 import Geom
 import Paths
@@ -418,63 +419,6 @@ CircularInternals :: {}.{
 		{ positions: placed.positions, angles: placed.angles }
 	}
 
-	## Group undirected edges by their lower endpoint. Building each
-	## chain backwards puts its edges in input order. Within that chain
-	## the higher endpoint indexes a counter. A row stamp lets the next
-	## chain reuse the counters without clearing the entire table.
-	parallel_ranks : U64, List({ from : U64, to : U64 }) -> List({ rank : U64, count : U64 })
-	parallel_ranks = |count, edges| {
-		size = edges.len()
-		if size < 2 {
-			return List.repeat({ rank: 0, count: 1 }, size)
-		}
-		# Validation proves both endpoints fit the node tables.
-		# Each link holds an edge index or the end marker size.
-		var $heads = List.repeat(size, count)
-		var $links = List.repeat(size, size)
-		var $index = size
-		while $index > 0 {
-			$index = $index - 1
-			edge = edges.get($index) ?? crash "missing edge"
-			low = edge.from.min(edge.to)
-			$links = $links.set($index, $heads.get(low) ?? size) ?? []
-			$heads = $heads.set(low, $index) ?? []
-		}
-		var $counts = List.repeat({ row: count, value: 0.U64 }, count)
-		var $ranks = List.repeat({ rank: 0.U64, count: 1.U64 }, size)
-		for low in 0..<count {
-			first = $heads.get(low) ?? size
-			# A singleton row already has the default rank and count.
-			if first < size and $links.get(first) != Ok(size) {
-				$index = first
-				while $index < size {
-					edge = edges.get($index) ?? crash "invalid edge link"
-					high = edge.from.max(edge.to)
-					previous = $counts.get(high) ?? crash "invalid endpoint"
-					rank = if previous.row == low {
-						previous.value
-					} else {
-						0
-					}
-					$counts = $counts.set(high, { row: low, value: rank + 1 }) ?? []
-					$ranks = $ranks.set($index, { rank, count: 1 }) ?? []
-					$index = $links.get($index) ?? size
-				}
-				$index = first
-				while $index < size {
-					edge = edges.get($index) ?? crash "invalid edge link"
-					total = ($counts.get(edge.from.max(edge.to)) ?? crash "invalid endpoint").value
-					if total > 1 {
-						rank = ($ranks.get($index) ?? crash "missing rank").rank
-						$ranks = $ranks.set($index, { rank, count: total }) ?? []
-					}
-					$index = $links.get($index) ?? size
-				}
-			}
-		}
-		$ranks
-	}
-
 	## A smooth teardrop beside the node, pointing away from the ring's
 	## center: two mirror-symmetric cubic segments that leave the node's
 	## boundary along its own angle, round an apex, and close back on the
@@ -509,7 +453,7 @@ CircularInternals :: {}.{
 	## Endpoints attach where the straight chord crosses each node's box.
 	route_edges : List({ from : U64, to : U64 }), List({ x : F64, y : F64 }), List(F64), List({ width : F64, height : F64 }), F64 -> List(Geom.Route)
 	route_edges = |edges, positions, angles, nodes, node_gap| {
-		ranks = CircularInternals.parallel_ranks(nodes.len(), edges)
+		ranks = EdgeRoutes.parallel_ranks(nodes.len(), edges)
 		edges.map_with_index(
 			|edge, index| {
 				from_point = positions.get(edge.from) ?? { x: 0, y: 0 }
@@ -1053,25 +997,6 @@ expect {
 
 ## Parallel edges fan apart: two edges over the same pair take different
 ## cubic bows, offset to opposite sides.
-expect
-	CircularInternals.parallel_ranks(
-		4,
-		[
-			{ from: 0, to: 1 },
-			{ from: 2, to: 3 },
-			{ from: 1, to: 0 },
-			{ from: 0, to: 1 },
-			{ from: 3, to: 2 },
-		],
-	)
-		== [
-			{ rank: 0, count: 3 },
-			{ rank: 0, count: 2 },
-			{ rank: 1, count: 3 },
-			{ rank: 2, count: 3 },
-			{ rank: 1, count: 2 },
-		]
-
 expect {
 	spec = {
 		nodes: [{ width: 10, height: 10 }, { width: 10, height: 10 }],
@@ -1311,21 +1236,6 @@ expect {
 				== CircularInternals.is_improving_swap(adj, seats, 0, next)
 		},
 	)
-}
-
-## Opposite directions share a counter, but two rows can use the
-## same upper endpoint without sharing counts. Include a loop and
-## a singleton row between repeated pairs.
-expect {
-	edges = [{ from: 0, to: 4 }, { from: 4, to: 2 }, { from: 1, to: 4 }, { from: 4, to: 0 }, { from: 2, to: 2 }, { from: 2, to: 4 }]
-	CircularInternals.parallel_ranks(5, edges) == [
-		{ rank: 0, count: 2 },
-		{ rank: 0, count: 2 },
-		{ rank: 0, count: 1 },
-		{ rank: 1, count: 2 },
-		{ rank: 0, count: 1 },
-		{ rank: 1, count: 2 },
-	]
 }
 
 ## Both index representations count each parallel chord. The first

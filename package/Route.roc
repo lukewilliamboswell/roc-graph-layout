@@ -2711,7 +2711,7 @@ RouteInternals :: {}.{
 				_ => False
 			},
 		)
-		ranks = EdgeRoutes.parallel_ranks(edges)
+		ranks = EdgeRoutes.parallel_ranks(ctx.input.graph.nodes.len(), edges)
 		if !has_fixed or !ranks.any(|r| r.count > 1) {
 			return ranks
 		}

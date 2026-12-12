@@ -133,13 +133,13 @@ test! = |bytes| {
 		crash "port ranks disagree with their definition"
 	}
 	small_pairs = pairs(bytes, 1)
-	if EdgeRoutes.parallel_ranks(small_pairs) != reference_parallel(small_pairs) {
+	if EdgeRoutes.parallel_ranks(5, small_pairs) != reference_parallel(small_pairs) {
 		crash "parallel ranks disagree with their definition"
 	}
 	large = ends(bytes, 8)
 	large_pairs = pairs(bytes, 8)
-	small_cost = allocation_calls(Star.measure!("allocations", || ranked(small)).stats) + allocation_calls(Star.measure!("allocations", || EdgeRoutes.parallel_ranks(small_pairs)).stats)
-	large_cost = allocation_calls(Star.measure!("allocations", || ranked(large)).stats) + allocation_calls(Star.measure!("allocations", || EdgeRoutes.parallel_ranks(large_pairs)).stats)
+	small_cost = allocation_calls(Star.measure!("allocations", || ranked(small)).stats) + allocation_calls(Star.measure!("allocations", || EdgeRoutes.parallel_ranks(5, small_pairs)).stats)
+	large_cost = allocation_calls(Star.measure!("allocations", || ranked(large)).stats) + allocation_calls(Star.measure!("allocations", || EdgeRoutes.parallel_ranks(40, large_pairs)).stats)
 	# Results are dropped inside each closure: the dev backend keeps a value
 	# bound to `_` alive until its block ends, which would read as a leak.
 	Star.expect_no_leaks!(
@@ -150,7 +150,7 @@ test! = |bytes| {
 	)
 	Star.expect_no_leaks!(
 		|| {
-			_ = EdgeRoutes.parallel_ranks(large_pairs)
+			_ = EdgeRoutes.parallel_ranks(40, large_pairs)
 			{}
 		},
 	)
@@ -186,7 +186,7 @@ expect {
 			bytes = List.repeat(0, 200).map_with_index(|_, i| ((i * 41 + seed * 59 + (i * seed) % 13) % 256).to_u8_wrap())
 			items = ends(bytes, 2)
 			edges = pairs(bytes, 2)
-			ranked(items) == reference_ranks(items) and EdgeRoutes.parallel_ranks(edges) == reference_parallel(edges)
+			ranked(items) == reference_ranks(items) and EdgeRoutes.parallel_ranks(10, edges) == reference_parallel(edges)
 		},
 	)
 }

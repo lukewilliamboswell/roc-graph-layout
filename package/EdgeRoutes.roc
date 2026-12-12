@@ -16,63 +16,58 @@ EdgeRoutes :: {}.{
 	diagonal : { width : F64, height : F64 } -> F64
 	diagonal = |size| Geom.hypot(size.width, size.height)
 
-	## For each edge, its rank among the edges joining the same unordered
-	## node pair, and how many there are — what deterministic fanning needs.
-	pair_slot : List(Bool), List(U64), List(U64), U64, U64, U64, U64 -> U64
-	pair_slot = |occupied, lows, highs, lo, hi, start, step| {
-		capacity = occupied.len()
-		slot = (start + step) % capacity
-		if step + 1 >= capacity or !(occupied.get(slot) ?? False) or ((lows.get(slot) ?? 0) == lo and (highs.get(slot) ?? 0) == hi) {
-			slot
-		} else {
-			EdgeRoutes.pair_slot(occupied, lows, highs, lo, hi, start, step + 1)
+	## Group undirected edges by their lower endpoint. Building each
+	## chain backwards puts its edges in input order. Within that chain
+	## the higher endpoint indexes a counter. Clear each counter when
+	## its final edge takes the total, ready for the next chain.
+	parallel_ranks : U64, List({ from : U64, to : U64 }) -> List({ rank : U64, count : U64 })
+	parallel_ranks = |count, edges| {
+		size = edges.len()
+		if size < 2 {
+			return List.repeat({ rank: 0, count: 1 }, size)
 		}
-	}
-
-	parallel_ranks : List({ from : U64, to : U64 }) -> List({ rank : U64, count : U64 })
-	parallel_ranks = |edges| {
-		key_of = |edge| {
-			lo = if edge.from < edge.to {
-				edge.from
-			} else {
-				edge.to
+		# Validation proves both endpoints fit the node tables.
+		# Each link holds an edge index or the end marker size.
+		var $heads = List.repeat(size, count)
+		var $links = List.repeat(size, size)
+		var $index = size
+		while $index > 0 {
+			$index = $index - 1
+			edge = edges.get($index) ?? crash "missing edge"
+			low = edge.from.min(edge.to)
+			$links = $links.set($index, $heads.get(low) ?? size) ?? []
+			$heads = $heads.set(low, $index) ?? []
+		}
+		var $counts = List.repeat(0.U64, count)
+		var $ranks = List.repeat({ rank: 0.U64, count: 1.U64 }, size)
+		for low in 0..<count {
+			first = $heads.get(low) ?? size
+			# A singleton row already has the default rank and count.
+			if first < size and $links.get(first) != Ok(size) {
+				$index = first
+				while $index < size {
+					edge = edges.get($index) ?? crash "invalid edge link"
+					high = edge.from.max(edge.to)
+					rank = $counts.get(high) ?? crash "invalid endpoint"
+					$counts = $counts.set(high, rank + 1) ?? []
+					$ranks = $ranks.set($index, { rank, count: 1 }) ?? []
+					$index = $links.get($index) ?? size
+				}
+				$index = first
+				while $index < size {
+					edge = edges.get($index) ?? crash "invalid edge link"
+					high = edge.from.max(edge.to)
+					total = $counts.get(high) ?? crash "invalid endpoint"
+					rank = ($ranks.get($index) ?? crash "missing rank").rank
+					if total > 1 {
+						$ranks = $ranks.set($index, { rank, count: total }) ?? []
+					}
+					if rank + 1 == total {
+						$counts = $counts.set(high, 0) ?? []
+					}
+					$index = $links.get($index) ?? size
+				}
 			}
-			hi = if edge.from < edge.to {
-				edge.to
-			} else {
-				edge.from
-			}
-			{ lo, hi }
-		}
-		capacity = edges.len() * 2 + 1
-		# Flat open-addressing tables updated in place: one slot per distinct
-		# unordered node pair.
-		var $occupied = List.repeat(False, capacity)
-		var $lows = List.repeat(0, capacity)
-		var $highs = List.repeat(0, capacity)
-		var $counts = List.repeat(0, capacity)
-		for edge in edges {
-			key = key_of(edge)
-			start = key.lo.times_wrap(11400714819323198485).plus_wrap(key.hi.times_wrap(14029467366897019727)) % capacity
-			slot = EdgeRoutes.pair_slot($occupied, $lows, $highs, key.lo, key.hi, start, 0)
-			$occupied = $occupied.set(slot, True) ?? []
-			$lows = $lows.set(slot, key.lo) ?? []
-			$highs = $highs.set(slot, key.hi) ?? []
-			$counts = $counts.set(slot, ($counts.get(slot) ?? 0) + 1) ?? []
-		}
-		occupied = $occupied
-		lows = $lows
-		highs = $highs
-		counts = $counts
-		var $seen = List.repeat(0, capacity)
-		var $ranks = List.with_capacity(edges.len())
-		for edge in edges {
-			key = key_of(edge)
-			start = key.lo.times_wrap(11400714819323198485).plus_wrap(key.hi.times_wrap(14029467366897019727)) % capacity
-			slot = EdgeRoutes.pair_slot(occupied, lows, highs, key.lo, key.hi, start, 0)
-			rank = $seen.get(slot) ?? 0
-			$seen = $seen.set(slot, rank + 1) ?? []
-			$ranks = $ranks.append({ rank, count: counts.get(slot) ?? 1 })
 		}
 		$ranks
 	}
@@ -116,7 +111,7 @@ EdgeRoutes :: {}.{
 	## (one per node, index-aligned).
 	route_edges : List({ from : U64, to : U64 }), List({ x : F64, y : F64 }), List({ x : F64, y : F64 }), List({ width : F64, height : F64 }), F64 -> List(Geom.Route)
 	route_edges = |edges, positions, outwards, nodes, node_gap| {
-		ranks = EdgeRoutes.parallel_ranks(edges)
+		ranks = EdgeRoutes.parallel_ranks(nodes.len(), edges)
 		edges.map_with_index(
 			|edge, index| {
 				from_point = positions.get(edge.from) ?? { x: 0, y: 0 }
@@ -252,13 +247,16 @@ EdgeRoutes :: {}.{
 ## Parallel ranks preserve source order across interleaved and oppositely
 ## directed copies of the same unordered node pair.
 expect
-	EdgeRoutes.parallel_ranks([
-		{ from: 0, to: 1 },
-		{ from: 2, to: 3 },
-		{ from: 1, to: 0 },
-		{ from: 0, to: 1 },
-		{ from: 3, to: 2 },
-	])
+	EdgeRoutes.parallel_ranks(
+		4,
+		[
+			{ from: 0, to: 1 },
+			{ from: 2, to: 3 },
+			{ from: 1, to: 0 },
+			{ from: 0, to: 1 },
+			{ from: 3, to: 2 },
+		],
+	)
 		== [
 			{ rank: 0, count: 3 },
 			{ rank: 0, count: 2 },
@@ -328,4 +326,19 @@ expect {
 	result = EdgeRoutes.normalize(raw_positions, sizes, routes)
 	result.positions == [{ x: 10, y: 5 }]
 		and result.bounds == { x: 0, y: 0, width: 12, height: 10 }
+}
+
+## Opposite directions share a counter, but two rows can use the
+## same upper endpoint without sharing counts. Include a loop and
+## a singleton row between repeated pairs.
+expect {
+	edges = [{ from: 0, to: 4 }, { from: 4, to: 2 }, { from: 1, to: 4 }, { from: 4, to: 0 }, { from: 2, to: 2 }, { from: 2, to: 4 }]
+	EdgeRoutes.parallel_ranks(5, edges) == [
+		{ rank: 0, count: 2 },
+		{ rank: 0, count: 2 },
+		{ rank: 0, count: 1 },
+		{ rank: 1, count: 2 },
+		{ rank: 0, count: 1 },
+		{ rank: 1, count: 2 },
+	]
 }
