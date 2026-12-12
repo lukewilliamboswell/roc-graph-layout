@@ -8,13 +8,8 @@ during a drag.
 
 ## Run the editor
 
-The editor requires a Roc compiler compatible with the web platform and
-Datastar modules in [main.roc](main.roc). The normal package checks skip
-the editor by default. If you encounter
-[Roc inference errors](https://github.com/roc-lang/roc/issues/12677),
-record the compiler version and first diagnostic.
-
-From the repository root, run the following commands.
+Use the latest Roc nightly. From the repository root, run the following
+commands.
 
 ```sh
 cd examples/node_editor
@@ -52,9 +47,11 @@ Datastar example under the Universal Permissive License.
 
 ## Run tests
 
-From the repository root, run the geometry tests with Node.js or use
-Blueprint for the native server and Playwright tests. The latter installs
-the locked npm dependencies and Chromium and uses port 18080.
+`blueprint run check` tests the editor and starts a temporary server on
+port 18187. For browser interactions, `blueprint run editor-e2e` installs
+the locked npm dependencies and Chromium, tests the geometry and runs
+Playwright against a separate database on port 18080. You can also run
+the geometry tests alone. Run either command from the repository root.
 
 ```sh
 node examples/node_editor/tests/geometry.test.js

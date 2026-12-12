@@ -19,10 +19,6 @@ import src/Release
 import src/Script
 import src/Site
 
-# TODO: restore the node-editor checks after roc-lang/roc#12677 and the
-# remaining Datastar inference errors are resolved; their cause is unconfirmed.
-node_editor_skip_reason = "TODO: node editor compiler/Datastar inference failures; restore after https://github.com/roc-lang/roc/issues/12677 and the remaining Datastar errors are resolved"
-
 ## Everything CI checks, in one command.
 ##
 ##     blueprint run check
@@ -34,15 +30,12 @@ node_editor_skip_reason = "TODO: node editor compiler/Datastar inference failure
 ## script and checks the other scripts. The package, the examples, the site,
 ## the benchmarks and what a release would publish are checked with the `roc`
 ## on PATH, which is meant to be the latest nightly.
-##
-## RUN_NODE_EDITOR_CHECKS=1 retries the temporarily excluded node-editor checks.
 main! = |args| {
 	if args.map(OsStr.display) == ["policy"] {
 		return check_policy!()
 	}
 	roc_stable = Script.roc_stable!()?
 	roc = Script.roc!()?
-	node_editor_checks_enabled = Script.env_or!("RUN_NODE_EDITOR_CHECKS", "0")? == "1"
 
 	Script.section!("Compilers")?
 	roc_stable.run!(["version"])?
@@ -55,14 +48,10 @@ main! = |args| {
 	# diagram package and its font dependency.
 	Script.command("scripts/star.roc").run!(["layout"])?
 	check_benchmarks!()?
+	check_node_editor!(roc)?
 	check_mermaid_package!(roc)?
 	Script.command("scripts/star.roc").run!(["mermaid"])?
-	check_examples!(roc, node_editor_checks_enabled)?
-	if node_editor_checks_enabled {
-		check_node_editor!(roc)?
-	} else {
-		Script.info!("SKIP node editor native smoke", node_editor_skip_reason)?
-	}
+	check_examples!(roc)?
 	check_release_artifacts!(roc)?
 	check_site!(roc)?
 
@@ -137,7 +126,7 @@ check_mermaid_package! = |roc| {
 	Ok({})
 }
 
-check_examples! = |roc, node_editor_checks_enabled| {
+check_examples! = |roc| {
 	Script.section!("Examples, against the working tree")?
 	# Committed examples must exercise the working tree, never a published bundle.
 	working_tree = { layout: "../../package/main.roc", mermaid: "../../package-mermaid/main.roc" }
@@ -149,13 +138,8 @@ check_examples! = |roc, node_editor_checks_enabled| {
 				if Headers.is_app(source) and !Archive.depends_on(source, working_tree) {
 					return Script.fail!("${Path.display(main)}: the app header must declare ${Release.shorthand}: \"${working_tree.layout}\" or ${Release.mermaid_shorthand}: \"${working_tree.mermaid}\"")
 				}
-				# An interactive service is not run, but must still build.
 				if source.contains("## scripts: service") {
-					if Path.display(main) == "examples/node_editor/main.roc" and !node_editor_checks_enabled {
-						Script.info!("SKIP node editor service check", node_editor_skip_reason)?
-					} else {
-						roc.run!(["check", Path.to_os_str(main)])?
-					}
+					roc.run!(["check", Path.to_os_str(main)])?
 				}
 			}
 		}
@@ -191,6 +175,7 @@ check_benchmarks! = || {
 # and routing code.
 check_node_editor! = |roc| {
 	Script.section!("Node editor, native smoke run")?
+	roc.run!(["test", "examples/node_editor/main.roc", "--opt=dev"])?
 	Env.with_temp_dir!(
 		|temporary| {
 			executable = Path.join(temporary, "node-editor")
