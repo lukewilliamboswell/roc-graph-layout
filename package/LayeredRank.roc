@@ -1273,8 +1273,8 @@ LayeredRank :: {}.{
 	# Share one search per source across all its shortcuts. Stop
 	# after a linear number of edge visits and use the regular
 	# solver if many searches would cover the same ground.
-	tight_paths_cover : List(U64), List({ from : U64, to : U64 }), List(U64), Adjacency -> Bool
-	tight_paths_cover = |ranks, edges, spans, outgoing| {
+	tight_paths_cover : List(U64), List({ from : U64, to : U64 }), List(U64), Adjacency, List(F64), U64 -> Bool
+	tight_paths_cover = |ranks, edges, spans, outgoing, weights, loose_count| {
 		n = ranks.len()
 		var $budget = 4 * edges.len()
 		var $seen = List.repeat(n, n)
@@ -1294,6 +1294,23 @@ LayeredRank :: {}.{
 						$queue = $queue.set(0, source) ?? []
 						$seen = $seen.set(source, source) ?? []
 						$tail = 1
+						# With only one loose edge x → y, a tight path
+						# from a parent of x to y can also rule out a move.
+						# A cut containing x but excluding y must cross
+						# the path outward or take the parent edge inward.
+						# In the latter case the incoming weight covers
+						# the entire outgoing weight of the loose edge.
+						if loose_count == 1 {
+							cost = weights.get(i) ?? 1
+							for j in 0..<edges.len() {
+								e = edges.get(j) ?? crash "parent edge"
+								if e.to == source and (weights.get(j) ?? 1) >= cost and $seen.get(e.from) != Ok(source) {
+									$seen = $seen.set(e.from, source) ?? []
+									$queue = $queue.set($tail, e.from) ?? []
+									$tail = $tail + 1
+								}
+							}
+						}
 					}
 					while $seen.get(target) != Ok(source) {
 						if $head == $tail {
@@ -1385,7 +1402,8 @@ LayeredRank :: {}.{
 						None => {}
 					}
 				}
-				if LayeredRank.tight_paths_cover(init, edges, spans, outgoing) {
+				loose_count = edges.len() - $loops - $tight_count
+				if LayeredRank.tight_paths_cover(init, edges, spans, outgoing, weights, loose_count) {
 					return init
 				}
 				active = LayeredRank.without_loops(edges, weights, spans, $loops)
@@ -1493,7 +1511,7 @@ expect {
 	spans = List.repeat(2.U64, 12)
 	weights = List.repeat(0.1.F64, edges.len())
 	initial = [0.U64, 2, 4, 2, 4, 6, 4, 6, 8, 0]
-	LayeredRank.tight_paths_cover(initial, edges, spans, LayeredRank.adjacency(10, edges, True))
+	LayeredRank.tight_paths_cover(initial, edges, spans, LayeredRank.adjacency(10, edges, True), weights, 4)
 		and LayeredRank.rank(10, edges, weights, spans) == initial
 		and LayeredRank.rank(10, edges.rev(), weights, List.repeat(1, shortcuts.len()).concat(spans)) == initial
 }
@@ -1503,7 +1521,7 @@ expect {
 expect {
 	edges = [{ from: 0, to: 1 }, { from: 1, to: 2 }, { from: 2, to: 3 }, { from: 0, to: 3 }, { from: 4, to: 3 }]
 	initial = [0.U64, 1, 2, 3, 0]
-	!LayeredRank.tight_paths_cover(initial, edges, [], LayeredRank.adjacency(5, edges, True))
+	!LayeredRank.tight_paths_cover(initial, edges, [], LayeredRank.adjacency(5, edges, True), [], 2)
 		and LayeredRank.rank(5, edges, [], []) == [0, 1, 2, 3, 2]
 }
 
@@ -1588,4 +1606,20 @@ expect {
 		and LayeredRank.rank(5, edges, [F64.highest, F64.highest, F64.highest, 0, F64.highest], []) == shifted
 		and LayeredRank.spine_ranks(initial, edges, tiny, 3) == None
 		and LayeredRank.rank(5, edges, tiny, []) == initial
+}
+
+## Shortening the loose edge would lengthen its source's only
+## incoming edge. A tie leaves the source in place. Two exits
+## outweigh that incoming edge even when each weight is one.
+expect {
+	edges = [{ from: 0, to: 1 }, { from: 0, to: 2 }, { from: 2, to: 3 }, { from: 1, to: 3 }]
+	spans = [1, 1, 2, 1]
+	initial = [0.U64, 1, 1, 3]
+	outgoing = LayeredRank.adjacency(4, edges, True)
+	LayeredRank.tight_paths_cover(initial, edges, spans, outgoing, [], 1)
+		and LayeredRank.rank(4, edges, [], spans) == initial
+		and LayeredRank.rank(4, edges, [0, 1, 1, 0], spans) == initial
+		and !LayeredRank.tight_paths_cover(initial, edges, spans, outgoing, [0, 1, 1, 1], 1)
+		and LayeredRank.rank(4, edges, [0, 1, 1, 1], spans) == [0, 2, 1, 3]
+		and LayeredRank.rank(4, edges.append({ from: 1, to: 3 }), [], spans) == [0, 2, 1, 3]
 }
