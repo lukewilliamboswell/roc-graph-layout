@@ -61,7 +61,24 @@ run_case! = |family, operation, source, fixture, n, seed| {
 		GroupedBench.run!(graph, fixture, operation, seed)
 	} else if family == "layered" {
 		input = { ..Layered.default_input, graph }
-		if operation.starts_with("prepare_") {
+		if operation == "unguided" {
+			# Reuse the straight layout's positions without its layer guides.
+			placed = match Layered.layout(input, { ..Layered.default_settings, routing: Straight }, Layered.default_run) {
+				Ok(result) => result.layout.positions
+				Err(_) => crash "invalid unguided placement"
+			}
+			route_input = { ..Route.default_input, graph, positions: placed }
+			_ = Measure.start!({})
+			match Route.layout(route_input, Route.default_settings) {
+				Ok(result) => Measure.finish!(result.layout.routes.len())
+				Err(_) => crash "invalid unguided route input"
+			}
+		} else if operation.starts_with("hints_") {
+			s = Generators.hinted_layout(graph, operation)
+			_ = Measure.start!({})
+			result = Layered.layout_prepared(s.prepared, s.args)
+			Measure.finish!(result.layout.positions.len() + result.layout.routes.len() + result.layers.len())
+		} else if operation.starts_with("prepare_") {
 			s = Generators.chain_metadata(graph, operation)
 			_ = Measure.start!({})
 			match Layered.prepare(s.input, s.settings) {

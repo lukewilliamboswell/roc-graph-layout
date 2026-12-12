@@ -1004,7 +1004,10 @@ LayeredRank :: {}.{
 		var $rank = List.repeat(0.I64, count)
 		var $queue = List.with_capacity(count)
 		var $head = 0
-		for start in 0..<count {
+		# Every nontrivial component has an edge. Isolated vertices
+		# already have rank zero and need no queue or neighbor lookup.
+		for edge in edges {
+			start = edge.from
 			if !($visited.get(start) ?? True) {
 				first = $head
 				$visited = $visited.set(start, True) ?? []
@@ -1014,21 +1017,25 @@ LayeredRank :: {}.{
 					v = $queue.get($head) ?? crash "component queue"
 					$head = $head + 1
 					base = $rank.get(v) ?? crash "component vertex"
-					for direction in 0..<2 {
-						adj = if direction == 0 {
+					for forward in [True, False] {
+						adj = if forward {
 							outgoing
 						} else {
 							incoming
 						}
-						for i in LayeredRank.edges_of(adj, v) {
+						var $at = adj.offsets.get(v) ?? crash "vertex offset"
+						end = adj.offsets.get(v + 1) ?? crash "next offset"
+						while $at < end {
+							i = adj.items.get($at) ?? crash "incident index"
+							$at = $at + 1
 							e = edges.get(i) ?? crash "incident edge"
-							w = if direction == 0 {
+							w = if forward {
 								e.to
 							} else {
 								e.from
 							}
 							span = (spans.get(i) ?? 1).to_i64_wrap()
-							wanted = if direction == 0 {
+							wanted = if forward {
 								base + span
 							} else {
 								base - span

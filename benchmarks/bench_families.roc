@@ -42,6 +42,11 @@ target = Star.suite([
 	grouped("model order default seed", "model_order", "one_call", [12, 24, 48, 96, 192], 0),
 	grouped("end labels", "star", "end_labels", [51, 101, 201, 401, 801], 0),
 	grouped("label control", "star", "no_labels", [51, 101, 201, 401, 801], 0),
+	layout_hints("chain", "none"),
+	layout_hints("chain", "reflow"),
+	layout_hints("wide", "reflow"),
+	layout_hints("wide", "reverse"),
+	layout_hints("wide", "hard"),
 	metadata("plain"),
 	metadata("pins"),
 	metadata("boundaries"),
@@ -176,7 +181,7 @@ grouped = |name, fixture, operation, cases, seed| Bench.workload({
 projection : Bool -> Target
 projection = |reversed| Bench.workload({
 	name: if (reversed) "project reversed rules" else "project ordered rules",
-	max_growth: if (reversed) NLogN else Linear,
+	max_growth: Linear,
 	cases: small,
 	setup: |n| { input: Generators.separations(n, reversed), args: { seed: 0, hints: List.repeat({ x: 0, y: 0 }, n) } },
 	run: |s| match Constrained.layout(s.input, { ..Constrained.default_settings, mode: Pivots(1), max_iterations: 0 }, s.args) {
@@ -292,4 +297,13 @@ metadata = |name| Bench.workload({
 		Ok(_) => 1
 		Err(_) => crash "invalid chain metadata"
 	},
+})
+
+layout_hints : Str, Str -> Target
+layout_hints = |fixture, mode| Bench.workload({
+	name: "hints ${fixture} ${mode}",
+	max_growth: Linear,
+	cases: small,
+	setup: |n| Generators.hinted_layout(Generators.graph(fixture, n, 0), "hints_${mode}"),
+	run: |s| Layered.layout_prepared(s.prepared, s.args).layout.positions.len(),
 })

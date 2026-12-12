@@ -35,6 +35,8 @@ target = Star.suite([
 	route("dag", doubling),
 	route("grid", doubling),
 	route("deep", doubling),
+	# The scale runner also exercises the expensive 1,000-node detour.
+	route("dense", [125, 250, 500]),
 	prepare("wide", doubling),
 	place("wide", doubling),
 	route("wide", doubling),

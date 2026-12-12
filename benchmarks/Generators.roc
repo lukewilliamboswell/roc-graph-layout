@@ -173,6 +173,43 @@ Generators := [].{
 		}
 	}
 
+	## Compare the same prepared layout with and without hints. In the
+	## wide graph, the hard rule opposes the reversed order of hints.
+	hinted_layout = |g, operation| {
+		n = g.nodes.len()
+		rules = if operation == "hints_hard" and n >= 4 {
+			[{ before: 1, after: n - 2 }]
+		} else {
+			[]
+		}
+		input = { ..Layered.default_input, graph: g, order_constraints: rules }
+		settings = { ..Layered.default_settings, routing: Straight }
+		reverse = operation == "hints_reverse" or operation == "hints_hard"
+		hints = if operation == "hints_none" {
+			[]
+		} else {
+			Generators.indices(n).map(
+				|node| {
+					x = if reverse {
+						n - node
+					} else {
+						node
+					}
+					{ node, x: x.to_f64() * 60, y: node.to_f64() * 110 }
+				},
+			)
+		}
+		stability = if operation == "hints_none" or operation == "hints_reflow" {
+			Reflow
+		} else {
+			PreserveOrder
+		}
+		match Layered.prepare(input, settings) {
+			Ok(prepared) => { prepared, args: { hints, stability } }
+			Err(_) => crash "invalid hinted layout"
+		}
+	}
+
 	## Tied starting positions force the rule solver to merge each pair.
 	## Reverse the rules without changing the requested geometry.
 	separations = |n, reversed| {
