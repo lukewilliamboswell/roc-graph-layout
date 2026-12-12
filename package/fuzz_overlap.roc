@@ -56,9 +56,20 @@ test = |bytes| {
 	stable = Overlap.remove(result, sizes, gap) == result
 	deterministic = Overlap.remove(positions, sizes, gap) == result
 	unchanged = if input_clean {
-		result == positions
+		result.map(|p| (p.x.to_bits(), p.y.to_bits())) == positions.map(|p| (p.x.to_bits(), p.y.to_bits()))
 	} else {
 		True
+	}
+	# Permute a grid and vary box sizes. Every pair must still be
+	# separated, with the exact original bits in source order.
+	grid = positions.map_with_index(
+		|_, i| {
+			cell = (i * 5 + (byte_at(bytes, 1) % 9).to_u64()) % 9
+			{ x: (cell % 3).to_f64() * (12 + gap), y: (cell // 3).to_f64() * (12 + gap) }
+		},
+	)
+	if Overlap.remove(grid, sizes, gap) != grid {
+		crash "overlap removal moved a shuffled grid"
 	}
 	if result.len() != positions.len() {
 		crash "overlap removal violated index alignment"

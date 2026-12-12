@@ -1,3 +1,5 @@
+import EdgeIndex
+import RouteSort
 import Solver
 
 ## All boxes share a center and size. The solver visits tied pairs by
@@ -95,6 +97,85 @@ Pileup :: {}.{
 	}
 }
 
+# Prove separation conservatively using the largest box on each axis.
+# If the proof fails, the ordinary passes use the exact pairwise sizes.
+Separated :: {}.{
+	check : List({ x : F64, y : F64 }), List({ width : F64, height : F64 }), F64 -> Bool
+	check = |points, sizes, gap| {
+		n = points.len()
+		var $width = 0.F64
+		var $height = 0.F64
+		for i in 0..<n.min(sizes.len()) {
+			s = sizes.get(i) ?? crash "aligned size"
+			if !F64.is_finite(s.width) or !F64.is_finite(s.height) {
+				return False
+			}
+			$width = $width.max(s.width)
+			$height = $height.max(s.height)
+		}
+		dx = ($width + $width) / 2 + gap
+		dy = ($height + $height) / 2 + gap
+		if !F64.is_finite(dx) or !F64.is_finite(dy) {
+			return False
+		}
+
+		# An ordered grid only needs adjacent checks, including a
+		# single row or column. Accept either traversal direction.
+		var $ascending = True
+		var $descending = True
+		for i in 0..<n {
+			p = points.get(i) ?? crash "point"
+			if !F64.is_finite(p.x) or !F64.is_finite(p.y) {
+				return False
+			}
+			if i > 0 {
+				q = points.get(i - 1) ?? crash "previous point"
+				if p.y == q.y {
+					$ascending = $ascending and p.x - q.x >= dx
+					$descending = $descending and q.x - p.x >= dx
+				} else {
+					$ascending = $ascending and p.y - q.y >= dy
+					$descending = $descending and q.y - p.y >= dy
+				}
+			}
+		}
+		if $ascending or $descending or dx == 0 or dy == 0 {
+			return True
+		}
+
+		# Partition by x without rounding coordinates to cell numbers.
+		# Each strip spans less than dx. Non-neighboring strips have
+		# a whole strip between their starts and are at least dx apart.
+		var $strip = List.repeat(0.U64, n)
+		var $last = 0.U64
+		var $start = 0.F64
+		for i in RouteSort.by_value(points.map(|p| p.x)) {
+			p = points.get(i) ?? crash "x order"
+			if $last == 0 or p.x - $start >= dx {
+				$start = p.x
+				$last = $last + 1
+			}
+			$strip = $strip.set(i, $last) ?? []
+		}
+		# Sweep in ascending y. Before the first possible collision,
+		# each strip has at most one point in the previous dy units.
+		# Empty sentinels on both ends keep all three reads in bounds.
+		var $latest = List.repeat(n, $last + 2)
+		for i in RouteSort.by_value(points.map(|p| p.y)) {
+			p = points.get(i) ?? crash "y order"
+			band = $strip.get(i) ?? crash "strip index"
+			for j in (band - 1)..<(band + 2) {
+				match points.get($latest.get(j) ?? n) {
+					Ok(q) if p.y - q.y < dy and (p.x - q.x).abs() < dx => return False
+					_ => {}
+				}
+			}
+			$latest = $latest.set(band, i) ?? []
+		}
+		True
+	}
+}
+
 ## Placement-independent overlap removal: move node centers as little as
 ## possible so no two node boxes overlap, keeping the shape of the placement
 ## intact.
@@ -129,11 +210,12 @@ Overlap :: {}.{
 	## pileups included. Overlaps of at most 1e-9 units count as resolved so
 	## floating-point round-off never generates work.
 	##
-	## Deterministic: pairs are scanned in index order and identical input
-	## produces identical output, bit for bit — already-separated input is
-	## returned exactly unchanged. Equal boxes stacked at one point can
-	## usually separate in linear time. The general case scans all pairs
-	## and can take additional passes to satisfy the constraints.
+	## Identical input produces identical output, bit for bit. Centers
+	## that already clear the gap stay unchanged. Equal boxes at one point can
+	## usually separate in linear time. When the largest box dimensions
+	## still leave enough space for every pair, ordered rows take linear
+	## time and other arrangements take at most O(n log n). The general
+	## case scans all pairs and may need additional projection passes.
 	remove : List({ x : F64, y : F64 }), List({ width : F64, height : F64 }), F64 -> List({ x : F64, y : F64 })
 	remove = |positions, sizes, gap| {
 		safe_gap = if F64.is_finite(gap) and gap > 0 {
@@ -145,6 +227,9 @@ Overlap :: {}.{
 		match Pileup.project(positions, sizes, safe_gap, tolerance) {
 			Projected(result) => return result
 			General => {}
+		}
+		if Separated.check(positions, sizes, safe_gap) {
+			return positions
 		}
 		size_at = |i| sizes.get(i) ?? { width: 0.0, height: 0.0 }
 		need_between = |i, j| {
@@ -231,46 +316,22 @@ Overlap :: {}.{
 				y_rules,
 			)
 			projected = with_x.map_with_index(|p, i| { ..p, y: solved.get(i) ?? p.y })
-			# Every vertical requirement points forward in the pre-projection
-			# vertical order (smaller y, ties by index). The projection can leave
-			# a redundant requirement violated inside a rigid block, so sweep in
-			# that order and place each box no higher than every earlier box
-			# still too close horizontally requires: a longest-path pass over
-			# the requirement DAG that satisfies every requirement exactly.
-			order = with_x
-				.map_with_index(|p, index| { index, y: p.y })
-				.sort_with(
-					|a, b| if a.y < b.y {
-						Before
-					} else if a.y > b.y {
-						After
-					} else if a.index < b.index {
-						Before
-					} else {
-						After
-					},
-				)
-			swept = order.fold(
-				{ current: projected, done: [] },
-				|state, entry| {
-					point = state.current.get(entry.index) ?? { x: 0, y: 0 }
-					minimum = state.done.fold(
-						point.y,
-						|needed, prior| {
-							other = state.current.get(prior) ?? point
-							need = need_between(prior, entry.index)
-							if (other.x - point.x).abs() < need.x - tolerance {
-								needed.max(other.y + need.y)
-							} else {
-								needed
-							}
-						},
-					)
-					# `entry.index` comes from `with_x`, which `current` matches in length.
-					{ current: state.current.set(entry.index, { ..point, y: minimum }) ?? [], done: state.done.append(entry.index) }
-				},
-			)
-			swept.current
+			# A redundant requirement inside a rigid block can still be
+			# violated. Every rule points forward in the original y order
+			# (ties by index). Propagate bounds in that order, visiting
+			# each rule once after its source reaches its final y.
+			outgoing = EdgeIndex.build(with_x.len(), y_rules.map(|r| { from: r.left, to: r.right }), True)
+			var $swept = projected
+			for i in RouteSort.by_value(with_x.map(|p| p.y)) {
+				other = $swept.get(i) ?? crash "vertical order"
+				for j in EdgeIndex.items(outgoing, i) {
+					rule = y_rules.get(j) ?? crash "vertical rule"
+					point = $swept.get(rule.right) ?? crash "vertical target"
+					y = point.y.max(other.y + rule.gap)
+					$swept = $swept.set(rule.right, { ..point, y }) ?? []
+				}
+			}
+			$swept
 		}
 	}
 }
@@ -583,4 +644,23 @@ expect {
 	points = List.repeat({ x: 1.25, y: -2.75 }, 6)
 	Overlap.remove(points, List.repeat({ width: 0, height: 8 }, 6), 0) == points
 		and Overlap.remove(points, List.repeat({ width: 8, height: 1e-9 }, 6), F64.nan) == points
+}
+
+## Shuffled rows, touching edges and equal keys use the strip sweep.
+## A collision can span adjacent strips, including the final strip.
+expect {
+	points = [{ x: 8, y: 2 }, { x: 0, y: 0 }, { x: 4, y: 2 }, { x: 0, y: 2 }, { x: 8, y: 0 }, { x: 4, y: 0 }]
+	sizes = List.repeat({ width: 3, height: 1 }, points.len())
+	crossing = [{ x: 0, y: 50 }, { x: 3, y: 0 }, { x: 4, y: 1 }]
+	Separated.check(points, sizes, 1)
+		and Overlap.remove(points, sizes, 1) == points
+		and !Separated.check(crossing, sizes, 1)
+		and Overlap.remove(crossing, sizes, 1) != crossing
+}
+
+## A single wide box may defeat the bound without requiring movement.
+expect {
+	points = [{ x: 8, y: 1 }, { x: -2, y: 1 }, { x: -4, y: 1 }]
+	sizes = [{ width: 10, height: 1 }, { width: 2, height: 1 }, { width: 2, height: 1 }]
+	!Separated.check(points, sizes, 0) and Overlap.remove(points, sizes, 0) == points
 }
