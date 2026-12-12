@@ -137,10 +137,10 @@ LayeredInternals :: {}.{
 				oriented.fold_with_index(
 					keys,
 					|acc, node, i| if node < real_count {
-						acc.set(node, (hints.get(node) ?? Geom.point(0, 0)).x) ?? acc
+						acc.set(node, (hints.get(node) ?? Geom.point(0, 0)).x) ?? []
 					} else {
 						fraction = i.to_f64() / denom
-						acc.set(node, start.x + (end.x - start.x) * fraction) ?? acc
+						acc.set(node, start.x + (end.x - start.x) * fraction) ?? []
 					},
 				)
 			},
@@ -166,13 +166,13 @@ LayeredInternals :: {}.{
 		)
 	}
 
-	canonical_hints : List({ node : U64, x : F64, y : F64 }), U64, [Down, Up, Left, Right] -> [Some({ points : List({ x : F64, y : F64 }), nodes : List(U64) }), None]
+	canonical_hints : List({ node : U64, x : F64, y : F64 }), U64, [Down, Up, Left, Right] -> [Some({ points : List({ x : F64, y : F64 }), by_node : List([Some({ node : U64, x : F64, y : F64 }), None]) }), None]
 	canonical_hints = |hints, node_count, direction| {
-		base = LayeredInternals.indices_up_to(node_count).map(|node| Geom.point(node.to_f64(), 0))
 		valid = hints.keep_if(|hint| hint.node < node_count and F64.is_finite(hint.x) and F64.is_finite(hint.y))
 		if valid.is_empty() {
 			None
 		} else {
+			base = LayeredInternals.indices_up_to(node_count).map(|node| Geom.point(node.to_f64(), 0))
 			canonical = valid.fold(
 				base,
 				|points, hint| {
@@ -185,15 +185,10 @@ LayeredInternals :: {}.{
 					points.set(hint.node, point) ?? []
 				},
 			)
-			nodes = valid.fold(
-				[],
-				|found, hint| if found.contains(hint.node) {
-					found
-				} else {
-					found.append(hint.node)
-				},
-			)
-			Some({ points: canonical, nodes })
+			# Invalid hints were filtered out above. The last valid hint
+			# wins for both ordering and the two placement axes.
+			by_node = valid.fold(List.repeat(None, node_count), |table, hint| table.set(hint.node, Some(hint)) ?? [])
+			Some({ points: canonical, by_node })
 		}
 	}
 
@@ -292,39 +287,62 @@ LayeredInternals :: {}.{
 		)
 	}
 
-	## Whether `to` is reachable from `from` in the precedence graph. The
-	## node-sized bound is sufficient for a simple path and makes malformed
-	## cyclic input total.
-	precedence_reaches = |node_count, precedences, from, to| {
-		walked = LayeredInternals.indices_up_to(node_count).fold(
-			{ reached: [from], found: from == to },
-			|state, _| if state.found {
-				state
-			} else {
-				next = precedences.fold(
-					state.reached,
-					|seen, rule| if seen.contains(rule.before) and !seen.contains(rule.after) {
-						seen.append(rule.after)
-					} else {
-						seen
-					},
-				)
-				{ reached: next, found: next.contains(to) }
-			},
-		)
-		walked.found
+	## Each preferred chain follows one layer's hinted order. Without
+	## hard rules the chains are disjoint. Otherwise append each preference
+	## only if it cannot reach back to its start through accepted rules.
+	compatible_precedences = |node_count, hard, preferred| {
+		if preferred.is_empty() {
+			return hard
+		}
+		if hard.is_empty() {
+			return preferred
+		}
+		# Each head and link is a one-based index into the accepted rules.
+		# Reuse the queue and visit marks between reachability queries.
+		var $heads = List.repeat(0.U64, node_count)
+		var $links = List.with_capacity(hard.len() + preferred.len())
+		var $accepted = List.with_capacity(hard.len() + preferred.len())
+		var $seen = List.repeat(0.U64, node_count)
+		var $queue = List.repeat(0.U64, node_count)
+		var $stamp = 0.U64
+		for rule in hard.concat(preferred) {
+			source = rule.after
+			$stamp = $stamp + 1
+			stamp = $stamp
+			var $blocked = False
+			if stamp > hard.len() {
+				$blocked = source == rule.before
+				if ($heads.get(source) ?? 0) != 0 {
+					$queue = $queue.set(0, source) ?? []
+					$seen = $seen.set(source, stamp) ?? []
+					var $head = 0.U64
+					var $tail = 1.U64
+					while !$blocked and $head < $tail {
+						v = $queue.get($head) ?? crash "precedence queue"
+						$head = $head + 1
+						var $next = $heads.get(v) ?? 0
+						while !$blocked and $next != 0 {
+							w = ($accepted.get($next - 1) ?? crash "precedence index").after
+							$next = $links.get($next - 1) ?? 0
+							if w == rule.before {
+								$blocked = True
+							} else if ($seen.get(w) ?? 0) != stamp {
+								$seen = $seen.set(w, stamp) ?? []
+								$queue = $queue.set($tail, w) ?? []
+								$tail = $tail + 1
+							}
+						}
+					}
+				}
+			}
+			if !$blocked {
+				$links = $links.append($heads.get(rule.before) ?? 0)
+				$accepted = $accepted.append(rule)
+				$heads = $heads.set(rule.before, $accepted.len()) ?? []
+			}
+		}
+		$accepted
 	}
-
-	## Stability is best-effort. Add each hint-derived relationship only when
-	## it cannot contradict the hard relationships proven during preparation.
-	compatible_precedences = |node_count, hard, preferred| preferred.fold(
-		hard,
-		|accepted, rule| if rule.before == rule.after or LayeredInternals.precedence_reaches(node_count, accepted, rule.after, rule.before) {
-			accepted
-		} else {
-			accepted.append(rule)
-		},
-	)
 
 	## Hard ordering constraints induced by attachment-rule declaration order. For two
 	## consecutive rules on one node, their opposite endpoints must appear
@@ -370,46 +388,45 @@ LayeredInternals :: {}.{
 			layers
 		} else {
 			size = layers.fold(0, |acc, layer| layer.fold(acc, |inner, v| inner.max(v + 1)))
-			layer_of = layers.fold_with_index(List.repeat(layers.len(), size), |table, layer, i| layer.fold(table, |acc, v| acc.set(v, i) ?? []))
+			{ layer_of, pos } = LayeredPlace.positions(size, layers)
 			# Only rules whose two nodes share a layer constrain that layer.
 			pairs = precedences.map(|rule| { from: layer_of.get(rule.before) ?? layers.len(), to: layer_of.get(rule.after) ?? layers.len() })
 			by_layer = EdgeIndex.build(layers.len(), pairs, True)
-			layers.map_with_index(
-				|layer, i| {
-					relevant = EdgeIndex.items(by_layer, i).keep_if(|j| (pairs.get(j) ?? crash "precedence index").to == i).map(|j| precedences.get(j) ?? crash "precedence index")
-					if relevant.is_empty() {
-						layer
-					} else {
-						passes = layer.len() * layer.len()
-						var $cur = layer
-						var $pass = 0
-						var $changed = True
-						while $changed and $pass < passes {
-							previous = $cur
-							$cur = relevant.fold(
-								previous,
-								|acc, rule| {
-									before_pos = acc.find_first_index(|n| n == rule.before)
-									after_pos = acc.find_first_index(|n| n == rule.after)
-									match (before_pos, after_pos) {
-										(Ok(a), Ok(b)) => if a > b {
-											value = acc.get(a) ?? rule.before
-											without = acc.take_first(a).concat(acc.drop_first(a + 1))
-											without.take_first(b).append(value).concat(without.drop_first(b))
-										} else {
-											acc
-										}
-										_ => acc
-									}
-								},
-							)
-							$changed = $cur != previous
-							$pass = $pass + 1
+			var $pos = pos
+			var $ordered = List.with_capacity(layers.len())
+			for i in 0..<layers.len() {
+				layer = layers.get(i) ?? crash "layer index"
+				relevant = EdgeIndex.items(by_layer, i).keep_if(|j| (pairs.get(j) ?? crash "precedence index").to == i)
+				passes = layer.len() * layer.len()
+				var $cur = layer
+				var $pass = 0
+				var $changed = !relevant.is_empty()
+				while $changed and $pass < passes {
+					previous = $cur
+					for j in relevant {
+						rule = precedences.get(j) ?? crash "precedence index"
+						a = $pos.get(rule.before) ?? crash "node in layer"
+						b = $pos.get(rule.after) ?? crash "node in layer"
+						# Only this interval moves. Keep its inverse map in sync
+						# for the next rule in this pass.
+						if a > b {
+							var $k = a
+							while $k > b {
+								v = $cur.get($k - 1) ?? crash "earlier node"
+								$cur = $cur.set($k, v) ?? []
+								$pos = $pos.set(v, $k) ?? []
+								$k = $k - 1
+							}
+							$cur = $cur.set(b, rule.before) ?? []
+							$pos = $pos.set(rule.before, b) ?? []
 						}
-						$cur
 					}
-				},
-			)
+					$changed = $cur != previous
+					$pass = $pass + 1
+				}
+				$ordered = $ordered.append($cur)
+			}
+			$ordered
 		}
 	}
 
@@ -967,7 +984,10 @@ LayeredInternals :: {}.{
 		)
 	}
 
-	valid_hint_for = |hints, node| hints.rev().find_first(|hint| hint.node == node and F64.is_finite(hint.x) and F64.is_finite(hint.y))
+	valid_hint_for = |hints, node| match hints.get(node) ?? None {
+		Some(hint) => Ok(hint)
+		None => Err(Missing)
+	}
 
 	apply_hints = |positions, ordered_layers, nodes, hints, direction, node_gap, layer_gap| {
 		real_layers = ordered_layers.map(|layer| layer.keep_if(|node| node < nodes.len())).keep_if(|layer| !layer.is_empty())
@@ -2080,7 +2100,7 @@ Prepared := {
 		stable = match (args.stability, canonical) {
 			(PreserveOrder, Some(hints)) => seeded.map(
 				|layer| {
-					hinted = layer.keep_if(|node| hints.nodes.contains(node))
+					hinted = layer.keep_if(|node| (hints.by_node.get(node) ?? None) != None)
 					if hinted.len() < 2 {
 						[]
 					} else {
@@ -2113,7 +2133,11 @@ Prepared := {
 			layer_gap: sweep.layer_gap,
 			route_style: Straight,
 		})
-		hinted_positions = LayeredInternals.apply_hints(finished.layout.positions, ordered, sweep.nodes, args.hints, sweep.direction, sweep.node_gap, sweep.layer_gap)
+		by_node = match canonical {
+			Some(hints) => hints.by_node
+			None => []
+		}
+		hinted_positions = LayeredInternals.apply_hints(finished.layout.positions, ordered, sweep.nodes, by_node, sweep.direction, sweep.node_gap, sweep.layer_gap)
 		positions = LayeredInternals.apply_pins(hinted_positions, sweep.real_ranks, sweep.pins, sweep.direction)
 		delivered = LayeredInternals.deliver(
 			{ nodes: sweep.nodes, edges: sweep.edges, chains: sweep.chains, reversed_flags: sweep.reversed_flags, attachments: sweep.attachments, boundaries: sweep.boundaries, edge_labels: sweep.edge_labels, direction: sweep.direction, routing: sweep.routing },
@@ -3766,4 +3790,29 @@ expect {
 	pins = [{ node: 3, x: 50, y: 0 }, { node: 2, x: 60, y: 14 }, { node: 0, x: 60, y: 4 }]
 	conflict = |ps| LayeredInternals.pin_geometry_conflict([[0, 1, 2], [3]], nodes, ps, Left, 1, 10)
 	!conflict(pins) and conflict(pins.append({ node: 1, x: 60, y: 10 })) and conflict([{ node: 3, x: 51, y: 0 }].concat(pins.drop_first(1)))
+}
+
+## Invalid or out-of-bounds hints never hide an earlier finite position.
+## Ordering and placement use the last valid entry for each real node.
+expect {
+	input = { ..Layered.default_input, graph: { nodes: List.repeat({ width: 10, height: 5 }, 4), edges: [{ from: 0, to: 1 }, { from: 0, to: 2 }, { from: 1, to: 3 }, { from: 2, to: 3 }] } }
+	settings = { ..Layered.default_settings, routing: Straight }
+	last = [{ node: 1, x: 300, y: 10 }, { node: 2, x: 40, y: 10 }]
+	all = [{ node: 1, x: 10, y: 10 }, { node: 8, x: 20, y: 10 }].concat(last).append({ node: 1, x: F64.nan, y: 15 })
+	[Reflow, PreserveOrder].all(
+		|stability| match Layered.layout(input, settings, { hints: all, stability }) {
+			Ok(result) => Layered.layout(input, settings, { hints: last, stability }) == Ok(result)
+			Err(_) => False
+		},
+	)
+}
+
+## A preferred chain can close a cycle through hard rules. Reject only
+## the offending link, preserving the order of the other preferences.
+expect {
+	hard = [{ before: 0, after: 3 }]
+	preferred = [{ before: 3, after: 2 }, { before: 2, after: 1 }, { before: 1, after: 0 }, { before: 0, after: 4 }]
+	accepted = LayeredInternals.compatible_precedences(5, hard, preferred)
+	accepted == hard.concat(preferred.take_first(2)).append({ before: 0, after: 4 }) and
+		LayeredInternals.enforce_precedences([[4, 1, 2, 3, 0]], accepted) == [[0, 4, 3, 2, 1]]
 }
