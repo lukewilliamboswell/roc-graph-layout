@@ -9,6 +9,7 @@ import pf.Path
 import pf.Stdout
 import layout.Compound
 import layout.Layered
+import layout.Metrics
 import svg.Svg
 
 ## Acceptance example for package headers, nested components, labelled
@@ -43,7 +44,12 @@ label_text = ["HTTPS", "client"]
 input : Compound.Input
 input = {
 	graph: { nodes, edges },
-	attachments: [],
+	# The database route goes above Inventory. Give it the upper port
+	# on Orders so the direct call to Inventory can leave below it.
+	attachments: [
+		{ edge: 1, endpoint: From, attachment: Fixed({ side: Right, offset: 0.75 }) },
+		{ edge: 2, endpoint: From, attachment: Fixed({ side: Right, offset: 0.25 }) },
+	],
 	boundaries: [],
 	edge_labels: label_specs,
 	# Group indices are root-first: CLIENT=1, SERVICES=2, DATA=3.
@@ -102,6 +108,17 @@ main! = |args| match Compound.layout(input, { ..Compound.default_run, seed: 1 + 
 		match output.write_utf8!(doc) {
 			Err(problem) => Err(WriteFailed(problem))
 			Ok({}) => Stdout.line!("Generated UML component acceptance diagram -> ${Path.display(output)}")
+		}
+	}
+}
+
+## The short service call must not cross the database connection.
+expect {
+	match Compound.layout(input, { ..Compound.default_run, seed: 1 }) {
+		Err(_) => False
+		Ok(result) => {
+			routes = result.layout.routes
+			Metrics.crossings(routes) == 0 and Metrics.bends(routes) <= 12 and result.group_crossings.map(|items| items.len()) == [2, 0, 2]
 		}
 	}
 }
