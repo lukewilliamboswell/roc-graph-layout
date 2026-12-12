@@ -70,6 +70,23 @@ target = Star.suite([
 	rank("grid", large),
 	rank("grid corner", large),
 	rank("grid diagonals", large),
+	Bench.workload({
+		name: "rank grid tail span",
+		max_growth: Linear,
+		cases: large,
+		setup: |n| {
+			g = graph("grid", n)
+			spans = g.edges.map_with_index(
+				|_, i| if i + 1 == g.edges.len() {
+					2.U64
+				} else {
+					1
+				},
+			)
+			{ g, spans }
+		},
+		run: |s| LayeredRank.rank(s.g.count, s.g.edges, [], s.spans).last() ?? 0,
+	}),
 	weighted_rank("grid corner", "tenths"),
 	rank("dag", large),
 	weighted_rank("dag", "tenths"),
