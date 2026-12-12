@@ -577,6 +577,255 @@ MetricsInternals :: {}.{
 	}
 }
 
+# An interval ends before every start at the same coordinate.
+# Its stop rank is the number of starts strictly below its end.
+# Two intervals overlap iff each starts before the other's stop.
+BoxCount :: {}.{
+	Point : { x : F64, y : F64 }
+	Size : { width : F64, height : F64 }
+	Span : { lo : F64, hi : F64 }
+	Rank : { start : U64, stop : U64 }
+	Axis : { starts : List(U64), ends : List(U64), ranks : List(Rank) }
+
+	# Uniform sizes use the centers for both orders. Compare differences
+	# directly to the common required distance, even on a fractional grid.
+	# For mixed sizes, compare explicit ends only when arithmetic is exact.
+	axis : List(Span), F64 -> Axis
+	axis = |spans, distance| {
+		n = spans.len()
+		at = |i| spans.get(i) ?? crash "one interval per box"
+		# Process points before other intervals that open at the same
+		# coordinate. Points query the active set without joining it.
+		starts = RouteSort.by(
+			n,
+			|i, j| {
+				a = at(i)
+				b = at(j)
+				a.lo < b.lo or (a.lo == b.lo and a.hi == a.lo and b.hi != b.lo)
+			},
+		)
+		ends = if distance > 0 {
+			starts
+		} else {
+			RouteSort.by(n, |i, j| at(i).hi < at(j).hi)
+		}
+		var $ranks = List.repeat({ start: 0.U64, stop: 0.U64 }, n)
+		for j in 0..<n {
+			i = starts.get(j) ?? crash "one start per box"
+			$ranks = $ranks.set(i, { start: j, stop: 0 }) ?? []
+		}
+		var $limit = 0.U64
+		for i in ends {
+			hi = at(i).hi
+			while $limit < n {
+				j = starts.get($limit) ?? crash "start within the sweep"
+				if at(j).lo - hi >= distance {
+					break
+				}
+				$limit = $limit + 1
+			}
+			prev = $ranks.get(i) ?? crash "every end has a start"
+			$ranks = $ranks.set(i, { ..prev, stop: $limit }) ?? []
+		}
+		{ starts, ends, ranks: $ranks }
+	}
+
+	count : Axis, List(Rank) -> U64
+	count = |x, y| {
+		n = y.len()
+		var $opens = PrefixCounts.create(n)
+		var $closes = PrefixCounts.create(n + 1)
+		var $points = List.repeat(0.I64, n)
+		var $end = 0.U64
+		var $total = 0.U64
+		for i in x.starts {
+			r = x.ranks.get(i) ?? crash "every box has an x rank"
+			while $end < n {
+				j = x.ends.get($end) ?? crash "end within the sweep"
+				p = x.ranks.get(j) ?? crash "every box has an x rank"
+				if p.stop > r.start {
+					break
+				}
+				$end = $end + 1
+				if p.start < p.stop {
+					s = y.get(j) ?? crash "every box has a y rank"
+					$opens = PrefixCounts.add($opens, s.start, -1)
+					$closes = PrefixCounts.add($closes, s.stop, -1)
+					if s.stop <= s.start {
+						$points = $points.set(s.stop, ($points.get(s.stop) ?? 0) - 1) ?? []
+					}
+				}
+			}
+			q = y.get(i) ?? crash "every box has a y rank"
+			# Count active intervals opening below the top and subtract
+			# those closing at or below the bottom. A point at another
+			# point's height would contribute -1, so restore that tie.
+			point = q.stop <= q.start
+			ties = if point {
+				$points.get(q.stop) ?? 0
+			} else {
+				0
+			}
+			$total = $total + (PrefixCounts.before($opens, q.stop) + ties - PrefixCounts.before($closes, q.start + 1)).to_u64_wrap()
+			if r.start < r.stop {
+				$opens = PrefixCounts.add($opens, q.start, 1)
+				$closes = PrefixCounts.add($closes, q.stop, 1)
+				if point {
+					$points = $points.set(q.stop, ties + 1) ?? []
+				}
+			}
+		}
+		$total
+	}
+
+	# Express every input in units of 1/256 with at most 49 bits.
+	# Halving the sum and forming endpoints then fit in the 53-bit
+	# significand, as do the original center differences and size sums.
+	exact : F64 -> Bool
+	exact = |v| {
+		k = v.abs() * 256
+		k < 562949953421312 and (k.floor_to_u64_try() ?? 0).to_f64() == k
+	}
+
+	# For mixed sizes with rounded coordinates, only compare nearby
+	# centers on the axis with the largest spread in box widths.
+	# An empty order requests all pairs in source order for short
+	# inputs and coordinates that cannot be sorted.
+	pairs : List(Point), List(Size), F64, U64, List(U64), Bool, F64 -> U64
+	pairs = |positions, sizes, gap, n, order, horizontal, limit| {
+		var $count = 0.U64
+		for row in 0..<n {
+			i = order.get(row) ?? row
+			pi = positions.get(i) ?? crash "aligned prefix"
+			si = sizes.get(i) ?? crash "aligned prefix"
+			for k in (row + 1)..<n {
+				j = order.get(k) ?? k
+				pj = positions.get(j) ?? crash "aligned prefix"
+				if !order.is_empty() and (
+					if horizontal {
+						pj.x - pi.x
+					} else {
+						pj.y - pi.y
+					}
+				) >= limit {
+					break
+				}
+				sj = sizes.get(j) ?? crash "aligned prefix"
+				if (pi.x - pj.x).abs() < (si.width + sj.width) / 2 + gap and (pi.y - pj.y).abs() < (si.height + sj.height) / 2 + gap {
+					$count = $count + 1
+				}
+			}
+		}
+		$count
+	}
+
+	sweep : List(Point), List(Size), F64, U64 -> [Count(U64), General]
+	sweep = |positions, sizes, gap, n| {
+		if !F64.is_finite(gap) {
+			return General
+		}
+		s0 = sizes.get(0) ?? crash "nonempty prefix"
+		var $same = True
+		var $grid = BoxCount.exact(gap)
+		var $low = { x: F64.highest, y: F64.highest }
+		var $high = { x: 0 - F64.highest, y: 0 - F64.highest }
+		var $min = s0
+		var $max = s0
+		var $step_x = F64.highest
+		var $step_y = F64.highest
+		for i in 0..<n {
+			p = positions.get(i) ?? crash "aligned prefix"
+			s = sizes.get(i) ?? crash "aligned prefix"
+			if !F64.is_finite(p.x) or !F64.is_finite(p.y) or !F64.is_finite(s.width) or !F64.is_finite(s.height) {
+				return General
+			}
+			$same = $same and s == s0
+			$grid = $grid and BoxCount.exact(p.x) and BoxCount.exact(p.y) and BoxCount.exact(s.width) and BoxCount.exact(s.height)
+			if i > 0 {
+				$step_x = $step_x.min((p.x - $high.x).max($low.x - p.x))
+				$step_y = $step_y.min((p.y - $high.y).max($low.y - p.y))
+			}
+			$low = { x: $low.x.min(p.x), y: $low.y.min(p.y) }
+			$high = { x: $high.x.max(p.x), y: $high.y.max(p.y) }
+			$min = { width: $min.width.min(s.width), height: $min.height.min(s.height) }
+			$max = { width: $max.width.max(s.width), height: $max.height.max(s.height) }
+		}
+		# A lower bound on every gap can certify separation. Conversely,
+		# compare the whole extent with the smallest required distance.
+		dx = ($min.width + $min.width) / 2 + gap
+		dy = ($min.height + $min.height) / 2 + gap
+		mx = ($max.width + $max.width) / 2 + gap
+		my = ($max.height + $max.height) / 2 + gap
+		if mx <= 0 or my <= 0 or $step_x >= mx or $step_y >= my {
+			return Count(0)
+		}
+		if $high.x - $low.x < dx and $high.y - $low.y < dy {
+			return Count((n // 2) * (n - 1 + n % 2))
+		}
+		same = $same
+		if !same and (!$grid or dx < 0 or dy < 0) {
+			horizontal = ($high.x - $low.x) / mx >= ($high.y - $low.y) / my
+			key = |i| {
+				p = positions.get(i) ?? crash "aligned prefix"
+				if horizontal {
+					p.x
+				} else {
+					p.y
+				}
+			}
+			order = RouteSort.by(n, |i, j| key(i) < key(j))
+			limit = if horizontal {
+				mx
+			} else {
+				my
+			}
+			return Count(BoxCount.pairs(positions, sizes, gap, n, order, horizontal, limit))
+		}
+		spans = |horizontal| {
+			var $out = List.with_capacity(n)
+			for i in 0..<n {
+				p = positions.get(i) ?? crash "aligned prefix"
+				center = if horizontal {
+					p.x
+				} else {
+					p.y
+				}
+				half = if same {
+					0.F64
+				} else {
+					s = sizes.get(i) ?? crash "aligned prefix"
+					(
+						if horizontal {
+							s.width
+						} else {
+							s.height
+						}
+					) / 2 + gap / 2
+				}
+				$out = $out.append({ lo: center - half, hi: center + half })
+			}
+			$out
+		}
+		x = BoxCount.axis(
+			spans(True),
+			if same {
+				dx
+			} else {
+				0
+			},
+		)
+		y = BoxCount.axis(
+			spans(False),
+			if same {
+				dy
+			} else {
+				0
+			},
+		)
+		Count(BoxCount.count(x, y.ranks))
+	}
+}
+
 ## Compare layouts using the same geometry measurements. Use crossings and
 ## bends to compare routes, displacement to track motion after a graph edit,
 ## and stress to compare drawing distances with paths through the graph.
@@ -662,41 +911,26 @@ Metrics :: {}.{
 		}
 	}
 
-	## How many node pairs sit closer than the required clearance — pairs a
-	## reader sees as colliding or crowded. Each node's box is centered on
-	## its position and expanded by `gap / 2` on every side; a pair counts
-	## when the expanded boxes strictly overlap on both axes, so boxes that
-	## exactly touch are allowed. Positions and sizes are index-aligned;
-	## indices present in only one list are ignored. O(n^2) over node
-	## pairs.
+	## Count pairs of nodes closer than the required clearance. Expand each
+	## centered box by `gap / 2` on every side and count strict overlaps on
+	## both axes. Touching is allowed. Match positions and sizes by index
+	## and ignore indices present in only one list.
+	##
+	## For finite inputs, counting takes O(n log n) time for equal sizes.
+	## This bound also holds for varying sizes when all coordinates, sizes
+	## and the gap are multiples of 1/256 with magnitudes below 2^41 and
+	## sizes and gap are nonnegative. Other inputs can take O(n²) time.
 	separation_violations : List({ x : F64, y : F64 }), List({ width : F64, height : F64 }), F64 -> U64
 	separation_violations = |positions, sizes, gap| {
 		n = positions.len().min(sizes.len())
 
-		MetricsInternals.indices_up_to(n).fold(
-			0,
-			|total, i|
-				MetricsInternals.indices_up_to(n).fold(
-					total,
-					|acc, j| {
-						if j > i {
-							pi = positions.get(i) ?? { x: 0, y: 0 }
-							pj = positions.get(j) ?? { x: 0, y: 0 }
-							si = sizes.get(i) ?? { width: 0, height: 0 }
-							sj = sizes.get(j) ?? { width: 0, height: 0 }
-							overlap_x = (pi.x - pj.x).abs() < (si.width + sj.width) / 2 + gap
-							overlap_y = (pi.y - pj.y).abs() < (si.height + sj.height) / 2 + gap
-							if overlap_x and overlap_y {
-								acc + 1
-							} else {
-								acc
-							}
-						} else {
-							acc
-						}
-					},
-				),
-		)
+		if n >= 16 {
+			match BoxCount.sweep(positions, sizes, gap, n) {
+				Count(v) => return v
+				General => {}
+			}
+		}
+		BoxCount.pairs(positions, sizes, gap, n, [], True, F64.infinity)
 	}
 
 	## How far the drawing moved between two layouts of the same nodes —
@@ -982,6 +1216,30 @@ expect
 		4,
 	)
 		== 1
+
+## Each square encloses two points and two perpendicular line boxes.
+## The lines overlap each other. The points overlap only the square.
+## Adjacent squares touch. Ignore the extra position or size.
+expect {
+	points = List.repeat({}, 20).map_with_index(|_, i| Geom.point((i // 5).to_f64() * 10, 0))
+	sizes = List.repeat({}, 4).join_map(
+		|_| [
+			{ width: 10.F64, height: 10.F64 },
+			{ width: 0, height: 0 },
+			{ width: 0, height: 0 },
+			{ width: 6, height: 0 },
+			{ width: 0, height: 6 },
+		],
+	)
+	Metrics.separation_violations(points.append(Geom.point(0, 0)), sizes, 0) == 20
+		and Metrics.separation_violations(points.rev(), sizes.rev().append({ width: 100, height: 100 }), 0) == 20
+}
+
+## Exactly eight adjacent pairs round to less than a tenth apart.
+expect {
+	points = List.repeat({}, 16).map_with_index(|_, i| Geom.point(i.to_f64() * 0.1, 0))
+	Metrics.separation_violations(points, List.repeat({ width: 0.1, height: 1 }, 16), 0) == 8
+}
 
 ## No nodes means no separation violations.
 expect Metrics.separation_violations([], [], 5) == 0

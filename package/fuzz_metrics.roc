@@ -77,7 +77,53 @@ check_diagonals = |bytes| {
 	Metrics.crossings($routes) == expected
 }
 
+# Compare the sweep to the defining pair test. Small coordinates force
+# equal endpoints, empty spans, and contacts exactly at the required gap.
+check_boxes : List(U8) -> Bool
+check_boxes = |bytes| {
+	n = 16 + (byte_at(bytes, 0) % 15).to_u64()
+	b = |i| (byte_at(bytes, i % 44) % 11).to_f64()
+	step = if byte_at(bytes, 1) % 2 == 0 {
+		0.25.F64
+	} else {
+		0.1
+	}
+	same = byte_at(bytes, 2) % 2 == 1
+	points = List.repeat({}, n).map_with_index(|_, i| { x: (b(i + 2) - 5) * step, y: (b(i + 17) - 5) * step })
+	sizes = List.repeat({}, n).map_with_index(
+		|_, i| {
+			j = if same {
+				0.U64
+			} else {
+				i
+			}
+			{ width: b(j + 27) * step, height: b(j + 33) * step }
+		},
+	)
+	gap = if byte_at(bytes, 3) % 2 == 0 {
+		0.F64
+	} else {
+		step
+	}
+	var $count = 0.U64
+	for i in 0..<n {
+		p = points.get(i) ?? crash "one center per box"
+		a = sizes.get(i) ?? crash "one size per box"
+		for j in (i + 1)..<n {
+			q = points.get(j) ?? crash "one center per box"
+			c = sizes.get(j) ?? crash "one size per box"
+			if (p.x - q.x).abs() < (a.width + c.width) / 2 + gap and (p.y - q.y).abs() < (a.height + c.height) / 2 + gap {
+				$count = $count + 1
+			}
+		}
+	}
+	Metrics.separation_violations(points, sizes, gap) == $count
+}
+
 test = |bytes| {
+	if !check_boxes(bytes) {
+		crash "separation count disagrees with the pair test"
+	}
 	if !check_diagonals(bytes) {
 		crash "the diagonal crossing count disagrees with the number of opposing pairs"
 	}
@@ -122,6 +168,7 @@ test = |bytes| {
 
 target = Fuzz.target_with({
 	examples: [
+		Fuzz.example({ name: "tied box boundaries", revision: "1", make: || [4, 0, 0, 0, 1, 2, 3, 4, 1, 1, 2, 2, 3, 4, 5, 0, 0, 0, 0, 2, 2, 3, 1, 1, 2, 1, 2, 0, 2, 3, 1, 0, 1, 4, 2, 0, 4, 5, 5, 4, 0] }),
 		Fuzz.example({ name: "diagonal cells", revision: "1", make: || [22, 1, 0, 1, 8, 9, 9, 0, 7, 15, 8, 6, 14, 5, 8] }),
 		Fuzz.example({ name: "crossing fan", revision: "1", make: || [0, 0, 0, 10, 1, 10, 2, 10, 3, 10, 4, 10, 5, 10, 6, 10, 7, 10, 8, 10] }),
 		Fuzz.example({ name: "tied turns", revision: "1", make: || [0, 1, 144, 4, 1, 3, 1, 4, 2, 2, 3, 1, 3, 9] }),
