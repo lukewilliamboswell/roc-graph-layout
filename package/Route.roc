@@ -26,6 +26,7 @@ RouteInternals :: {}.{
 		node_boxes : List(Bounds),
 		group_boxes : List(Bounds),
 		obstacles : RouteIndex.Boxes,
+		mode : RouteIndex.Strategy,
 	}
 
 	finite_point : { x : F64, y : F64 } -> Bool
@@ -1476,6 +1477,7 @@ RouteInternals :: {}.{
 			node_boxes,
 			group_boxes,
 			obstacles: RouteIndex.boxes(node_boxes.concat(group_boxes)),
+			mode: RouteIndex.strategy(node_boxes, input.positions, input.graph.edges),
 		}
 	}
 
@@ -2432,7 +2434,7 @@ RouteInternals :: {}.{
 		if nudged.all(|route| RouteInternals.route_points(route).len() < 5) {
 			return nudged
 		}
-		others = nudged.fold_with_index(RouteIndex.segments(nudged.len()), |acc, route, edge| RouteIndex.set_route(acc, edge, RouteInternals.route_points(route)))
+		others = nudged.fold_with_index(RouteIndex.empty(ctx.mode, nudged.len()), |acc, route, edge| RouteIndex.set_route(acc, edge, RouteInternals.route_points(route)))
 		nudged.map_with_index(
 			|route, edge_index| {
 				edge = ctx.input.graph.edges.get(edge_index) ?? { from: 0, to: 0 }
@@ -2479,7 +2481,7 @@ RouteInternals :: {}.{
 	initial_routes = |ctx, ranks, fan_table| {
 		edge_count = ctx.input.graph.edges.len()
 		var $routes = List.with_capacity(edge_count)
-		var $segments = RouteIndex.segments(edge_count)
+		var $segments = RouteIndex.empty(ctx.mode, edge_count)
 		for edge_index in 0..<edge_count {
 			edge = ctx.input.graph.edges.get(edge_index) ?? { from: 0, to: 0 }
 			route = RouteInternals.route_one(ctx, edge_index, edge, ranks.get(edge_index) ?? { rank: 0, count: 1 }, fan_table.get(edge_index) ?? { from: { rank: 0.U64, count: 1.U64 }, to: { rank: 0.U64, count: 1.U64 } }, { segments: $segments, excluded: RouteInternals.no_edge }, True)
@@ -2594,9 +2596,9 @@ RouteInternals :: {}.{
 					},
 				),
 			)
-			route_segments = label_routes.fold_with_index(RouteIndex.segments(label_routes.len()), |acc, route, edge| RouteIndex.set_route(acc, edge, RouteInternals.route_points(route)))
+			route_segments = label_routes.fold_with_index(RouteIndex.empty(ctx.mode, label_routes.len()), |acc, route, edge| RouteIndex.set_route(acc, edge, RouteInternals.route_points(route)))
 			var $placed = []
-			var $placed_index = RouteIndex.segments(input.edge_labels.len())
+			var $placed_index = RouteIndex.empty(ctx.mode, input.edge_labels.len())
 			for label in input.edge_labels {
 				route = label_routes.get(label.edge) ?? Polyline([])
 				base = RouteInternals.anchor_for(route, label.placement)

@@ -72,9 +72,9 @@ hits = |a, b, box| RouteIndex.segment_hits(a, b, box)
 
 ## The routes after replacing every third one by its successor and removing
 ## every fifth, as the router does when it improves routes.
-edited : Shape -> RouteIndex.Segments
-edited = |s| {
-	first = s.routes.fold_with_index(RouteIndex.segments(s.routes.len()), |acc, points, edge| RouteIndex.set_route(acc, edge, points))
+edited : Shape, RouteIndex.Strategy -> RouteIndex.Segments
+edited = |s, mode| {
+	first = s.routes.fold_with_index(RouteIndex.empty(mode, s.routes.len()), |acc, points, edge| RouteIndex.set_route(acc, edge, points))
 	s.routes.fold_with_index(
 		first,
 		|acc, _, edge| if edge % 5 == 4 {
@@ -112,11 +112,14 @@ sorted = |ids| ids.sort_with(
 )
 
 check : Shape -> Bool
-check = |s| {
+check = |s| check_index(s, Hierarchy) and check_index(s, Cells(RouteIndex.grid_for(s.boxes, s.boxes.len() + s.routes.len())))
+
+check_index : Shape, RouteIndex.Strategy -> Bool
+check_index = |s, mode| {
 	index = RouteIndex.boxes(s.boxes)
 	skip_odd = |id| id % 2 == 1
 	routes = edited_routes(s)
-	segments = edited(s)
+	segments = edited(s, mode)
 	s.queries.all(
 		|query| {
 			a = query.a
@@ -178,7 +181,13 @@ check = |s| {
 					)
 				},
 			)
-			scored = RouteIndex.score(segments, [a, b], excluded) == Ok(expected)
+			scored = RouteIndex.score(segments, [a, b], excluded) == (
+				if mode == Hierarchy {
+					Ok(expected)
+				} else {
+					Err(OrderedSum)
+				}
+			)
 			blocked and point and meeting and touch and listed and scored
 		},
 	)
@@ -204,7 +213,7 @@ segments_meeting_expected = |routes, extent, excluded| routes.fold_with_index(
 work : Shape -> U64
 work = |s| {
 	index = RouteIndex.boxes(s.boxes)
-	segments = edited(s)
+	segments = edited(s, Hierarchy)
 	s.queries.fold(
 		0,
 		|acc, query| {

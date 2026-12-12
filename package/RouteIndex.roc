@@ -1,6 +1,6 @@
 ## Internal spatial indices for the router. Fixed obstacle boxes use
-## a uniform grid. Dynamic route segments use a hierarchy of bounds,
-## so even a segment spanning the entire drawing has only one entry.
+## a uniform grid. Dynamic segments use grid cells for local connections
+## or a hierarchy of bounds for drawings dominated by long connections.
 RouteIndex :: {}.{
 	Point : { x : F64, y : F64 }
 	Bounds : { min_x : F64, min_y : F64, max_x : F64, max_y : F64 }
@@ -326,7 +326,32 @@ RouteIndex :: {}.{
 		first : U64,
 	}
 
+	Strategy : [Cells(Grid), Hierarchy]
+
+	# Neighbouring edges in the input can be far apart in the drawing.
+	# Cells give direct lookup for short local connections. Bound their
+	# estimated storage by the total horizontal and vertical cell spans.
+	strategy : List(Bounds), List(Point), List({ from : U64, to : U64 }) -> Strategy
+	strategy = |obstacles, positions, edges| {
+		grid = RouteIndex.grid_for(obstacles, (positions.len() + edges.len()) * 2)
+		var $span = 0.U64
+		for edge in edges {
+			a = positions.get(edge.from) ?? crash "missing source"
+			b = positions.get(edge.to) ?? crash "missing target"
+			box = RouteIndex.segment_extent(a, b)
+			width = RouteIndex.column_of(grid, box.max_x) - RouteIndex.column_of(grid, box.min_x)
+			height = RouteIndex.row_of(grid, box.max_y) - RouteIndex.row_of(grid, box.min_y)
+			$span = $span + width + height
+			if $span > edges.len() * 8 {
+				return Hierarchy
+			}
+		}
+		Cells(grid)
+	}
+
 	Segments : {
+		mode : Strategy,
+		links : List({ id : U64, next : U64 }),
 		heads : List(U64),
 		trees : List(Tree),
 		leaves : List(U64),
@@ -343,8 +368,19 @@ RouteIndex :: {}.{
 	no_link = U64.highest
 
 	segments : U64 -> Segments
-	segments = |edges| {
-		heads: List.repeat(RouteIndex.no_link, 8),
+	segments = |edges| RouteIndex.empty(Hierarchy, edges)
+
+	empty : Strategy, U64 -> Segments
+	empty = |mode, edges| {
+		mode,
+		links: [],
+		heads: List.repeat(
+			RouteIndex.no_link,
+			match mode {
+				Hierarchy => 8
+				Cells(grid) => grid.columns * grid.rows
+			},
+		),
 		trees: [],
 		leaves: [],
 		touch: [],
@@ -381,6 +417,9 @@ RouteIndex :: {}.{
 
 	score : Segments, List(Point), U64 -> Try(Score, [OrderedSum])
 	score = |index, points, excluded| {
+		if index.mode != Hierarchy {
+			return Err(OrderedSum)
+		}
 		var $crossings = 0.U64
 		var $shared = 0.F64
 		own = index.routes.get(excluded) ?? { first: 0, count: 0 }
@@ -488,7 +527,8 @@ RouteIndex :: {}.{
 	## Add `points` as the route of `edge`, replacing any route it had.
 	set_route : Segments, U64, List(Point) -> Segments
 	set_route = |index, edge, points| {
-		{ heads, trees, leaves, touch, starts, ends, owners, positions, alive, routes } = index
+		{ mode, links, heads, trees, leaves, touch, starts, ends, owners, positions, alive, routes } = index
+		var $links = links
 		previous = routes.get(edge) ?? { first: 0, count: 0 }
 		var $alive = alive
 		var $trees = trees
@@ -520,14 +560,6 @@ RouteIndex :: {}.{
 					id = $starts.len()
 					box = RouteIndex.segment_extent(c, d)
 					$touch = $touch.append(RouteIndex.margin(box))
-					axis = if c.y == d.y {
-						Horizontal
-					} else if c.x == d.x {
-						Vertical
-					} else {
-						Mixed
-					}
-					total = RouteIndex.exact_length((d.x - c.x).abs() + (d.y - c.y).abs())
 					$starts = $starts.append(c)
 					$ends = $ends.append(d)
 					$owners = $owners.append(edge)
@@ -535,22 +567,45 @@ RouteIndex :: {}.{
 					$alive = $alive.append(True)
 					bucket = $position.min($heads.len() - 1)
 					$position = $position + 1
-					$leaves = $leaves.append($trees.len())
-					var $root = { axis, total, outer: box, inner: box, first: id, size: 1.U64, live: 1.U64, next: $heads.get(bucket) ?? RouteIndex.no_link, parent: RouteIndex.no_link }
-					while $root.next != RouteIndex.no_link {
-						right = $trees.get($root.next) ?? crash "missing segment tree"
-						if right.size != $root.size {
-							break
+					match mode {
+						Cells(grid) => {
+							grown = RouteIndex.margin(box)
+							for row in RouteIndex.row_of(grid, grown.min_y)..=RouteIndex.row_of(grid, grown.max_y) {
+								for col in RouteIndex.column_of(grid, grown.min_x)..=RouteIndex.column_of(grid, grown.max_x) {
+									cell = row * grid.columns + col
+									next = $heads.get(cell) ?? RouteIndex.no_link
+									$heads = $heads.set(cell, $links.len()) ?? []
+									$links = $links.append({ id, next })
+								}
+							}
 						}
-						# Each existing root index is in trees. The new parent
-						# immediately follows the new left child.
-						left = $trees.len()
-						$trees = $trees.set($root.next, { ..right, parent: left + 1 }) ?? []
-						$trees = $trees.append({ ..$root, parent: left + 1 })
-						$root = RouteIndex.merge($root, right, left)
+						Hierarchy => {
+							axis = if c.y == d.y {
+								Horizontal
+							} else if c.x == d.x {
+								Vertical
+							} else {
+								Mixed
+							}
+							total = RouteIndex.exact_length((d.x - c.x).abs() + (d.y - c.y).abs())
+							$leaves = $leaves.append($trees.len())
+							var $root = { axis, total, outer: box, inner: box, first: id, size: 1.U64, live: 1.U64, next: $heads.get(bucket) ?? RouteIndex.no_link, parent: RouteIndex.no_link }
+							while $root.next != RouteIndex.no_link {
+								right = $trees.get($root.next) ?? crash "missing segment tree"
+								if right.size != $root.size {
+									break
+								}
+								# Each existing root index is in trees. The new parent
+								# immediately follows the new left child.
+								left = $trees.len()
+								$trees = $trees.set($root.next, { ..right, parent: left + 1 }) ?? []
+								$trees = $trees.append({ ..$root, parent: left + 1 })
+								$root = RouteIndex.merge($root, right, left)
+							}
+							$heads = $heads.set(bucket, $trees.len()) ?? []
+							$trees = $trees.append($root)
+						}
 					}
-					$heads = $heads.set(bucket, $trees.len()) ?? []
-					$trees = $trees.append($root)
 				}
 				Err(_) => {}
 			}
@@ -558,6 +613,8 @@ RouteIndex :: {}.{
 		}
 		count = $starts.len() - first
 		{
+			mode,
+			links: $links,
 			heads: $heads,
 			trees: $trees,
 			leaves: $leaves,
@@ -581,6 +638,31 @@ RouteIndex :: {}.{
 	fold_meeting : Segments, Bounds, U64, a, (a, U64 -> a), (a -> Bool) -> a
 	fold_meeting = |index, query, excluded, initial, visit, done| {
 		var $found = initial
+		match index.mode {
+			Cells(grid) => {
+				for row in RouteIndex.row_of(grid, query.min_y)..=RouteIndex.row_of(grid, query.max_y) {
+					for column in RouteIndex.column_of(grid, query.min_x)..=RouteIndex.column_of(grid, query.max_x) {
+						var $slot = index.heads.get(row * grid.columns + column) ?? RouteIndex.no_link
+						while $slot != RouteIndex.no_link {
+							link = index.links.get($slot) ?? crash "missing segment link"
+							$slot = link.next
+							id = link.id
+							if (index.alive.get(id) ?? False) and (index.owners.get(id) ?? excluded) != excluded {
+								box = index.touch.get(id) ?? query
+								if RouteIndex.overlaps(query, box) and RouteIndex.reported_here(grid, query, box, column, row) {
+									$found = visit($found, id)
+									if done($found) {
+										return $found
+									}
+								}
+							}
+						}
+					}
+				}
+				return $found
+			}
+			Hierarchy => {}
+		}
 		for head in index.heads {
 			var $at = head
 			while $at != RouteIndex.no_link {
@@ -605,6 +687,21 @@ RouteIndex :: {}.{
 	## route once after counting to permit whole-subtree shortcuts.
 	touching : Segments, Point, Point, U64 -> U64
 	touching = |index, a, b, excluded| {
+		if index.mode != Hierarchy {
+			query = RouteIndex.segment_extent(a, b)
+			return RouteIndex.fold_meeting(
+				index,
+				query,
+				excluded,
+				0,
+				|hits, id| if RouteIndex.segment_hits(a, b, index.touch.get(id) ?? query) {
+					hits + 1
+				} else {
+					hits
+				},
+				|_| False,
+			)
+		}
 		var $hits = 0.U64
 		for head in index.heads {
 			var $at = head
