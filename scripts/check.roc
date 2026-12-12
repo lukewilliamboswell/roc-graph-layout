@@ -48,7 +48,10 @@ main! = |args| {
 	# diagram package and its font dependency.
 	Script.command("scripts/star.roc").run!(["layout"])?
 	check_benchmarks!()?
-	check_node_editor!(roc)?
+	match check_node_editor!(roc) {
+		Ok(_) => {}
+		Err(err) => return Script.fail!(Str.inspect(err))
+	}
 	check_mermaid_package!(roc)?
 	Script.command("scripts/star.roc").run!(["mermaid"])?
 	check_examples!(roc)?
