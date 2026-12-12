@@ -206,6 +206,11 @@ nodes need no traversal. In the optimized build, 2 through 64 joined
 copies all took 18 allocations. Keep the development build in the checks
 too. Its allocation counts depend on the compiler.
 
+Check the number of completed rounds before attributing growth to
+ordering. The 125-node DAG stops after two rounds. At 250 through
+16,000 nodes it uses all four. Each fixed round count from one to four
+showed linear growth. The one-round controls include the small inputs.
+
 For layers up to 64 nodes wide, two bit masks track the first two
 edges to each position. A counter covers further edges to one hub.
 The two-target control requires the general counter. Both defer
@@ -243,6 +248,43 @@ with a required order. Many conflicting rules can still cause repeated
 searches and moves.
 
 ## Routing quality and cost
+
+Compare the four `search` workloads to isolate the cost of building the
+routing grid. The path stays fixed. A box or a previous segment can cross
+every grid line even when the boxes are disjoint. Storing a separate
+entry for each crossing made construction quadratic. Adjacent lines now
+share candidate lists when the sum of the spans is large. A final check
+at the actual coordinate excludes candidates on the wrong line.
+
+At 2,000 boxes against `e38e600`, the path search took the following
+resources. Requested and peak memory use MiB. The zero-budget control
+does no expansion. The measurements include the shared queue and the
+single stable sort per axis in `92ce1f3`.
+
+| Search | Instructions (millions) | Time (ms) | Allocation calls | Requested | Peak |
+|---|---:|---:|---:|---:|---:|
+| Staggered, reference | 4.99 | 0.43 | 165 | 1.5 | 0.43 |
+| Staggered | 3.51 | 0.32 | 86 | 1.1 | 0.41 |
+| Nested, reference | 184.27 | 10.06 | 167 | 32.1 | 30.9 |
+| Nested | 5.63 | 0.44 | 87 | 1.3 | 0.62 |
+| Long tracks, reference | 631.12 | 97.04 | 184 | 124.0 | 122.5 |
+| Long tracks | 8.17 | 0.70 | 107 | 1.9 | 0.87 |
+| Zero budget, reference | 4.80 | 0.43 | 94 | 1.5 | 0.43 |
+| Zero budget | 3.36 | 0.32 | 37 | 1.0 | 0.41 |
+
+The limit applies to storage for crossing lists. A search can still
+expand many states or visit many candidates. The paths matched bit for
+bit in 50,000 native comparisons, including signed zeros and limited
+expansion budgets.
+
+Use `coordinates cluster` to check the fallback when one outlier puts
+almost every coordinate into the same bucket. Insertion stops after
+four moves per item on average. Stable passes over the differing bytes
+then finish the ordering. Using byte passes on every input raised the
+cost of 8,000 random coordinates from 189 to 211 µs. Trying buckets
+first brought that to 82 µs, 985 thousand instructions and two
+allocations. Requested memory fell from 250 to 125 KiB and peak memory
+from 188 to 125 KiB. The sorted control took 13 µs.
 
 The wide layout routes many long legs. Bounding boxes let the router skip
 empty ranges, and shared-length scores can combine whole subtrees when
@@ -377,6 +419,15 @@ reproducers.
 
 ## Grouped flows and labels
 
+The `placement index` workloads measure the translation of external
+port and edge IDs into local indices. At 2,048 IDs, clustered starting
+slots drove the old lookup to 31.58 million instructions and 10.76 ms.
+With the range index the same build and lookups took 164 thousand
+instructions and 10 µs. Two allocations requested 20 KiB instead of
+one requesting 64 KiB. Peak live memory fell by the same amount.
+Dense IDs took 4.42 µs. Widely spaced IDs can need a tree. A stride
+of 257 raised time from 4.75 to 5.88 µs with 64 KiB in both runs.
+
 The public grouped cases include import, ordering, placement and export.
 Indexing paths and scanning incident ports avoids repeated scans during
 placement. On the 800-node nested star against `6877bb6`, instructions
@@ -407,11 +458,29 @@ port orders after releasing the previous node table brought the default
 seed to 15.42 MB too. The zero-work control requested no bytes. The scale
 runner checks requested bytes per node separately from instruction growth.
 
-Use the label-free control before attributing high costs to endpoint
-labels. On the wide fixture at 200, 400 and 800 edges, the isolated label
-phase went from 1.47, 4.26 and 13.13 MB requested to 0.78, 1.66 and
-3.02 MB. Equal-depth boxes use the first available lane. With unequal
-depths the work can still depend on the number of overlapping spans.
+Compare `labels mixed wide` with `labels wide` and `label control wide`.
+At 3,200 edges, reserving the port cells and packing only live labels
+cut the mixed case from 157 to 17 million instructions and from 18.38
+to 1.52 ms against `88a33cf`. Calls fell from 35,200 to 12,800,
+requested memory from 11.3 to 4.7 MiB and peak memory from 2.5 to
+1.7 MiB. Without labels the phase still took 42 thousand instructions
+and no allocations.
+
+Fragmentation matters even when the number of live labels stays low.
+The `label gaps blocked` case retires every second label and then
+requests taller labels. An index of the available depths skips gaps
+that cannot fit a label. At 8,192 labels this cut 170.62 million
+instructions to 5.46 million and 9.24 ms to 1.07 ms against `e38e600`.
+Calls rose from 15 to 16, requests from 569 to 761 KiB and peak live
+memory from 546 to 724 KiB. At 256 labels time rose from 13 to 28 µs.
+Freeing one contiguous space took 97 µs at 8,192 labels.
+
+When all depths match, a bit set identifies the first free lane.
+At 8,192 labels the new index and retirement order cut the cost from
+3.23 to 1.46 million instructions and from 835 to 96 µs. Allocation
+calls fell from 18 to six, requested memory from 393 to 322 KiB and
+peak memory from 306 to 194 KiB. Irregular retirements can increase
+requests. The random control went from 249 to 322 KiB.
 
 In the public grouped layout, small nodes can place several ports at
 one coordinate. A prepared star with 200, 400 and 800 edges requested
@@ -611,6 +680,21 @@ the mixed row and column with pairs that need movement. The first pass
 looks along the longer axis. Each box searches far enough to find
 neighbors up to its own size. The larger of two boxes owns the comparison.
 
+When each box meets at most one neighbor, project the pairs directly.
+At 2,000 boxes in mixed pairs this cut 3.12 million instructions to 918 thousand
+and 167 to 42 µs against `88a33cf`. Calls fell from 64 to 30, requested
+memory from 1 MiB to 261 KiB and peak live memory from 287 to 94 KiB.
+
+One distant center can make the longest axis the worst one to scan.
+Compare `column_outlier` with `column_moved`. Only the second case has
+an overlap. At 1,000 centers the clear column with an outlier fell from
+50.99 million instructions to 570 thousand and from 2.22 ms to 27 µs.
+The scan can switch axes and project only the affected centers. With
+one pair to move, instructions fell from 260.62 million to 1.11 million
+and time from 14.97 ms to 78 µs. Calls fell from 46 to nine, requests
+from 65.4 MiB to 102 KiB and peak memory from 34.5 MiB to 31 KiB.
+Without the outlier, a clear column took 11 µs, up from 10 µs.
+
 At 2,000 mixed-height boxes in one column the scan cut peak live memory
 from 115 MiB to 78 KiB. Isolated pairs in a column can move independently
 when their projected ranges stay apart. At 1,024 boxes that control fell
@@ -658,6 +742,19 @@ That took one extra allocation and 8,008 more requested bytes. Peak
 live memory stayed at 228,023 bytes. The single-star control rose from
 4.31 to 4.37 million instructions. Compare the shuffled and parallel
 cases to check how the index handles ties and unsorted neighbors.
+
+The shuffled two-hub case at 2,000 nodes fell from 5.78 to 2.80
+million instructions and from 444 to 225 µs against `88a33cf`.
+Indexing dense neighborhoods by endpoint cut calls from 4,026 to 21,
+requested memory from 717 to 486 KiB and peak memory from 223 to
+172 KiB. Sparse neighborhoods can still require sorting.
+
+The collision controls use distinct pairs whose old hash keys all
+select slot zero. Circular, radial, force, stress, constrained and
+orthogonal layouts now share one endpoint index. At 2,048 edges over
+8,192 nodes, grouping alone fell from 60.01 million instructions to
+226 thousand and from 3.32 ms to 17 µs against `92ce1f3`. Calls fell
+from six to four. Requested and peak memory rose from 164 to 176 KiB.
 
 For radial placement, compare disconnected components with a single path.
 Both use a shared queue and write ring depths directly into the result.
