@@ -281,7 +281,11 @@ run_case! = |family, operation, source, fixture, n, seed| {
 		_ = Measure.start!({})
 		Measure.finish!(Metrics.separation_violations(boxes.positions, boxes.sizes, 0))
 	} else if family == "metrics_stress" {
-		positions = Generators.positions(fixture, n)
+		positions = if fixture.ends_with("_edges") {
+			Generators.positions("grid", graph.nodes.len())
+		} else {
+			Generators.positions(fixture, n)
+		}
 		_ = Measure.start!({})
 		score = Metrics.stress(graph, positions, 40)
 		Measure.finish!(score.to_u64_wrap())

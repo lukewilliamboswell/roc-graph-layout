@@ -213,6 +213,9 @@ target = Star.suite([
 	separation("mixed_dense"),
 	separation("mixed_grid"),
 	separation("mixed_shuffled"),
+	score_dense("clique_edges"),
+	score_dense("bipartite_edges"),
+	score_dense("parallel_cycle_edges"),
 	Bench.workload({
 		name: "metrics disconnected stress",
 		cases: big,
@@ -247,6 +250,25 @@ grouped = |name, fixture, operation, cases, seed| Bench.workload({
 	},
 })
 
+dense_graph = |shape, n| {
+	size = if shape == "clique_edges" {
+		n * (n - 1) // 2
+	} else {
+		(n // 2) * (n // 2)
+	}
+	Generators.graph(shape, size, 0)
+}
+
+score_dense : Str -> Target
+score_dense = |shape| Bench.workload({
+	name: "metrics stress ${shape}",
+	measure: Bench.input(|s| { edges: s.graph.edges.len() }),
+	max_growth: Linear,
+	cases: [32.U64, 64, 128, 256, 512],
+	setup: |n| { graph: dense_graph(shape, n), positions: Generators.positions("grid", n) },
+	run: |s| Metrics.stress(s.graph, s.positions, 40),
+})
+
 prepare_exact : Str -> Target
 prepare_exact = |shape| Bench.workload({
 	name: "prepare exact ${shape}",
@@ -261,17 +283,10 @@ prepare_exact = |shape| Bench.workload({
 	} else {
 		[125.U64, 250, 500, 1000, 2000, 4000, 8000, 16000, 32000, 64000, 100000]
 	},
-	setup: |n| {
-		# The native runner selects nodes. The scale fixtures use
-		# the edge count directly as their unit of input.
-		size = if shape == "clique_edges" {
-			n * (n - 1) // 2
-		} else if shape.ends_with("_edges") {
-			(n // 2) * (n // 2)
-		} else {
-			n
-		}
-		Generators.graph(shape, size, 0)
+	setup: |n| if shape.ends_with("_edges") {
+		dense_graph(shape, n)
+	} else {
+		Generators.graph(shape, n, 0)
 	},
 	run: |graph| match StressLayout.prepare_stress(graph, { ..StressLayout.stress_defaults, max_iterations: 1 }) {
 		Ok(_) => 1
