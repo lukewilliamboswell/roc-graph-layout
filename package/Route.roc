@@ -1628,7 +1628,7 @@ RouteInternals :: {}.{
 	# The direct candidates all start and end with the same two legs.
 	# Count contacts on those legs once. Keep them in the sum in path
 	# order so fractional penalties still give the same tie breaks.
-	EndHits : { first : U64, second : U64, penultimate : U64, last : U64 }
+	EndHits : { first : U64, second : U64, penultimate : U64, last : U64, direct_hits : [Scan, Cached(RouteIndex.DirectHits)] }
 
 	hits : Geom.Point, Geom.Point, Prior, Route.Settings -> U64
 	hits = |a, b, prior, settings| if settings.shared_path_penalty == 0 {
@@ -1659,7 +1659,19 @@ RouteInternals :: {}.{
 					Ends(h) if i == 1 => h.second
 					Ends(h) if i + 3 == points.len() => h.penultimate
 					Ends(h) if i + 2 == points.len() => h.last
-					_ => RouteInternals.hits(a, b, prior, settings)
+					# Between the two common legs at either end, the channel
+					# takes three steps and an elbow takes two.
+					Ends(h) => match h.direct_hits {
+						Scan => RouteInternals.hits(a, b, prior, settings)
+						Cached(counts) if points.len() == 8 => match i {
+							2 => counts.enter
+							3 => counts.middle
+							_ => counts.leave
+						}
+						Cached(counts) if i == 2 => if (a.x == b.x) counts.from_x else counts.from_y
+						Cached(counts) => if (a.x == b.x) counts.to_x else counts.to_y
+					}
+					None => RouteInternals.hits(a, b, prior, settings)
 				}
 				cost + length + bend + shared.to_f64() * settings.shared_path_penalty
 			}
@@ -1925,7 +1937,13 @@ RouteInternals :: {}.{
 			chosen = match candidates.first() {
 				Ok(only) if candidates.len() == 1 => only
 				Ok(first) => {
+					direct_hits = if settings.shared_path_penalty != 0 and af.x != bf.x and af.y != bf.y {
+						RouteIndex.direct_hits(prior.segments, { from: af, to: bf, excluded: prior.excluded })
+					} else {
+						Scan
+					}
 					cached = Ends({
+						direct_hits,
 						first: RouteInternals.hits(a.point, ap, prior, settings),
 						second: RouteInternals.hits(ap, af, prior, settings),
 						penultimate: RouteInternals.hits(bf, bp, prior, settings),

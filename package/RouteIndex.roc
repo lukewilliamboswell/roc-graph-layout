@@ -749,24 +749,102 @@ RouteIndex :: {}.{
 		$found
 	}
 
-	## Count live segments hit by this leg, subtracting the excluded
-	## route once after counting to permit whole-subtree shortcuts.
+	DirectHits : { from_x : U64, from_y : U64, to_x : U64, to_y : U64, enter : U64, middle : U64, leave : U64 }
+
+	# Both elbows between two corners use the four sides of one
+	# rectangle. Whenever a box overlaps the rectangle strictly, it
+	# touches a side iff it spans that side's fixed coordinate. A
+	# three-leg channel also uses the middle row and half of each
+	# vertical side. Keep separate counts to preserve the cost order.
+	direct_hits : Segments, { from : Point, to : Point, excluded : U64 } -> [Scan, Cached(DirectHits)]
+	direct_hits = |index, { from, to, excluded }| match index.mode {
+		Hierarchy => Scan
+		Cells(grid) => {
+			rect = RouteIndex.segment_extent(from, to)
+			mid = (from.y + to.y) / 2
+			if !(mid >= rect.min_y and mid <= rect.max_y) {
+				return Scan
+			}
+			width = RouteIndex.column_of(grid, rect.max_x) - RouteIndex.column_of(grid, rect.min_x)
+			height = RouteIndex.row_of(grid, rect.max_y) - RouteIndex.row_of(grid, rect.min_y)
+			# For large rectangles, separate scans along the sides avoid the interior.
+			if width > 1 and height > 1 {
+				return Scan
+			}
+			result = RouteIndex.cell_hits(index, { grid, from, to, excluded, rect, sides: True })
+			Cached(result.direct_hits)
+		}
+	}
+
+	cell_hits : Segments, { grid : Grid, from : Point, to : Point, excluded : U64, rect : Bounds, sides : Bool } -> { total : U64, direct_hits : DirectHits }
+	cell_hits = |index, { grid, from, to, excluded, rect, sides }| {
+		var $hits = 0.U64
+		var $from_x = 0.U64
+		var $from_y = 0.U64
+		var $to_x = 0.U64
+		var $to_y = 0.U64
+		var $enter = 0.U64
+		var $leave = 0.U64
+		var $middle = 0.U64
+		mid = (from.y + to.y) / 2
+		c0 = RouteIndex.column_of(grid, rect.min_x)
+		r0 = RouteIndex.row_of(grid, rect.min_y)
+		c1 = RouteIndex.column_of(grid, rect.max_x)
+		for row in r0..=RouteIndex.row_of(grid, rect.max_y) {
+			for column in c0..=c1 {
+				var $slot = index.heads.get(row * grid.columns + column) ?? RouteIndex.no_link
+				while $slot != RouteIndex.no_link {
+					link = index.links.get($slot) ?? crash "missing segment link"
+					$slot = link.next
+					id = link.id
+					box = index.touch.get(id) ?? crash "missing segment bounds"
+					if rect.min_x < box.max_x and box.min_x < rect.max_x and rect.min_y < box.max_y and box.min_y < rect.max_y {
+						if (index.alive.get(id) ?? False) and (index.owners.get(id) ?? excluded) != excluded and RouteIndex.reported_here(grid, c0, r0, box, column, row) {
+							$hits = $hits + 1
+							if sides {
+								if from.x > box.min_x and from.x < box.max_x {
+									$from_x = $from_x + 1
+									if from.y.min(mid) < box.max_y and box.min_y < from.y.max(mid) {
+										$enter = $enter + 1
+									}
+								}
+								if from.y > box.min_y and from.y < box.max_y {
+									$from_y = $from_y + 1
+								}
+								if to.x > box.min_x and to.x < box.max_x {
+									$to_x = $to_x + 1
+									if to.y.min(mid) < box.max_y and box.min_y < to.y.max(mid) {
+										$leave = $leave + 1
+									}
+								}
+								if mid > box.min_y and mid < box.max_y {
+									$middle = $middle + 1
+								}
+								if to.y > box.min_y and to.y < box.max_y {
+									$to_y = $to_y + 1
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+		{ total: $hits, direct_hits: { from_x: $from_x, from_y: $from_y, to_x: $to_x, to_y: $to_y, enter: $enter, middle: $middle, leave: $leave } }
+	}
+
+	## Count live segments touched by this leg.
 	touching : Segments, Point, Point, U64 -> U64
 	touching = |index, a, b, excluded| {
-		if index.mode != Hierarchy {
-			query = RouteIndex.segment_extent(a, b)
-			return RouteIndex.fold_meeting(
-				index,
-				query,
-				excluded,
-				0,
-				|hits, id| if RouteIndex.segment_hits(a, b, index.touch.get(id) ?? query) {
-					hits + 1
-				} else {
-					hits
-				},
-				|_| False,
-			)
+		match index.mode {
+			Cells(grid) => {
+				if a.x != b.x and a.y != b.y {
+					return 0
+				}
+				# For an axis-aligned leg, strict overlap on both axes is
+				# exactly segment_hits, including when both ends coincide.
+				return RouteIndex.cell_hits(index, { grid, from: a, to: b, excluded, rect: RouteIndex.segment_extent(a, b), sides: False }).total
+			}
+			Hierarchy => {}
 		}
 		var $hits = 0.U64
 		for head in index.heads {

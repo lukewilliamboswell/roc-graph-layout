@@ -15,6 +15,8 @@ import RouteIndex
 ## - `boxes_meeting` and `segments_meeting` report each meeting box or
 ##   live segment once, and nothing else;
 ## - `touching` agrees with counting over every segment of every other route;
+## - contact counts for both elbows and a three-leg path agree with
+##   scanning the other routes one leg at a time.
 ## - crossing counts and shared lengths agree with a full scan.
 ##
 ## The input is also repeated as 1 and 8 side-by-side copies. Building both
@@ -111,6 +113,44 @@ sorted = |ids| ids.sort_with(
 	},
 )
 
+# Compare all seven legs of the two elbows and the middle channel
+# against a scan of the edited routes, independent of the index.
+check_contacts : RouteIndex.Segments, { routes : List(List(RouteIndex.Point)), from : RouteIndex.Point, to : RouteIndex.Point, excluded : U64 } -> Bool
+check_contacts = |index, { routes, from, to, excluded }| match RouteIndex.direct_hits(index, { from, to, excluded }) {
+	Scan => True
+	Cached(counts) => {
+		middle = (from.y + to.y) / 2
+		left = { x: from.x, y: middle }
+		right = { x: to.x, y: middle }
+		hv = { x: to.x, y: from.y }
+		vh = { x: from.x, y: to.y }
+		legs = [
+			{ a: from, b: hv, count: counts.from_y },
+			{ a: hv, b: to, count: counts.to_x },
+			{ a: from, b: vh, count: counts.from_x },
+			{ a: vh, b: to, count: counts.to_y },
+			{ a: from, b: left, count: counts.enter },
+			{ a: left, b: right, count: counts.middle },
+			{ a: right, b: to, count: counts.leave },
+		]
+		legs.all(
+			|leg| {
+				var $expected = 0.U64
+				for edge in 0..<routes.len() {
+					if edge != excluded {
+						for seg in segments_of(routes.get(edge) ?? []) {
+							if hits(leg.a, leg.b, RouteIndex.touch_box(seg.c, seg.d)) {
+								$expected = $expected + 1
+							}
+						}
+					}
+				}
+				leg.count == $expected
+			},
+		)
+	}
+}
+
 check : Shape -> Bool
 check = |s| check_index(s, Hierarchy) and check_index(s, Cells(RouteIndex.grid_for(s.boxes, s.boxes.len() + s.routes.len())))
 
@@ -188,7 +228,10 @@ check_index = |s, mode| {
 					Err(OrderedSum)
 				}
 			)
+			# Use different queries to get diagonal corners.
+			corner = (s.queries.first() ?? query).a
 			blocked and point and meeting and touch and listed and scored
+				and check_contacts(segments, { routes, from: corner, to: b, excluded })
 		},
 	)
 }
@@ -350,4 +393,33 @@ expect {
 			)
 		},
 	)
+}
+
+# A narrow query spans rows, including cells reached by several
+# links to the same segment. Removal and replacement leave dead links.
+expect {
+	p = |x, y| { x, y }
+	routes = [
+		[p(-2, 10), p(15, 10)],
+		[p(5, -4), p(5, 22)],
+		[p(1, 6), p(4, 6)],
+		[p(1, -4), p(1, 24)],
+		[p(2, 10), p(12, 10)],
+		[p(5, 5), p(5, 5)],
+	]
+	shape_value = { boxes: [], routes, queries: [] }
+	segments = edited(shape_value, Cells({ cell_width: 5, cell_height: 4, columns: 5, rows: 7, min_x: 0, min_y: 0 }))
+	live = edited_routes(shape_value)
+	a = p(1, 0)
+	b = p(5, 20)
+	fast = match RouteIndex.direct_hits(segments, { from: a, to: b, excluded: 1 }) {
+		Cached(_) => True
+		Scan => False
+	}
+	fast and RouteIndex.touching(segments, a, b, 1) == 0
+		and check_contacts(segments, { routes: live, from: a, to: b, excluded: 1 })
+		and check_contacts(segments, { routes: live, from: b, to: a, excluded: 1 })
+		and check_contacts(segments, { routes: live, from: p(1.000001, 0), to: b, excluded: 1 })
+		and RouteIndex.direct_hits(segments, { from: a, to: p(18, 20), excluded: 1 }) == Scan
+		and RouteIndex.direct_hits(segments, { from: p(1, F64.highest), to: p(5, F64.highest), excluded: 1 }) == Scan
 }
