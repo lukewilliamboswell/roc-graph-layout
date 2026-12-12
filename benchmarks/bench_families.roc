@@ -145,7 +145,7 @@ target = Star.suite([
 grouped : Str, Str, Str, List(U64), U64 -> Target
 grouped = |name, fixture, operation, cases, seed| Bench.workload({
 	name: "grouped ${name}",
-	max_growth: if (operation == "one_call") NLogN else Linear,
+	max_growth: if (fixture == "star" and operation == "one_call") NLogN else Linear,
 	cases,
 	setup: |n| GroupedCases.make(Generators.graph(fixture, n, seed), fixture, operation, seed),
 	run: |s| match Layered.layout_grouped(s.input, s.settings, s.args) {

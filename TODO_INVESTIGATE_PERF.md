@@ -10,9 +10,9 @@ example, a program that repeatedly copies one large list can have a small
 live set while requesting gigabytes over a run.
 
 On Apple Silicon with Roc `nightly-2026-12-12-a6ebb0e`, roc-star 0.10.0
-and `--opt=speed`, all 142 scale cases completed, including 438 measured
-samples. The growth suites cover 79 workloads and 389 cases. Of their
-instruction ceilings, 48 are linear, 29 are n log n and two are quadratic.
+and `--opt=speed`, all 145 scale cases completed, including 447 measured
+samples. The growth suites cover 84 workloads and 414 cases. Of their
+instruction ceilings, 52 are linear, 30 are n log n and two are quadratic.
 The ceilings apply to the listed fixtures and ranges. They do not prove
 worst-case complexity.
 
@@ -27,27 +27,32 @@ concurrently, so prefer instructions to elapsed time for comparisons.
 
 | Workload | Size | Exponent | Reference instructions | Current instructions | Requested MB | Peak live MB |
 |---|---:|---:|---:|---:|---:|---:|
-| project ordered rules (families) | 125–2,000 | 0.97 | — | 3.56 | 2.01 | 0.45 |
+| grouped nested star (families) | 50–800 | 1.05 | — | 224.83 | 18.11 | 4.90 |
+| grouped model order (families) | 12–192 | 1.00 | — | 308.24 | 32.51 | 8.64 |
+| grouped model order default seed (families) | 12–192 | 1.00 | — | 307.72 | 32.49 | 8.64 |
+| grouped end labels (families) | 51–801 | 1.01 | — | 99.30 | 12.96 | 3.00 |
+| grouped label control (families) | 51–801 | 1.00 | — | 87.60 | 8.19 | 2.15 |
+| project ordered rules (families) | 125–2,000 | 0.98 | — | 3.56 | 2.01 | 0.45 |
 | project reversed rules (families) | 125–2,000 | 0.98 | — | 3.66 | 2.10 | 0.50 |
-| constrained path, one iteration (families) | 32–256 | 1.83 | 65.90 | 14.74 | 1.86 | 0.57 |
-| constrained path, 16 pivots (families) | 125–2,000 | 0.99 | — | 18.22 | 2.82 | 0.59 |
+| constrained path, one iteration (families) | 32–256 | 1.83 | 65.90 | 14.75 | 1.86 | 0.57 |
+| constrained path, 16 pivots (families) | 125–2,000 | 0.99 | — | 18.24 | 2.82 | 0.59 |
 | compound rows (families) | 125–2,000 | 1.00 | 435.59 | 5.65 | 1.60 | 0.74 |
-| metrics disconnected stress (families) | 1,000–16,000 | 1.02 | 7.02 | 6.98 | 2.76 | 0.86 |
-| route shared_port (families) | 125–2,000 | 1.14 | 71,587.97 | 261.07 | 20.55 | 4.73 |
-| route shared port without refinement (families) | 125–2,000 | 1.06 | 13,560.41 | 82.45 | 18.75 | 4.73 |
-| layers wide (flow) | 50–800 | 0.99 | 44.37 | 15.96 | 1.55 | 0.52 |
-| labels wide (flow) | 50–800 | 1.02 | 97.86 | 7.37 | 3.20 | 0.66 |
-| layout wide (flow) | 50–800 | 0.99 | 514.75 | 84.12 | 6.97 | 1.68 |
-| place and route independent copies (flow) | 8–64 | 1.00 | 162.00 | 152.77 | 14.23 | 3.00 |
-| layout grid (layered) | 125–2,000 | 1.03 | 1,644.61 | 228.19 | 23.31 | 4.78 |
-| layout dense (layered) | 125–2,000 | 1.20 | 26,159.25 | 18,796.69 | 704.62 | 68.04 |
-| layout wide (layered) | 125–2,000 | 1.03 | 70,592.61 | 199.16 | 33.96 | 9.58 |
-| route dag (layered) | 125–2,000 | 1.15 | 275.15 | 318.07 | 29.78 | 2.53 |
-| route grid (layered) | 125–2,000 | 1.04 | — | 183.47 | 15.16 | 4.34 |
-| route wide (layered) | 125–2,000 | 1.03 | 70,864.90 | 153.54 | 24.21 | 9.11 |
+| metrics disconnected stress (families) | 1,000–16,000 | 1.02 | 7.02 | 6.97 | 2.76 | 0.86 |
+| route shared_port (families) | 125–2,000 | 1.14 | 71,587.97 | 261.12 | 20.55 | 4.73 |
+| route shared port without refinement (families) | 125–2,000 | 1.06 | 13,560.41 | 82.48 | 18.75 | 4.73 |
+| layers wide (flow) | 50–800 | 0.99 | 44.37 | 15.98 | 1.55 | 0.52 |
+| labels wide (flow) | 50–800 | 1.02 | 97.86 | 7.38 | 3.20 | 0.66 |
+| layout wide (flow) | 50–800 | 0.99 | 514.75 | 84.30 | 6.96 | 1.68 |
+| place and route independent copies (flow) | 8–64 | 1.00 | 162.00 | 152.92 | 14.23 | 3.00 |
+| layout grid (layered) | 125–2,000 | 1.03 | 1,644.61 | 228.29 | 23.31 | 4.78 |
+| layout dense (layered) | 125–2,000 | 1.20 | 26,159.25 | 18,819.96 | 704.62 | 68.04 |
+| layout wide (layered) | 125–2,000 | 1.03 | 70,592.61 | 199.15 | 33.96 | 9.58 |
+| route dag (layered) | 125–2,000 | 1.15 | 275.15 | 317.91 | 29.78 | 2.53 |
+| route grid (layered) | 125–2,000 | 1.04 | — | 183.85 | 15.16 | 4.34 |
+| route wide (layered) | 125–2,000 | 1.03 | 70,864.90 | 153.50 | 24.21 | 9.11 |
 | rank grid (layered) | 125–2,000 | 1.01 | 1,456.94 | 1.21 | 0.12 | 0.09 |
 | rank dag (layered) | 125–2,000 | 1.04 | 90.38 | 9.55 | 1.15 | 0.53 |
-| virtual chains longspan (layered) | 32–512 | 1.87 | 9.80 | 9.67 | 4.85 | 2.84 |
+| virtual chains longspan (layered) | 32–512 | 1.87 | 9.80 | 9.66 | 4.85 | 2.84 |
 
 Sizes count nodes except for route fixtures in the family suite, which
 count edges, and coordinated flows, which count edges or repeated copies.
@@ -92,6 +97,29 @@ The scale cases count routes, so a faster run cannot establish that the
 result still clears boxes or keeps tracks separate.
 
 ## Grouped flows and labels
+
+The public grouped cases include import, ordering, placement and export.
+For each series below, the first row uses the code at `ac2884f`. Each
+cell gives medians in increasing size order. The nested star has 100,
+300 and 1,000 nodes. The mixed-order graph has 24, 48 and 96.
+
+| Layout | Time (ms) | Allocation calls | Requested MB | Peak extra MB |
+|---|---:|---:|---:|---:|
+| Nested star, reference | 8.81 / 64.40 / 272.31 | 14,059 / 40,799 / 134,431 | 3.52 / 18.85 / 151.83 | 0.52 / 1.74 / 5.63 |
+| Nested star | 9.08 / 57.35 / 258.26 | 13,455 / 38,995 / 128,427 | 2.14 / 6.94 / 22.29 | 0.52 / 1.72 / 5.58 |
+| Mixed order, reference | 23.49 / 45.65 / 130.13 | 25,430 / 50,315 / 99,864 | 6.51 / 19.36 / 62.87 | 0.90 / 1.98 / 4.15 |
+| Mixed order | 23.15 / 45.01 / 129.06 | 24,651 / 48,760 / 96,757 | 3.50 / 7.44 / 15.42 | 0.90 / 1.97 / 4.14 |
+
+On the largest nested star, indexing segments and adding group ports in
+batches cut import requests from 25.60 to 5.08 MB. Reusing ordering
+tables cut that phase from 101.83 to 2.21 MB. The lower traffic had a
+much smaller effect on elapsed time and peak memory.
+
+For mixed order, skipping the unused endpoint table saved only 56 KB
+at 96 nodes. The remaining copies depended on the seed. Updating changed
+port orders after releasing the previous node table brought the default
+seed to 15.42 MB too. The zero-work control requested no bytes. The scale
+runner checks requested bytes per node separately from instruction growth.
 
 Use the label-free control before attributing high costs to endpoint
 labels. On the wide fixture at 200, 400 and 800 edges, the isolated label
