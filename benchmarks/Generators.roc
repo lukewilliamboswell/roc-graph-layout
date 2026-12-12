@@ -330,8 +330,15 @@ Generators := [].{
 				"hints_join" => Generators.indices(n - 3).map(|i| { before: i + 1, after: n - 2 })
 				"hints_fan" => Generators.indices(n - 3).map(|i| { before: 1, after: i + 2 })
 				"hints_pairs" => Generators.indices((n - 2) // 2).map(|i| { before: i + 1, after: n - 2 - i })
-				"hints_skip" => Generators.indices(n - 4).map(|i| { before: i + 1, after: i + 3 })
-				"hints_opposed" | "hints_aligned" => Generators.indices(n - 3).map(|i| { before: i + 1, after: i + 2 })
+				"hints_shuffled_tree" => Generators.indices(n - 3).map(|i| { before: i // 2 + 1, after: i + 2 })
+				"hints_shuffled_chains" | "hints_skip" => Generators.indices(n - 4).map(|i| { before: i + 1, after: i + 3 })
+				"hints_diamond" => Generators.indices((n - 4) // 3).join_map(
+					|i| {
+						a = 3 * i + 1
+						[{ before: a, after: a + 1 }, { before: a, after: a + 2 }, { before: a + 1, after: a + 3 }, { before: a + 2, after: a + 3 }]
+					},
+				)
+				"hints_zigzag" | "hints_opposed" | "hints_aligned" => Generators.indices(n - 3).map(|i| { before: i + 1, after: i + 2 })
 				_ => []
 			}
 		}
@@ -343,7 +350,15 @@ Generators := [].{
 		} else {
 			Generators.indices(n).map(
 				|node| {
-					x = if reverse {
+					x = if operation == "hints_shuffled_tree" or operation == "hints_shuffled_chains" {
+						node.times_wrap(11400714819323198485)
+					} else if operation == "hints_zigzag" or operation == "hints_diamond" {
+						if node < n // 2 {
+							2 * node + 1
+						} else {
+							2 * (n - node)
+						}
+					} else if reverse {
 						n - node
 					} else {
 						node

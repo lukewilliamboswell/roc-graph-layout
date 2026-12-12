@@ -64,6 +64,7 @@ stress iterations, so projection has to do the work. The
 | Does exact preparation depend on node order? | `stress-prepare-path` and `stress-prepare-folded-path` number the same path differently. Compare them with cycles, stars and double stars. These stop before the first iteration. |
 | Where does a contradictory gap occur? | Compare `constrained-validate-path` with `constrained-validate-cycle` and `constrained-validate-tail`. The tail begins with the only two rules on the cycle. Validation records the offending rule index plus one, or zero for success. |
 | Does rule order affect validation? | Compare `constrained-validate-repeat` with `constrained-validate-back`. Both close a cycle twice. Compare feasible two-way gaps in `forward`, `tight` and `loose`, then compare the same pinned chain in `fits` and `conflict`. |
+| Can signed gaps force repeated passes? | In `constrained-validate-zigzag-ring`, gaps alternate between +2 and −1. The `repeat` case duplicates the closing rule. The `conflict` case tightens it enough to make the cycle impossible. Compare `returns` with `shuffle` to change the order of overlapping return paths. |
 | Does a change at a hub revisit every outgoing rule? | Compare `constrained-validate-hub-rising` and `constrained-validate-hub-descending`. The first tightens the lower bound for each incoming gap. The second sets the strongest bound first. The early case checks the outgoing rules first. |
 | Can exact preparation skip a graph search? | Compare `stress-prepare-clique-edges`, `stress-prepare-bipartite-edges` and `stress-prepare-parallel-cycle-edges`. Size counts input edges. The last two fixtures have the same node and edge counts, but the cycle repeats each edge. |
 | Does scoring a drawing repeat searches? | The `metrics-stress-clique-edges`, `metrics-stress-bipartite-edges` and `metrics-stress-parallel-cycle-edges` cases score the same graphs on a grid. Compare them with `metrics-stress-path`, where distant neighbors still need a search. |
@@ -78,7 +79,7 @@ stress iterations, so projection has to do the work. The
 | Does the solver keep revisiting satisfied rules? | `constrained-cascade-head` and `constrained-cascade-tail` add a satisfied rule at either end of the scan. `constrained-cascade-dual` puts two independent chains in the same solve. |
 | Do piled boxes need a rule for every pair? | Compare `overlap-pile-fixed` with `overlap-pile-width` and `overlap-pile-height`. The ordered case varies the dimension along which boxes move. The two-pile and many-pile cases test independent stacks. |
 | Which input rules make preparation expensive? | Compare `prepare-chain-plain` with `prepare-chain-pins`, `prepare-chain-boundaries`, `prepare-chain-attachments` and `prepare-chain-nonranking`. |
-| Does preserving a previous drawing cost more? | Compare `hints-chain-none` with `hints-chain-reflow`. Compare `hints-wide-aligned` and `hints-wide-opposed` for a whole chain of required precedences. The join and fan cases share one endpoint. The skip case orders every other node. |
+| Does preserving a previous drawing cost more? | Compare `hints-chain-none` with `hints-chain-reflow`. Compare `hints-wide-aligned` and `hints-wide-opposed` for a whole chain of required precedences. The join and fan cases share one endpoint. The skip case orders every other node. The zigzag and diamond cases interleave hints for the two halves of the layer. The diamond rules split and rejoin. The shuffled cases use the same hints for two chains and for a binary tree. |
 | Does input order affect a grouped layout? | `grouped-incoming-ports` and `grouped-reversed-ports` feed the same node in opposite orders. `grouped-parallel-ports` also repeats the source. Compare with the `grouped-control` outgoing star. |
 | Does the router depend on layer guides? | `unguided-dense` and `unguided-deep` route between the positions from a straight layout. The dense cases at 1,000 and 1,250 nodes exercise long detours. |
 | Does overlap removal spend time on distant boxes? | Compare `overlap-mixed-row` and `overlap-mixed-column` with `overlap-pairs` and `overlap-column-pairs`. Only the last two need movement. |
@@ -152,7 +153,7 @@ roc build --opt=speed --debug package/bench_layered.roc --output=layered-bench
 | Target | Cases |
 | --- | --- |
 | [Graph paths](../package/bench_paths.roc) | Building the adjacency index and finding components in a prepared index, including parallel edges, self-loops and a graph with no edges |
-| [Layered](../package/bench_layered.roc) | One-call layouts and separate ranking, ordering, placement and routing phases by node count |
+| [Layered](../package/bench_layered.roc) | One-call layouts and separate ranking, ordering, placement and routing phases by node count. Lane ranks count segments. |
 | [Coordinated flows](../package/bench_flow.roc) | Chains, wide flows and port ordering by edge count, collection of distinct port coordinates by port count and lane dependencies by segment count |
 | [Layout families](bench_families.roc) | Public operations on generated fixtures, including nested groups, model order, end labels, tree depth, ring order, solver iterations, packing, overlap and routing |
 | [Flow layering](../package/measure_flow_layering.roc) | Fixed examples with separate preparation, control and layering measurements. Run this target with `check`. |
@@ -167,6 +168,16 @@ Compare `placement index blocked` with `placement index dense` and
 `placement index sparse` to measure the cost of mapping port and edge
 indices into a subgraph. The blocked case clusters the keys of a
 multiplicative hash in a small part of the table.
+
+Use `lane ranks lines` for segments on separate lines and `lane ranks
+pairs` for two per line. On one line, compare `touching` with `forward`
+and `reverse` to isolate the effect of overlap. The `mixed` case changes
+their input order and `bundle` gives every segment a common overlap.
+
+Use `lane dependencies irregular` for flow edges that reach the opposite
+layer in a different order. The `interleaved` case reverses every other
+edge. Compare `clusters` with `islands` to split the drawing into two
+independent groups or many groups of 32.
 
 The `search` workloads hold the route fixed. Compare `search staggered`
 with `search nested` to vary how many grid lines cross each box. In

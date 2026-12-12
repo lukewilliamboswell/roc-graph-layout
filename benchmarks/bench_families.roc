@@ -66,6 +66,10 @@ target = Star.suite([
 	layout_hints("wide", "join"),
 	layout_hints("wide", "fan"),
 	layout_hints("wide", "skip"),
+	layout_hints("wide", "zigzag"),
+	layout_hints("wide", "diamond"),
+	layout_hints("wide", "shuffled_chains"),
+	layout_hints("wide", "shuffled_tree"),
 	metadata("plain"),
 	metadata("pins"),
 	metadata("boundaries"),
@@ -701,7 +705,11 @@ layout_hints : Str, Str -> Target
 layout_hints = |fixture, mode| Bench.workload({
 	name: "hints ${fixture} ${mode}",
 	max_growth: Linear,
-	cases: small,
+	cases: if mode == "zigzag" or mode == "diamond" or mode.starts_with("shuffled_") {
+		[256, 512, 1024, 2048, 4096, 8192]
+	} else {
+		small
+	},
 	setup: |n| Generators.hinted_layout(Generators.graph(fixture, n, 0), "hints_${mode}"),
 	run: |s| Layered.layout_prepared(s.prepared, s.args).layout.positions.len(),
 })

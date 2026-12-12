@@ -431,20 +431,23 @@ LayeredInternals :: {}.{
 			edges,
 		)
 		rules = hard.concat(preferred)
+		# Keep one free step on each side for each preference. Moving
+		# past the other endpoint prevents a chain of equal positions
+		# from making later searches revisit every moved node.
 		var $positions = match sorted {
 			Ok(order) => match LayeredInternals.chain_precedences(node_count, forest, rules, hard.len()) {
 				Some(accepted) => {
 					return accepted
 				}
-				None => LayeredPlace.positions(node_count, [order]).pos
+				None => LayeredPlace.positions(node_count, [order]).pos.map(|i| i + preferred.len())
 			}
-			Err(Cyclic) => List.repeat(0, node_count)
+			Err(Cyclic) => List.repeat(preferred.len(), node_count)
 		}
 		# Every accepted rule points to an equal or larger position.
 		# A conflict needs a return path within the two positions.
 		# Search both ways, marking disjoint sets in the same queue.
 		# When either side runs out we can accept the rule and move
-		# that side alone to the opposite endpoint's position.
+		# that side alone one step beyond the opposite endpoint.
 		var $outgoing_heads = List.repeat(0.U64, node_count)
 		var $incoming_heads = List.repeat(0.U64, node_count)
 		var $links = List.with_capacity(rules.len())
@@ -488,7 +491,7 @@ LayeredInternals :: {}.{
 							or ((forest.first.get(v) ?? node_count) <= goal and goal < (forest.end.get(v) ?? 0))
 						var $next = $outgoing_heads.get(v) ?? 0
 						while !$blocked and $next != 0 {
-							w = ($accepted.get($next - 1) ?? crash "precedence index").after
+							w = ($links.get($next - 1) ?? crash "precedence link").after
 							$next = ($links.get($next - 1) ?? crash "precedence link").outgoing
 							mark = $seen.get(w) ?? 0
 							if mark == back {
@@ -505,7 +508,7 @@ LayeredInternals :: {}.{
 							$incoming_heads.get(u) ?? 0
 						}
 						while !$blocked and $next != 0 {
-							w = ($accepted.get($next - 1) ?? crash "precedence index").before
+							w = ($links.get($next - 1) ?? crash "precedence link").before
 							$next = ($links.get($next - 1) ?? crash "precedence link").incoming
 							mark = $seen.get(w) ?? 0
 							if mark == front {
@@ -517,10 +520,10 @@ LayeredInternals :: {}.{
 							}
 						}
 					}
-					if !$blocked and from != to {
-						# Moving forward-reachable nodes up to `from`
-						# preserves order because any successor left out
-						# already lies later. The reverse case is symmetric.
+					if !$blocked {
+						# Unvisited successors already lie strictly past
+						# `from`, so moving to `from + 1` preserves order.
+						# Unvisited predecessors lie strictly below `to`.
 						forward = $count == $left
 						first = if forward {
 							0
@@ -528,9 +531,9 @@ LayeredInternals :: {}.{
 							$right
 						}
 						pos = if forward {
-							from
+							from + 1
 						} else {
-							to
+							to - 1
 						}
 						for i in first..<(first + $count) {
 							w = $queue.get(i) ?? crash "precedence queue"
@@ -540,7 +543,7 @@ LayeredInternals :: {}.{
 				}
 			}
 			if !$blocked {
-				$links = $links.append({ outgoing: $outgoing_heads.get(target) ?? 0, incoming: $incoming_heads.get(source) ?? 0 })
+				$links = $links.append({ before: target, after: source, outgoing: $outgoing_heads.get(target) ?? 0, incoming: $incoming_heads.get(source) ?? 0 })
 				$accepted = $accepted.append(rule)
 				$outgoing_heads = $outgoing_heads.set(target, $accepted.len()) ?? []
 				$incoming_heads = $incoming_heads.set(source, $accepted.len()) ?? []
