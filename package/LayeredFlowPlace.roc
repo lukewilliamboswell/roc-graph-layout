@@ -1046,39 +1046,161 @@ LayeredFlowPlace :: {}.{
 		$ok
 	}
 
-	## A temporary inverse map for the ports and edges of one subgraph.
-	## Slots never determine iteration order. The table is less than half
-	## full, so every search ends at the key or an empty slot.
-	Slot : { source : U64, local : U64 }
+	## Number a subgraph's ports and edges in traversal order. Storage
+	## depends on the size of the subgraph, even for widely scattered IDs.
+	Inverse : [
+		Dense({ base : U64, shift : U8, locals : List(U64) }),
+		Packed({ base : U64, groups : List(Group), locals : List(U64) }),
+		Sparse({ sources : List(U64), shift : U8, slots : List(Slot) }),
+	]
+	Group : { mask : U64, offset : U64 }
+	Slot : { mask : U64, index : U64 }
 
-	find_slot : List(Slot), U64 -> U64
-	find_slot = |table, source| {
-		var $slot = source.times_wrap(11400714819323198485) % table.len()
-		var $probes = 0.U64
-		while $probes < table.len() {
-			entry = table.get($slot) ?? crash "invalid placement slot"
-			if entry.source == source or entry.source == LayeredFlowPlace.nil {
+	# Each group stores the IDs present among 64 consecutive values.
+	# Count the preceding IDs to find a local index in the packed table.
+	packed_index : List(Group), U64 -> U64
+	packed_index = |groups, delta| {
+		group = groups.get(delta // 64) ?? return LayeredFlowPlace.nil
+		bit = (1.U64).shl_wrap((delta % 64).to_u8_wrap())
+		if group.mask.bitwise_and(bit) == 0 {
+			LayeredFlowPlace.nil
+		} else {
+			group.offset + group.mask.bitwise_and(bit - 1).count_one_bits().to_u64()
+		}
+	}
+
+	inverse : List(U64) -> Inverse
+	inverse = |sources| {
+		n = sources.len()
+		first = sources.first() ?? return Dense({ base: 0, shift: 0, locals: [] })
+		var $low = first
+		var $changed = 0.U64
+		var $high = $low
+		for id in sources {
+			$changed = $changed.bitwise_or(first.bitwise_xor(id))
+			$low = $low.min(id)
+			$high = $high.max(id)
+		}
+		# Most subgraphs use a contiguous range in the original model.
+		# Limit the range so a sparse group never copies a model-sized table.
+		# IDs interleaved with siblings may share low bits. Drop them
+		# before sizing the table and check them on each lookup.
+		span = $high - $low
+		shift = if $changed == 0 {
+			0.U8
+		} else {
+			$changed.count_trailing_zero_bits().to_u8_wrap()
+		}
+		width = span.shr_zf_wrap(shift)
+		if width < 2 * n {
+			var $locals = List.repeat(LayeredFlowPlace.nil, width + 1)
+			for i in 0..<n {
+				id = sources.get(i) ?? crash "missing source"
+				$locals = $locals.set((id - $low).shr_zf_wrap(shift), i) ?? []
+			}
+			return Dense({ base: $low, shift, locals: $locals })
+		}
+		if span // 64 < n {
+			var $groups = List.repeat({ mask: 0.U64, offset: 0.U64 }, span // 64 + 1)
+			for id in sources {
+				delta = id - $low
+				slot = delta // 64
+				group = $groups.get(slot) ?? crash "missing placement group"
+				mask = group.mask.bitwise_or((1.U64).shl_wrap((delta % 64).to_u8_wrap()))
+				$groups = $groups.set(slot, { ..group, mask }) ?? []
+			}
+			var $offset = 0.U64
+			for i in 0..<$groups.len() {
+				group = $groups.get(i) ?? crash "missing placement group"
+				$groups = $groups.set(i, { ..group, offset: $offset }) ?? []
+				$offset = $offset + group.mask.count_one_bits().to_u64()
+			}
+			var $locals = List.repeat(LayeredFlowPlace.nil, $offset)
+			for i in 0..<n {
+				id = sources.get(i) ?? crash "missing source"
+				# Every source has a bit in the groups above.
+				slot = LayeredFlowPlace.packed_index($groups, id - $low)
+				$locals = $locals.set(slot, i) ?? []
+			}
+			return Packed({ base: $low, groups: $groups, locals: $locals })
+		}
+		LayeredFlowPlace.sparse_inverse(sources, shift)
+	}
+
+	# A leaf has mask zero and stores a local index. A branch stores
+	# the first of two adjacent slots and a bit to choose between them.
+	find_slot : List(Slot), U64, U64, U8 -> U64
+	find_slot = |slots, n, source, shift| {
+		# Skip bits that cannot distinguish the sources.
+		var $slot = source.shr_zf_wrap(shift) % n
+		for _ in 0..<65 {
+			entry = slots.get($slot) ?? crash "missing placement slot"
+			if entry.mask == 0 {
 				return $slot
 			}
-			$slot = ($slot + 1) % table.len()
-			$probes = $probes + 1
+			$slot = if source.bitwise_and(entry.mask) == 0 {
+				entry.index
+			} else {
+				entry.index + 1
+			}
 		}
-		crash "full placement index"
+		crash "placement branch repeats a bit"
 	}
 
-	inverse : List(U64) -> List(Slot)
-	inverse = |sources| {
-		var $table = List.repeat({ source: LayeredFlowPlace.nil, local: LayeredFlowPlace.nil }, 2 * sources.len() + 1)
-		for i in 0..<sources.len() {
+	sparse_inverse : List(U64), U8 -> Inverse
+	sparse_inverse = |sources, shift| {
+		n = sources.len()
+		var $slots = List.with_capacity(2 * n)
+		for _ in 0..<n {
+			$slots = $slots.append({ mask: 0.U64, index: LayeredFlowPlace.nil })
+		}
+		for i in 0..<n {
 			source = sources.get(i) ?? crash "missing placement index"
-			slot = LayeredFlowPlace.find_slot($table, source)
-			$table = $table.set(slot, { source, local: i }) ?? []
+			slot = LayeredFlowPlace.find_slot($slots, n, source, shift)
+			leaf = $slots.get(slot) ?? crash "missing placement leaf"
+			fresh = { mask: 0.U64, index: i }
+			if leaf.index == LayeredFlowPlace.nil or sources.get(leaf.index) == Ok(source) {
+				$slots = $slots.set(slot, fresh) ?? []
+			} else {
+				# Split this leaf at a bit where the keys differ. They
+				# agree on every bit above it in the tree, so a lookup
+				# tests at most 64 bits, even in a single bucket.
+				previous = sources.get(leaf.index) ?? crash "missing source index"
+				difference = source.bitwise_xor(previous)
+				mask = (1.U64).shl_wrap((63 - difference.count_leading_zero_bits()).to_u8_wrap())
+				$slots = $slots.set(slot, { mask, index: $slots.len() }) ?? []
+				$slots = if source.bitwise_and(mask) == 0 {
+					$slots.append(fresh).append(leaf)
+				} else {
+					$slots.append(leaf).append(fresh)
+				}
+			}
 		}
-		$table
+		Sparse({ sources, shift, slots: $slots })
 	}
 
-	local_index : List(Slot), U64 -> U64
-	local_index = |table, source| (table.get(LayeredFlowPlace.find_slot(table, source)) ?? crash "invalid placement index").local
+	local_index : Inverse, U64 -> U64
+	local_index = |index, source| match index {
+		Dense({ base, shift, locals }) => if source < base or source.bitwise_xor(base).bitwise_and((1.U64).shl_wrap(shift) - 1) != 0 {
+			LayeredFlowPlace.nil
+		} else {
+			locals.get((source - base).shr_zf_wrap(shift)) ?? LayeredFlowPlace.nil
+		}
+		Packed({ base, groups, locals }) => if source < base {
+			LayeredFlowPlace.nil
+		} else {
+			locals.get(LayeredFlowPlace.packed_index(groups, source - base)) ?? LayeredFlowPlace.nil
+		}
+		Sparse(table) => {
+			slot = LayeredFlowPlace.find_slot(table.slots, table.sources.len(), source, table.shift)
+			entry = table.slots.get(slot) ?? crash "missing leaf"
+			if table.sources.get(entry.index) == Ok(source) {
+				entry.index
+			} else {
+				LayeredFlowPlace.nil
+			}
+		}
+	}
 
 	## The four alignments need only the nodes, ports and edges of this
 	## graph. Number them in traversal order and keep the original ordering
@@ -1374,4 +1496,35 @@ expect {
 	b = { node: 2, edge: 0 }
 	c = { node: 1, edge: 4 }
 	LayeredFlowPlace.neighbours(model, 0, [0, 0, 0, 1], False) == [a, b, c] and LayeredFlowPlace.neighbours(model, 0, [0, 1, 0, 1], False) == [b, a, c]
+}
+
+# Repeated IDs keep the last local index. Missing edge and port IDs
+# signal a connection outside the layers, even just past a packed group.
+expect {
+	check = |sources, queries, expected| {
+		index = LayeredFlowPlace.inverse(sources)
+		queries.map(|id| LayeredFlowPlace.local_index(index, id)) == expected
+	}
+	absent = LayeredFlowPlace.nil
+	check([], [0], [absent])
+		and check([10, 12, 10], [9, 10, 11, 12, 13], [absent, 2, absent, 1, absent])
+		and check([65, 33, 17, 49], [16, 17, 18, 33, 48, 49, 65, 81], [absent, 2, absent, 1, absent, 3, 0, absent])
+		and check([75, 11, 74, 139, 75], [10, 11, 73, 74, 75, 76, 138, 139, 140, 300], [absent, 1, absent, 2, 4, absent, absent, 3, absent, absent])
+		and check([5, 300, 900, 5], [4, 5, 300, 301, 900], [absent, 3, 1, absent, 2])
+}
+
+# Nearly all sparse IDs land in one initial bucket. Splitting leaves
+# must preserve the original traversal order and reject misses.
+expect {
+	ids = List.repeat(0, 128).map_with_index(|_, i| i)
+	sources = ids.map(
+		|i| if i == 0 {
+			1
+		} else {
+			((i * 59) % 128).shl_wrap(39)
+		},
+	)
+	index = LayeredFlowPlace.inverse(sources)
+	sources.map(|id| LayeredFlowPlace.local_index(index, id)) == ids
+		and LayeredFlowPlace.local_index(index, (128.U64).shl_wrap(39)) == LayeredFlowPlace.nil
 }
