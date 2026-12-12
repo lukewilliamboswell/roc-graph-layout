@@ -35,8 +35,8 @@ target = Star.suite([
 	route("dag", doubling),
 	route("grid", doubling),
 	route("deep", doubling),
-	# The scale runner also exercises the expensive 1,000-node detour.
-	route("dense", [125, 250, 500]),
+	# Both long detours exercise the search window and its retry policy.
+	route("dense", [125, 250, 500, 1000, 1250, 1500, 2000]),
 	prepare("wide", doubling),
 	place("wide", doubling),
 	route("wide", doubling),
@@ -206,7 +206,7 @@ place = |shape, cases| Bench.workload({ name: "place ${shape}", max_growth: Line
 route : Str, List(U64) -> Target
 route = |shape, cases| Bench.workload({
 	name: "route ${shape}",
-	max_growth: if (shape == "wide") Linear else NLogN,
+	max_growth: if (shape == "wide" or shape == "dense") Linear else NLogN,
 	cases,
 	setup: |n| {
 		g = graph(shape, n)

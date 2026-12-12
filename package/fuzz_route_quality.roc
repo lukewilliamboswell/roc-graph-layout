@@ -10,6 +10,7 @@ import Route
 ## can meet the same length, bend and clearance requirements.
 target = Fuzz.target_with({
 	examples: [
+		Fuzz.example({ name: "wall beyond both search windows", revision: "1", make: || [0, 32, 32, 24, 1] }),
 		Fuzz.example({ name: "blocked corridor", revision: "1", make: || [0, 32, 32, 16] }),
 		Fuzz.example({ name: "parallel crossings", revision: "1", make: || [1, 1, 0] }),
 		Fuzz.example({ name: "parallel overlap", revision: "1", make: || [1, 1, 4] }),
@@ -32,6 +33,7 @@ test = |bytes| {
 	b = bytes.get(2) ?? 32
 	match (bytes.first() ?? 0) % 4 {
 		0 => check_corridor({
+			long: (bytes.get(4) ?? 0) % 2 == 1,
 			end_y: (a % 65).to_f64() - 32,
 			center_y: (b % 65).to_f64() - 32,
 			half_height: ((bytes.get(3) ?? 10) % 32).to_f64(),
@@ -83,11 +85,21 @@ points_of = |route| {
 ## endpoint row clears the inflated box, two turns (zero on a shared row)
 ## achieve the Manhattan distance. Otherwise the shortest detour touches
 ## the nearer of the box's top and bottom and needs four turns.
-check_corridor : { end_y : F64, center_y : F64, half_height : F64 } -> {}
+check_corridor : { long : Bool, end_y : F64, center_y : F64, half_height : F64 } -> {}
 check_corridor = |scene| {
 	gap = Route.default_settings.obstacle_gap
-	top = scene.center_y - scene.half_height - gap
-	bottom = scene.center_y + scene.half_height + gap
+	span = if scene.long {
+		32000.F64
+	} else {
+		200
+	}
+	half = if scene.long {
+		scene.half_height * 256
+	} else {
+		scene.half_height
+	}
+	top = scene.center_y - half - gap
+	bottom = scene.center_y + half + gap
 	end_y = scene.end_y
 	blocked = top < end_y.min(0) and bottom > end_y.max(0)
 	vertical = if blocked {
@@ -106,28 +118,28 @@ check_corridor = |scene| {
 	routes = routes_for({
 		..Route.default_input,
 		graph: {
-			nodes: [node, node, { width: 20, height: scene.half_height * 2 }],
+			nodes: [node, node, { width: 20, height: half * 2 }],
 			edges: [{ from: 0, to: 1 }],
 		},
-		positions: [Geom.point(0, 0), Geom.point(200, end_y), Geom.point(100, scene.center_y)],
+		positions: [Geom.point(0, 0), Geom.point(span, end_y), Geom.point(span / 2, scene.center_y)],
 		attachments: [
 			{ edge: 0, endpoint: From, attachment: Fixed({ side: Right, offset: 0.5 }) },
 			{ edge: 0, endpoint: To, attachment: Fixed({ side: Left, offset: 0.5 }) },
 		],
 	})
 	points = points_of(routes.first() ?? crash "check_corridor lost its edge")
-	if points.first() != Ok(Geom.point(10, 0)) or points.last() != Ok(Geom.point(190, end_y)) {
+	if points.first() != Ok(Geom.point(10, 0)) or points.last() != Ok(Geom.point(span - 10, end_y)) {
 		crash "check_corridor moved a fixed port"
 	}
 	var $length = 0.F64
 	for (a, b) in segments(points) {
-		if a.x.min(b.x) < 110 + gap and a.x.max(b.x) > 90 - gap and a.y.min(b.y) < bottom and a.y.max(b.y) > top {
+		if a.x.min(b.x) < span / 2 + 10 + gap and a.x.max(b.x) > span / 2 - 10 - gap and a.y.min(b.y) < bottom and a.y.max(b.y) > top {
 			crash "check_corridor crossed the obstacle in ${Str.inspect(points)}"
 		}
 		$length = $length + (b.x - a.x).abs() + (b.y - a.y).abs()
 	}
-	if $length != 180 + vertical or Metrics.bends(routes) != bends {
-		crash "check_corridor expected length ${(180 + vertical).to_str()} and ${bends.to_str()} bends in ${Str.inspect(points)}"
+	if $length != span - 20 + vertical or Metrics.bends(routes) != bends {
+		crash "check_corridor expected length ${(span - 20 + vertical).to_str()} and ${bends.to_str()} bends in ${Str.inspect(points)}"
 	}
 	{}
 }
@@ -310,9 +322,17 @@ check_loop = |index, size| {
 expect {
 	for y in [-19, -18, -17, 0, 17, 18, 19] {
 		for end_y in [-32, -5, 0, 5, 32] {
-			check_corridor({ end_y, center_y: y, half_height: 10 })
+			check_corridor({ long: False, end_y, center_y: y, half_height: 10 })
 		}
 	}
+	True
+}
+
+## A very long connection still finds the nearest end of a wall
+## beyond both local windows. The route must clear it on either side.
+expect {
+	check_corridor({ long: True, end_y: 0, center_y: 4, half_height: 24 })
+	check_corridor({ long: True, end_y: 0, center_y: -4, half_height: 24 })
 	True
 }
 

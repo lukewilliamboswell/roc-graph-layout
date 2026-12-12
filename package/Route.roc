@@ -1579,7 +1579,11 @@ RouteInternals :: {}.{
 	search_path = |ctx, view, start, finish, prior, scope| {
 		skip = RouteInternals.skips(ctx, view)
 		span = (finish.x - start.x).abs().max((finish.y - start.y).abs())
-		reach = ctx.settings.obstacle_gap * 4 + 48 + span / 8
+		# A long leg can cross a narrow corridor. Cap only the extra
+		# padding from its length, so distant obstacles do not supply
+		# grid lines for every local move. The final window still spans
+		# the drawing when the local searches cannot find a path.
+		reach = ctx.settings.obstacle_gap * 4 + 48 + (span / 8).min(1024)
 		# Between group portals, a leg whose ends both lie in a group stays in it.
 		enclosing = match view.leg {
 			Whole => []
