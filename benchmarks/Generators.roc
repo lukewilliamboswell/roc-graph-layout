@@ -8,6 +8,18 @@ Generators := [].{
 
 	graph : Str, U64, U64 -> { nodes : List({ width : F64, height : F64 }), edges : List({ from : U64, to : U64 }) }
 	graph = |name, n, seed| {
+		# The size of this fixture counts unit edges after splitting.
+		# A chain of h nodes contributes h-1. Each of h other nodes
+		# lies on a path between the same endpoints, adding h-1 more.
+		if name == "longspan" {
+			h = (n.to_f64() + 1).sqrt().to_u64_wrap()
+			if h < 3 or h * h - 1 != n {
+				crash "longspan requires a unit-edge count one below a square"
+			}
+			chain = Generators.indices(h - 1).map(|i| { from: i, to: i + 1 })
+			sides = Generators.indices(h).join_map(|i| [{ from: 0, to: h + i }, { from: h + i, to: h - 1 }])
+			return { nodes: List.repeat({ width: 24, height: 16 }, 2 * h), edges: chain.concat(sides) }
+		}
 		nodes = if name == "model_order" {
 			Generators.indices(n).map(|i| { width: ([10.0, 3.0, 8.0].get(i % 3) ?? 10), height: ([10.0, 3.0, 8.0].get(i % 3) ?? 10) })
 		} else {
@@ -27,6 +39,23 @@ Generators := [].{
 			)
 		} else if name == "star" {
 			Generators.indices(n - 1).map(|i| { from: 0, to: i + 1 })
+		} else if name == "binary" {
+			Generators.indices(n - 1).map(|i| { from: i // 2, to: i + 1 })
+		} else if name == "comb" {
+			half = n // 2
+			Generators.indices(n - 1).map(
+				|i| {
+					child = i + 1
+					{
+						from: if child < half {
+							i
+						} else {
+							child - half
+						},
+						to: child,
+					}
+				},
+			)
 		} else if name == "double_star" or name == "shuffled_hubs" or name == "parallel_hubs" {
 			# Keep the same degrees at the two hubs, changing only how
 			# many distinct neighbors each hub has.
@@ -419,3 +448,11 @@ Generators := [].{
 expect Generators.graph("grid_dag", 16, 0).edges.len() == 24
 
 expect Generators.graph("grid_dag", 17, 0).edges.all(|e| e.from < e.to and e.to < 17)
+
+expect {
+	g = Generators.graph("longspan", 15, 0)
+	match Layered.layout({ ..Layered.default_input, graph: g }, { ..Layered.default_settings, routing: Straight }, Layered.default_run) {
+		Ok(result) => g.nodes.len() == 8 and g.edges.fold(0, |count, edge| count + ((result.layers.get(edge.to) ?? 0) - (result.layers.get(edge.from) ?? 0))) == 15
+		Err(_) => False
+	}
+}

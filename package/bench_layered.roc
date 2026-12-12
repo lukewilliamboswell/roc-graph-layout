@@ -47,6 +47,7 @@ target = Star.suite([
 	rank("dense", doubling),
 	rank("deep", doubling),
 	rank("longspan", small),
+	chains("chain", doubling, False),
 	chains("longspan", small, False),
 	chains("longspan", small, True),
 	order("chain", doubling),
@@ -244,7 +245,7 @@ chains = |shape, cases, expanded| Bench.workload({
 	} else {
 		Bench.input(|s| { nodes: s.count, unit_edges: s.unit_edges.len() })
 	},
-	max_growth: if (expanded) Linear else Quadratic,
+	max_growth: if (expanded or shape == "chain") Linear else Quadratic,
 	cases,
 	setup: |n| stage(graph(shape, n)),
 	run: |s| {

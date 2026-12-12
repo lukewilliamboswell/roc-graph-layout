@@ -24,6 +24,7 @@ import RouteCases
 
 ## Measure public layouts on generated inputs. Size counts nodes for graph
 ## layouts, edges for routes and crossings, and boxes for packing.
+## The exact binary solve counts reachable pairs.
 ##
 ##     roc build --opt=speed benchmarks/bench_families.roc --output=families-bench
 ##     ./families-bench bench --list
@@ -81,8 +82,21 @@ target = Star.suite([
 	prepare_exact("cycle"),
 	prepare_exact("star"),
 	prepare_exact("double_star"),
+	prepare_exact("binary"),
+	prepare_exact("comb"),
 	separated("column"),
 	separated("grid"),
+	Bench.workload({
+		name: "constrained binary per reachable pair",
+		max_growth: Linear,
+		measure: Bench.input(|s| { pairs: s.graph.nodes.len() * (s.graph.nodes.len() - 1) // 2 }),
+		cases: [32.U64, 64, 128, 256, 512],
+		setup: |n| { graph: Generators.graph("binary", n, 0), constraints: [] },
+		run: |input| match Constrained.layout(input, { ..Constrained.default_settings, max_iterations: 1 }, Constrained.default_run) {
+			Ok(value) => value.layout.positions.len()
+			Err(_) => crash "invalid constrained benchmark input"
+		},
+	}),
 	Bench.workload({
 		name: "constrained path, one iteration",
 		max_growth: Quadratic,
@@ -225,7 +239,7 @@ prepare_exact : Str -> Target
 prepare_exact = |shape| Bench.workload({
 	name: "prepare exact ${shape}",
 	max_growth: Linear,
-	cases: small,
+	cases: [125.U64, 250, 500, 1000, 2000, 4000, 8000, 16000, 32000, 64000, 100000],
 	setup: |n| Generators.graph(shape, n, 0),
 	run: |graph| match StressLayout.prepare_stress(graph, { ..StressLayout.stress_defaults, max_iterations: 1 }) {
 		Ok(_) => 1
