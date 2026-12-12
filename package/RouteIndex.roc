@@ -440,7 +440,7 @@ RouteIndex :: {}.{
 		heads: List.repeat(
 			RouteIndex.no_link,
 			match mode {
-				Hierarchy => 8
+				Hierarchy => 11
 				Cells(grid) => grid.columns * grid.rows
 			},
 		),
@@ -616,6 +616,20 @@ RouteIndex :: {}.{
 		var $owners = owners
 		var $positions = positions
 		var $previous_point = Err(NoPoint)
+		# A three-leg route may turn near either endpoint. Mixing the
+		# two in the same tree makes each subtree span the whole fan.
+		# Reserve three buckets for each case, then five for longer
+		# paths. Further legs share the last bucket, so the largest
+		# possible index is 6 + 4 = 10.
+		base = match points {
+			[a, b, c, d] => if (a.x - b.x).abs() + (a.y - b.y).abs() > (d.x - c.x).abs() + (d.y - c.y).abs() {
+				3.U64
+			} else {
+				0
+			}
+			_ if points.len() > 4 => 6
+			_ => 0
+		}
 		var $position = 0
 		for d in points {
 			match $previous_point {
@@ -628,7 +642,7 @@ RouteIndex :: {}.{
 					$owners = $owners.append(edge)
 					$positions = $positions.append($position)
 					$alive = $alive.append(True)
-					bucket = $position.min($heads.len() - 1)
+					bucket = base + $position.min(4)
 					$position = $position + 1
 					match mode {
 						Cells(grid) => {
@@ -691,15 +705,20 @@ RouteIndex :: {}.{
 		}
 	}
 
+	strict_overlap : Bounds, Bounds -> Bool
+	strict_overlap = |a, b| a.min_x < b.max_x and b.min_x < a.max_x and a.min_y < b.max_y and b.min_y < a.max_y
+
 	## Report each live segment meeting the closed query once, excluding one edge.
 	segments_meeting : Segments, Bounds, U64 -> List(U64)
-	segments_meeting = |index, query, excluded| RouteIndex.fold_meeting(index, query, excluded, [], |ids, id| ids.append(id), |_| False)
+	segments_meeting = |index, query, excluded| RouteIndex.fold_meeting(index, { query, excluded, crossings_only: False }, [], |ids, id| ids.append(id), |_| False)
 
-	any_meeting : Segments, Bounds, U64, (U64 -> Bool) -> Bool
-	any_meeting = |index, query, excluded, test| RouteIndex.fold_meeting(index, query, excluded, False, |_, id| test(id), |found| found)
+	Filter : { query : Bounds, excluded : U64, crossings_only : Bool }
 
-	fold_meeting : Segments, Bounds, U64, a, (a, U64 -> a), (a -> Bool) -> a
-	fold_meeting = |index, query, excluded, initial, visit, done| {
+	any_meeting : Segments, Filter, (U64 -> Bool) -> Bool
+	any_meeting = |index, filter, test| RouteIndex.fold_meeting(index, filter, False, |_, id| test(id), |found| found)
+
+	fold_meeting : Segments, Filter, a, (a, U64 -> a), (a -> Bool) -> a
+	fold_meeting = |index, { query, excluded, crossings_only }, initial, visit, done| {
 		var $found = initial
 		match index.mode {
 			Cells(grid) => {
@@ -729,12 +748,25 @@ RouteIndex :: {}.{
 			}
 			Hierarchy => {}
 		}
+		# A proper crossing lies strictly inside both legs. Skip parallel
+		# bundles and use unpadded bounds to reject entire subtrees
+		# that only meet at a busy port. The visitor checks each survivor.
+		parallel = if query.min_y == query.max_y {
+			Horizontal
+		} else {
+			Vertical
+		}
 		for head in index.heads {
 			var $at = head
 			while $at != RouteIndex.no_link {
 				node = index.trees.get($at) ?? crash "missing segment tree"
 				$at = node.next
-				if node.live > 0 and RouteIndex.overlaps(query, RouteIndex.margin(node.outer)) {
+				meets = if crossings_only {
+					node.axis != parallel and RouteIndex.strict_overlap(query, node.outer)
+				} else {
+					RouteIndex.overlaps(query, RouteIndex.margin(node.outer))
+				}
+				if node.live > 0 and meets {
 					if node.size > 1 {
 						$at = node.first
 					} else if (index.owners.get(node.first) ?? excluded) != excluded {
@@ -835,14 +867,15 @@ RouteIndex :: {}.{
 	## Count live segments touched by this leg.
 	touching : Segments, Point, Point, U64 -> U64
 	touching = |index, a, b, excluded| {
+		if a.x != b.x and a.y != b.y {
+			return 0
+		}
+		rect = RouteIndex.segment_extent(a, b)
 		match index.mode {
 			Cells(grid) => {
-				if a.x != b.x and a.y != b.y {
-					return 0
-				}
 				# For an axis-aligned leg, strict overlap on both axes is
 				# exactly segment_hits, including when both ends coincide.
-				return RouteIndex.cell_hits(index, { grid, from: a, to: b, excluded, rect: RouteIndex.segment_extent(a, b), sides: False }).total
+				return RouteIndex.cell_hits(index, { grid, from: a, to: b, excluded, rect, sides: False }).total
 			}
 			Hierarchy => {}
 		}
@@ -852,8 +885,8 @@ RouteIndex :: {}.{
 			while $at != RouteIndex.no_link {
 				node = index.trees.get($at) ?? crash "missing segment tree"
 				$at = node.next
-				if node.live > 0 and RouteIndex.segment_hits(a, b, RouteIndex.margin(node.outer)) {
-					if node.size == 1 or RouteIndex.segment_hits(a, b, RouteIndex.margin(node.inner)) {
+				if node.live > 0 and RouteIndex.strict_overlap(rect, RouteIndex.margin(node.outer)) {
+					if node.size == 1 or RouteIndex.strict_overlap(rect, RouteIndex.margin(node.inner)) {
 						$hits = $hits + node.live
 					} else {
 						$at = node.first
@@ -864,7 +897,7 @@ RouteIndex :: {}.{
 		route = index.routes.get(excluded) ?? { first: 0, count: 0 }
 		for k in 0..<route.count {
 			box = index.touch.get(route.first + k) ?? crash "missing excluded segment"
-			if RouteIndex.segment_hits(a, b, box) {
+			if RouteIndex.strict_overlap(rect, box) {
 				$hits = $hits - 1
 			}
 		}
@@ -897,4 +930,21 @@ expect {
 		(Cells(a), Cells(b), Hierarchy) => a.rows == 100 and b.columns == 100
 		_ => False
 	}
+}
+
+## A crowded port can have many touches and no proper crossing. The
+## adjacent turn may still cross a leg even inside the touch margin.
+expect {
+	origin = { x: 0.F64, y: 0.F64 }
+	hub = { x: 8.F64, y: 0.F64 }
+	near = [origin, hub, { x: 8, y: 10 }, { x: 100, y: 10 }]
+	far = [origin, { x: 92, y: 0 }, { x: 92, y: -10 }, { x: 100, y: -10 }]
+	initial = RouteIndex.set_route(RouteIndex.segments(3), 0, near)
+	index = RouteIndex.set_route(initial, 1, far)
+	leg = |y| RouteIndex.segment_extent({ x: 100, y }, { x: 0, y })
+	crosses = |segments, query| RouteIndex.any_meeting(segments, { query, excluded: 2, crossings_only: True }, |_| True)
+	replaced = RouteIndex.set_route(index, 0, far)
+	touches = RouteIndex.touching(index, origin, hub, 2) == 3 and RouteIndex.touching(index, origin, hub, 0) == 1
+	both_turns = crosses(index, leg(0.0000001)) and crosses(index, leg(-0.0000001))
+	touches and both_turns and !crosses(index, leg(0)) and !crosses(replaced, leg(0.0000001))
 }

@@ -2225,8 +2225,7 @@ RouteInternals :: {}.{
 			b = points.get(i) ?? crash "has_conflict needs the current point"
 			found = RouteIndex.any_meeting(
 				others,
-				RouteIndex.segment_extent(a, b),
-				excluded,
+				{ query: RouteIndex.segment_extent(a, b), excluded, crossings_only: settings.shared_path_penalty == 0 },
 				|id| {
 					c = others.starts.get(id) ?? a
 					d = others.ends.get(id) ?? a
@@ -2519,8 +2518,7 @@ RouteInternals :: {}.{
 				reach = { min_x: a.x.min(b.x) - gap, min_y: a.y.min(b.y) - gap, max_x: a.x.max(b.x) + gap, max_y: a.y.max(b.y) + gap }
 				RouteIndex.any_meeting(
 					others,
-					reach,
-					excluded,
+					{ query: reach, excluded, crossings_only: False },
 					|id| {
 						c = others.starts.get(id) ?? a
 						d = others.ends.get(id) ?? a
