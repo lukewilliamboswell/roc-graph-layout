@@ -117,8 +117,8 @@ Quadtree :: {}.{
 	}
 
 	## Descend to a leaf, folding the point into each ancestor on
-	## the way down. Below the depth cap a full leaf holds just one
-	## point, so its center of mass is the exact resident position.
+	## the way down. Above the depth cap, all residents of an unsplit
+	## leaf coincide exactly with its center of mass.
 	insert : List(Cell), { x : F64, y : F64, depth_limit : U64 } -> List(Cell)
 	insert = |store, { x, y, depth_limit }| {
 		var $cells = store
@@ -134,13 +134,21 @@ Quadtree :: {}.{
 				return $cells.set($idx, updated) ?? []
 			}
 			base = if cell.first_child == Quadtree.no_index {
+				# Repeated positions would create a chain of cells with
+				# identical aggregates and one occupied child. The parent
+				# already adds this contribution in quadrant order. Keep
+				# one leaf until another position arrives or the running
+				# mean rounds away from the exact position.
+				if $depth > 0 and cell.com_x == x and cell.com_y == y and updated.com_x == x and updated.com_y == y {
+					return $cells.set($idx, updated) ?? []
+				}
 				index = $cells.len()
 				resident = Quadtree.quadrant_of(cell, { x: cell.com_x, y: cell.com_y })
 				for q in 0..<4 {
 					child = Quadtree.child_cell(cell, q)
 					$cells = $cells.append(
 						if q == resident {
-							{ ..child, mass: 1, com_x: cell.com_x, com_y: cell.com_y }
+							{ ..child, mass: cell.mass, com_x: cell.com_x, com_y: cell.com_y }
 						} else {
 							child
 						},
@@ -376,12 +384,38 @@ expect {
 	tree.cells.len() == 5 and Quadtree.repulsion_at(tree, { x: 3, y: 6 }, 0) == { x: 0, y: 128 }
 }
 
-## Duplicates mixed with a distant point still reach the depth bound.
-## The root's last child stays reachable after all the deeper splits.
+## A distant point does not force coincident residents into a long chain
+## of single-child cells. The last root quadrant still sees their full mass.
 expect {
 	near = { x: 0.F64, y: 0.F64 }
 	far = { x: 1.F64, y: 1.F64 }
 	tree = Quadtree.build([near, near, far])
-	tree.cells.len() == 1 + 4 * Quadtree.depth_cap
+	tree.cells.len() == 5
 		and Quadtree.repulsion_at(tree, far, 0) == brute_repulsion([near, near, far], far)
+}
+
+## Splitting a repeated position later moves its entire mass into the
+## resident quadrant. Compare both insertion orders at the same queries.
+expect {
+	a = { x: 0.F64, y: 0.F64 }
+	b = { x: 1.F64, y: 0.F64 }
+	c = { x: 8.F64, y: 0.F64 }
+	early = Quadtree.build([a, b, a, c, a])
+	late = Quadtree.build([a, a, a, b, c])
+	late.cells.len() == 13 and Quadtree.repulsion_at(late, b, 0).x == 3 - 1.F64 / 7 and
+		[0.F64, 0.9, 2].all(
+			|theta| [a, b, c].all(
+				|p| Quadtree.repulsion_at(early, p, theta) == Quadtree.repulsion_at(late, p, theta),
+			),
+		)
+}
+
+## Distinct positions too close to separate still reach the depth bound.
+## The last root quadrant remains reachable after all the deeper splits.
+expect {
+	a = { x: 0.F64, y: 0.F64 }
+	b = { x: 1.0e-20, y: 0.F64 }
+	c = { x: 1.F64, y: 1.F64 }
+	tree = Quadtree.build([a, a, b, c])
+	tree.cells.len() == 1 + 4 * Quadtree.depth_cap and Quadtree.repulsion_at(tree, c, 0) == Quadtree.repulsion_at(Quadtree.build([a, a, a, c]), c, 0)
 }
