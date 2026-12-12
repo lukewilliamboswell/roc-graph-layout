@@ -45,6 +45,16 @@ check_distances = |graph, unit| {
 
 test : List(U8) -> Fuzz.Outcome
 test = |bytes| {
+	# Exercise spans crossing block boundaries and arbitrary forests
+	# without running the full iterative solver on every larger tree.
+	if byte_at(bytes, 1) >= 224 {
+		count = 16 + (byte_at(bytes, 0) % 64).to_u64()
+		links = Paths.indices_up_to(count - 1).map(
+			|i| { from: byte_at(bytes, i + 2).to_u64() % (i + 1), to: i + 1 },
+		)
+		forest = links.keep_if(|e| byte_at(bytes, e.to + 2) % 13 != 12)
+		check_distances({ nodes: List.repeat({}, count), edges: forest }, 0.1)
+	}
 	node_count = 1 + (byte_at(bytes, 0) % 7).to_u64()
 	edge_count = (byte_at(bytes, 1) % 13).to_u64()
 	nodes = List.repeat({}, node_count).map_with_index(
@@ -89,6 +99,7 @@ test = |bytes| {
 				{ from: p(hub), to: p(i + 1) }
 			},
 		)
+		7 => Paths.indices_up_to(node_count - 1).map(|i| { from: p(byte_at(bytes, edge_base + i).to_u64() % (i + 1)), to: p(i + 1) })
 		_ => mixed
 	}
 	args_base = edge_base + edge_count * 2
@@ -168,6 +179,7 @@ test = |bytes| {
 
 target = Fuzz.target_with({
 	examples: [
+		Fuzz.example({ name: "branching tree", revision: "1", make: || [6, 224, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 2, 2] }),
 		Fuzz.example({ name: "folded path", revision: "1", make: || [6, 64] }),
 		Fuzz.example({ name: "cycle", revision: "1", make: || [5, 128] }),
 		Fuzz.example({ name: "two hubs", revision: "1", make: || [6, 192, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1] }),

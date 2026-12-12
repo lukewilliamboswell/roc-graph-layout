@@ -7,11 +7,11 @@ import EdgeRoutes
 StressKernel :: {}.{
 
 	# Members of each component in input order occupy [start, stop).
-	# Offset holds a walk position or a hub and leaf code. For a
+	# Offset holds a walk position, hub code or tree preorder index. For a
 	# general component it starts the distances to all later members.
-	Shape : [Path, Cycle, Hubs, General]
+	Shape : [Path, Cycle, Hubs, Tree, General]
 	Row : { start : U64, here : U64, stop : U64, offset : U64, shape : Shape }
-	ExactTable : { rows : List(Row), members : List(U64), values : List(F64), unit : F64, terms : F64 }
+	ExactTable : { rows : List(Row), members : List(U64), values : List(F64), forest : Forest, unit : F64, terms : F64 }
 
 	## `AllPairs` represents all distances within each component.
 	## Each node's update visits its component in global source order.
@@ -79,7 +79,7 @@ StressKernel :: {}.{
 
 	## No distances contribute when there are no iterations or no pairs.
 	empty_table : ExactTable
-	empty_table = { rows: [], members: [], values: [], unit: 0, terms: 0 }
+	empty_table = { rows: [], members: [], values: [], forest: empty_forest, unit: 0, terms: 0 }
 
 	# A connected undirected graph with maximum degree two is a
 	# path (including one isolated vertex) or a cycle. Parallel
@@ -127,8 +127,18 @@ StressKernel :: {}.{
 		for c in 0..<components.count {
 			part = $parts.get(c) ?? crash "missing component summary"
 			count = (ends.get(c + 1) ?? 0) - (ends.get(c) ?? 0)
-			if part.shape == General and part.hubs <= 2 and part.degree_sum == 2 * (count - 1) {
-				$parts = $parts.set(c, { ..part, shape: Hubs }) ?? []
+			if part.shape == General and part.degree_sum == 2 * (count - 1) {
+				$parts = $parts.set(
+					c,
+					{
+						..part,
+						shape: if part.hubs <= 2 {
+							Hubs
+						} else {
+							Tree
+						},
+					},
+				) ?? []
 			}
 		}
 		$parts
@@ -179,10 +189,105 @@ StressKernel :: {}.{
 		delta
 	}
 
+	# Number each tree in depth-first preorder. A subtree occupies a
+	# contiguous range, so for a < b the shallowest node in (a, b]
+	# is a child of the lowest common ancestor of a and b.
+	Forest : { visits : List(Visit), minima : List(U64), shift : U8, blocks : U64 }
+	Visit : { depth : U64, mask : U64, prefix : U64, after : U64 }
+	empty_forest : Forest
+	empty_forest = { visits: [], minima: [], shift: 0, blocks: 0 }
+
+	# Within a block, mark the positions that can still answer a range
+	# minimum ending here. A deeper or equally deep earlier position
+	# can never win again. Each bit is added and removed at most once.
+	index_forest : List(U64) -> Forest
+	index_forest = |depths| {
+		if depths.is_empty() {
+			return empty_forest
+		}
+		# Round the bit length up to a power of two so that finding the
+		# block of a node is a single shift on each pair query.
+		shift = 8 - (63 - depths.len().count_leading_zero_bits()).count_leading_zero_bits()
+		width = (1.U64).shl_wrap(shift)
+		blocks = (depths.len() + width - 1) / width
+		var $visits = List.with_capacity(depths.len())
+		var $minima = List.with_capacity(blocks * width)
+		var $mask = 0.U64
+		for block in 0..<blocks {
+			start = block * width
+			$mask = 0
+			var $low = depths.len()
+			stop = (start + width).min(depths.len())
+			for i in start..<stop {
+				depth = depths.get(i) ?? crash "missing tree depth"
+				while $mask != 0 {
+					top = 63 - $mask.count_leading_zero_bits()
+					if (depths.get(start + top.to_u64()) ?? 0) < depth {
+						break
+					}
+					$mask = $mask - (1.U64).shl_wrap(top)
+				}
+				$mask = $mask + (1.U64).shl_wrap((i - start).to_u8_wrap())
+				$low = $low.min(depth)
+				$visits = $visits.append({ depth, mask: $mask, prefix: $low, after: 0 })
+			}
+			$minima = $minima.append($low)
+			# Cross-block queries need only one visit at each endpoint.
+			var $suffix = depths.len()
+			var $end = stop
+			while $end > start {
+				$end = $end - 1
+				visit = $visits.get($end) ?? crash "missing tree visit"
+				$visits = $visits.set($end, { ..visit, after: $suffix }) ?? []
+				$suffix = $suffix.min(visit.depth)
+			}
+		}
+		# Store one minimum per power-of-two span of whole blocks.
+		# At most width rows of ceil(n / width) entries take linear space.
+		var $half = 1.U64
+		while 2 * $half <= blocks {
+			row = $minima.len() - blocks
+			for i in 0..<blocks {
+				left = $minima.get(row + i) ?? crash "missing left minimum"
+				right = $minima.get(row + (i + $half).min(blocks - 1)) ?? crash "missing right minimum"
+				$minima = $minima.append(left.min(right))
+			}
+			$half = 2 * $half
+		}
+		{ visits: $visits, minima: $minima, shift, blocks }
+	}
+
+	tree_hops : Forest, U64, U64 -> U64
+	tree_hops = |forest, a, b| {
+		start = a.min(b)
+		end = a.max(b)
+		x = forest.visits.get(start) ?? crash "missing tree source"
+		y = forest.visits.get(end) ?? crash "missing tree destination"
+		first = start.shr_zf_wrap(forest.shift)
+		last = end.shr_zf_wrap(forest.shift)
+		var $low = x.after.min(y.prefix)
+		if first == last {
+			# The earliest surviving position in (start, end] is its minimum.
+			mask = y.mask.shr_zf_wrap((start - first.shl_wrap(forest.shift) + 1).to_u8_wrap())
+			$low = (forest.visits.get(start + 1 + mask.count_trailing_zero_bits().to_u64()) ?? crash "missing block minimum").depth
+		} else if first + 1 < last {
+			# Two overlapping spans cover every whole block in between.
+			level = 63 - (last - first - 1).count_leading_zero_bits()
+			row = level.to_u64() * forest.blocks
+			left = forest.minima.get(row + first + 1) ?? crash "missing left span"
+			right = forest.minima.get(row + last - (1.U64).shl_wrap(level)) ?? crash "missing right span"
+			$low = $low.min(left.min(right))
+		}
+		x.depth + y.depth - 2 * ($low - 1)
+	}
+
 	distance : ExactTable, Row, U64, U64 -> F64
 	distance = |data, row, k, j| {
 		if row.shape != General {
 			other = (data.rows.get(j) ?? crash "missing component position").offset
+			if row.shape == Tree {
+				return StressKernel.tree_hops(data.forest, row.offset, other).to_f64() * data.unit
+			}
 			if row.shape == Hubs {
 				link = if row.offset % 2 == other % 2 {
 					0.U64
@@ -225,6 +330,7 @@ StressKernel :: {}.{
 		var $members = List.repeat(0.U64, n)
 		var $rows = List.with_capacity(n)
 		var $pairs = 0.U64
+		var $trees = 0.U64
 		for i in 0..<n {
 			c = components.labels.get(i) ?? crash "missing component label"
 			start = ends.get(c) ?? crash "missing component start"
@@ -243,15 +349,43 @@ StressKernel :: {}.{
 			$rows = $rows.append({ start, here, stop, offset, shape })
 			if shape == General {
 				$pairs = $pairs + (stop - here - 1)
+			} else if shape == Tree {
+				$trees = $trees + 1
 			}
 		}
 
-		# Only paths and cycles need a walk. Each of their adjacency
-		# lists has at most two slots and the walk visits every node once.
+		# Roots and children each enter the stack once. In a tree, a
+		# node's only previously visited neighbor is its parent.
+		var $depths = List.with_capacity($trees)
+		var $stack = List.repeat({ node: 0.U64, parent: n, depth: 0.U64 }, $trees)
 		var $terms = 0.F64
 		for c in 0..<components.count {
 			first = parts.get(c) ?? crash "missing walk start"
-			if first.shape == Hubs {
+			if first.shape == Tree {
+				base = $depths.len()
+				$stack = $stack.set(0, { node: first.node, parent: n, depth: 0 }) ?? []
+				var $top = 1.U64
+				while $top > 0 {
+					$top = $top - 1
+					entry = $stack.get($top) ?? crash "missing tree entry"
+					row = $rows.get(entry.node) ?? crash "missing tree row"
+					$rows = $rows.set(entry.node, { ..row, offset: $depths.len() }) ?? []
+					$depths = $depths.append(entry.depth)
+					start = adj.offsets.get(entry.node) ?? 0
+					stop = adj.offsets.get(entry.node + 1) ?? 0
+					for slot in start..<stop {
+						node = adj.neighbors.get(slot) ?? crash "missing tree neighbor"
+						if node != entry.parent {
+							$stack = $stack.set($top, { node, parent: entry.node, depth: entry.depth + 1 }) ?? []
+							$top = $top + 1
+						}
+					}
+				}
+				count = $depths.len() - base
+				if F64.is_finite((count - 1).to_f64() * unit) {
+					$terms = $terms + count.to_f64() * (count - 1).to_f64() / 2
+				}
+			} else if first.shape == Hubs {
 				$terms = $terms + StressKernel.hub_terms(adj, first, unit)
 			} else if first.shape != General {
 				count = (ends.get(c + 1) ?? 0) - (ends.get(c) ?? 0)
@@ -282,10 +416,26 @@ StressKernel :: {}.{
 				}
 			}
 		}
+		forest = StressKernel.index_forest($depths)
+		# Only extreme units can overflow, in which case we must count
+		# the finite distances explicitly. No pair table is needed.
+		if $trees > 0 and !F64.is_finite($trees.to_f64() * unit) {
+			for row in $rows {
+				if row.shape == Tree and !F64.is_finite((row.stop - row.start - 1).to_f64() * unit) {
+					for k in (row.here + 1)..<row.stop {
+						j = $members.get(k) ?? crash "missing tree member"
+						other = $rows.get(j) ?? crash "missing tree row"
+						if F64.is_finite(StressKernel.tree_hops(forest, row.offset, other.offset).to_f64() * unit) {
+							$terms = $terms + 1
+						}
+					}
+				}
+			}
+		}
 		rows = $rows
 		members = $members
 		if $pairs == 0 {
-			return { rows, members, unit, values: [], terms: $terms }
+			return { rows, members, unit, forest, values: [], terms: $terms }
 		}
 		# Mark on enqueue. The source doubles as a generation number so
 		# a short traversal never has to clear a graph-sized array.
@@ -325,7 +475,7 @@ StressKernel :: {}.{
 				}
 			}
 		}
-		{ rows, members, unit, values: $values, terms: $terms }
+		{ rows, members, unit, forest, values: $values, terms: $terms }
 	}
 
 	## Each node's closest pivot (as an index into `rows`), ties toward the
@@ -626,4 +776,56 @@ expect {
 				)
 			},
 		)
+}
+
+## Even and odd labels form separate branching trees. The two tours
+## span several blocks and share one block at the component boundary.
+## Compare both directions of every pair against an independent BFS.
+expect {
+	edges = Paths.indices_up_to(142).map(|i| { from: 2 * (i / 4) + i % 2, to: i + 2 })
+	adj = Paths.adjacency(144, edges)
+	comps = Paths.components(adj)
+	normal = StressKernel.exact_table(adj, 0.1, comps)
+	overflow = StressKernel.exact_table(adj, F64.highest, comps)
+	normal.values.is_empty() and normal.terms == 72 * 71 and overflow.terms == 142
+		and normal.rows.fold_with_index(
+			True,
+			|ok, row, i| {
+				d = Paths.bfs_distances(adj, i)
+				ok and normal.members.fold_with_index(
+					True,
+					|same, j, k| {
+						if k < row.start or k >= row.stop or k == row.here {
+							same
+						} else {
+							same and StressKernel.distance(normal, row, k, j) == (d.get(j) ?? F64.infinity) * 0.1
+						}
+					},
+				)
+			},
+		)
+}
+
+## A tree, a triangle with a pendant edge and an isolated vertex
+## are interleaved. Only the four-node cyclic component needs rows
+## of explicit distances. Its entries remain in source order.
+expect {
+	adj = Paths.adjacency(
+		12,
+		[
+			{ from: 0, to: 2 },
+			{ from: 0, to: 4 },
+			{ from: 2, to: 6 },
+			{ from: 2, to: 8 },
+			{ from: 4, to: 10 },
+			{ from: 4, to: 11 },
+			{ from: 1, to: 3 },
+			{ from: 3, to: 5 },
+			{ from: 5, to: 1 },
+			{ from: 5, to: 7 },
+		],
+	)
+	data = StressKernel.exact_table(adj, 1, Paths.components(adj))
+	data.values == [1, 1, 2, 1, 2, 1] and data.terms == 27
+		and data.forest.visits.len() == 7
 }
