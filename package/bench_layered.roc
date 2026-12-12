@@ -27,15 +27,15 @@ import RouteSort
 target = Star.suite([
 	layout("chain", doubling),
 	layout("tree", doubling),
-	layout("grid", doubling),
-	layout("dag", doubling),
-	layout("dense", doubling),
+	layout("grid", large),
+	layout("dag", large),
+	layout("dense", doubling.append(4000)),
 	layout("wide", doubling),
-	layout("deep", doubling),
-	prepare("dag", doubling),
+	layout("deep", large),
+	prepare("dag", large),
 	place("dag", doubling),
-	route("dag", doubling),
-	route("dag without refinement", doubling),
+	route("dag", large),
+	route("dag without refinement", large),
 	grid_search("staggered"),
 	grid_search("nested"),
 	grid_search("tracks"),
@@ -44,8 +44,8 @@ target = Star.suite([
 	coordinates("reverse"),
 	coordinates("cluster"),
 	coordinates("equal"),
-	route("grid", doubling),
-	route("deep", doubling),
+	route("grid", large),
+	route("deep", large),
 	# Both long detours exercise the search window and its retry policy.
 	route("dense", [125, 250, 500, 1000, 1250, 1500, 2000]),
 	route("dense without refinement", doubling),
@@ -93,6 +93,11 @@ orientation_sizes = [125, 250, 500, 1000, 2000, 4000, 8000]
 
 doubling : List(U64)
 doubling = [125, 250, 500, 1000, 2000]
+
+# Use the same inputs to compare routing alone with the full layout.
+# Short series can end just as the number of ordering rounds changes.
+large : List(U64)
+large = doubling.concat([4000, 8000, 16000])
 
 ## For shapes whose split graph grows as the square of the node count.
 small : List(U64)
@@ -232,7 +237,7 @@ stage = |g| {
 
 ## The one-call public layout: every phase, orthogonal routing.
 layout : Str, List(U64) -> Target
-layout = |shape, cases| Bench.workload({ name: "layout ${shape}", max_growth: if (shape == "chain" or shape == "tree" or shape == "wide") Linear else NLogN, cases, setup: |n| input(graph(shape, n)), run: |i| summary(Layered.layout(i, Layered.default_settings, Layered.default_run)) })
+layout = |shape, cases| Bench.workload({ name: "layout ${shape}", max_growth: if (shape == "dag" or shape == "dense") NLogN else Linear, cases, setup: |n| input(graph(shape, n)), run: |i| summary(Layered.layout(i, Layered.default_settings, Layered.default_run)) })
 
 ## Validation, cycle breaking, ranking, virtual chains and layer ordering.
 prepare : Str, List(U64) -> Target
@@ -256,7 +261,7 @@ place = |shape, cases| Bench.workload({ name: "place ${shape}", max_growth: Line
 route : Str, List(U64) -> Target
 route = |shape, cases| Bench.workload({
 	name: "route ${shape}",
-	max_growth: if (shape == "wide" or shape.starts_with("dense")) Linear else NLogN,
+	max_growth: if (shape == "dag") NLogN else Linear,
 	cases,
 	setup: |n| {
 		g = graph(

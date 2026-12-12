@@ -360,12 +360,10 @@ path_rules = |operation, ordered| Bench.workload({
 		"constrained ${operation}"
 	},
 	max_growth: Linear,
-	# Check the ordered and unhinted hub on both sides of the
-	# 16,000-node case where the short fit is sensitive to noise.
-	cases: if operation == "align_hub" {
+	# Keep the 16,000-node jump in view. Measure the same orders
+	# through 64,000 to check whether the cost per node keeps rising.
+	cases: if operation.starts_with("align_") {
 		big.concat([32000, 64000])
-	} else if operation.starts_with("align_") {
-		big
 	} else {
 		small
 	},
