@@ -86,7 +86,7 @@ phase = |name, kind, run| Bench.workload({ name: "${name} ${kind}", max_growth: 
 ## Endpoint-label margins for every edge, or the same phase with no labels.
 labels : Str, Bool -> Target
 labels = |kind, with_labels| Bench.workload({
-	max_growth: if (with_labels and kind == "wide") Unlimited else Linear,
+	max_growth: if (with_labels and kind == "wide") NLogN else Linear,
 	name: if (with_labels) "labels ${kind}" else "label control ${kind}",
 	cases,
 	setup: |n| {

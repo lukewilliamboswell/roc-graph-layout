@@ -1,3 +1,4 @@
+import LabelStrip
 import Geom
 import LayeredFlowGraph
 import LayeredFlowPlace
@@ -140,10 +141,19 @@ LayeredFlowLabels :: {}.{
 
 	Key : { key : F64, index : U64 }
 
-	## Stable bottom-up merge avoids the pinned compiler's quadratic sorted
-	## builtin path. Equal coordinates preserve source port order.
+	## Keep the port order at equal coordinates. Most port lists already
+	## follow the side in ascending order.
 	sort : List(Key) -> List(Key)
 	sort = |keys| {
+		var $ordered = True
+		var $previous = 0 - F64.infinity
+		for entry in keys {
+			$ordered = $ordered and entry.key >= $previous
+			$previous = entry.key
+		}
+		if $ordered {
+			return keys
+		}
 		var $source = keys
 		var $target = List.repeat({ key: 0, index: 0 }, keys.len())
 		var $width = 1
@@ -174,18 +184,15 @@ LayeredFlowLabels :: {}.{
 				}
 				$start = end
 			}
-			previous = $source
+			buffer = $source
 			$source = $target
-			$target = previous
+			$target = buffer
 			$width = $width * 2
 		}
 		$source
 	}
 
-	## ELK's rectangle-strip first-fit placement. The overlap graph itself
-	## may be quadratic when every measured label occupies the same strip.
-	## Lists stay flat and indexed; only genuine cross-interval intersections
-	## participate in first-fit placement, ordered by their current strip depth.
+	## Pack each side independently, then put the cells back in port order.
 	strip : List(PlacedCell), LayeredFlowGraph.Node, F64, F64, Bool -> List(PlacedCell)
 	strip = |cells, node, edge_label, gap, vertical| {
 		var $result = cells
@@ -207,60 +214,32 @@ LayeredFlowLabels :: {}.{
 				},
 			).keep_if(|key| (cells.get(key.index) ?? crash "cell index").cell.port.side == side)
 			order = LayeredFlowLabels.sort(keys)
-			var $offsets = List.repeat(0.0, cells.len())
-			var $placed = []
-			for key in order {
-				current = cells.get(key.index) ?? crash "cell index"
-				cross_size = if vertical {
-					current.box.height
-				} else {
-					current.box.width
-				}
-				depth = if vertical {
-					current.box.width
-				} else {
-					current.box.height
-				}
-				overlaps = $placed.keep_if(
-					|old| {
-						box = (cells.get(old) ?? crash "cell index").box
-						low = if vertical {
-							box.y
+			if order.len() > 1 {
+				boxes = order.map(
+					|key| {
+						box = (cells.get(key.index) ?? crash "missing label cell").box
+						if vertical {
+							{ low: key.key, high: key.key + box.height, depth: box.width }
 						} else {
-							box.x
+							{ low: key.key, high: key.key + box.width, depth: box.height }
 						}
-						high = low + (
-							if vertical {
-								box.height
-							} else {
-								box.width
-							}
-						)
-						low <= key.key + cross_size and high >= key.key
 					},
-				).map(|index| { key: $offsets.get(index) ?? 0, index })
-				var $offset = 0.0
-				for old in LayeredFlowLabels.sort(overlaps) {
-					box = (cells.get(old.index) ?? crash "cell index").box
-					old_depth = if vertical {
-						box.width
-					} else {
-						box.height
+				)
+				offsets = LabelStrip.offsets(boxes, gap)
+				for i in 0..<order.len() {
+					key = order.get(i) ?? crash "missing cell key"
+					current = cells.get(key.index) ?? crash "missing label cell"
+					depth = (boxes.get(i) ?? crash "missing label box").depth
+					offset = offsets.get(i) ?? crash "missing strip offset"
+					box = match side {
+						East => { ..current.box, x: node.width + node.margin.right + edge_label + offset }
+						West => { ..current.box, x: -node.margin.left - edge_label - depth - offset }
+						North => { ..current.box, y: -node.margin.top - edge_label - depth - offset }
+						South => { ..current.box, y: node.height + node.margin.bottom + edge_label + offset }
+						Undefined => current.box
 					}
-					if $offset < old.key + old_depth + gap and $offset + depth + gap > old.key {
-						$offset = old.key + old_depth + gap
-					}
+					$result = $result.set(key.index, { ..current, box }) ?? []
 				}
-				$offsets = $offsets.set(key.index, $offset) ?? []
-				$placed = $placed.append(key.index)
-				box = match side {
-					East => { ..current.box, x: node.width + node.margin.right + edge_label + $offset }
-					West => { ..current.box, x: -node.margin.left - edge_label - depth - $offset }
-					North => { ..current.box, y: -node.margin.top - edge_label - depth - $offset }
-					South => { ..current.box, y: node.height + node.margin.bottom + edge_label + $offset }
-					Undefined => current.box
-				}
-				$result = $result.set(key.index, { ..current, box }) ?? []
 			}
 		}
 		$result

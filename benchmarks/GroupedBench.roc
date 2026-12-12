@@ -28,7 +28,14 @@ GroupedBench :: {}.{
 			..Layered.default_grouped_input,
 			nodes: graph.nodes,
 			edges: graph.edges.map(|edge| { from: Node(edge.from), to: Node(edge.to) }),
-			root: if witness {
+			end_labels: if operation == "end_labels" {
+				graph.edges.map_with_index(|_, edge| { edge, endpoint: From, width: 16.328125, height: 14 })
+			} else {
+				[]
+			},
+			root: if fixture == "star" {
+				Layered.group({ ..Layered.default_group_options, children: members })
+			} else if witness {
 				witness_root
 			} else {
 				root
@@ -61,7 +68,7 @@ GroupedBench :: {}.{
 			_ = Measure.start!({})
 			result = Layered.layout_grouped(input, settings, args)
 			observation = match result {
-				Ok(value) => value.nodes.len() + value.layout.routes.len() + value.groups.len()
+				Ok(value) => value.nodes.len() + value.layout.routes.len() + value.groups.len() + value.end_label_placements.len()
 				Err(_) => crash "valid grouped benchmark input was rejected"
 			}
 			Measure.finish!(observation)
