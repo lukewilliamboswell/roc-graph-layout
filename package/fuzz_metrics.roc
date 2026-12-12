@@ -47,7 +47,40 @@ check_fan = |bytes| {
 	Metrics.crossings(routes) == $expected
 }
 
+# A diagonal crosses exactly the opposite diagonals in its own
+# four-unit cell. Neighboring cells can touch only at an endpoint.
+check_diagonals : List(U8) -> Bool
+check_diagonals = |bytes| {
+	n = 17 + (byte_at(bytes, 0) % 23).to_u64()
+	offset = if byte_at(bytes, 1) % 2 == 0 {
+		0.25.F64
+	} else {
+		0.1
+	}
+	var $rising = List.repeat(0.U64, 8)
+	var $falling = List.repeat(0.U64, 8)
+	var $routes = List.with_capacity(n)
+	for i in 0..<n {
+		b = byte_at(bytes, i + 2)
+		cell = (b % 8).to_u64()
+		y = cell.to_f64() * 4 + offset
+		next_y = (cell + 1).to_f64() * 4 + offset
+		if b % 16 < 8 {
+			$rising = $rising.set(cell, ($rising.get(cell) ?? 0) + 1) ?? []
+			$routes = $routes.append(Line(Geom.point(0, y), Geom.point(4, next_y)))
+		} else {
+			$falling = $falling.set(cell, ($falling.get(cell) ?? 0) + 1) ?? []
+			$routes = $routes.append(Polyline([Geom.point(4, y), Geom.point(0, next_y)]))
+		}
+	}
+	expected = $rising.map2($falling, |a, b| a * b).fold(0.U64, |sum, k| sum + k)
+	Metrics.crossings($routes) == expected
+}
+
 test = |bytes| {
+	if !check_diagonals(bytes) {
+		crash "the diagonal crossing count disagrees with the number of opposing pairs"
+	}
 	if !check_fan(bytes) {
 		crash "orthogonal crossing count disagrees with the turn order"
 	}
@@ -89,6 +122,7 @@ test = |bytes| {
 
 target = Fuzz.target_with({
 	examples: [
+		Fuzz.example({ name: "diagonal cells", revision: "1", make: || [22, 1, 0, 1, 8, 9, 9, 0, 7, 15, 8, 6, 14, 5, 8] }),
 		Fuzz.example({ name: "crossing fan", revision: "1", make: || [0, 0, 0, 10, 1, 10, 2, 10, 3, 10, 4, 10, 5, 10, 6, 10, 7, 10, 8, 10] }),
 		Fuzz.example({ name: "tied turns", revision: "1", make: || [0, 1, 144, 4, 1, 3, 1, 4, 2, 2, 3, 1, 3, 9] }),
 	],

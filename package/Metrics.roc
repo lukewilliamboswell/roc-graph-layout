@@ -2,6 +2,7 @@ import Geom
 import Paths
 import PrefixCounts
 import RouteSort
+import RouteIndex
 
 ## Geometry and graph traversals shared by the public metrics.
 MetricsInternals :: {}.{
@@ -142,16 +143,19 @@ MetricsInternals :: {}.{
 
 	# For straight edges between two columns, a crossing is an inversion
 	# in endpoint order. Use this shortcut only where the original signed
-	# area tests are exact. Each coordinate difference has at most 26 bits
-	# and each product at most 52, even when the signs differ.
+	# area tests are exact. Each difference used in those tests has
+	# at most 26 significant bits and each product at most 52.
 	strip_crossings : List(Geom.Route) -> [Count(U64), General]
 	strip_crossings = |routes| {
+		is_exact = |v| v.abs() < 33554432 and (v.abs().floor_to_u64_try() ?? 0).to_f64() == v.abs()
 		(x0, x1) = match routes.first() {
-			Ok(Line(a, b)) if a.x != b.x => (a.x, b.x)
+			Ok(Line(a, b)) if a.x != b.x and is_exact(a.y) and is_exact(b.y) => (a.x, b.x)
 			_ => return General
 		}
-		is_exact = |v| v.abs() < 33554432 and (v.abs().floor_to_u64_try() ?? 0).to_f64() == v.abs()
-		if !is_exact(x0) or !is_exact(x1) {
+		# Only the common x difference enters the two products.
+		# Scaling by 256 also admits fractional column widths.
+		span = (x1 - x0).abs()
+		if span == 0 or (!is_exact(span) and !is_exact(span * 256) and !(is_exact(x0) and is_exact(x1))) {
 			return General
 		}
 		var $ends = List.with_capacity(routes.len())
@@ -362,6 +366,200 @@ MetricsInternals :: {}.{
 		Count(all - $own)
 	}
 
+	# A segment can straddle the line only if its endpoints' enclosing
+	# box does. Orientation is monotone along either coordinate for a
+	# fixed line, even when rounded. Take the extrema at opposite corners
+	# using the same arithmetic as the final intersection test.
+	straddles : Segment, RouteIndex.Bounds -> Bool
+	straddles = |s, box| {
+		x0 = if s.b.y >= s.a.y {
+			box.max_x
+		} else {
+			box.min_x
+		}
+		x1 = if s.b.y >= s.a.y {
+			box.min_x
+		} else {
+			box.max_x
+		}
+		y0 = if s.b.x >= s.a.x {
+			box.min_y
+		} else {
+			box.max_y
+		}
+		y1 = if s.b.x >= s.a.x {
+			box.max_y
+		} else {
+			box.min_y
+		}
+		MetricsInternals.orient(s.a, s.b, { x: x0, y: y0 }) < 0 and MetricsInternals.orient(s.a, s.b, { x: x1, y: y1 }) > 0
+	}
+
+	# A run in either direction already gives the ranks and needs no
+	# permutation. Equal starts can be visited in either order.
+	start_order : List(Segment), (Segment -> F64) -> [Ascending, Descending, Sorted(List(U64))]
+	start_order = |segments, low| {
+		var $previous = low(segments.first() ?? crash "start_order needs a nonempty list")
+		var $up = True
+		var $down = True
+		for s in segments {
+			x = low(s)
+			$up = $up and $previous <= x
+			$down = $down and $previous >= x
+			if !$up and !$down {
+				return Sorted(RouteSort.by_value(segments.map(low)))
+			}
+			$previous = x
+		}
+		if $up {
+			Ascending
+		} else {
+			Descending
+		}
+	}
+
+	diagonal_crossings : List(Segment) -> [General, Count(U64)]
+	diagonal_crossings = |segments| {
+		# On a 1/256-unit grid with scaled magnitudes below 2^25, the
+		# differences have at most 26 bits and both area products at
+		# most 52. We can also reject disjoint boxes in this case.
+		exact_grid = |v| {
+			units = v.abs() * 256
+			units < 33554432 and (units.floor_to_u64_try() ?? 0).to_f64() == units
+		}
+		var $exact = True
+		var $shared = { min_x: 0 - F64.highest, min_y: 0 - F64.highest, max_x: F64.highest, max_y: F64.highest }
+		var $extent = { min_x: F64.highest, min_y: F64.highest, max_x: 0 - F64.highest, max_y: 0 - F64.highest }
+		for s in segments {
+			if !MetricsInternals.safe_axis(s.a.x) or !MetricsInternals.safe_axis(s.a.y)
+				or !MetricsInternals.safe_axis(s.b.x) or !MetricsInternals.safe_axis(s.b.y) {
+				return General
+			}
+			$exact = $exact and exact_grid(s.a.x) and exact_grid(s.a.y) and exact_grid(s.b.x) and exact_grid(s.b.y)
+			box = RouteIndex.segment_extent(s.a, s.b)
+			$extent = RouteIndex.enclose($extent, box)
+			$shared = { min_x: $shared.min_x.max(box.min_x), min_y: $shared.min_y.max(box.min_y), max_x: $shared.max_x.min(box.max_x), max_y: $shared.max_y.min(box.max_y) }
+		}
+		# No two boxes can be pruned if they all cover a common area.
+		if $exact and $shared.min_x < $shared.max_x and $shared.min_y < $shared.max_y {
+			return General
+		}
+		by_x = $extent.max_x - $extent.min_x >= $extent.max_y - $extent.min_y
+		low = |s| if by_x {
+			s.a.x.min(s.b.x)
+		} else {
+			s.a.y.min(s.b.y)
+		}
+		high = |s| if by_x {
+			s.a.x.max(s.b.x)
+		} else {
+			s.a.y.max(s.b.y)
+		}
+		order = MetricsInternals.start_order(segments, low)
+		at = |i| {
+			index = match order {
+				Ascending => i
+				Descending => segments.len() - 1 - i
+				Sorted(ranks) => ranks.get(i) ?? crash "missing segment rank"
+			}
+			segments.get(index) ?? crash "missing ordered segment"
+		}
+		# With little overlap on the longer axis, the sorted starts
+		# suffice. Bound the trial before building the full range tree.
+		if $exact {
+			var $count = 0.U64
+			var $fuel = 8 * segments.len()
+			var $i = 0.U64
+			while $i < segments.len() and $fuel > 0 {
+				s = at($i)
+				stop = high(s)
+				var $j = $i + 1
+				while $j < segments.len() {
+					t = at($j)
+					if low(t) > stop {
+						break
+					}
+					if s.route != t.route and MetricsInternals.proper_crossing(s.a, s.b, t.a, t.b) {
+						$count = $count + 1
+					}
+					$j = $j + 1
+				}
+				$fuel = $fuel - ($j - $i - 1).min($fuel)
+				$i = $i + 1
+			}
+			if $i == segments.len() {
+				return Count($count)
+			}
+		}
+		Count(MetricsInternals.range_crossings(segments.len(), at, $exact))
+	}
+
+	# Index eight adjacent segments together. Each internal node
+	# encloses two children. The tree uses linear space even if
+	# every segment intersects every other segment.
+	range_crossings : U64, (U64 -> Segment), Bool -> U64
+	range_crossings = |n, at, exact| {
+		width = 8.U64
+		groups = (n + width - 1) // width
+		var $boxes = List.with_capacity(groups)
+		for g in 0..<groups {
+			first = at(g * width)
+			var $box = RouteIndex.segment_extent(first.a, first.b)
+			for i in (g * width + 1)..<((g + 1) * width).min(n) {
+				s = at(i)
+				$box = RouteIndex.enclose($box, RouteIndex.segment_extent(s.a, s.b))
+			}
+			$boxes = $boxes.append($box)
+		}
+		boxes = $boxes
+		ranges = RouteIndex.ranges_for(boxes)
+		var $total = 0.U64
+		for i in 0..<n {
+			s = at(i)
+			bounds = RouteIndex.segment_extent(s.a, s.b)
+			# Start with the tail of this leaf, then only visit later
+			# leaves in the traversal. Every pair is tested at most once.
+			first = groups + i // width
+			var $node = first
+			while $node != 0 {
+				box = RouteIndex.bound_at(boxes, ranges, $node)
+				hit = $node == first or if exact {
+					box.max_x > bounds.min_x and box.max_y > bounds.min_y and box.min_x < bounds.max_x and box.min_y < bounds.max_y
+				} else {
+					MetricsInternals.straddles(s, box)
+				}
+				if hit and $node < groups {
+					$node = $node * 2
+				} else {
+					if hit {
+						start = ($node - groups) * width
+						var $j = if $node == first {
+							i + 1
+						} else {
+							start
+						}
+						stop = (start + width).min(n)
+						while $j < stop {
+							t = at($j)
+							if s.route != t.route and MetricsInternals.proper_crossing(s.a, s.b, t.a, t.b) {
+								$total = $total + 1
+							}
+							$j = $j + 1
+						}
+					}
+					# Skip the entire subtree by climbing past right children.
+					while $node % 2 == 1 {
+						$node = $node // 2
+					}
+					if $node > 0 {
+						$node = $node + 1
+					}
+				}
+			}
+		}
+		$total
+	}
+
 	# Thread the positioned nodes of each component in source order so the
 	# sum visits precisely the same pairs, in the same floating-point order.
 	successors : Paths.Adjacency, U64 -> List(U64)
@@ -398,7 +596,9 @@ Metrics :: {}.{
 	## from 1e-120 to 1e150.
 	## Straight lines from one column to another with integer coordinates
 	## smaller than 2^25 in magnitude also take O(n log n) time at most.
-	## Other routes use pairwise tests, quadratic in the segment count.
+	## Other drawings use segment bounds to skip distant groups.
+	## Storage is linear. Overlapping bounds, nearly collinear routes
+	## and extreme coordinates can still require quadratic time.
 	crossings : List(Geom.Route) -> U64
 	crossings = |routes| {
 		if routes.len() < 2 {
@@ -414,21 +614,24 @@ Metrics :: {}.{
 				Count(total) => return total
 				General => {}
 			}
+			match MetricsInternals.diagonal_crossings(segments) {
+				Count(total) => return total
+				General => {}
+			}
 		}
-		segments.fold_with_index(
-			0,
-			|total, s1, i|
-				segments.fold_with_index(
-					total,
-					|acc, s2, j| {
-						if j > i and s1.route != s2.route and MetricsInternals.proper_crossing(s1.a, s1.b, s2.a, s2.b) {
-							acc + 1
-						} else {
-							acc
-						}
-					},
-				),
-		)
+		var $total = 0.U64
+		for i in 0..<segments.len() {
+			s = segments.get(i) ?? crash "missing segment"
+			var $j = i + 1
+			while $j < segments.len() {
+				t = segments.get($j) ?? crash "missing later segment"
+				if s.route != t.route and MetricsInternals.proper_crossing(s.a, s.b, t.a, t.b) {
+					$total = $total + 1
+				}
+				$j = $j + 1
+			}
+		}
+		$total
 	}
 
 	## How many corners the reader's eye must follow along the edges.
@@ -663,11 +866,62 @@ expect {
 	Metrics.crossings(List.repeat(h, 20).append(v)) == 0
 }
 
-## A diagonal segment anywhere in the drawing needs the general test.
+## A single diagonal crosses every horizontal row.
 expect {
 	p = Geom.point
 	rows = List.repeat(Line(p(0, 1), p(3, 1)), 20)
 	Metrics.crossings(rows.append(Line(p(0, 0), p(2, 2)))) == 20
+}
+
+## The sorted scan must not count two visits to the same point or
+## two crossing segments from a single path.
+expect {
+	p = Geom.point
+	path = Polyline([p(0, 0), p(4, 4), p(0, 4), p(4, 0)])
+	others = List.repeat(Line(p(4, 0), p(8, 4)), 16)
+	Metrics.crossings(others.append(path)) == 0
+}
+
+## Adjacent diagonal pairs in descending order. The final unpaired
+## segment touches its neighbors only at the boundary.
+expect {
+	p = Geom.point
+	routes = List.repeat({}, 39).map_with_index(
+		|_, i| {
+			y = (i // 2).to_f64() * 4 + 0.25
+			if i % 2 == 0 {
+				Line(p(0, y), p(4, y + 4))
+			} else {
+				Line(p(4, y), p(0, y + 4))
+			}
+		},
+	)
+	Metrics.crossings(routes) == 19 and Metrics.crossings(routes.rev()) == 19
+}
+
+## These nearly collinear segments have disjoint extents, but their
+## rounded orientation signs can disagree with exact arithmetic. The
+## range test must preserve the same signs as a single pair comparison.
+expect {
+	p = Geom.point
+	a = Line(p(13, 7.571112416723811), p(7, 4.07675283977436))
+	b = Line(p(27, 15.72461809627253), p(33, 19.218977673221982))
+	routes = List.repeat(a, 10).concat(List.repeat(b, 13))
+	Metrics.crossings(routes) == 130 * Metrics.crossings([a, b])
+}
+
+## Overlapping projections can exhaust the sorted scan. Every pair
+## crosses within each group, and none cross between the groups.
+expect {
+	p = Geom.point
+	routes = List.repeat({}, 99).map_with_index(
+		|_, i| {
+			k = (i % 33).to_f64()
+			y = (i // 33).to_f64() * 40
+			Polyline([p(0, y + k), p(200, y + 32 - k)])
+		},
+	)
+	Metrics.crossings(routes) == 3 * 33 * 16
 }
 
 ## No routes means no crossings.
@@ -805,7 +1059,14 @@ expect {
 	for n in 0..<40 {
 		lines = List.repeat({}, n).map_with_index(
 			|_, i| {
-				a: Geom.point(11, ((7 * i + n) % 9).to_f64()),
+				a: Geom.point(
+					if n % 2 == 0 {
+						11
+					} else {
+						11.5
+					},
+					((7 * i + n) % 9).to_f64(),
+				),
 				b: Geom.point(-3, ((3 * i + n) % 11).to_f64()),
 			},
 		)
