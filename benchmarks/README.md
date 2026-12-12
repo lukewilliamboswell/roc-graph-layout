@@ -47,6 +47,7 @@ stress iterations, so projection has to do the work. The
 | Does rule order change the cost of alignment? | Compare `constrained-align-forward` and `constrained-align-reverse` with `constrained-align-hub`. All three align every node on the path. The hub always names node zero second. |
 | How far does one pin move a bound? | Compare `constrained-gap-first` with `constrained-gap-first-reverse`, `constrained-gap-last` and `constrained-gap-unpinned`. The gaps are identical. The first two apply them in opposite orders. |
 | How much work does one force iteration add? | `force-star-zero` and `force-star` start with the same prepared star and seed. Only the second runs the simulation. |
+| Does a loop turn before its neighbor? | `route-loop-blocked` places another node across the approach to a lane. `route-loop-clear` moves it farther away. The scale check verifies both ports and the clearance after it stops timing. |
 | How expensive is sharing a port? | Compare `route-shared-port` with its `-no-refinement`, `-no-penalty` and `-no-gap` variants. Each changes one setting on the same set of edges. |
 | Do two adjacent hubs slow down circular layout? | Compare `circular-double-star` with `circular-shuffled-hubs` and `circular-parallel-hubs`. Hub degrees stay the same as leaf order and the number of distinct neighbors change. |
 | Does exact preparation depend on node order? | `stress-prepare-path` and `stress-prepare-folded-path` number the same path differently. Compare them with cycles, stars and double stars. These stop before the first iteration. |

@@ -6,6 +6,24 @@ import layout.Route
 RouteCases := [].{
 	make : Str, U64 -> Route.Input
 	make = |fixture, n| {
+		if fixture == "loop_blocked" or fixture == "loop_clear" {
+			distance = if fixture == "loop_blocked" {
+				31.F64
+			} else {
+				60.F64
+			}
+			ids = List.repeat(0, n).map_with_index(|_, i| i)
+			nodes = List.repeat({ width: 10, height: 10 }, 2 * n)
+			positions = ids.join_map(|i| [Geom.point(0, i.to_f64() * 100), Geom.point(distance, i.to_f64() * 100)])
+			edges = ids.map(|i| { from: 2 * i, to: 2 * i })
+			ends = ids.join_map(
+				|edge| [
+					{ edge, endpoint: From, attachment: Fixed({ side: Right, offset: 0.25 }) },
+					{ edge, endpoint: To, attachment: Fixed({ side: Right, offset: 0.75 }) },
+				],
+			)
+			return { ..Route.default_input, graph: { nodes, edges }, positions, attachments: ends }
+		}
 		shared = fixture == "shared_port"
 		loops = fixture == "loop_ports"
 		tracks = fixture == "parallel_tracks"
@@ -72,6 +90,27 @@ RouteCases := [].{
 			[]
 		}
 		{ ..Route.default_input, graph: { nodes, edges }, positions, attachments }
+	}
+
+	## Every loop should turn before the neighboring box. Its first
+	## and last points lie on two fixed ports, five units apart.
+	check_loops : Route.Input, List(Geom.Route) -> {}
+	check_loops = |input, routes| {
+		if routes.len() != input.graph.edges.len() {
+			crash "missing loop"
+		}
+		for i in 0..<routes.len() {
+			points = match routes.get(i) {
+				Ok(Polyline(ps)) => ps
+				_ => crash "expected a loop"
+			}
+			neighbor = input.positions.get(2 * i + 1) ?? crash "missing neighbor"
+			right = neighbor.x - 5 - Route.default_settings.obstacle_gap
+			if points.len() < 4 or points.first() != Ok(Geom.point(5, neighbor.y - 2.5)) or points.last() != Ok(Geom.point(5, neighbor.y + 2.5)) or !points.all(|point| point.x <= right) {
+				crash "loop left its fixed ports or crossed the gap"
+			}
+		}
+		{}
 	}
 
 	## The dense fixture puts one 24 by 16 node on each successive layer.
@@ -165,4 +204,15 @@ expect {
 	vertical = |x| RouteCases.clear_segment(centers, edge, Geom.point(x, -40), Geom.point(x, 40))
 	horizontal = |y| RouteCases.clear_segment(centers, edge, Geom.point(-24, y), Geom.point(24, y))
 	vertical(20) and !vertical(19) and horizontal(16) and !horizontal(15) and horizontal(-40)
+}
+
+expect {
+	for name in ["loop_blocked", "loop_clear"] {
+		input = RouteCases.make(name, 3)
+		match Route.layout(input, Route.default_settings) {
+			Ok(value) => RouteCases.check_loops(input, value.layout.routes)
+			Err(_) => crash "invalid loop fixture"
+		}
+	}
+	True
 }

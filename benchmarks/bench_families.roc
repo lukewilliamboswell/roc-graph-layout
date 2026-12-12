@@ -232,6 +232,8 @@ target = Star.suite([
 	shared_port("shared port without gap", { ..Route.default_settings, edge_gap: 0 }),
 	route("parallel_tracks", [30, 60, 120]),
 	route("loop_ports", [30, 60, 120]),
+	route("loop_blocked", [125, 250, 500, 1000]),
+	route("loop_clear", [125, 250, 500, 1000]),
 ])
 
 ## Measure the public grouped API, including import and export. The phase

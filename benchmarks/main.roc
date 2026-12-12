@@ -310,12 +310,16 @@ run_case! = |family, operation, source, fixture, n, seed| {
 			_ => crash "unknown routing operation"
 		}
 		_ = Measure.start!({})
-		result = Route.layout(input, settings)
-		observation = match result {
-			Ok(value) => value.layout.routes.len() + value.layout.positions.len()
+		match Route.layout(input, settings) {
+			Ok(value) => {
+				measured = Measure.finish!(value.layout.routes.len() + value.layout.positions.len())
+				if fixture == "loop_blocked" or fixture == "loop_clear" {
+					RouteCases.check_loops(input, value.layout.routes)
+				}
+				measured
+			}
 			Err(_) => crash "invalid route benchmark input"
 		}
-		Measure.finish!(observation)
 	} else {
 		routes = Generators.routes(fixture, n)
 		_ = Measure.start!({})
