@@ -7,17 +7,22 @@
 :sectanchors:
 
 [.lead]
-roc-graph-layout computes deterministic node positions, edge routes and drawing
-bounds for Roc programs. Your application supplies the graph and the actual
-sizes of its nodes; the package does not choose fonts, measure labels or render
-the result.
+Use roc-graph-layout to place sized nodes and route edges in your own
+renderer. The separate Mermaid package turns diagram text into SVG.
+
+* xref:overview.adoc#graph-geometry[Draw a build pipeline] and read its coordinates.
+* xref:choosing-a-layout.adoc#choosing-a-layout[Choose a layout] for your data.
+* xref:overview.adoc#draw-mermaid-text[Draw a Mermaid diagram] and adjust its appearance.
+* xref:contributing.adoc#contributing[Check a change] to a package or the manual.
 
 ifdef::backend-html5[]
-link:roc-graph-layout.pdf[Download this guide as a PDF] ·
+link:roc-graph-layout.pdf[Download the PDF] ·
 https://lukewilliamboswell.github.io/roc-graph-layout/docs/[API reference] ·
-https://github.com/lukewilliamboswell/roc-graph-layout[View roc-graph-layout on GitHub].
+https://github.com/lukewilliamboswell/roc-graph-layout[Source code]
 endif::[]
 
 include::overview.adoc[leveloffset=+1]
 
 include::choosing-a-layout.adoc[leveloffset=+1]
+
+include::contributing.adoc[leveloffset=+1]

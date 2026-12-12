@@ -1,53 +1,72 @@
-# Performance harness
+# Measure layout performance
 
-The harness builds one optimized native Roc executable against a minimally
-vendored Zig platform. Explicit measurement markers exclude fixture creation
-and reporting. Allocation fields count bytes requested through `roc_alloc`,
-`roc_realloc`, and `roc_dealloc`; they are not operating-system RSS.
+Run these commands from the repository root with the latest Roc nightly
+on your path. Blueprint supplies Zig and the compiler for the scripts.
+Use [roc-star workloads](#roc-star-workloads) to isolate a phase and
+the native harness to compare revisions on the same fixtures.
 
-Run it through Blueprint, which supplies Zig and the script compiler, with the
-latest Roc nightly as `roc` on `PATH`:
+## Compare two revisions
+
+`blueprint run bench -- smoke` builds with `--opt=dev`. It checks that
+the cases run and repeat their observations and allocation counts.
+For timings, use `scale`, which builds with `--opt=speed`. Run the first
+command on the baseline and the other two after your change, keeping the
+same machine and compiler.
 
 ```sh
-blueprint run bench -- smoke
-blueprint run bench -- scale --output benchmarks/results/local
-blueprint run bench -- compare baseline/samples.jsonl candidate/samples.jsonl
+blueprint run bench -- scale --output benchmarks/results/before
+blueprint run bench -- scale --output benchmarks/results/after
+blueprint run bench -- compare benchmarks/results/before benchmarks/results/after
 ```
 
-`smoke` and `scale` run the cases in `cases/<tier>.jsonl` and write
-`samples.jsonl`, `summary.csv` and `summary.md` to `results/<tier>`, or to
-the `--output` directory. `compare` also accepts two results directories.
+Each case in [the scale list](cases/scale.jsonl) runs in a fresh process
+per sample. Measurement excludes fixture creation and reporting. Inspect
+`samples.jsonl` for failures and timeouts. A failed sample can skip later
+sizes in its series. `compare` uses the last successful sample of each
+shared case, so review the median results in `summary.csv` or `summary.md`
+as well.
 
-Every sample runs in a fresh process. Generated fixtures provide scale ladders;
-the `fixtures` package contains small graphs imported at compile time.
+Compare at least three increasing sizes and include a control that isolates
+the suspected phase. Track edges and intermediate points alongside the
+node count. Read four measurements separately.
+
+| Measurement | What it tells you |
+| --- | --- |
+| `elapsed_ns` | Time inside the measurement markers |
+| `alloc_calls` and `realloc_calls` | How often the program asks the allocator for space |
+| `bytes_requested` | Cumulative requested bytes, including repeated copies |
+| `peak_extra_bytes` | Maximum increase in live bytes above the starting level |
+
+For example, if doubling the size doubles allocation calls and quadruples
+requested bytes, look for a growing list copied per update. If only time
+quadruples, check for repeated scans. Confirm either explanation with an
+isolated workload. The allocator counters exclude memory outside the Roc
+allocator. See the [platform provenance](platform/PROVENANCE.md) for native
+build inputs.
 
 ## roc-star workloads
 
-Three apps describe the same costs as `Bench` workloads of the
-[roc-star](https://github.com/lukewilliamboswell/roc-star) platform, which
-measures instructions, time and allocations at doubling sizes, fits how each
-grows, and names the functions that carry the growth:
-
-- `package/bench_layered.roc`: each layered phase (cycle breaking, ranking,
-  virtual chains, ordering, crossing count, transposition, compaction,
-  placement, routing) and the one-call layout, on chains, trees, grids,
-  flowchart DAGs, dense DAGs, wide fans, deep graphs and long spans. It sits
-  in `package/` to reach the internal phases.
-- `package/bench_flow.roc`: the coordinated flow phases of
-  `package/flow_phase_bench.roc`, on its chain and wide graphs.
-- `benchmarks/bench_families.roc`: the other families of `cases/scale.jsonl`.
-
-roc-star has no release yet, so these apps use a checkout beside this
-repository (`../roc-fuzz`), and CI does not build them. Build without
-`--fuzz`, with `--debug`:
+The targets use the published [roc-star 0.10.0 platform](https://github.com/lukewilliamboswell/roc-star/releases/tag/0.10.0).
+Run `blueprint run star` for a smoke check. For measurements, build the
+workload with optimization and debug symbols. Coverage instrumentation
+changes comparison costs, so omit `--fuzz`.
 
 ```sh
-roc build --debug package/bench_layered.roc --output=layered-bench
-./layered-bench bench                        # every workload
-./layered-bench bench 'rank dag' --agent     # one workload, as Markdown
-./layered-bench bench 'rank dag' --sizes=500,1000,2000,4000,8000
+roc build --opt=speed --debug package/bench_layered.roc --output=layered-bench
+./layered-bench bench --list
+./layered-bench bench 'rank dag' --sizes=125,250,500,1000 --agent
 ```
 
-A case's size is the node count of its graph (the edge count for the flow
-and route workloads); each shape fixes how edges, layers and virtual nodes
-follow from it. Results go to `.roc-star/bench`.
+| Target | Cases |
+| --- | --- |
+| [Layered](../package/bench_layered.roc) | One-call layouts and separate ranking, ordering, placement and routing phases by node count |
+| [Coordinated flows](../package/bench_flow.roc) | Chains and wide flows by edge count, including a label-free control |
+| [Layout families](bench_families.roc) | Public operations on generated fixtures, including tree depth, ring order, solver iterations, packing, overlap and routing |
+| [Flow layering](../package/measure_flow_layering.roc) | Fixed examples with separate preparation, control and layering measurements. Run this target with `check`. |
+
+The first three targets support `bench`. Phase workloads build
+earlier phases in `setup`. Read `.roc-star/bench/bench.json` for case
+measurements and profiles. `--agent` compares medians with the preceding
+run in the same output directory. If hardware counters are unavailable,
+use wall time and allocator measurements. Growth fits describe the sampled
+sizes and shapes. They do not prove a bound on other inputs.

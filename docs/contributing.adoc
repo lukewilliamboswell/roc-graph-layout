@@ -1,0 +1,81 @@
+[#contributing]
+= Check a change
+
+Install the https://github.com/lukewilliamboswell/roc-blueprint/releases[Blueprint release]
+named in `Blueprint.roc`. Put the latest Roc nightly on your path as `roc`.
+Blueprint supplies a separate compiler for the scripts. Run the commands
+below from the repository root. The example checks regenerate the example
+drawings, so save any edits to those files first.
+
+[source,sh]
+----
+blueprint check
+blueprint run check
+----
+
+For a smaller check during development, use `blueprint run policy` to check
+repository conventions or `blueprint run star` to exercise the roc-star
+targets. Run `blueprint run bench -- smoke` to test the native benchmark
+harness. See the
+https://github.com/lukewilliamboswell/roc-graph-layout/blob/main/benchmarks/README.md[benchmark guide]
+to measure growth.
+
+== Test a layout change
+
+Start with the module you changed. For example, these commands format
+Layered, run its tests and check the public package.
+
+[source,sh]
+----
+roc fmt package/Layered.roc
+roc test package/Layered.roc --opt=dev
+roc check package/main.roc
+----
+
+Check source order, empty and degenerate inputs, and independent validation
+errors. For an algorithm with reusable preparation, test that the one-call
+path returns the same geometry as the prepared path. Build and run an
+example as a native executable as well.
+
+[source,sh]
+----
+roc build examples/build_pipeline/main.roc --opt=dev --output=build-pipeline
+./build-pipeline
+----
+
+`blueprint run examples` checks output against `tests/examples.json`. Inspect
+the changed drawings. If the changes are intentional, run
+`blueprint run examples -- --update` and review the recorded differences
+before committing.
+
+== Reproduce a fuzz finding
+
+Use a roc-star build with coverage instrumentation to search for inputs
+on a supported host. For example, this command tests geometry for up to
+60 seconds and stores its corpus separately from other targets.
+
+[source,sh]
+----
+roc build --fuzz package/fuzz_geom.roc --output=fuzz_geom
+./fuzz_geom run .roc-star/corpus/geom --time=60
+----
+
+Save the failing bytes, compiler version and command. Replay the saved
+file with `./fuzz_geom replay finding.bin`, substituting the actual path.
+Add a permanent `expect` with a `## fuzz regression:` comment beside the
+affected code. Include the smallest reproducer when
+https://github.com/lukewilliamboswell/roc-graph-layout/issues[reporting a bug].
+
+== Preview documentation
+
+Edit the chapters included by `docs/index.adoc`. Keep release changes in
+`docs/releases/` and describe each public operation in its Roc module.
+Follow the
+https://lukewilliamboswell.github.io/roc-automation/documentation.html#write-project-documentation[shared documentation guidance]
+and the
+https://gist.github.com/lukewilliamboswell/d233264c1285f907d3442e5a923a9888[writing guide].
+
+`blueprint run site` replaces `dist/site` by default. Inspect the HTML,
+Markdown, PDF and both API references. Use `blueprint run serve` for a
+local preview. Check that chapter links work in each format and that code
+blocks and tables fit on the page.
