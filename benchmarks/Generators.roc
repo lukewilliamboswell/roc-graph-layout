@@ -401,10 +401,40 @@ Generators := [].{
 		),
 	)
 
+	# Every source is pinned. A stricter gap at the hub can affect all
+	# outgoing rules. With the widest gap first it only changes once.
+	hub_validation = |n, shape| {
+		half = n // 2
+		ids = Generators.indices(half)
+		left = ids.map(
+			|i| {
+				gap = if shape == "hub_descending" {
+					half - i
+				} else {
+					i + 1
+				}
+				Separate({ axis: X, first: i, second: half, gap: gap.to_f64() })
+			},
+		)
+		right = ids.drop_first(1).map(|i| Separate({ axis: X, first: half, second: half + i, gap: 1 }))
+		constraints = if shape == "hub_early" {
+			right.concat(left)
+		} else {
+			left.concat(right)
+		}
+		pins = ids.map(|node| { node, x: 0.F64, y: 0.F64 }).append({ node: 2 * half - 1, x: 0, y: 0 })
+		input = { graph: { nodes: List.repeat({ width: 12, height: 8 }, n), edges: [] }, constraints }
+		settings = { ..Constrained.default_settings, max_iterations: 0, pins }
+		{ input, settings, shape }
+	}
+
 	# A closing gap creates a ring. In the tail case only the first two
 	# nodes participate. Interleave odd and even edges to make propagation
 	# between pinned endpoints take many input-order passes.
 	validation = |size, shape| {
+		if shape.starts_with("hub_") {
+			return Generators.hub_validation(size.max(4), shape)
+		}
 		n = size.max(2)
 		paired = shape == "tight" or shape == "loose" or shape == "forward"
 		duplicate = shape == "repeat" or shape == "back"

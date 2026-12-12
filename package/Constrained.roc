@@ -1777,3 +1777,40 @@ expect {
 	ConstrainedInternals.axis_analysis(chain, [], 4, X).problems == []
 		and ConstrainedInternals.axis_analysis(tighter, [], 4, X).problems == [UnsatisfiableSeparation(5)]
 }
+
+## A node with many outgoing rules tightens twice. If its first outgoing
+## gap has already run, the next pass must carry the stronger bound on
+## to the pin. Reversing every arrow exercises the upper bounds too.
+expect {
+	check = |forward| {
+		rule = |a, b, gap| Separate({
+			axis: X,
+			first: if forward {
+				a
+			} else {
+				b
+			},
+			second: if forward {
+				b
+			} else {
+				a
+			},
+			gap,
+		})
+		rules = [
+			rule(0, 2, 1),
+			rule(2, 3, 1),
+			rule(1, 2, 4),
+			rule(2, 5, 1),
+			rule(3, 4, 1),
+		]
+		last = if forward {
+			5.F64
+		} else {
+			-5.F64
+		}
+		pins = [{ node: 0, x: 0, y: 0 }, { node: 1, x: 0, y: 0 }, { node: 4, x: last, y: 0 }]
+		ConstrainedInternals.axis_analysis(rules, pins, 6, X).problems
+	}
+	check(True) == [UnsatisfiableSeparation(1)] and check(False) == [UnsatisfiableSeparation(1)]
+}

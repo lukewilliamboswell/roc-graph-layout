@@ -296,6 +296,38 @@ SeparationGraph :: {}.{
 		)
 	}
 
+	# Incident rows are in input order. On the first change in a pass,
+	# queue the entire row. Further changes only need to queue the rules
+	# visited since that change. The remaining suffix is already pending.
+	Cursor : { round : U64, start : U64 }
+	Pending : { current : List(U64), later : List(U64) }
+	schedule : Pending, U64, List(U64), Cursor, U64, U64 -> { pending : Pending, cursor : Cursor }
+	schedule = |{ current, later }, base, row, cursor, round, slot| {
+		var $later = later
+		var $current = current
+		var $start = if round == cursor.round {
+			cursor.start
+		} else {
+			0
+		}
+		while $start < row.len() {
+			next = row.get($start) ?? crash "missing incident separation"
+			if next > slot {
+				break
+			}
+			$later = SlotSet.insert($later, base, next)
+			$start = $start + 1
+		}
+		# Every rule starts pending on pass zero.
+		if round != cursor.round {
+			for i in $start..<row.len() {
+				next = row.get(i) ?? crash "missing pending rule"
+				$current = SlotSet.insert($current, base, next)
+			}
+		}
+		{ pending: { current: $current, later: $later }, cursor: { round, start: $start } }
+	}
+
 	# Process exactly the input-order passes that can still change a bound.
 	# A raised lower bound affects outgoing rules, a lowered upper bound
 	# affects incoming rules. Slots already visited wait for the next pass.
@@ -308,7 +340,11 @@ SeparationGraph :: {}.{
 		for i in 0..<rules.len() {
 			$current = SlotSet.insert($current, base, i)
 		}
-		for _ in 0..<(initial.len() + 1) {
+		zero = { round: 0.U64, start: 0.U64 }
+		# A path has no multi-rule rows. Keep no cursor tables for it.
+		var $lower = []
+		var $upper = []
+		for round in 0..<(initial.len() + 1) {
 			while ($current.first() ?? 0) != 0 {
 				slot = SlotSet.first_slot($current, base)
 				$current = SlotSet.toggle($current, { base, slot })
@@ -322,22 +358,28 @@ SeparationGraph :: {}.{
 				}
 				if lo > right.lo {
 					$bounds = $bounds.set(r.right, { ..right, lo }) ?? []
-					for next in EdgeIndex.items(outgoing, r.right) {
-						if next > slot {
-							$current = SlotSet.insert($current, base, next)
-						} else {
-							$later = SlotSet.insert($later, base, next)
+					row = EdgeIndex.items(outgoing, r.right)
+					state = SeparationGraph.schedule({ current: $current, later: $later }, base, row, $lower.get(r.right) ?? zero, round, slot)
+					$current = state.pending.current
+					$later = state.pending.later
+					if row.len() > 1 {
+						if $lower.is_empty() {
+							$lower = List.repeat(zero, initial.len())
 						}
+						$lower = $lower.set(r.right, state.cursor) ?? []
 					}
 				}
 				if hi < left.hi {
 					$bounds = $bounds.set(r.left, { ..left, hi }) ?? []
-					for next in EdgeIndex.items(incoming, r.left) {
-						if next > slot {
-							$current = SlotSet.insert($current, base, next)
-						} else {
-							$later = SlotSet.insert($later, base, next)
+					row = EdgeIndex.items(incoming, r.left)
+					state = SeparationGraph.schedule({ current: $current, later: $later }, base, row, $upper.get(r.left) ?? zero, round, slot)
+					$current = state.pending.current
+					$later = state.pending.later
+					if row.len() > 1 {
+						if $upper.is_empty() {
+							$upper = List.repeat(zero, initial.len())
 						}
+						$upper = $upper.set(r.left, state.cursor) ?? []
 					}
 				}
 			}
