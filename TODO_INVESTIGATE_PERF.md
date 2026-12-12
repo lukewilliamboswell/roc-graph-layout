@@ -10,9 +10,9 @@ example, a program that repeatedly copies one large list can have a small
 live set while requesting gigabytes over a run.
 
 On Apple Silicon with Roc `nightly-2026-12-12-a6ebb0e`, roc-star 0.10.0
-and `--opt=speed`, all 145 scale cases completed, including 447 measured
-samples. The growth suites cover 84 workloads and 414 cases. Of their
-instruction ceilings, 52 are linear, 30 are n log n and two are quadratic.
+and `--opt=speed`, all 203 scale cases completed, including 621 measured
+samples. The growth suites cover 104 workloads and 512 cases. Of their
+instruction ceilings, 82 are linear, 20 are n log n and two are quadratic.
 The ceilings apply to the listed fixtures and ranges. They do not prove
 worst-case complexity.
 
@@ -27,39 +27,48 @@ concurrently, so prefer instructions to elapsed time for comparisons.
 
 | Workload | Size | Exponent | Reference instructions | Current instructions | Requested MB | Peak live MB |
 |---|---:|---:|---:|---:|---:|---:|
-| grouped nested star (families) | 50–800 | 1.05 | — | 224.83 | 18.11 | 4.90 |
-| grouped model order (families) | 12–192 | 1.00 | — | 308.24 | 32.51 | 8.64 |
-| grouped model order default seed (families) | 12–192 | 1.00 | — | 307.72 | 32.49 | 8.64 |
-| grouped end labels (families) | 51–801 | 1.01 | — | 99.30 | 12.96 | 3.00 |
-| grouped label control (families) | 51–801 | 1.00 | — | 87.60 | 8.19 | 2.15 |
-| project ordered rules (families) | 125–2,000 | 0.98 | — | 3.56 | 2.01 | 0.45 |
-| project reversed rules (families) | 125–2,000 | 0.98 | — | 3.66 | 2.10 | 0.50 |
-| constrained path, one iteration (families) | 32–256 | 1.83 | 65.90 | 14.75 | 1.86 | 0.57 |
-| constrained path, 16 pivots (families) | 125–2,000 | 0.99 | — | 18.24 | 2.82 | 0.59 |
-| compound rows (families) | 125–2,000 | 1.00 | 435.59 | 5.65 | 1.60 | 0.74 |
-| metrics disconnected stress (families) | 1,000–16,000 | 1.02 | 7.02 | 6.97 | 2.76 | 0.86 |
-| route shared_port (families) | 125–2,000 | 1.14 | 71,587.97 | 261.12 | 20.55 | 4.73 |
-| route shared port without refinement (families) | 125–2,000 | 1.06 | 13,560.41 | 82.48 | 18.75 | 4.73 |
-| layers wide (flow) | 50–800 | 0.99 | 44.37 | 15.98 | 1.55 | 0.52 |
+| grouped nested star (families) | 50–800 | 1.05 | — | 225.03 | 18.11 | 4.90 |
+| grouped model order (families) | 12–192 | 1.00 | — | 308.53 | 32.51 | 8.64 |
+| grouped model order default seed (families) | 12–192 | 1.00 | — | 308.40 | 32.49 | 8.64 |
+| grouped end labels (families) | 51–801 | 1.01 | — | 99.46 | 12.96 | 3.00 |
+| grouped label control (families) | 51–801 | 1.00 | — | 87.57 | 8.19 | 2.15 |
+| project ordered rules (families) | 125–2,000 | 0.97 | — | 3.56 | 2.01 | 0.45 |
+| project reversed rules (families) | 125–2,000 | 0.98 | — | 3.62 | 2.05 | 0.50 |
+| constrained path, one iteration (families) | 32–256 | 1.82 | 65.90 | 14.75 | 1.86 | 0.57 |
+| constrained path, 16 pivots (families) | 125–2,000 | 0.99 | — | 18.22 | 2.82 | 0.59 |
+| compound rows (families) | 125–2,000 | 1.00 | 435.59 | 5.66 | 1.60 | 0.74 |
+| metrics disconnected stress (families) | 1,000–16,000 | 1.02 | 7.02 | 6.98 | 2.76 | 0.86 |
+| route shared_port (families) | 125–2,000 | 1.13 | 71,587.97 | 167.69 | 20.48 | 4.73 |
+| route shared port without refinement (families) | 125–2,000 | 1.06 | 13,560.41 | 71.79 | 18.68 | 4.73 |
+| layers wide (flow) | 50–800 | 0.99 | 44.37 | 15.97 | 1.55 | 0.52 |
 | labels wide (flow) | 50–800 | 1.02 | 97.86 | 7.38 | 3.20 | 0.66 |
 | layout wide (flow) | 50–800 | 0.99 | 514.75 | 84.30 | 6.96 | 1.68 |
-| place and route independent copies (flow) | 8–64 | 1.00 | 162.00 | 152.92 | 14.23 | 3.00 |
-| layout grid (layered) | 125–2,000 | 1.03 | 1,644.61 | 228.29 | 23.31 | 4.78 |
-| layout dense (layered) | 125–2,000 | 1.20 | 26,159.25 | 18,819.96 | 704.62 | 68.04 |
-| layout wide (layered) | 125–2,000 | 1.03 | 70,592.61 | 199.15 | 33.96 | 9.58 |
-| route dag (layered) | 125–2,000 | 1.15 | 275.15 | 317.91 | 29.78 | 2.53 |
-| route grid (layered) | 125–2,000 | 1.04 | — | 183.85 | 15.16 | 4.34 |
-| route wide (layered) | 125–2,000 | 1.03 | 70,864.90 | 153.50 | 24.21 | 9.11 |
-| rank grid (layered) | 125–2,000 | 1.01 | 1,456.94 | 1.21 | 0.12 | 0.09 |
-| rank dag (layered) | 125–2,000 | 1.04 | 90.38 | 9.55 | 1.15 | 0.53 |
+| place and route independent copies (flow) | 8–64 | 1.00 | 162.00 | 152.85 | 14.23 | 3.00 |
+| layout grid (layered) | 125–2,000 | 1.03 | 1,644.61 | 185.62 | 22.91 | 4.78 |
+| layout dense (layered) | 125–2,000 | 1.08 | 26,159.25 | 6,319.04 | 437.13 | 24.65 |
+| layout wide (layered) | 125–2,000 | 1.03 | 70,592.61 | 192.36 | 33.38 | 9.58 |
+| layout deep (layered) | 125–2,000 | 1.00 | 978.85 | 742.41 | 69.24 | 5.04 |
+| route dag (layered) | 125–2,000 | 1.16 | 275.15 | 268.87 | 29.02 | 2.53 |
+| route grid (layered) | 125–2,000 | 1.04 | — | 136.93 | 15.16 | 4.34 |
+| route deep (layered) | 125–2,000 | 0.95 | — | 337.22 | 25.19 | 4.35 |
+| route dense (layered) | 125–500 | 1.06 | — | 892.17 | 28.69 | 5.18 |
+| route wide (layered) | 125–2,000 | 1.04 | 70,864.90 | 142.31 | 24.11 | 9.11 |
+| rank grid (layered) | 125–2,000 | 1.01 | 1,456.94 | 1.20 | 0.12 | 0.09 |
+| rank dag (layered) | 125–2,000 | 1.04 | 90.38 | 9.53 | 1.15 | 0.53 |
+| rank dense (layered) | 125–2,000 | 1.01 | 49.42 | 3.71 | 0.22 | 0.19 |
 | virtual chains longspan (layered) | 32–512 | 1.87 | 9.80 | 9.66 | 4.85 | 2.84 |
+| order dag (layered) | 125–2,000 | 1.17 | 94.85 | 30.17 | 1.76 | 0.31 |
+| order dense (layered) | 125–2,000 | 1.09 | 1,278.27 | 434.93 | 27.21 | 4.91 |
+| transpose fan (layered) | 125–2,000 | 1.04 | — | 2.54 | 0.27 | 0.10 |
+| transpose fan_control (layered) | 125–2,000 | 1.00 | — | 1.31 | 0.03 | 0.02 |
 
-Sizes count nodes except for route fixtures in the family suite, which
-count edges, and coordinated flows, which count edges or repeated copies.
+Sizes count nodes in the layered suite and nodes per layer for the two
+transpose fixtures. The family suite counts edges for routing and nodes
+otherwise. Coordinated flows count edges or repeated copies.
 Use the workload name before the parentheses to select it in the
 corresponding benchmark executable.
 
-## Ranking and routing
+## Ranking and ordering
 
 The grid ranking control isolates a graph whose edges already meet their
 minimum spans. Returning those ranks avoids unnecessary exchanges. For
@@ -73,15 +82,79 @@ unit edges produced by splitting. The long-span fixture produces
 quadratically many unit edges. The separate `virtual chains per expanded
 edge` workload checks linear growth against that output size.
 
+Run the `sparse-bridges` example in `fuzz_layered_scaling.roc` to check
+a graph where connecting copies changes the ranking work. One copy
+already meets all minimum spans. With bridges, different sources need
+different starting ranks. Walking each connected component in both
+directions tests whether all spans can still be met exactly. Isolated
+nodes need no traversal. In the optimized build, 2 through 64 joined
+copies all took 18 allocations. Keep the development build in the checks
+too. Its allocation counts depend on the compiler.
+
+The `transpose fan` case moves a hub past each neighbor. Looking up
+each position in the sorted list of neighbors avoids rescanning that
+list for each swap. At widths of 500, 1,000 and 2,000, the pass fell
+from 5.23, 18.47 and 69.11 million instructions to 0.60, 1.23 and 2.54
+million. For a DAG, compare the number of rounds as well as the number
+of edges after splitting. The smallest case stopped after two rounds.
+The larger cases ran four.
+
+## Preparation and position hints
+
+Use the `prepare chain` cases to isolate validation of one rule at a
+time. At 2,000 nodes, attaching both ends of every edge requested
+385 MB when duplicate checks scanned earlier declarations. Indexing
+the endpoints reduced that to 1.38 MB and preserved which declaration
+gets the diagnostic.
+
+The `hints chain reflow` case supplies a position for every node. At
+2,000 nodes, looking up the last valid hint by node cut requests from
+198 MB to under 6 MB, while peak live memory rose from 0.39 to 0.47 MB.
+The wide cases test preserving a preferred order and resolving a conflict
+with a required order. Many conflicting rules can still cause repeated
+searches and moves.
+
+## Routing quality and cost
+
 The wide layout routes many long legs. Bounding boxes let the router skip
 empty ranges, and shared-length scores can combine whole subtrees when
 the sum is exact. The grid control exposed a cost when short legs arrived
 in diagonal order. Short routes use spatial cells to keep nearby edges
-together. The DAG control still uses more instructions than the reference.
-Compare the two shared-port rows to separate refinement from route
-construction. Both can grow faster than linearly.
+together. For a tall or wide drawing, strips can keep nearby connections
+together along one axis. Shared endpoint segments need one contact check
+across the candidate routes. Compare the two shared-port rows to separate
+refinement from route construction. Both can grow faster than linearly.
 
-## Routing quality and cost
+The `sorted-shared-port` example in `fuzz_route_ports.roc` repeats a
+group of 29 ends. On Roc 0.1.0 with `--opt=dev`, copying ordered runs
+at each merge level accounted for 15,314 allocations at 64 groups.
+Returning the original order after one scan cut total ranking allocations
+from 19,393 to 1,990. The optimized nightly build also benefits.
+
+| Ordered groups | Time (µs) | Instructions | Allocation calls | Requested bytes | Peak live bytes |
+|---|---:|---:|---:|---:|---:|
+| 16 | 2.33 | 43,737 | 3 | 18,592 | 11,160 |
+| 32 | 4.71 | 86,377 | 3 | 37,152 | 22,296 |
+| 64 | 8.96 | 171,657 | 3 | 74,272 | 44,568 |
+
+At 64 groups the previous optimized build took 19 µs and 375,773
+instructions. Reversing the ends within each group still took about
+1.28 million instructions in both builds.
+
+The `route dense` growth check covers 125 to 500 nodes. The native
+`unguided-dense` series also covers 1,000. At that size a long detour
+can exhaust the search budget. The first pass skips distant grid points
+whose cost cannot beat the current limit. If the search needs one, it
+restarts without that limit. On the same fixture this cut peak memory
+from about 501 MiB to 83 MiB. The increase from 500 to 1,000 nodes
+shows why the growth fit for smaller graphs cannot predict this cost.
+
+| Unguided nodes | Time (ms) | Allocation calls | Requested MB | Peak live MB |
+|---|---:|---:|---:|---:|
+| 125 | 82 | 32,016 | 6.78 | 0.96 |
+| 250 | 179 | 66,914 | 17.42 | 2.35 |
+| 500 | 364 | 136,751 | 28.69 | 4.65 |
+| 1,000 | 5,847 | 277,495 | 726.08 | 86.55 |
 
 The parallel-track fixture puts three edges between each pair of nodes.
 At 30, 60 and 120 edges the original routes crossed 20, 40 and 80 times.
@@ -92,9 +165,25 @@ bytes from 745,449 to 589,417. Peak live bytes rose from 127,792 to
 requested bytes. The same-port loop control now has four turns per edge.
 Its previous zero bends came from collapsed loops.
 
-The dedicated quality target checks geometry separately from throughput.
-The scale cases count routes, so a faster run cannot establish that the
-result still clears boxes or keeps tracks separate.
+The scale cases count routes. Use the [routing quality tests](package/fuzz_route_quality.roc)
+to check the drawing itself. Run the fixed regressions first, then vary
+the gaps, port order and obstacles with coverage instrumentation.
+
+```sh
+roc test package/fuzz_route_quality.roc
+mkdir -p .roc-star/corpus/fuzz_route_quality
+roc build --fuzz package/fuzz_route_quality.roc --output=.roc-star/route-quality
+.roc-star/route-quality run .roc-star/corpus/fuzz_route_quality --seed=9 --runs=3000
+```
+
+When a route looks wrong, reduce it to the boxes and connections that
+still trigger the problem. Check a measurable property such as clearance
+or the number of bends in both orientations. Keep a failing input as a
+named example and a regression test. For larger drawings,
+`blueprint run check` tests the paths in the build pipeline, cloud deployment and UML
+component examples before comparing the SVGs. The manual
+[Routing quality workflow](.github/workflows/fuzz.yml) runs six campaigns
+on the default branch and saves reports and reproducers.
 
 ## Grouped flows and labels
 
@@ -150,6 +239,29 @@ The retained guard passed on both compilers. A native comparison against
 the stateful ordering matched on 20,000 inputs. Port ordering still uses
 the relation table.
 
+## Force layout
+
+The disconnected fixture contains short paths. The hinted control uses
+zero iterations and skips packing. It still requested 32.34 MB for
+2,000 nodes when each component rebuilt a node-sized lookup and scanned
+every edge. Preparation now groups nodes and springs once in source
+order. The table compares medians at 500, 1,000 and 2,000 nodes with
+the implementation at `f30d260`.
+
+| Disconnected placement | Time (µs) | Allocation calls | Requested MB | Peak live MB |
+|---|---:|---:|---:|---:|
+| Hinted, reference | 153 / 547 / 2,023 | 1,253 / 2,503 / 5,003 | 2.08 / 8.17 / 32.34 | 0.02 / 0.04 / 0.08 |
+| Hinted | 16 / 31 / 63 | 501 / 1,001 / 2,001 | 0.05 / 0.10 / 0.19 | 0.01 / 0.02 / 0.03 |
+| One iteration, reference | 340 / 948 / 2,788 | 3,416 / 6,804 / 13,615 | 2.54 / 9.07 / 34.17 | 0.03 / 0.06 / 0.11 |
+| One iteration | 174 / 352 / 717 | 2,414 / 4,802 / 9,613 | 0.49 / 0.97 / 1.96 | 0.03 / 0.06 / 0.11 |
+| Including preparation | 187 / 380 / 782 | 2,447 / 4,839 / 9,654 | 0.58 / 1.16 / 2.38 | 0.04 / 0.09 / 0.18 |
+
+Coincident hints test the seeded jitter that separates stationary nodes.
+The first stationary node triggers a single check for repeated positions.
+Identical positions take one scan. Mixed positions may need sorting.
+A connected star still uses a spatial tree to approximate repulsion.
+Setting the opening angle to zero requests exact pairwise forces.
+
 ## Constraints and overlap
 
 The exact constrained solver computes a distance for every pair.
@@ -167,12 +279,13 @@ control changes only rule order. The clear control requires no merges.
 | Projection | Time (µs) | Allocation calls | Requested bytes | Peak live bytes |
 |---|---:|---:|---:|---:|
 | Ordered chain, reference | 395 / 1,604 / 7,221 | 1,004 / 2,004 / 4,004 | 2,018,040 / 8,036,040 / 32,072,040 | 22,040 / 44,040 / 88,040 |
-| Ordered chain | 22 / 34 / 61 | 8 / 8 / 8 | 26,056 / 52,056 / 104,056 | 28,032 / 56,032 / 112,032 |
-| Reversed chain | 27 / 47 / 89 | 10 / 10 / 10 | 38,024 / 76,024 / 152,024 | 28,032 / 56,032 / 112,032 |
-| Clear | 11 / 10 / 12 | 1 / 1 / 1 | 2,008 / 4,008 / 8,008 | 12,000 / 24,000 / 48,000 |
+| Ordered chain | 24 / 22 / 40 | 8 / 8 / 8 | 26,056 / 52,056 / 104,056 | 28,032 / 56,032 / 112,032 |
+| Reversed chain | 15 / 43 / 85 | 10 / 10 / 10 | 38,024 / 76,024 / 152,024 | 28,032 / 56,032 / 112,032 |
+| Clear | 6 / 6 / 7 | 1 / 1 / 1 | 2,008 / 4,008 / 8,008 | 12,000 / 24,000 / 48,000 |
 
 Indexing incoming constraints and linking block members removes repeated
-global scans on these chains. Absorbing a large block many times can
+global scans on these chains. Strictly descending rules need only a
+reversal to restore order. Absorbing a large block many times can
 still revisit members. Cyclic rules may need repeated relaxation.
 
 Ordered grids and columns of separated boxes at the same sizes needed
