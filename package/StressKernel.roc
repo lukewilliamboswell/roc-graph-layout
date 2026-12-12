@@ -7,11 +7,13 @@ import EdgeRoutes
 StressKernel :: {}.{
 
 	# Members of each component in input order occupy [start, stop).
-	# The node at here owns one distance to each later member.
-	Row : { start : U64, here : U64, stop : U64, offset : U64 }
-	ExactTable : { rows : List(Row), members : List(U64), values : List(F64), terms : F64 }
+	# Offset holds a walk position or a hub and leaf code. For a
+	# general component it starts the distances to all later members.
+	Shape : [Path, Cycle, Hubs, General]
+	Row : { start : U64, here : U64, stop : U64, offset : U64, shape : Shape }
+	ExactTable : { rows : List(Row), members : List(U64), values : List(F64), unit : F64, terms : F64 }
 
-	## `AllPairs` stores one scaled distance per reachable unordered pair.
+	## `AllPairs` represents all distances within each component.
 	## Each node's update visits its component in global source order.
 	##
 	## `PivotRows` is the k-pivot approximation: the pivot node indices in
@@ -77,14 +79,137 @@ StressKernel :: {}.{
 
 	## No distances contribute when there are no iterations or no pairs.
 	empty_table : ExactTable
-	empty_table = { rows: [], members: [], values: [], terms: 0 }
+	empty_table = { rows: [], members: [], values: [], unit: 0, terms: 0 }
+
+	# A connected undirected graph with maximum degree two is a
+	# path (including one isolated vertex) or a cycle. Parallel
+	# edges between two vertices form a two-vertex cycle.
+	Component : { shape : Shape, node : U64, hubs : U64, degree_sum : U64, first : U64, second : U64 }
+
+	degree : Paths.Adjacency, U64 -> U64
+	degree = |adj, i| (adj.offsets.get(i + 1) ?? 0) - (adj.offsets.get(i) ?? 0)
+
+	classify : Paths.Adjacency, { labels : List(U64), count : U64 }, List(U64) -> List(Component)
+	classify = |adj, components, ends| {
+		n = components.labels.len()
+		var $parts = List.repeat({ shape: Cycle, node: 0.U64, hubs: 0.U64, degree_sum: 0.U64, first: n, second: n }, components.count)
+		for i in 0..<n {
+			c = components.labels.get(i) ?? crash "missing component"
+			part = $parts.get(c) ?? crash "missing component summary"
+			d = StressKernel.degree(adj, i)
+			shape = if d > 2 or part.shape == General {
+				General
+			} else if d < 2 {
+				Path
+			} else {
+				part.shape
+			}
+			node = if d < 2 or shape == Cycle {
+				i
+			} else {
+				part.node
+			}
+			next = { ..part, shape, node, degree_sum: part.degree_sum + d }
+			if d > 1 {
+				first = if part.hubs == 0 {
+					i
+				} else {
+					part.first
+				}
+				$parts = $parts.set(c, { ..next, hubs: part.hubs + 1, first, second: i }) ?? []
+			} else {
+				$parts = $parts.set(c, next) ?? []
+			}
+		}
+		# A connected component with n-1 edges is a tree. When only
+		# one or two nodes have degree above one, every leaf is one
+		# hop from its hub, and distinct hubs are neighbors.
+		for c in 0..<components.count {
+			part = $parts.get(c) ?? crash "missing component summary"
+			count = (ends.get(c + 1) ?? 0) - (ends.get(c) ?? 0)
+			if part.shape == General and part.hubs <= 2 and part.degree_sum == 2 * (count - 1) {
+				$parts = $parts.set(c, { ..part, shape: Hubs }) ?? []
+			}
+		}
+		$parts
+	}
+
+	# The low bit selects the hub and the high bit marks a leaf.
+	hub_code : Paths.Adjacency, Component, U64 -> U64
+	hub_code = |adj, part, i| {
+		if i == part.first {
+			return 0
+		}
+		if i == part.second {
+			return 1
+		}
+		slot = adj.offsets.get(i) ?? crash "missing leaf slot"
+		if adj.neighbors.get(slot) == Ok(part.first) {
+			2
+		} else {
+			3
+		}
+	}
+
+	# Distance one counts edges. Distance two counts pairs of
+	# neighbors of one hub. Only leaves on opposite sides are
+	# three hops apart. An overflowing distance contributes nothing.
+	hub_terms : Paths.Adjacency, Component, F64 -> F64
+	hub_terms = |adj, part, unit| {
+		a = StressKernel.degree(adj, part.first).to_f64()
+		b = if part.first == part.second {
+			1.F64
+		} else {
+			StressKernel.degree(adj, part.second).to_f64()
+		}
+		var $sum = a + b - 1
+		if F64.is_finite(2 * unit) {
+			$sum = $sum + (a * (a - 1) + b * (b - 1)) / 2
+		}
+		if F64.is_finite(3 * unit) {
+			$sum = $sum + (a - 1) * (b - 1)
+		}
+		$sum
+	}
+
+	walk_hops : Shape, U64, U64 -> U64
+	walk_hops = |shape, count, delta| if shape == Cycle {
+		delta.min(count - delta)
+	} else {
+		delta
+	}
+
+	distance : ExactTable, Row, U64, U64 -> F64
+	distance = |data, row, k, j| {
+		if row.shape != General {
+			other = (data.rows.get(j) ?? crash "missing component position").offset
+			if row.shape == Hubs {
+				link = if row.offset % 2 == other % 2 {
+					0.U64
+				} else {
+					1
+				}
+				return (row.offset / 2 + other / 2 + link).to_f64() * data.unit
+			}
+			delta = other.max(row.offset) - other.min(row.offset)
+			StressKernel.walk_hops(row.shape, row.stop - row.start, delta).to_f64() * data.unit
+		} else {
+			index = if k < row.here {
+				earlier = data.rows.get(j) ?? crash "missing earlier row"
+				earlier.offset + (row.here - k - 1)
+			} else {
+				row.offset + (k - row.here - 1)
+			}
+			data.values.get(index) ?? crash "missing pair distance"
+		}
+	}
 
 	## Group members once, preserving source order within each component.
 	## Rows stay indexed by source even when components are interleaved.
 	exact_table : Paths.Adjacency, F64, { labels : List(U64), count : U64 } -> ExactTable
 	exact_table = |adj, unit, components| {
 		n = components.labels.len()
-		if adj.neighbors.is_empty() or unit == 0 {
+		if adj.neighbors.is_empty() or !(unit > 0 and F64.is_finite(unit)) {
 			return StressKernel.empty_table
 		}
 		var $ends = List.repeat(0.U64, components.count + 1)
@@ -95,6 +220,7 @@ StressKernel :: {}.{
 			$ends = $ends.set(c + 1, ($ends.get(c + 1) ?? 0) + ($ends.get(c) ?? 0)) ?? []
 		}
 		ends = $ends
+		parts = StressKernel.classify(adj, components, ends)
 		var $cursor = List.repeat(0.U64, components.count)
 		var $members = List.repeat(0.U64, n)
 		var $rows = List.with_capacity(n)
@@ -107,20 +233,68 @@ StressKernel :: {}.{
 			here = start + used
 			$cursor = $cursor.set(c, used + 1) ?? []
 			$members = $members.set(here, i) ?? []
-			$rows = $rows.append({ start, here, stop, offset: $pairs })
-			$pairs = $pairs + (stop - here - 1)
+			part = parts.get(c) ?? crash "missing component description"
+			shape = part.shape
+			offset = if shape == Hubs {
+				StressKernel.hub_code(adj, part, i)
+			} else {
+				$pairs
+			}
+			$rows = $rows.append({ start, here, stop, offset, shape })
+			if shape == General {
+				$pairs = $pairs + (stop - here - 1)
+			}
+		}
+
+		# Only paths and cycles need a walk. Each of their adjacency
+		# lists has at most two slots and the walk visits every node once.
+		var $terms = 0.F64
+		for c in 0..<components.count {
+			first = parts.get(c) ?? crash "missing walk start"
+			if first.shape == Hubs {
+				$terms = $terms + StressKernel.hub_terms(adj, first, unit)
+			} else if first.shape != General {
+				count = (ends.get(c + 1) ?? 0) - (ends.get(c) ?? 0)
+				var $previous = n
+				var $node = first.node
+				for step in 0..<count {
+					row = $rows.get($node) ?? crash "missing walk row"
+					$rows = $rows.set($node, { ..row, offset: step }) ?? []
+					# For each positive difference between walk positions,
+					# count all pairs at that difference in one operation.
+					if step > 0 {
+						d = StressKernel.walk_hops(first.shape, count, step).to_f64() * unit
+						if F64.is_finite(d) and d > 0 {
+							$terms = $terms + (count - step).to_f64()
+						}
+					}
+					if step + 1 < count {
+						slot = adj.offsets.get($node) ?? crash "missing walk slot"
+						a = adj.neighbors.get(slot) ?? crash "missing walk neighbor"
+						next = if a == $previous {
+							adj.neighbors.get(slot + 1) ?? crash "missing onward neighbor"
+						} else {
+							a
+						}
+						$previous = $node
+						$node = next
+					}
+				}
+			}
 		}
 		rows = $rows
 		members = $members
+		if $pairs == 0 {
+			return { rows, members, unit, values: [], terms: $terms }
+		}
 		# Mark on enqueue. The source doubles as a generation number so
 		# a short traversal never has to clear a graph-sized array.
 		var $visits = List.repeat({ source: n, hops: 0.F64 }, n)
 		var $queue = List.repeat(0.U64, n)
 		var $values = List.with_capacity($pairs)
-		var $terms = 0.F64
 		for i in 0..<n {
 			row = rows.get(i) ?? crash "one exact distance row per node"
-			if row.here + 1 < row.stop {
+			if row.shape == General and row.here + 1 < row.stop {
 				var $head = 0.U64
 				var $tail = 1.U64
 				$queue = $queue.set(0, i) ?? []
@@ -151,7 +325,7 @@ StressKernel :: {}.{
 				}
 			}
 		}
-		{ rows, members, values: $values, terms: $terms }
+		{ rows, members, unit, values: $values, terms: $terms }
 	}
 
 	## Each node's closest pivot (as an index into `rows`), ties toward the
@@ -258,13 +432,7 @@ StressKernel :: {}.{
 									for k in row.start..<row.stop {
 										if k != row.here {
 											j = data.members.get(k) ?? crash "missing update member"
-											index = if k < row.here {
-												earlier = data.rows.get(j) ?? crash "missing earlier row"
-												earlier.offset + (row.here - k - 1)
-											} else {
-												row.offset + (k - row.here - 1)
-											}
-											d = data.values.get(index) ?? crash "missing pair distance"
+											d = StressKernel.distance(data, row, k, j)
 											if F64.is_finite(d) and d > 0 {
 												w = 1.0 / (d * d)
 												other = positions.get(j) ?? at
@@ -316,9 +484,9 @@ StressKernel :: {}.{
 					row = data.rows.get(i) ?? crash "missing exact stress row"
 					at = positions.get(i) ?? crash "missing stress position"
 					for k in (row.here + 1)..<row.stop {
-						d = data.values.get(row.offset + (k - row.here - 1)) ?? crash "missing stress distance"
+						j = data.members.get(k) ?? crash "missing stress member"
+						d = StressKernel.distance(data, row, k, j)
 						if F64.is_finite(d) and d > 0 {
-							j = data.members.get(k) ?? crash "missing stress member"
 							other = positions.get(j) ?? at
 							err = Geom.hypot(at.x - other.x, at.y - other.y) - d
 							$sum = $sum + err * err / (d * d)
@@ -395,13 +563,14 @@ StressKernel :: {}.{
 	}
 }
 
-## Interleaved components keep source order. The distances are for
-## (0, 2), (0, 4), (1, 3) and (2, 4), with no row entries for node 5.
+## A parallel edge makes the first component use the general table
+## for (0, 2), (0, 4) and (2, 4). The path (1, 3) and the isolated
+## node need no entries. Both representations preserve source order.
 expect {
 	adj = Paths.adjacency(6, [{ from: 4, to: 2 }, { from: 1, to: 3 }, { from: 2, to: 0 }, { from: 2, to: 0 }, { from: 5, to: 5 }])
 	table = StressKernel.exact_table(adj, 2, Paths.components(adj))
 	points = [Geom.point(0, 0), Geom.point(5, 3), Geom.point(2, 0), Geom.point(5, 5), Geom.point(4, 0), Geom.point(-1, 3)]
-	table.members == [0, 2, 4, 1, 3, 5] and table.values == [2, 4, 2, 2]
+	table.members == [0, 2, 4, 1, 3, 5] and table.values == [2, 4, 2]
 		and StressKernel.stress_of(points, AllPairs(table)) == 0
 		and StressKernel.stress_of(List.repeat(Geom.point(0, 0), 6), AllPairs(table)) == 4
 		and StressKernel.update_step(points, AllPairs(table), List.repeat(Free, 6)) == points
@@ -412,4 +581,49 @@ expect {
 	adj = Paths.adjacency(3, [{ from: 0, to: 1 }, { from: 1, to: 2 }])
 	StressKernel.stress_terms_of(StressKernel.build_distances(adj, F64.highest, Exact), 3) == 2
 		and StressKernel.stress_terms_of(StressKernel.build_distances(adj, 0, Exact), 3) == 1
+}
+
+## A permuted path, a cycle, and a tree with two hubs share one
+## compact table. Pair order follows source indices in every component.
+expect {
+	adj = Paths.adjacency(
+		14,
+		[
+			{ from: 3, to: 0 },
+			{ from: 6, to: 3 },
+			{ from: 0, to: 9 },
+			{ from: 1, to: 7 },
+			{ from: 7, to: 4 },
+			{ from: 4, to: 10 },
+			{ from: 10, to: 1 },
+			{ from: 2, to: 8 },
+			{ from: 5, to: 8 },
+			{ from: 8, to: 11 },
+			{ from: 11, to: 12 },
+			{ from: 11, to: 13 },
+		],
+	)
+	comps = Paths.components(adj)
+	table = StressKernel.exact_table(adj, 2, comps)
+	# At the largest unit only immediate neighbors still contribute.
+	large = StressKernel.exact_table(adj, F64.highest, comps)
+	table.values.is_empty() and table.terms == 27 and large.terms == 12
+		and table.rows.fold_with_index(
+			True,
+			|ok, row, i| {
+				d = Paths.bfs_distances(adj, i)
+				ok and table.members.fold_with_index(
+					True,
+					|same, j, k| {
+						if k == row.here {
+							same and i == j
+						} else if k >= row.start and k < row.stop {
+							same and StressKernel.distance(table, row, k, j) == 2 * (d.get(j) ?? F64.infinity)
+						} else {
+							same and d.get(j) == Ok(F64.infinity)
+						}
+					},
+				)
+			},
+		)
 }

@@ -2,11 +2,46 @@ app [target] { star: platform "https://github.com/lukewilliamboswell/roc-star/re
 
 import star.Fuzz
 import StressLayout
+import StressKernel
+import Paths
 
 byte_at : List(U8), U64 -> U8
 byte_at = |bytes, index| bytes.get(index) ?? 0
 
 finite_point = |p| F64.is_finite(p.x) and F64.is_finite(p.y)
+
+# Compare every exact distance against an independent traversal.
+# Include units for which only the shortest distances stay finite.
+check_distances = |graph, unit| {
+	n = graph.nodes.len()
+	adj = Paths.adjacency(n, graph.edges)
+	table = StressKernel.exact_table(adj, unit, Paths.components(adj))
+	var $terms = 0.F64
+	for i in 0..<n {
+		d = Paths.bfs_distances(adj, i)
+		for j in (i + 1)..<n {
+			if F64.is_finite((d.get(j) ?? F64.infinity) * unit) {
+				$terms = $terms + 1
+			}
+		}
+		if !table.rows.is_empty() {
+			row = table.rows.get(i) ?? crash "missing exact row"
+			for k in row.start..<row.stop {
+				j = table.members.get(k) ?? crash "missing exact member"
+				if k == row.here {
+					if i != j {
+						crash "exact row lost its source"
+					}
+				} else if StressKernel.distance(table, row, k, j) != (d.get(j) ?? F64.infinity) * unit {
+					crash "exact distance differs from breadth-first search"
+				}
+			}
+		}
+	}
+	if table.terms != $terms {
+		crash "wrong number of contributing pairs"
+	}
+}
 
 test : List(U8) -> Fuzz.Outcome
 test = |bytes| {
@@ -27,13 +62,34 @@ test = |bytes| {
 	)
 	# Alternate between one connected path, interleaved even and odd
 	# components, and arbitrary graphs that may have isolated nodes.
-	edges = match byte_at(bytes, 0) / 96 {
+	mixed = match byte_at(bytes, 0) / 96 {
 		0 => List.repeat(0, node_count - 1).map_with_index(|_, i| { from: i, to: i + 1 }).concat(random_edges)
 		1 => {
 			chains = List.repeat(0, node_count.max(2) - 2).map_with_index(|_, i| { from: i, to: i + 2 })
 			chains.concat(random_edges.keep_if(|edge| edge.from % 2 == edge.to % 2))
 		}
 		_ => random_edges
+	}
+	# A folded order puts distant source indices next to each other.
+	p = |i| if i % 2 == 0 {
+		i / 2
+	} else {
+		node_count - 1 - i / 2
+	}
+	edges = match byte_at(bytes, 1) / 32 {
+		2 => Paths.indices_up_to(node_count - 1).map(|i| { from: p(i), to: p(i + 1) })
+		4 => Paths.indices_up_to(node_count).map(|i| { from: p(i), to: p((i + 1) % node_count) })
+		6 => Paths.indices_up_to(node_count - 1).map(
+			|i| {
+				hub = if i == 0 {
+					0
+				} else {
+					byte_at(bytes, edge_base + i).to_u64() % 2
+				}
+				{ from: p(hub), to: p(i + 1) }
+			},
+		)
+		_ => mixed
 	}
 	args_base = edge_base + edge_count * 2
 	pin = {
@@ -49,6 +105,14 @@ test = |bytes| {
 	)
 	args = { seed: byte_at(bytes, args_base + 3 + node_count * 2).to_u32(), hints }
 	spec = { nodes, edges }
+	check_distances(
+		spec,
+		if byte_at(bytes, 0) % 2 == 0 {
+			F64.highest
+		} else {
+			0.1
+		},
+	)
 	base_settings = { ..StressLayout.stress_defaults, max_iterations: 24, pins: [pin] }
 	exact_settings = { ..base_settings, mode: Exact }
 	pivot_settings = { ..base_settings, mode: Pivots(1 + byte_at(bytes, args_base + 4 + node_count * 2).to_u64() % node_count) }
@@ -104,6 +168,9 @@ test = |bytes| {
 
 target = Fuzz.target_with({
 	examples: [
+		Fuzz.example({ name: "folded path", revision: "1", make: || [6, 64] }),
+		Fuzz.example({ name: "cycle", revision: "1", make: || [5, 128] }),
+		Fuzz.example({ name: "two hubs", revision: "1", make: || [6, 192, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1] }),
 		Fuzz.example({ name: "interleaved components", revision: "1", make: || [132, 0] }),
 		Fuzz.example({ name: "isolated nodes", revision: "1", make: || [202, 0] }),
 	],
