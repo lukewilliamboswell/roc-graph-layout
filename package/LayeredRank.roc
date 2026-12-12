@@ -479,21 +479,34 @@ LayeredRank :: {}.{
 		if node_count == 0 {
 			[]
 		} else {
-			init = LayeredRank.initial_ranks(node_count, edges, spans).map(|r| r.to_i64_wrap())
-			var $spanning = []
-			var $spanning_weights = []
-			var $spanning_spans = []
+			init = LayeredRank.initial_ranks(node_count, edges, spans)
+			# With every edge tight, all forest exchanges have zero slack.
+			# Each component already has a source at rank zero.
+			var $tight = True
 			for i in 0..<edges.len() {
 				e = edges.get(i) ?? { from: 0, to: 0 }
-				if e.from != e.to {
-					$spanning = $spanning.append(e)
-					$spanning_weights = $spanning_weights.append(weights.get(i) ?? 1)
-					$spanning_spans = $spanning_spans.append(spans.get(i) ?? 1)
+				if e.from != e.to and (init.get(e.to) ?? 0) != (init.get(e.from) ?? 0) + (spans.get(i) ?? 1) {
+					$tight = False
 				}
 			}
-			forest = LayeredRank.tight_forest(node_count, $spanning, $spanning_spans, init)
-			refined = LayeredRank.improve(node_count, $spanning, $spanning_weights, $spanning_spans, forest.ranks, forest.tree)
-			LayeredRank.normalize(node_count, edges, refined)
+			if $tight {
+				init
+			} else {
+				var $spanning = []
+				var $spanning_weights = []
+				var $spanning_spans = []
+				for i in 0..<edges.len() {
+					e = edges.get(i) ?? { from: 0, to: 0 }
+					if e.from != e.to {
+						$spanning = $spanning.append(e)
+						$spanning_weights = $spanning_weights.append(weights.get(i) ?? 1)
+						$spanning_spans = $spanning_spans.append(spans.get(i) ?? 1)
+					}
+				}
+				forest = LayeredRank.tight_forest(node_count, $spanning, $spanning_spans, init.map(|r| r.to_i64_wrap()))
+				refined = LayeredRank.improve(node_count, $spanning, $spanning_weights, $spanning_spans, forest.ranks, forest.tree)
+				LayeredRank.normalize(node_count, edges, refined)
+			}
 		}
 	}
 }
@@ -534,4 +547,10 @@ expect {
 expect {
 	ranks = LayeredRank.rank(5, [{ from: 0, to: 1 }, { from: 1, to: 1 }, { from: 2, to: 3 }, { from: 3, to: 4 }], [1, 1, 1, 1], [3, 1, 1, 2])
 	ranks == [0, 3, 0, 1, 3]
+}
+
+## Reverse producer order, parallel edges, variable spans and a loop.
+expect {
+	edges = [{ from: 4, to: 1 }, { from: 3, to: 1 }, { from: 2, to: 2 }, { from: 5, to: 4 }, { from: 5, to: 3 }, { from: 5, to: 3 }]
+	LayeredRank.rank(6, edges, [2, 1, 6, 3, 5, 4], [1, 3, 9, 4, 2, 2]) == [0, 5, 0, 2, 4, 0]
 }
