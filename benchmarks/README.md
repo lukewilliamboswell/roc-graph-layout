@@ -75,8 +75,14 @@ roc build --opt=speed --debug package/bench_layered.roc --output=layered-bench
 | --- | --- |
 | [Layered](../package/bench_layered.roc) | One-call layouts and separate ranking, ordering, placement and routing phases by node count |
 | [Coordinated flows](../package/bench_flow.roc) | Chains and wide flows by edge count, including a label-free control |
-| [Layout families](bench_families.roc) | Public operations on generated fixtures, including tree depth, ring order, solver iterations, packing, overlap and routing |
+| [Layout families](bench_families.roc) | Public operations on generated fixtures, including nested groups, model order, end labels, tree depth, ring order, solver iterations, packing, overlap and routing |
 | [Flow layering](../package/measure_flow_layering.roc) | Fixed examples with separate preparation, control and layering measurements. Run this target with `check`. |
+
+Compare `grouped end labels` with `grouped label control` at the same
+node count to isolate the cost of labels in a complete layout. Use
+`grouped nested star` to measure edges that cross a group boundary.
+The `grouped model order` case repeats a three-node graph with nested
+groups and edge labels.
 
 The first three targets support `bench`. Phase workloads build
 earlier phases in `setup`. Read `.roc-star/bench/bench.json` for case

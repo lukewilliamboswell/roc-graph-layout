@@ -9,6 +9,7 @@ import star.Target
 import layout.Compound
 import layout.Constrained
 import layout.Graph
+import layout.Layered
 import layout.Metrics
 import layout.Overlap
 import layout.Pack
@@ -18,6 +19,7 @@ import layout.StressLayout
 import layout.ForceLayout
 import layout.Tree
 import Generators
+import GroupedCases
 import RouteCases
 
 ## Measure public layouts on generated inputs. Size counts nodes for graph
@@ -35,6 +37,10 @@ target = Star.suite([
 	radial("path"),
 	radial("star"),
 	radial("disconnected"),
+	grouped("nested star", "star", "one_call", [50, 100, 200, 400, 800], 1),
+	grouped("model order", "model_order", "one_call", [12, 24, 48, 96, 192], 1),
+	grouped("end labels", "star", "end_labels", [51, 101, 201, 401, 801], 0),
+	grouped("label control", "star", "no_labels", [51, 101, 201, 401, 801], 0),
 	projection(False),
 	projection(True),
 	separated("column"),
@@ -133,6 +139,20 @@ target = Star.suite([
 	route("loop_ports", [30, 60, 120]),
 ])
 
+## Measure the public grouped API, including import and export. The phase
+## benchmarks in the flow suite start from internal models.
+grouped : Str, Str, Str, List(U64), U64 -> Target
+grouped = |name, fixture, operation, cases, seed| Bench.workload({
+	name: "grouped ${name}",
+	max_growth: if (operation == "one_call") NLogN else Linear,
+	cases,
+	setup: |n| GroupedCases.make(Generators.graph(fixture, n, seed), fixture, operation, seed),
+	run: |s| match Layered.layout_grouped(s.input, s.settings, s.args) {
+		Ok(value) => value.nodes.len() + value.layout.routes.len() + value.groups.len() + value.end_label_placements.len()
+		Err(_) => crash "invalid grouped benchmark input"
+	},
+})
+
 projection : Bool -> Target
 projection = |reversed| Bench.workload({
 	name: if (reversed) "project reversed rules" else "project ordered rules",
@@ -208,3 +228,14 @@ radial = |fixture| Bench.workload({
 	},
 	max_growth: Linear,
 })
+
+## The smoke size and arbitrary CLI overrides may leave a partial group.
+expect [1.U64, 2, 3, 4, 7, 8, 9].all(
+	|n| {
+		s = GroupedCases.make(Generators.graph("model_order", n, 1), "model_order", "one_call", 1)
+		match Layered.prepare_grouped(s.input, s.settings) {
+			Ok(_) => True
+			Err(_) => False
+		}
+	},
+)
