@@ -9,9 +9,9 @@ import RouteSort
 ## The grid is never materialized. Grid lines are kept in their order of
 ## first appearance, which fixes each point's place in the deterministic
 ## tie-break; their sorted order drives the walks along a line. Each line
-## carries the obstacles and earlier segments that cut across it, so one
-## expanded point costs the obstacles and segments on its own two lines
-## plus the points it can see, and a priority queue picks the next point.
+## normally has its own list of obstacles and earlier segments. When
+## many lines cross the same intervals, adjacent lines share a list.
+## A priority queue picks the next point.
 RouteGrid :: {}.{
 	Point : { x : F64, y : F64 }
 	Bounds : { min_x : F64, min_y : F64, max_x : F64, max_y : F64 }
@@ -20,40 +20,58 @@ RouteGrid :: {}.{
 	indices : U64 -> List(U64)
 	indices = |n| List.repeat(0, n).map_with_index(|_, i| i)
 
-	## The distinct values in order of first appearance, comparing with `==`.
-	unique_values : List(F64) -> List(F64)
-	unique_values = |values| {
-		if values.len() <= 16 {
-			var $unique = List.with_capacity(values.len())
-			for v in values {
-				if !$unique.contains(v) {
-					$unique = $unique.append(v)
-				}
-			}
-			return $unique
+	# A state's tie-break uses coordinates in first-appearance order.
+	# A walk needs the same coordinates in spatial order. One stable
+	# sort gives both permutations, including the sign of the first zero.
+	Axis : { values : List(F64), sorted : List(F64), order : List(U64), rank : List(U64) }
+	axis : F64, F64, List(Bounds), { low : F64, high : F64, horizontal : Bool } -> Axis
+	axis = |start, finish, boxes, { low, high, horizontal }| {
+		var $values = List.with_capacity(boxes.len() * 2 + 4).append(start).append(finish)
+		if F64.is_finite(low) and F64.is_finite(high) and high - low < F64.highest {
+			$values = $values.append(low).append(high)
 		}
-		order = RouteSort.by_value(values)
-		var $keep = List.repeat(False, values.len())
-		var $previous = 0.0
-		var $first = True
-		for index in order {
-			value = values.get(index) ?? 0
-			if $first or value != $previous {
-				# Equal keys keep input order, so this is the first appearance.
-				$keep = $keep.set(index, True) ?? []
-			}
-			$previous = value
-			$first = False
-		}
-		keep = $keep
-		values.fold_with_index(
-			[],
-			|acc, value, i| if keep.get(i) ?? False {
-				acc.append(value)
+		for box in boxes {
+			lo = if horizontal {
+				box.min_x
 			} else {
-				acc
-			},
-		)
+				box.min_y
+			}
+			hi = if horizontal {
+				box.max_x
+			} else {
+				box.max_y
+			}
+			if lo >= low and lo <= high {
+				$values = $values.append(lo)
+			}
+			if hi >= low and hi <= high {
+				$values = $values.append(hi)
+			}
+		}
+		values = $values
+		n = values.len()
+		var $first = List.repeat(n, n)
+		var $sorted = List.with_capacity(n)
+		for i in RouteSort.by_value(values) {
+			v = values.get(i) ?? crash "missing input coordinate"
+			if $sorted.last() != Ok(v) {
+				$first = $first.set(i, $sorted.len()) ?? []
+				$sorted = $sorted.append(v)
+			}
+		}
+		count = $sorted.len()
+		var $order = List.repeat(0.U64, count)
+		var $rank = List.with_capacity(count)
+		var $unique = List.with_capacity(count)
+		for i in 0..<n {
+			at = $first.get(i) ?? n
+			if at < n {
+				$order = $order.set(at, $unique.len()) ?? []
+				$rank = $rank.append(at)
+				$unique = $unique.append(values.get(i) ?? crash "missing first coordinate")
+			}
+		}
+		{ values: $unique, sorted: $sorted, order: $order, rank: $rank }
 	}
 
 	## The first position whose value is greater than `value`.
@@ -90,11 +108,40 @@ RouteGrid :: {}.{
 
 	## The two sweeps share the same ranges and counts. Only the
 	## order of intervals inside each line changes.
-	LineRanges : { offsets : List(U64), ranges : List({ from : U64, to : U64 }), total : U64 }
+	LineRanges : { shift : U8, offsets : List(U64), ranges : List({ from : U64, to : U64 }), total : U64 }
 	line_ranges : List(F64), List({ lo : F64, hi : F64 }) -> LineRanges
 	line_ranges = |sorted, intervals| {
-		lines = sorted.len()
-		ranges = intervals.map(|interval| { from: RouteGrid.first_above(sorted, interval.lo), to: RouteGrid.first_at_least(sorted, interval.hi) })
+		# An interval can span every line even when all boxes are
+		# disjoint. Limit the total number of entries by collecting
+		# neighboring lines in power-of-two blocks. Each interval
+		# touches at most its length divided by block size plus two.
+		var $ranges = List.with_capacity(intervals.len())
+		var $span = 0.U64
+		for interval in intervals {
+			from = RouteGrid.first_above(sorted, interval.lo)
+			to = RouteGrid.first_at_least(sorted, interval.hi).max(from)
+			$ranges = $ranges.append({ from, to })
+			$span = $span + (to - from)
+		}
+		var $shift = 0.U8
+		while $span.shr_zf_wrap($shift) > 8 * (sorted.len() + intervals.len()) {
+			$shift = $shift + 1
+		}
+		shift = $shift
+		if shift > 0 {
+			for i in 0..<$ranges.len() {
+				range = $ranges.get(i) ?? crash "missing line range"
+				if range.from < range.to {
+					$ranges = $ranges.set(i, { from: range.from.shr_zf_wrap(shift), to: (range.to - 1).shr_zf_wrap(shift) + 1 }) ?? []
+				}
+			}
+		}
+		ranges = $ranges
+		lines = if sorted.is_empty() {
+			0.U64
+		} else {
+			(sorted.len() - 1).shr_zf_wrap(shift) + 1
+		}
 		var $counts = List.repeat(0, lines + 1)
 		for range in ranges {
 			if range.from < range.to {
@@ -109,15 +156,15 @@ RouteGrid :: {}.{
 			$offsets = $offsets.append($total)
 			$total = $total + ($counts.get(line) ?? 0)
 		}
-		{ offsets: $offsets, ranges, total: $total }
+		{ shift, offsets: $offsets, ranges, total: $total }
 	}
 
-	## For every grid line (a sorted coordinate), the intervals that strictly
-	## contain it, listed in `order`. `offsets` has one more entry than there
-	## are lines; line `k`'s interval indices are `entries[offsets[k]..offsets[k + 1]]`.
+	## For each block of lines, list candidate intervals in sweep
+	## order. A block of one line gives exact membership. For larger
+	## blocks, check each candidate against the actual coordinate.
 	crossing_lines : LineRanges, List(U64) -> { offsets : List(U64), entries : List(U64) }
 	crossing_lines = |plan, order| {
-		{ offsets, ranges, total } = plan
+		{ offsets, ranges, total, shift: _ } = plan
 		var $cursor = offsets
 		var $entries = List.repeat(0, total)
 		for index in order {
@@ -174,12 +221,60 @@ RouteGrid :: {}.{
 		$boxes
 	}
 
-	## Binary-heap entry order: lower cost first, then lower state.
-	heap_less : List(F64), List(U64), U64, U64 -> Bool
-	heap_less = |costs, states, a, b| {
-		ca = costs.get(a) ?? 0
-		cb = costs.get(b) ?? 0
-		ca < cb or (ca == cb and (states.get(a) ?? 0) < (states.get(b) ?? 0))
+	# Keep one entry per candidate. Move parents or children into
+	# the hole and write the displaced entry once, at its final slot.
+	Entry : { estimate : F64, cost : F64, state : U64, slot : U64 }
+
+	heap_less : Entry, Entry -> Bool
+	heap_less = |a, b| a.estimate < b.estimate or (a.estimate == b.estimate and a.state < b.state)
+
+	push : List(Entry), Entry -> List(Entry)
+	push = |heap, entry| {
+		var $at = heap.len()
+		var $queue = heap.append(entry)
+		while $at > 0 {
+			parent = ($at - 1) // 2
+			above = $queue.get(parent) ?? crash "missing search parent"
+			if !RouteGrid.heap_less(entry, above) {
+				break
+			}
+			$queue = $queue.set($at, above) ?? []
+			$at = parent
+		}
+		$queue.set($at, entry) ?? []
+	}
+
+	pop : List(Entry) -> List(Entry)
+	pop = |heap| {
+		last = heap.last() ?? crash "empty search queue"
+		var $queue = heap.drop_last(1)
+		size = $queue.len()
+		if size == 0 {
+			return $queue
+		}
+		var $at = 0.U64
+		while 2 * $at + 1 < size {
+			left = 2 * $at + 1
+			first = $queue.get(left) ?? crash "missing left child"
+			right = left + 1
+			second = $queue.get(right) ?? first
+			before = RouteGrid.heap_less(second, first)
+			next = if before {
+				second
+			} else {
+				first
+			}
+			if !RouteGrid.heap_less(next, last) {
+				break
+			}
+			$queue = $queue.set($at, next) ?? []
+			$at = if before {
+				right
+			} else {
+				left
+			}
+		}
+		$queue.set($at, last) ?? []
 	}
 
 	## The cheapest path from `start` to `finish`, or an empty list when the
@@ -210,30 +305,16 @@ RouteGrid :: {}.{
 		high_x = limits.max_x.max(start.x).max(finish.x)
 		low_y = limits.min_y.min(start.y).min(finish.y)
 		high_y = limits.max_y.max(start.y).max(finish.y)
-		edge_x = if F64.is_finite(low_x) and F64.is_finite(high_x) and high_x - low_x < F64.highest {
-			[low_x, high_x]
-		} else {
-			[]
-		}
-		edge_y = if F64.is_finite(low_y) and F64.is_finite(high_y) and high_y - low_y < F64.highest {
-			[low_y, high_y]
-		} else {
-			[]
-		}
-		xs = RouteGrid.unique_values(boxes.fold([start.x, finish.x].concat(edge_x), |acc, box| acc.append(box.min_x).append(box.max_x)).keep_if(|x| x >= low_x and x <= high_x))
-		ys = RouteGrid.unique_values(boxes.fold([start.y, finish.y].concat(edge_y), |acc, box| acc.append(box.min_y).append(box.max_y)).keep_if(|y| y >= low_y and y <= high_y))
+		{ values: xs, sorted: sorted_x, rank: x_rank, order: x_order } = RouteGrid.axis(start.x, finish.x, boxes, { low: low_x, high: high_x, horizontal: True })
+		{ values: ys, sorted: sorted_y, rank: y_rank, order: y_order } = RouteGrid.axis(start.y, finish.y, boxes, { low: low_y, high: high_y, horizontal: False })
 		remaining = |key| ((xs.get(key // ys.len().max(1)) ?? 0) - finish.x).abs() + ((ys.get(key % ys.len().max(1)) ?? 0) - finish.y).abs()
 		nx = xs.len()
 		ny = ys.len()
-		x_order = RouteSort.by_value(xs)
-		y_order = RouteSort.by_value(ys)
-		sorted_x = x_order.map(|i| xs.get(i) ?? 0)
-		sorted_y = y_order.map(|i| ys.get(i) ?? 0)
-		x_rank = x_order.fold_with_index(List.repeat(0, nx), |acc, xi, rank| acc.set(xi, rank) ?? [])
-		y_rank = y_order.fold_with_index(List.repeat(0, ny), |acc, yi, rank| acc.set(yi, rank) ?? [])
 		every_box = RouteGrid.indices(boxes.len())
-		rows = RouteGrid.crossing_lines(RouteGrid.line_ranges(sorted_y, boxes.map(|box| { lo: box.min_y, hi: box.max_y })), every_box)
-		columns = RouteGrid.crossing_lines(RouteGrid.line_ranges(sorted_x, boxes.map(|box| { lo: box.min_x, hi: box.max_x })), every_box)
+		row_plan = RouteGrid.line_ranges(sorted_y, boxes.map(|box| { lo: box.min_y, hi: box.max_y }))
+		rows = RouteGrid.crossing_lines(row_plan, every_box)
+		column_plan = RouteGrid.line_ranges(sorted_x, boxes.map(|box| { lo: box.min_x, hi: box.max_x }))
+		columns = RouteGrid.crossing_lines(column_plan, every_box)
 		shared_y = RouteGrid.line_ranges(sorted_y, shared.map(|box| { lo: box.min_y, hi: box.max_y }))
 		shared_x = RouteGrid.line_ranges(sorted_x, shared.map(|box| { lo: box.min_x, hi: box.max_x }))
 		rows_by_min = RouteGrid.crossing_lines(shared_y, RouteSort.by_value(shared.map(|box| box.min_x)))
@@ -287,10 +368,8 @@ RouteGrid :: {}.{
 			$table_slot = $table_slot.set(second_at, 1) ?? []
 			# The queue orders by cost so far plus the remaining Manhattan
 			# distance, which never overestimates.
-			var $heap_cost = [remaining(origin), remaining(origin)]
-			var $heap_g = [0.0, 0.0]
-			var $heap_state = [origin * 2, origin * 2 + 1]
-			var $heap_slot = [0, 1]
+			initial = { estimate: remaining(origin), cost: 0.F64, state: origin * 2, slot: 0.U64 }
+			var $heap = [initial, { ..initial, state: origin * 2 + 1, slot: 1 }]
 			# Moves found from the current point; the list is reused, and only its
 			# first `$move_count` entries belong to the current point.
 			var $moves = List.with_capacity(64)
@@ -303,49 +382,20 @@ RouteGrid :: {}.{
 				# including its remaining distance. Until the queue reaches
 				# it, the same states win the same ties as in a full search.
 				# If we need any omitted move, restart once without pruning.
-				if $omitted and $expanded < budget and ($heap_cost.first() ?? F64.infinity) > ceiling {
+				if $omitted and $expanded < budget and ($heap.first() ?? { ..initial, estimate: F64.infinity }).estimate > ceiling {
 					return RouteGrid.search(start, finish, all_boxes, bend_penalty, shared_penalty, shared, limits, budget, False)
 				}
-				if $heap_state.is_empty() {
+				if $heap.is_empty() {
 					$searching = False
 				} else if $expanded >= budget {
 					$searching = False
 					$exhausted = True
 				} else {
-					popped_cost = $heap_g.get(0) ?? 0
-					popped = $heap_state.get(0) ?? 0
-					popped_slot = $heap_slot.get(0) ?? 0
-					last = $heap_state.len() - 1
-					$heap_cost = ($heap_cost.set(0, $heap_cost.get(last) ?? 0) ?? []).drop_last(1)
-					$heap_g = ($heap_g.set(0, $heap_g.get(last) ?? 0) ?? []).drop_last(1)
-					$heap_state = ($heap_state.set(0, $heap_state.get(last) ?? 0) ?? []).drop_last(1)
-					$heap_slot = ($heap_slot.set(0, $heap_slot.get(last) ?? 0) ?? []).drop_last(1)
-					var $at = 0
-					var $sifting = True
-					while $sifting {
-						left = 2 * $at + 1
-						right = left + 1
-						size = $heap_state.len()
-						smallest_left = if left < size and RouteGrid.heap_less($heap_cost, $heap_state, left, $at) {
-							left
-						} else {
-							$at
-						}
-						smallest = if right < size and RouteGrid.heap_less($heap_cost, $heap_state, right, smallest_left) {
-							right
-						} else {
-							smallest_left
-						}
-						if smallest == $at {
-							$sifting = False
-						} else {
-							$heap_cost = $heap_cost.swap($at, smallest) ?? []
-							$heap_g = $heap_g.swap($at, smallest) ?? []
-							$heap_state = $heap_state.swap($at, smallest) ?? []
-							$heap_slot = $heap_slot.swap($at, smallest) ?? []
-							$at = smallest
-						}
-					}
+					best = $heap.first() ?? crash "missing search candidate"
+					popped_cost = best.cost
+					popped = best.state
+					popped_slot = best.slot
+					$heap = RouteGrid.pop($heap)
 					stale = ($visited.get(popped_slot) ?? True) or popped_cost != ($cost.get(popped_slot) ?? F64.infinity)
 					key = popped // 2
 					if stale {
@@ -372,23 +422,28 @@ RouteGrid :: {}.{
 						}
 						var $right_limit = F64.infinity
 						var $left_limit = 0 - F64.infinity
-						for slot in (rows.offsets.get(ry) ?? 0)..<(rows.offsets.get(ry + 1) ?? 0) {
+						rows_block = ry.shr_zf_wrap(row_plan.shift)
+						for slot in (rows.offsets.get(rows_block) ?? 0)..<(rows.offsets.get(rows_block + 1) ?? 0) {
 							box = boxes.get(rows.entries.get(slot) ?? 0) ?? nothing
-							if box.max_x > px and box.min_x < $right_limit {
-								$right_limit = box.min_x
-							}
-							if box.min_x < px and box.max_x > $left_limit {
-								$left_limit = box.max_x
+							if row_plan.shift == 0 or (box.min_y < py and py < box.max_y) {
+								if box.max_x > px and box.min_x < $right_limit {
+									$right_limit = box.min_x
+								}
+								if box.min_x < px and box.max_x > $left_limit {
+									$left_limit = box.max_x
+								}
 							}
 						}
-						row_end = rows_by_min.offsets.get(ry + 1) ?? 0
-						var $pointer = rows_by_min.offsets.get(ry) ?? 0
+						rows_by_block = ry.shr_zf_wrap(shared_y.shift)
+						row_end = rows_by_min.offsets.get(rows_by_block + 1) ?? 0
+						var $pointer = rows_by_min.offsets.get(rows_by_block) ?? 0
 						var $touching = 0.U64
 						var $b = rx + 1
 						while $b < nx and (sorted_x.get($b) ?? 0) <= $right_limit {
 							qx = sorted_x.get($b) ?? 0
 							while $pointer < row_end and (shared.get(rows_by_min.entries.get($pointer) ?? 0) ?? nothing).min_x < qx {
-								if (shared.get(rows_by_min.entries.get($pointer) ?? 0) ?? nothing).max_x > px {
+								segment = (shared.get(rows_by_min.entries.get($pointer) ?? 0) ?? nothing)
+								if segment.max_x > px and (shared_y.shift == 0 or (segment.min_y < py and py < segment.max_y)) {
 									$touching = $touching + 1
 								}
 								$pointer = $pointer + 1
@@ -406,14 +461,15 @@ RouteGrid :: {}.{
 							$move_count = $move_count + 1
 							$b = $b + 1
 						}
-						row_back_end = rows_by_max.offsets.get(ry + 1) ?? 0
-						$pointer = rows_by_max.offsets.get(ry) ?? 0
+						row_back_end = rows_by_max.offsets.get(rows_by_block + 1) ?? 0
+						$pointer = rows_by_max.offsets.get(rows_by_block) ?? 0
 						$touching = 0
 						$b = rx
 						while $b > 0 and (sorted_x.get($b - 1) ?? 0) >= $left_limit {
 							qx = sorted_x.get($b - 1) ?? 0
 							while $pointer < row_back_end and (shared.get(rows_by_max.entries.get($pointer) ?? 0) ?? nothing).max_x > qx {
-								if (shared.get(rows_by_max.entries.get($pointer) ?? 0) ?? nothing).min_x < px {
+								segment = (shared.get(rows_by_max.entries.get($pointer) ?? 0) ?? nothing)
+								if segment.min_x < px and (shared_y.shift == 0 or (segment.min_y < py and py < segment.max_y)) {
 									$touching = $touching + 1
 								}
 								$pointer = $pointer + 1
@@ -439,23 +495,28 @@ RouteGrid :: {}.{
 						}
 						var $down_limit = F64.infinity
 						var $up_limit = 0 - F64.infinity
-						for slot in (columns.offsets.get(rx) ?? 0)..<(columns.offsets.get(rx + 1) ?? 0) {
+						columns_block = rx.shr_zf_wrap(column_plan.shift)
+						for slot in (columns.offsets.get(columns_block) ?? 0)..<(columns.offsets.get(columns_block + 1) ?? 0) {
 							box = boxes.get(columns.entries.get(slot) ?? 0) ?? nothing
-							if box.max_y > py and box.min_y < $down_limit {
-								$down_limit = box.min_y
-							}
-							if box.min_y < py and box.max_y > $up_limit {
-								$up_limit = box.max_y
+							if column_plan.shift == 0 or (box.min_x < px and px < box.max_x) {
+								if box.max_y > py and box.min_y < $down_limit {
+									$down_limit = box.min_y
+								}
+								if box.min_y < py and box.max_y > $up_limit {
+									$up_limit = box.max_y
+								}
 							}
 						}
-						column_end = columns_by_min.offsets.get(rx + 1) ?? 0
-						$pointer = columns_by_min.offsets.get(rx) ?? 0
+						columns_by_block = rx.shr_zf_wrap(shared_x.shift)
+						column_end = columns_by_min.offsets.get(columns_by_block + 1) ?? 0
+						$pointer = columns_by_min.offsets.get(columns_by_block) ?? 0
 						$touching = 0
 						var $c = ry + 1
 						while $c < ny and (sorted_y.get($c) ?? 0) <= $down_limit {
 							qy = sorted_y.get($c) ?? 0
 							while $pointer < column_end and (shared.get(columns_by_min.entries.get($pointer) ?? 0) ?? nothing).min_y < qy {
-								if (shared.get(columns_by_min.entries.get($pointer) ?? 0) ?? nothing).max_y > py {
+								segment = (shared.get(columns_by_min.entries.get($pointer) ?? 0) ?? nothing)
+								if segment.max_y > py and (shared_x.shift == 0 or (segment.min_x < px and px < segment.max_x)) {
 									$touching = $touching + 1
 								}
 								$pointer = $pointer + 1
@@ -473,14 +534,15 @@ RouteGrid :: {}.{
 							$move_count = $move_count + 1
 							$c = $c + 1
 						}
-						column_back_end = columns_by_max.offsets.get(rx + 1) ?? 0
-						$pointer = columns_by_max.offsets.get(rx) ?? 0
+						column_back_end = columns_by_max.offsets.get(columns_by_block + 1) ?? 0
+						$pointer = columns_by_max.offsets.get(columns_by_block) ?? 0
 						$touching = 0
 						$c = ry
 						while $c > 0 and (sorted_y.get($c - 1) ?? 0) >= $up_limit {
 							qy = sorted_y.get($c - 1) ?? 0
 							while $pointer < column_back_end and (shared.get(columns_by_max.entries.get($pointer) ?? 0) ?? nothing).max_y > qy {
-								if (shared.get(columns_by_max.entries.get($pointer) ?? 0) ?? nothing).min_y < py {
+								segment = (shared.get(columns_by_max.entries.get($pointer) ?? 0) ?? nothing)
+								if segment.min_y < py and (shared_x.shift == 0 or (segment.min_x < px and px < segment.max_x)) {
 									$touching = $touching + 1
 								}
 								$pointer = $pointer + 1
@@ -539,24 +601,7 @@ RouteGrid :: {}.{
 										$table_slot = $grown_slot
 									}
 								}
-								$heap_cost = $heap_cost.append(move.candidate + remaining(move.state // 2))
-								$heap_g = $heap_g.append(move.candidate)
-								$heap_state = $heap_state.append(move.state)
-								$heap_slot = $heap_slot.append(slot)
-								var $child = $heap_state.len() - 1
-								var $rising = True
-								while $rising and $child > 0 {
-									parent = ($child - 1) // 2
-									if RouteGrid.heap_less($heap_cost, $heap_state, $child, parent) {
-										$heap_cost = $heap_cost.swap($child, parent) ?? []
-										$heap_g = $heap_g.swap($child, parent) ?? []
-										$heap_state = $heap_state.swap($child, parent) ?? []
-										$heap_slot = $heap_slot.swap($child, parent) ?? []
-										$child = parent
-									} else {
-										$rising = False
-									}
-								}
+								$heap = RouteGrid.push($heap, { estimate: move.candidate + remaining(move.state // 2), cost: move.candidate, state: move.state, slot })
 							}
 						}
 						$visited = $visited.set(popped_slot, True) ?? []
@@ -661,4 +706,32 @@ expect {
 			)
 		},
 	)
+}
+
+# Adjacent lines share storage, including on interval boundaries.
+# Filtering must preserve exactly the original sweep order.
+expect {
+	ids = RouteGrid.indices(96)
+	lines = ids.map(|i| i.to_f64())
+	intervals = ids.map(|i| { lo: (i % 32).to_f64(), hi: 95 - (i % 34).to_f64() }).concat([{ lo: 48, hi: 48 }, { lo: -2, hi: -1 }])
+	order = RouteGrid.indices(intervals.len()).map(|i| intervals.len() - 1 - i)
+	plan = RouteGrid.line_ranges(lines, intervals)
+	table = RouteGrid.crossing_lines(plan, order)
+	plan.shift > 0 and plan.total <= 8 * lines.len() + 10 * intervals.len() and ids.all(
+		|line| {
+			block = line.shr_zf_wrap(plan.shift)
+			from = table.offsets.get(block) ?? crash "missing block"
+			to = table.offsets.get(block + 1) ?? crash "missing end"
+			crosses = |i| {
+				range = intervals.get(i) ?? crash "missing interval"
+				range.lo < line.to_f64() and line.to_f64() < range.hi
+			}
+			table.entries.drop_first(from).take_first(to - from).keep_if(crosses) == order.keep_if(crosses)
+		},
+	)
+}
+
+expect {
+	axis = RouteGrid.axis(-0.0, 0.0, [{ min_x: -1, max_x: 1, min_y: 2, max_y: 3 }], { low: -2, high: 2, horizontal: True })
+	axis.rank == [2, 0, 4, 1, 3] and axis.order == [1, 3, 0, 4, 2] and (axis.sorted.get(2) ?? 1).to_bits() == (-0.0.F64).to_bits()
 }

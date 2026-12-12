@@ -8,6 +8,7 @@ import LayeredOrder
 import LayeredPlace
 import LayeredRank
 import Route
+import RouteGrid
 
 ## Benchmark workloads for the layered family: what each phase of the
 ## pipeline costs and how that cost grows, on graphs of several shapes.
@@ -33,6 +34,11 @@ target = Star.suite([
 	prepare("dag", doubling),
 	place("dag", doubling),
 	route("dag", doubling),
+	route("dag without refinement", doubling),
+	grid_search("staggered"),
+	grid_search("nested"),
+	grid_search("tracks"),
+	grid_search("zero budget"),
 	route("grid", doubling),
 	route("deep", doubling),
 	# Both long detours exercise the search window and its retry policy.
@@ -249,6 +255,8 @@ route = |shape, cases| Bench.workload({
 		g = graph(
 			if shape == "dense without refinement" {
 				"dense"
+			} else if shape == "dag without refinement" {
+				"dag"
 			} else {
 				shape
 			},
@@ -259,7 +267,7 @@ route = |shape, cases| Bench.workload({
 	},
 	run: |i| match Route.layout(
 		i,
-		if shape == "dense without refinement" {
+		if shape.ends_with(" without refinement") {
 			{ ..Route.default_settings, max_sweeps: 0 }
 		} else {
 			Route.default_settings
@@ -406,3 +414,46 @@ compact = |shape, cases| Bench.workload({
 expect graph("grid", 16).edges.len() == 24
 expect graph("dense", 10).edges.len() == 8 * 10 - 36
 expect graph("longspan", 8) == { count: 8, edges: [{ from: 0, to: 1 }, { from: 1, to: 2 }, { from: 2, to: 3 }, { from: 0, to: 4 }, { from: 4, to: 3 }, { from: 0, to: 5 }, { from: 5, to: 3 }, { from: 0, to: 6 }, { from: 6, to: 3 }, { from: 0, to: 7 }, { from: 7, to: 3 }] }
+
+# Hold the path fixed. Nested boxes and long previous segments
+# cross many grid lines. A zero expansion budget isolates setup.
+grid_search : Str -> Target
+grid_search = |kind| Bench.workload({
+	name: "search ${kind}",
+	max_growth: Linear,
+	cases: doubling,
+	setup: |n| {
+		ids = List.repeat(0, n).map_with_index(|_, i| i.to_f64())
+		boxes = ids.map(
+			|i| {
+				x = 10 + i * 2
+				y = 1 + i * 2
+				{
+					min_x: x,
+					max_x: if kind == "nested" {
+						10 + 4 * n.to_f64() - i * 2
+					} else {
+						x + 1
+					},
+					min_y: y,
+					max_y: y + 1,
+				}
+			},
+		)
+		tracks = if kind == "tracks" {
+			ids.map(|i| { min_x: 1.F64, max_x: 4 * n.to_f64() + 20, min_y: 2 * i + 0.25, max_y: 2 * i + 0.5 })
+		} else {
+			[]
+		}
+		{
+			boxes,
+			tracks,
+			budget: if kind == "zero budget" {
+				0.U64
+			} else {
+				64.U64
+			},
+		}
+	},
+	run: |s| RouteGrid.shortest_touching({ x: -32, y: 0 }, { x: -16, y: 0 }, s.boxes, 10, 2, s.tracks, { min_x: -64, max_x: 10000, min_y: -64, max_y: 10000 }, s.budget).len(),
+})

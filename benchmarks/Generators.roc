@@ -4,6 +4,44 @@ import layout.Layered
 import layout.Tree
 
 Generators := [].{
+	# These distinct endpoint pairs all fall in slot zero of the
+	# original ring index. Generate them by joining complementary
+	# residues so the fixture itself need not scan every pair.
+	colliding_pairs : U64 -> List({ from : U64, to : U64 })
+	colliding_pairs = |n| {
+		capacity = 2 * n + 1
+		span = 2 * n
+		var $heads = List.repeat(span, capacity)
+		var $next = List.repeat(span, span)
+		for k in 0..<span {
+			slot = (span + k).times_wrap(14029467366897019727) % capacity
+			$next = $next.set(k, $heads.get(slot) ?? span) ?? []
+			$heads = $heads.set(slot, k) ?? []
+		}
+		var $edges = List.with_capacity(n)
+		for from in 0..<span {
+			a = from.times_wrap(11400714819323198485)
+			# Remainder needed with and without overflow in the sum.
+			for slot in [(capacity - a % capacity) % capacity, (18_446_744_073_709_551_615.U64 - a).plus_wrap(1) % capacity] {
+				var $k = $heads.get(slot) ?? span
+				while $k < span {
+					to = span + $k
+					if a.plus_wrap(to.times_wrap(14029467366897019727)) % capacity == 0 {
+						$edges = $edges.append({ from, to })
+						if $edges.len() == n {
+							return $edges
+						}
+					}
+					$k = $next.get($k) ?? span
+				}
+				if a == 0 {
+					break
+				}
+			}
+		}
+		$edges
+	}
+
 	indices : U64 -> List(U64)
 	indices = |n| List.repeat(0, n).map_with_index(|_, i| i)
 
@@ -81,7 +119,9 @@ Generators := [].{
 					}
 				},
 			)
-		} else if name == "double_star" or name == "shuffled_hubs" or name == "parallel_hubs" {
+		} else if name == "collision_hubs" {
+			Generators.colliding_pairs(n // 4)
+		} else if name == "double_star" or name == "reverse_hubs" or name == "shuffled_hubs" or name == "parallel_hubs" {
 			# Keep the same degrees at the two hubs, changing only how
 			# many distinct neighbors each hub has.
 			[{ from: 0, to: 1 }].concat(
@@ -92,6 +132,8 @@ Generators := [].{
 							from: hub,
 							to: if name == "parallel_hubs" {
 								2 + hub
+							} else if name == "reverse_hubs" {
+								n - 1 - i
 							} else if name == "shuffled_hubs" {
 								# 101 and n - 2 are coprime on the measured ladder.
 								2 + (101 * i) % (n - 2)
@@ -424,15 +466,21 @@ Generators := [].{
 			)
 			sizes = ids.map(|i| { width: 24.F64, height: 14 + (i % 3).to_f64() * 2 })
 			{ positions: centers, sizes, gap: 1.F64 }
-		} else if name == "pairs" or name == "column_pairs" or name == "mixed_row" or name == "mixed_column" {
-			ids = Generators.indices(n)
+		} else if name.starts_with("pairs") or name == "column_pairs" or name == "mixed_row" or name == "mixed_column" {
+			ids = if name == "pairs_reverse" {
+				Generators.indices(n).map(|i| n - 1 - i)
+			} else if name == "pairs_shuffled" {
+				Generators.indices(n).map(|i| i * 157 % n)
+			} else {
+				Generators.indices(n)
+			}
 			centers = ids.map(
-				|i| if name == "pairs" {
+				|i| if name.starts_with("pairs") {
 					Geom.point(
 						(i / 2).to_f64() * 64 + (i % 2).to_f64() * 6,
-						if i % 2 == 0 {
+						if i % 2 == 0 or name == "pairs_horizontal" {
 							0
-						} else if i % 4 == 1 {
+						} else if i % 4 == 1 and name != "pairs_vertical" {
 							1
 						} else {
 							10
@@ -522,4 +570,14 @@ expect {
 	complete.nodes.len() == 32 and complete.edges.len() == 496
 		and bipartite.nodes.len() == 32 and bipartite.edges.len() == 256
 		and parallel.nodes.len() == 32 and parallel.edges.len() == 256
+}
+
+expect {
+	[8.U64, 512, 1024, 2048, 4096, 8192].all(
+		|n| {
+			count = n // 4
+			edges = Generators.colliding_pairs(count)
+			edges.len() == count and edges.all(|e| e.from < e.to and e.to < n and e.from.times_wrap(11400714819323198485).plus_wrap(e.to.times_wrap(14029467366897019727)) % (2 * count + 1) == 0)
+		},
+	)
 }

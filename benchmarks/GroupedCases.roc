@@ -30,12 +30,23 @@ GroupedCases :: {}.{
 			..Layered.default_grouped_input,
 			nodes: graph.nodes,
 			edges: graph.edges.map(|edge| { from: Node(edge.from), to: Node(edge.to) }),
-			end_labels: if operation == "end_labels" {
-				graph.edges.map_with_index(|_, edge| { edge, endpoint: From, width: 16.328125, height: 14 })
+			end_labels: if operation == "end_labels" or operation == "mixed_labels" {
+				graph.edges.map_with_index(
+					|_, edge| {
+						edge,
+						endpoint: From,
+						width: 16.328125,
+						height: if operation == "mixed_labels" {
+							14 + (edge % 2).to_f64()
+						} else {
+							14
+						},
+					},
+				)
 			} else {
 				[]
 			},
-			root: if operation == "end_labels" or operation == "no_labels" {
+			root: if operation == "end_labels" or operation == "mixed_labels" or operation == "no_labels" {
 				Layered.group({ ..Layered.default_group_options, children: members })
 			} else if witness {
 				witness_root

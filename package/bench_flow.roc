@@ -37,8 +37,8 @@ target = Star.suite(
 				setup: |n| LayeredFlow.order(LayeredFlow.layered(LayeredFlowImport.build(diagram(kind, n), sizes_of(n)).model), False, []),
 				run: |o| LayeredFlow.placed(o.model, o.randoms).nodes.len(),
 			}),
-			labels(kind, True),
-			labels(kind, False),
+			labels(kind, Uniform),
+			labels(kind, Absent),
 			phase(
 				"layout",
 				kind,
@@ -48,7 +48,7 @@ target = Star.suite(
 				},
 			),
 		],
-	).append(
+	).append(labels("wide", Mixed)).append(
 		Bench.workload({
 			name: "place and route independent copies",
 			cases: [8, 16, 32, 64],
@@ -84,20 +84,37 @@ phase : Str, Str, ({ diagram : LayeredFlowInput.Input, sizes : LayeredFlowInput.
 phase = |name, kind, run| Bench.workload({ name: "${name} ${kind}", max_growth: Linear, cases, setup: |n| { diagram: diagram(kind, n), sizes: sizes_of(n) }, run })
 
 ## Endpoint-label margins for every edge, or the same phase with no labels.
-labels : Str, Bool -> Target
-labels = |kind, with_labels| Bench.workload({
-	max_growth: if (with_labels and kind == "wide") NLogN else Linear,
-	name: if (with_labels) "labels ${kind}" else "label control ${kind}",
-	cases,
+labels : Str, [Uniform, Mixed, Absent] -> Target
+labels = |kind, mode| Bench.workload({
+	max_growth: Linear,
+	name: match mode {
+		Uniform => "labels ${kind}"
+		Mixed => "labels mixed ${kind}"
+		Absent => "label control ${kind}"
+	},
+	cases: if kind == "wide" and mode != Absent {
+		cases.concat([1600, 3200])
+	} else {
+		cases
+	},
 	setup: |n| {
 		ordered = LayeredFlow.order(LayeredFlow.layered(LayeredFlowImport.build(diagram(kind, n), sizes_of(n)).model), False, [])
 		model = LayeredFlowPlace.margins(LayeredFlowPlace.place_ports(LayeredFlowLoops.restore(ordered.model, 0), 0), 0)
-		label = if with_labels {
-			{ from: Some({ width: 16.328125, height: 14 }), to: Some({ width: 28.53125, height: 26 }) }
-		} else {
-			{ from: None, to: None }
-		}
-		{ model, labels: List.repeat(label, n) }
+		labels_for_edges = List.repeat(0, n).map_with_index(
+			|_, i| {
+				height = if mode == Mixed {
+					14 + (i % 2).to_f64()
+				} else {
+					14
+				}
+				if mode == Absent {
+					{ from: None, to: None }
+				} else {
+					{ from: Some({ width: 16.328125, height }), to: Some({ width: 28.53125, height: 26 }) }
+				}
+			},
+		)
+		{ model, labels: labels_for_edges }
 	},
 	run: |s| {
 		result = LayeredFlowLabels.margins(s.model, 0, s.labels)

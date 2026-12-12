@@ -296,3 +296,12 @@ expect {
 # Keep the existing growth bounds on that same quantity.
 allocation_calls : Star.Stats -> U64
 allocation_calls = |stats| stats.allocs + stats.reallocs
+
+# Many wide obstacles share the same two boundaries along y. Their
+# projections overlap on x, where neighboring lines share a candidate
+# list. The route can follow an obstacle edge without crossing it.
+expect {
+	boxes = List.repeat(0, 40).map_with_index(|_, i| { min_x: i.to_f64(), max_x: 100 - i.to_f64(), min_y: 0.F64, max_y: 10.F64 })
+	c = { start: { x: 0, y: 5 }, finish: { x: 100, y: 5 }, boxes, prior: [[{ x: 0, y: 0 }, { x: 100, y: 0 }]], bend: 4, shared: 16 }
+	agree(c)
+}

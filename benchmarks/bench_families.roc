@@ -39,12 +39,15 @@ target = Star.suite([
 	circular("double_star"),
 	circular("parallel_hubs"),
 	circular("shuffled_hubs"),
+	circular("reverse_hubs"),
+	circular("collision_hubs"),
 	radial("path"),
 	radial("star"),
 	radial("disconnected"),
 	grouped("nested star", "star", "one_call", [50, 100, 200, 400, 800], 1),
 	grouped("model order", "model_order", "one_call", [12, 24, 48, 96, 192], 1),
 	grouped("model order default seed", "model_order", "one_call", [12, 24, 48, 96, 192], 0),
+	grouped("mixed labels", "star", "mixed_labels", [51, 101, 201, 401, 801], 0),
 	grouped("end labels", "star", "end_labels", [51, 101, 201, 401, 801], 0),
 	grouped("label control", "star", "no_labels", [51, 101, 201, 401, 801], 0),
 	layout_hints("chain", "none"),
@@ -172,6 +175,11 @@ target = Star.suite([
 		run: |p| StressLayout.place_stress(p, StressLayout.stress_default_run).positions.len(),
 	}),
 	mixed_overlap("pairs"),
+	mixed_overlap("pairs_reverse"),
+	mixed_overlap("pairs_shuffled"),
+	mixed_overlap("pairs_horizontal"),
+	mixed_overlap("pairs_vertical"),
+
 	mixed_overlap("column_pairs"),
 	mixed_overlap("column_groups"),
 	mixed_overlap("column_shuffled"),
@@ -403,12 +411,14 @@ crossing_case = |shape| Bench.workload({
 mixed_overlap : Str -> Target
 mixed_overlap = |shape| Bench.workload({
 	name: "overlap ${shape}",
-	max_growth: if shape == "pairs" {
+	max_growth: if shape == "pairs_shuffled" {
 		NLogN
 	} else {
 		Linear
 	},
-	cases: if shape.starts_with("column_") {
+	cases: if shape.starts_with("pairs") {
+		[125, 250, 500, 1000, 2000, 4000, 8000]
+	} else if shape.starts_with("column_") {
 		[64, 128, 256, 512, 1024]
 	} else {
 		small
@@ -509,7 +519,9 @@ pack = |fixture| Bench.workload({
 
 circular = |fixture| Bench.workload({
 	name: "circular ${fixture}",
-	cases: if fixture == "double_star" or fixture.ends_with("_hubs") {
+	cases: if fixture == "collision_hubs" {
+		[512, 1024, 2048, 4096, 8192]
+	} else if fixture == "double_star" or fixture.ends_with("_hubs") {
 		small
 	} else {
 		big
@@ -519,11 +531,7 @@ circular = |fixture| Bench.workload({
 		Ok(value) => value.layout.positions.len() + value.order.len()
 		Err(_) => crash "invalid circular benchmark input"
 	},
-	max_growth: if fixture == "shuffled_hubs" {
-		NLogN
-	} else {
-		Linear
-	},
+	max_growth: Linear,
 })
 
 radial = |fixture| Bench.workload({
