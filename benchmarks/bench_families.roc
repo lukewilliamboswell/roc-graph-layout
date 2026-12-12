@@ -52,16 +52,39 @@ target = Star.suite([
 	grouped("mixed labels", "star", "mixed_labels", [51, 101, 201, 401, 801], 0),
 	grouped("end labels", "star", "end_labels", [51, 101, 201, 401, 801], 0),
 	grouped("label control", "star", "no_labels", [51, 101, 201, 401, 801], 0),
+	grouped("incoming ports", "incoming_ports", "no_labels", [65, 129, 257, 513, 1025], 0),
+	grouped("reversed ports", "reversed_ports", "no_labels", [65, 129, 257, 513, 1025], 0),
+	grouped("parallel ports", "parallel_ports", "no_labels", [65, 129, 257, 513, 1025], 0),
 	layout_hints("chain", "none"),
 	layout_hints("chain", "reflow"),
 	layout_hints("wide", "reflow"),
 	layout_hints("wide", "reverse"),
 	layout_hints("wide", "hard"),
+	layout_hints("wide", "aligned"),
+	layout_hints("wide", "opposed"),
+	layout_hints("wide", "pairs"),
+	layout_hints("wide", "join"),
+	layout_hints("wide", "fan"),
+	layout_hints("wide", "skip"),
 	metadata("plain"),
 	metadata("pins"),
 	metadata("boundaries"),
 	metadata("attachments"),
 	metadata("nonranking"),
+	validation("path"),
+	validation("zero"),
+	validation("cycle"),
+	validation("reverse"),
+	validation("tail"),
+	validation("signed"),
+	validation("repeat"),
+	validation("back"),
+	validation("forward"),
+	validation("tight"),
+	validation("loose"),
+	validation("fraction"),
+	validation("fits"),
+	validation("conflict"),
 	projection("ordered"),
 	projection("reverse"),
 	projection("backward"),
@@ -401,6 +424,15 @@ path_rules = |operation, ordered| Bench.workload({
 		Ok(value) => value.layout.positions.len() + value.unsatisfied.len()
 		Err(_) => crash "invalid path rules"
 	},
+})
+
+validation : Str -> Target
+validation = |shape| Bench.workload({
+	name: "validate separations ${shape}",
+	max_growth: Linear,
+	cases: [250.U64, 500, 1000, 2000, 4000, 8000],
+	setup: |n| Generators.validation(n, shape),
+	run: Generators.validate,
 })
 
 projection : Str -> Target

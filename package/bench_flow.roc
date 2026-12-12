@@ -7,6 +7,8 @@ import LayeredFlow
 import LabelStrip
 import LayeredFlowImport
 import LayeredFlowInput
+import LayeredFlowRoute
+import LayeredFlowLayers
 import LayeredFlowLabels
 import LayeredFlowLoops
 import LayeredFlowPlace
@@ -60,7 +62,9 @@ target = Star.suite(
 		placement_index("scattered"),
 		placement_index("blocked"),
 		labels("wide", Mixed),
-	]).append(
+	]).concat(["wide", "incoming", "reverse", "parallel"].map(port_order)).concat(
+		["ordered", "reverse", "ties", "mixed", "ports", "disjoint", "nested", "shuffled", "opposed", "alternating", "crossing"].map(lane_order),
+	).concat(["ordered", "reverse", "ties", "equal", "mixed"].map(port_positions)).append(
 		Bench.workload({
 			name: "place and route independent copies",
 			cases: [8, 16, 32, 64],
@@ -83,7 +87,15 @@ diagram : Str, U64 -> LayeredFlowInput.Input
 diagram = |kind, count| {
 	direction: Down,
 	nodes: List.repeat({ container: Root }, count + 1),
-	edges: List.repeat(0, count).map_with_index(|_, i| { from: Node(if (kind == "chain") i else 0), to: Node(i + 1) }),
+	edges: List.repeat(0, count).map_with_index(
+		|_, i| match kind {
+			"chain" => { from: Node(i), to: Node(i + 1) }
+			"incoming" => { from: Node(i + 1), to: Node(0) }
+			"reverse" => { from: Node(count - i), to: Node(0) }
+			"parallel" => { from: Node(0), to: Node(1) }
+			_ => { from: Node(0), to: Node(i + 1) }
+		},
+	),
 	groups: [],
 	spacing: LayeredFlowFixtures.root_spacing,
 	padding: { top: 12, right: 12, bottom: 12, left: 12 },
@@ -210,3 +222,78 @@ placement_index = |name| Bench.workload({
 })
 
 expect [128.U64, 256, 512, 1024, 2048, 4096, 8192, 16384].all(|n| placement_ids("blocked", n).len() == n)
+
+# Import and assign layers once. Only model ordering runs under counters.
+port_order : Str -> Target
+port_order = |kind| Bench.workload({
+	name: "port order ${kind}",
+	cases: [128.U64, 256, 512, 1024, 2048, 4096, 8192, 16384],
+	max_growth: Linear,
+	setup: |n| {
+		model = LayeredFlowImport.build(diagram(kind, n), sizes_of(n)).model
+		LayeredFlowLayers.prepare(model, 0, { ..LayeredFlowLayers.features(model, 0, True), model_order: False })
+	},
+	run: |model| LayeredFlowLayers.sort_by_model_order(model, 0).nodes.len(),
+})
+
+# A single segment with many ports isolates collecting unique coordinates.
+port_positions : Str -> Target
+port_positions = |kind| Bench.workload({
+	name: "port positions ${kind}",
+	max_growth: Linear,
+	cases: [8192.U64, 16384, 32768, 65536],
+	setup: |n| LayeredFlowRoute.upto(n).map(
+		|i| {
+			x = match kind {
+				"reverse" => n - 1 - i
+				"ties" => i // 2
+				"mixed" => (137 * i) % n
+				"equal" => 0
+				_ => i
+			}
+			x.to_f64()
+		},
+	),
+	run: |values| LayeredFlowRoute.positions(values).len(),
+})
+
+# Measure the same dependency choice the router makes before assigning lanes.
+lane_order : Str -> Target
+lane_order = |kind| Bench.workload({
+	name: "lane dependencies ${kind}",
+	max_growth: Linear,
+	cases: [64.U64, 128, 256, 512, 1024, 2048],
+	setup: |n| LayeredFlowRoute.upto(n).map(
+		|i| {
+			x = match kind {
+				"reverse" => n - 1 - i
+				"ties" => i // 2
+				"mixed" if i % 2 == 1 => i + 3 * n
+				"shuffled" | "alternating" | "crossing" => (157 * i) % n
+				"disjoint" => i * 20
+				_ => i
+			}
+			a = (4 * x).to_f64()
+			b = if kind == "disjoint" {
+				a + 20
+			} else if kind == "nested" or kind == "shuffled" or kind == "opposed" or kind == "alternating" {
+				(12 * n).to_f64() - a
+			} else {
+				a + (8 * n).to_f64()
+			}
+			alternating = kind == "opposed" or kind == "alternating" or kind == "crossing"
+			segment = if (kind == "mixed" and i % 2 == 1) or (alternating and x % 2 == 1) {
+				{ ..LayeredFlowRoute.no_segment, incoming: [a], outgoing: [b] }
+			} else if kind == "ports" {
+				{ ..LayeredFlowRoute.no_segment, incoming: [b - 1, b], outgoing: [a, a + 1] }
+			} else {
+				{ ..LayeredFlowRoute.no_segment, incoming: [b], outgoing: [a] }
+			}
+			LayeredFlowRoute.with_extent(segment)
+		},
+	),
+	run: |segments| match LayeredFlowRoute.fan_dependencies(segments, 0.2, 4) {
+		Some(gap) => gap.deps.len()
+		None => LayeredFlowRoute.dependencies(segments, 0.2, 4).gap.deps.len()
+	},
+})

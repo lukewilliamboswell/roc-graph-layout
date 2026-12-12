@@ -62,6 +62,8 @@ stress iterations, so projection has to do the work. The
 | How expensive is sharing a port? | Compare `route-shared-port` with its `-no-refinement`, `-no-penalty` and `-no-gap` variants. Each changes one setting on the same set of edges. |
 | Do two adjacent hubs slow down circular layout? | Compare `circular-double-star` with `circular-reverse-hubs`, `circular-shuffled-hubs` and `circular-parallel-hubs`. Hub degrees stay the same as leaf order and the number of distinct neighbors change. |
 | Does exact preparation depend on node order? | `stress-prepare-path` and `stress-prepare-folded-path` number the same path differently. Compare them with cycles, stars and double stars. These stop before the first iteration. |
+| Where does a contradictory gap occur? | Compare `constrained-validate-path` with `constrained-validate-cycle` and `constrained-validate-tail`. The tail begins with the only two rules on the cycle. Validation records the offending rule index plus one, or zero for success. |
+| Does rule order affect validation? | Compare `constrained-validate-repeat` with `constrained-validate-back`. Both close a cycle twice. Compare feasible two-way gaps in `forward`, `tight` and `loose`, then compare the same pinned chain in `fits` and `conflict`. |
 | Can exact preparation skip a graph search? | Compare `stress-prepare-clique-edges`, `stress-prepare-bipartite-edges` and `stress-prepare-parallel-cycle-edges`. Size counts input edges. The last two fixtures have the same node and edge counts, but the cycle repeats each edge. |
 | Does scoring a drawing repeat searches? | The `metrics-stress-clique-edges`, `metrics-stress-bipartite-edges` and `metrics-stress-parallel-cycle-edges` cases score the same graphs on a grid. Compare them with `metrics-stress-path`, where distant neighbors still need a search. |
 | How do deep and branching trees compare? | `stress-prepare-comb` has a long spine with a leaf at each step. `stress-prepare-binary` has many short branches. `constrained-binary` also runs one exact iteration. |
@@ -75,7 +77,8 @@ stress iterations, so projection has to do the work. The
 | Does the solver keep revisiting satisfied rules? | `constrained-cascade-head` and `constrained-cascade-tail` add a satisfied rule at either end of the scan. `constrained-cascade-dual` puts two independent chains in the same solve. |
 | Do piled boxes need a rule for every pair? | Compare `overlap-pile-fixed` with `overlap-pile-width` and `overlap-pile-height`. The ordered case varies the dimension along which boxes move. The two-pile and many-pile cases test independent stacks. |
 | Which input rules make preparation expensive? | Compare `prepare-chain-plain` with `prepare-chain-pins`, `prepare-chain-boundaries`, `prepare-chain-attachments` and `prepare-chain-nonranking`. |
-| Does preserving a previous drawing cost more? | Compare `hints-chain-none` with `hints-chain-reflow`. The wide cases reverse the preferred order, then add a rule that conflicts with it. |
+| Does preserving a previous drawing cost more? | Compare `hints-chain-none` with `hints-chain-reflow`. Compare `hints-wide-aligned` and `hints-wide-opposed` for a whole chain of required precedences. The join and fan cases share one endpoint. The skip case orders every other node. |
+| Does input order affect a grouped layout? | `grouped-incoming-ports` and `grouped-reversed-ports` feed the same node in opposite orders. `grouped-parallel-ports` also repeats the source. Compare with the `grouped-control` outgoing star. |
 | Does the router depend on layer guides? | `unguided-dense` and `unguided-deep` route between the positions from a straight layout. The dense cases at 1,000 and 1,250 nodes exercise long detours. |
 | Does overlap removal spend time on distant boxes? | Compare `overlap-mixed-row` and `overlap-mixed-column` with `overlap-pairs` and `overlap-column-pairs`. Only the last two need movement. |
 | Does the order of the pairs matter? | `overlap-pairs-reverse` and `overlap-pairs-shuffled` change the input order. Use `overlap-pairs-horizontal` and `overlap-pairs-vertical` to exercise just one direction. |
@@ -91,6 +94,12 @@ space around unrelated nodes. It also checks the total bends and
 crossings against the reference drawing for that size. If a check fails,
 inspect the reported edge or totals and run the
 [routing quality tests](../TODO_INVESTIGATE_PERF.md#routing-quality-and-cost).
+
+The native harness uses Zig’s debug allocator to detect leaks. Its
+bookkeeping can cause abrupt increases in elapsed time as a graph grows.
+Check the same shapes with `blueprint run star -- growth` before attributing
+a timing jump to layout work. Compare instruction counts there, and compare
+allocator counters within the same harness.
 
 Compare at least three increasing sizes and include a control that isolates
 the suspected phase. Track edges and intermediate points alongside the
@@ -143,7 +152,7 @@ roc build --opt=speed --debug package/bench_layered.roc --output=layered-bench
 | --- | --- |
 | [Graph paths](../package/bench_paths.roc) | Building the adjacency index and finding components in a prepared index, including parallel edges, self-loops and a graph with no edges |
 | [Layered](../package/bench_layered.roc) | One-call layouts and separate ranking, ordering, placement and routing phases by node count |
-| [Coordinated flows](../package/bench_flow.roc) | Chains and wide flows by edge count, including a label-free control |
+| [Coordinated flows](../package/bench_flow.roc) | Chains, wide flows and port ordering by edge count, collection of distinct port coordinates by port count and lane dependencies by segment count |
 | [Layout families](bench_families.roc) | Public operations on generated fixtures, including nested groups, model order, end labels, tree depth, ring order, solver iterations, packing, overlap and routing |
 | [Flow layering](../package/measure_flow_layering.roc) | Fixed examples with separate preparation, control and layering measurements. Run this target with `check`. |
 

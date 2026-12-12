@@ -100,6 +100,12 @@ Generators := [].{
 					{ from: base + (bytes.get((3 + 2 * (i % 10)) % 4) ?? 0) % 3, to: base + (bytes.get((4 + 2 * (i % 10)) % 4) ?? 0) % 3 }
 				},
 			)
+		} else if name == "incoming_ports" {
+			Generators.indices(n - 1).map(|i| { from: i + 1, to: 0 })
+		} else if name == "reversed_ports" {
+			Generators.indices(n - 1).map(|i| { from: n - 1 - i, to: 0 })
+		} else if name == "parallel_ports" {
+			List.repeat({ from: 0, to: 1 }, n - 1)
 		} else if name == "star" {
 			Generators.indices(n - 1).map(|i| { from: 0, to: i + 1 })
 		} else if name == "binary" {
@@ -316,14 +322,22 @@ Generators := [].{
 	## wide graph, the hard rule opposes the reversed order of hints.
 	hinted_layout = |g, operation| {
 		n = g.nodes.len()
-		rules = if operation == "hints_hard" and n >= 4 {
-			[{ before: 1, after: n - 2 }]
-		} else {
+		rules = if n < 4 {
 			[]
+		} else {
+			match operation {
+				"hints_hard" => [{ before: 1, after: n - 2 }]
+				"hints_join" => Generators.indices(n - 3).map(|i| { before: i + 1, after: n - 2 })
+				"hints_fan" => Generators.indices(n - 3).map(|i| { before: 1, after: i + 2 })
+				"hints_pairs" => Generators.indices((n - 2) // 2).map(|i| { before: i + 1, after: n - 2 - i })
+				"hints_skip" => Generators.indices(n - 4).map(|i| { before: i + 1, after: i + 3 })
+				"hints_opposed" | "hints_aligned" => Generators.indices(n - 3).map(|i| { before: i + 1, after: i + 2 })
+				_ => []
+			}
 		}
 		input = { ..Layered.default_input, graph: g, order_constraints: rules }
 		settings = { ..Layered.default_settings, routing: Straight }
-		reverse = operation == "hints_reverse" or operation == "hints_hard"
+		reverse = operation != "hints_reflow" and operation != "hints_aligned"
 		hints = if operation == "hints_none" {
 			[]
 		} else {
@@ -386,6 +400,97 @@ Generators := [].{
 			0,
 		),
 	)
+
+	# A closing gap creates a ring. In the tail case only the first two
+	# nodes participate. Interleave odd and even edges to make propagation
+	# between pinned endpoints take many input-order passes.
+	validation = |size, shape| {
+		n = size.max(2)
+		paired = shape == "tight" or shape == "loose" or shape == "forward"
+		duplicate = shape == "repeat" or shape == "back"
+		pinned = shape == "conflict" or shape == "fits"
+		gap = if shape == "zero" {
+			0.F64
+		} else if shape == "fraction" {
+			0.1
+		} else {
+			1
+		}
+		chain = Generators.indices(n - 1).map(
+			|i| {
+				a = if pinned {
+					if i < n // 2 {
+						2 * i
+					} else {
+						2 * (i - n // 2) + 1
+					}
+				} else if shape == "reverse" or shape == "back" or (paired and shape != "forward") {
+					n - 2 - i
+				} else {
+					i
+				}
+				Separate({ axis: X, first: a, second: a + 1, gap })
+			},
+		)
+		constraints = if shape == "path" or pinned {
+			chain
+		} else if paired {
+			back = if shape == "loose" {
+				-2.F64
+			} else {
+				-1.F64
+			}
+			chain.concat(Generators.indices(n - 1).map(|i| Separate({ axis: X, first: i + 1, second: i, gap: back })))
+		} else if shape == "tail" {
+			[Separate({ axis: X, first: 1, second: 0, gap })].concat(chain)
+		} else {
+			close = if duplicate or shape == "signed" or shape == "fraction" {
+				(2 - n.to_f64()) * gap
+			} else {
+				gap
+			}
+			closing = Separate({ axis: X, first: n - 1, second: 0, gap: close })
+			if duplicate {
+				chain.append(closing).append(closing)
+			} else {
+				chain.append(closing)
+			}
+		}
+		pins = if pinned {
+			[
+				{ node: 0, x: 0, y: 0 },
+				{
+					node: n - 1,
+					x: if shape == "fits" {
+						n.to_f64()
+					} else {
+						0
+					},
+					y: 0,
+				},
+			]
+		} else {
+			[]
+		}
+		input = { graph: { nodes: List.repeat({ width: 12, height: 8 }, n), edges: [] }, constraints }
+		settings = { ..Constrained.default_settings, max_iterations: 0, pins }
+		{ input, settings, shape }
+	}
+
+	validate = |sample| {
+		shape = sample.shape
+		valid = shape == "path" or shape == "fits" or shape == "zero" or shape == "forward" or shape == "tight" or shape == "loose"
+		match Constrained.prepare(sample.input, sample.settings) {
+			Ok(_) if valid => 0.U64
+			Err([UnsatisfiableSeparation(index)]) if !valid => {
+				if shape == "tail" and index != 1 {
+					crash "diagnostic outside cycle"
+				}
+				index + 1
+			}
+			_ => crash "unexpected separation validation result"
+		}
+	}
 
 	## Reverse the order of the rules separately from their direction.
 	## In the cascade the last rule invalidates the preceding gaps.

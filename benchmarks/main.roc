@@ -219,6 +219,10 @@ run_case! = |family, operation, source, fixture, n, seed| {
 			Ok(value) => GeometryHash.layout(Measure.finish!(List.len(value.layout.positions) + List.len(value.layout.routes) + List.len(value.rings)), value.layout)
 			Err(_) => crash "valid layout benchmark input was rejected"
 		}
+	} else if family == "constrained" and operation == "validate" {
+		sample = Generators.validation(n, fixture)
+		_ = Measure.start!({})
+		Measure.finish!(Generators.validate(sample))
 	} else if family == "constrained" and operation == "project" {
 		example = Generators.projection(n, fixture)
 		settings = { ..Constrained.default_settings, mode: Pivots(1), max_iterations: 0 }
@@ -330,7 +334,7 @@ main! = |args| {
 	n = parse_u64(arg_at(args, 5, "1"), 1)
 	seed = parse_u64(arg_at(args, 6, "0"), 0)
 	telemetry = run_case!(family, operation, source, fixture, n, seed)
-	m = if family == "metrics_separation" or (family == "constrained" and operation == "project") {
+	m = if family == "metrics_separation" or (family == "constrained" and (operation == "project" or operation == "validate")) {
 		0
 	} else if family == "route" {
 		n
