@@ -27,16 +27,44 @@ MetricsInternals :: {}.{
 			},
 		)
 
-	## Every route straightened to segments: a line is one segment, a
-	## polyline its consecutive pairs, and a curve chain one chord per
-	## cubic segment (`from` to `to`).
-	route_segments : Geom.Route -> List({ a : { x : F64, y : F64 }, b : { x : F64, y : F64 } })
-	route_segments = |route|
-		match route {
-			Line(a, b) => [{ a, b }]
-			Polyline(pts) => MetricsInternals.polyline_segments(pts)
-			Curves(segs) => segs.map(|s| { a: s.from, b: s.to })
+	Segment : { route : U64, a : Geom.Point, b : Geom.Point }
+
+	# Keep every route contiguous and identify it by source index.
+	# A cubic contributes its chord. A repeated point contributes no length.
+	flatten : List(Geom.Route) -> List(Segment)
+	flatten = |routes| {
+		count = routes.fold(
+			0.U64,
+			|n, route| match route {
+				Line(_, _) => n + 1
+				Polyline(pts) => n + (pts.len().max(1) - 1)
+				Curves(segs) => n + segs.len()
+			},
+		)
+		var $out = List.with_capacity(count)
+		var $index = 0.U64
+		for route in routes {
+			match route {
+				Line(a, b) => {
+					$out = $out.append({ route: $index, a, b })
+				}
+				Polyline(pts) => {
+					for i in 1..<pts.len().max(1) {
+						a = pts.get(i - 1) ?? crash "polyline segment needs a preceding point"
+						b = pts.get(i) ?? crash "polyline segment needs its end point"
+						$out = $out.append({ route: $index, a, b })
+					}
+				}
+				Curves(segs) => {
+					for s in segs {
+						$out = $out.append({ route: $index, a: s.from, b: s.to })
+					}
+				}
+			}
+			$index = $index + 1
 		}
+		$out
+	}
 
 	## Twice the signed area of the triangle `a`, `b`, `c` — positive when
 	## `c` lies to one side of the directed line `a -> b`, negative on the
@@ -187,6 +215,153 @@ MetricsInternals :: {}.{
 		Count($total)
 	}
 
+	# Keep the orientation test for extreme coordinates. In this range
+	# distinct F64s differ by at least 1e-137. For perpendicular segments,
+	# the sign comes from one product, which cannot underflow or overflow.
+	safe_axis : F64 -> Bool
+	safe_axis = |v| v == 0 or (v.abs() >= 1.0e-120 and v.abs() <= 1.0e150)
+
+	# Rows are ordered by y, with one slot per horizontal segment. Find
+	# the end of the prefix below y, optionally including exact ties.
+	row_limit : List(F64), F64, Bool -> U64
+	row_limit = |rows, y, inclusive| {
+		var $lo = 0.U64
+		var $hi = rows.len()
+		while $lo < $hi {
+			mid = ($lo + $hi) // 2
+			row = rows.get(mid) ?? crash "row_limit checks a row inside its search interval"
+			if row < y or (inclusive and row == y) {
+				$lo = mid + 1
+			} else {
+				$hi = mid
+			}
+		}
+		$lo
+	}
+
+	# Count horizontal/vertical pairs in a range of segments. Before
+	# querying a column, open only rows starting strictly to its left
+	# and close every row ending at or before it. Exclude ties on y too.
+	sweep : List(Segment), U64, U64 -> U64
+	sweep = |segments, start, stop| {
+		at = |i| segments.get(i) ?? crash "sweep uses a range of segment indices"
+		var $row_count = 0.U64
+		for i in start..<stop {
+			s = at(i)
+			if s.a.x != s.b.x {
+				$row_count = $row_count + 1
+			}
+		}
+		if $row_count == 0 or $row_count == stop - start {
+			return 0
+		}
+		var $horizontal = List.with_capacity($row_count)
+		var $vertical = List.with_capacity(stop - start - $row_count)
+		for i in start..<stop {
+			s = at(i)
+			if s.a.x != s.b.x {
+				$horizontal = $horizontal.append(i)
+			} else if s.a.y != s.b.y {
+				$vertical = $vertical.append(i)
+			}
+		}
+		if $vertical.is_empty() {
+			return 0
+		}
+
+		horizontal = $horizontal
+		vertical = $vertical
+		segment_at = |i| at(horizontal.get(i) ?? crash "row order indexes horizontal segments")
+		order = RouteSort.by(horizontal.len(), |i, j| segment_at(i).a.y < segment_at(j).a.y)
+		row_at = |i| segment_at(order.get(i) ?? crash "events index sorted horizontal segments")
+		rows = order.map(|i| segment_at(i).a.y)
+		start_x = |i| {
+			s = row_at(i)
+			s.a.x.min(s.b.x)
+		}
+		end_x = |i| {
+			s = row_at(i)
+			s.a.x.max(s.b.x)
+		}
+		column_at = |i| at(vertical.get(i) ?? crash "column order indexes vertical segments")
+		starts = RouteSort.by(horizontal.len(), |i, j| start_x(i) < start_x(j))
+		ends = RouteSort.by(horizontal.len(), |i, j| end_x(i) < end_x(j))
+		columns = RouteSort.by(vertical.len(), |i, j| column_at(i).a.x < column_at(j).a.x)
+		var $active = PrefixCounts.create(horizontal.len())
+		var $opened = 0.U64
+		var $closed = 0.U64
+		var $total = 0.U64
+		for i in columns {
+			s = column_at(i)
+			x = s.a.x
+			while $opened < starts.len() {
+				row = starts.get($opened) ?? crash "start index within sorted rows"
+				if start_x(row) >= x {
+					break
+				}
+				$active = PrefixCounts.add($active, row, 1)
+				$opened = $opened + 1
+			}
+			while $closed < ends.len() {
+				row = ends.get($closed) ?? crash "end index within sorted rows"
+				if end_x(row) > x {
+					break
+				}
+				$active = PrefixCounts.add($active, row, -1)
+				$closed = $closed + 1
+			}
+			lo = MetricsInternals.row_limit(rows, s.a.y.min(s.b.y), True)
+			hi = MetricsInternals.row_limit(rows, s.a.y.max(s.b.y), False)
+			$total = $total + (PrefixCounts.before($active, hi) - PrefixCounts.before($active, lo)).to_u64_wrap()
+		}
+		$total
+	}
+
+	# A route can cross itself. Deduct exactly those pairs, using the
+	# same sweep for long routes so that one long path stays O(n log n).
+	orthogonal_crossings : List(Segment) -> [General, Count(U64)]
+	orthogonal_crossings = |segments| {
+		for s in segments {
+			if s.a.x != s.b.x and s.a.y != s.b.y {
+				return General
+			}
+			if !MetricsInternals.safe_axis(s.a.x) or !MetricsInternals.safe_axis(s.a.y)
+				or !MetricsInternals.safe_axis(s.b.x) or !MetricsInternals.safe_axis(s.b.y)
+				{
+					return General
+				}
+		}
+		all = MetricsInternals.sweep(segments, 0, segments.len())
+		if all == 0 {
+			return Count(0)
+		}
+		at = |i| segments.get(i) ?? crash "segments of the same route form a contiguous run"
+		var $own = 0.U64
+		var $start = 0.U64
+		while $start < segments.len() {
+			route = at($start).route
+			var $stop = $start + 1
+			while $stop < segments.len() and at($stop).route == route {
+				$stop = $stop + 1
+			}
+			if $stop - $start > 16 {
+				$own = $own + MetricsInternals.sweep(segments, $start, $stop)
+			} else {
+				for i in $start..<$stop {
+					a = at(i)
+					for j in (i + 1)..<$stop {
+						b = at(j)
+						if MetricsInternals.proper_crossing(a.a, a.b, b.a, b.b) {
+							$own = $own + 1
+						}
+					}
+				}
+			}
+			$start = $stop
+		}
+		Count(all - $own)
+	}
+
 	# Thread the positioned nodes of each component in source order so the
 	# sum visits precisely the same pairs, in the same floating-point order.
 	successors : Paths.Adjacency, U64 -> List(U64)
@@ -218,24 +393,28 @@ Metrics :: {}.{
 	## Touching endpoints and overlapping segments do not count. Each cubic
 	## segment is approximated by the straight line between its endpoints.
 	##
+	## After reading the routes, counting n horizontal and vertical segments
+	## takes O(n log n) time when each nonzero coordinate has magnitude
+	## from 1e-120 to 1e150.
 	## Straight lines from one column to another with integer coordinates
-	## smaller than 2^25 in magnitude take O(n log n) time at most. Other
-	## routes use pairwise tests, quadratic in the total segment count.
+	## smaller than 2^25 in magnitude also take O(n log n) time at most.
+	## Other routes use pairwise tests, quadratic in the segment count.
 	crossings : List(Geom.Route) -> U64
 	crossings = |routes| {
+		if routes.len() < 2 {
+			return 0
+		}
 		match MetricsInternals.strip_crossings(routes) {
 			Count(total) => return total
 			General => {}
 		}
-		segments = routes.fold_with_index(
-			[],
-			|acc, route, route_index|
-				MetricsInternals.route_segments(route).fold(
-					acc,
-					|inner, s| inner.append({ route: route_index, a: s.a, b: s.b }),
-				),
-		)
-
+		segments = MetricsInternals.flatten(routes)
+		if segments.len() > 16 {
+			match MetricsInternals.orthogonal_crossings(segments) {
+				Count(total) => return total
+				General => {}
+			}
+		}
 		segments.fold_with_index(
 			0,
 			|total, s1, i|
@@ -429,6 +608,67 @@ expect
 		Curves([{ from: { x: 0, y: 10 }, ctl_a: { x: 3, y: 10 }, ctl_b: { x: 7, y: 0 }, to: { x: 10, y: 0 } }]),
 	])
 		== 1
+
+## Coincident rows and columns count with multiplicity. The other
+## segments only touch one endpoint, overlap, or have zero length.
+expect {
+	row = Line({ x: -2, y: 0 }, { x: 2, y: 0 })
+	column = Line({ x: -0.0, y: 2 }, { x: 0, y: -2 })
+	routes = List.repeat(row, 10).concat(List.repeat(column, 4)).concat([
+		Line({ x: -2, y: -1 }, { x: -2, y: 1 }),
+		Line({ x: 2, y: 1 }, { x: 2, y: -1 }),
+		Line({ x: -1, y: -2 }, { x: 1, y: -2 }),
+		Line({ x: 1, y: 2 }, { x: -1, y: 2 }),
+		Line({ x: 0, y: 0 }, { x: 0, y: 0 }),
+		Polyline([]),
+		Polyline([{ x: 0, y: 0 }]),
+	])
+	Metrics.crossings(routes) == 40 and Metrics.crossings(routes.rev()) == 40
+}
+
+## Only the crossing with the other route counts. Exercise both a
+## short path and a path long enough to need its own sweep.
+expect {
+	p = Geom.point
+	path = [p(0, 0), p(4, 0), p(4, 4), p(2, 4), p(2, -2)]
+	other = Line(p(1, -1), p(1, 1))
+	padding = List.repeat(Line(p(8, 0), p(8, 1)), 16)
+	Metrics.crossings(padding.concat([Polyline(path), other])) == 1
+		and Metrics.crossings([Polyline(path.concat(List.repeat(p(2, -2), 16))), other]) == 1
+}
+
+## A single chain of cubic chords can cross itself many times.
+expect {
+	p = Geom.point
+	chords = List.repeat({}, 18).map_with_index(
+		|_, i| {
+			k = (i // 2 + 1).to_f64()
+			if i % 2 == 0 {
+				{ from: p(0, k), to: p(10, k), ctl_a: p(1, 1), ctl_b: p(2, 2) }
+			} else {
+				{ from: p(k, 0), to: p(k, 10), ctl_a: p(1, 1), ctl_b: p(2, 2) }
+			}
+		},
+	)
+	Metrics.crossings([Curves(chords), Line(p(10, 0.5), p(0, 0.5))]) == 9
+}
+
+## At very small scales the original orientation products round to
+## zero. Keep this behavior when the input is large enough to sort.
+expect {
+	p = Geom.point
+	tiny = 1.0e-200.F64
+	h = Line(p(0 - tiny, 0), p(tiny, 0))
+	v = Line(p(0, 0 - tiny), p(0, tiny))
+	Metrics.crossings(List.repeat(h, 20).append(v)) == 0
+}
+
+## A diagonal segment anywhere in the drawing needs the general test.
+expect {
+	p = Geom.point
+	rows = List.repeat(Line(p(0, 1), p(3, 1)), 20)
+	Metrics.crossings(rows.append(Line(p(0, 0), p(2, 2)))) == 20
+}
 
 ## No routes means no crossings.
 expect Metrics.crossings([]) == 0
