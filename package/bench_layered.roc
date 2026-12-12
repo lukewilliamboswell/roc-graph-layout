@@ -59,7 +59,7 @@ target = Star.suite([
 	route("dense without refinement", doubling),
 	prepare("wide", doubling),
 	place("wide", doubling),
-	route("wide", doubling),
+	route("wide", large),
 	orient("dag", orientation_sizes),
 	orient("dag_cycles", orientation_sizes),
 	orient("ring", orientation_sizes),
@@ -67,8 +67,11 @@ target = Star.suite([
 	orient("symmetric", orientation_sizes),
 	orient("parallel", orientation_sizes),
 	rank("tree", doubling),
-	rank("grid", doubling),
-	rank("dag", doubling),
+	rank("grid", large),
+	rank("grid corner", large),
+	rank("grid diagonals", large),
+	weighted_rank("grid corner", "tenths"),
+	rank("dag", large),
 	weighted_rank("dag", "tenths"),
 	weighted_rank("dag", "mixed tenths"),
 	rank("dense", doubling),
@@ -175,11 +178,19 @@ graph = |name, n| {
 		{ count: n, edges: indices(n - 1).map(|i| { from: i, to: i + 1 }) }
 	} else if name == "tree" {
 		{ count: n, edges: indices(n - 1).map(|i| { from: i // 2, to: i + 1 }) }
-	} else if name == "grid" {
+	} else if name == "grid" or name == "grid corner" or name == "grid diagonals" {
 		k = indices(n + 1).keep_if(|r| r * r <= n).len() - 1
 		right = indices(k * k).keep_if(|v| v % k + 1 < k).map(|v| { from: v, to: v + 1 })
 		down = indices(k * k).keep_if(|v| v + k < k * k).map(|v| { from: v, to: v + k })
-		{ count: k * k, edges: right.concat(down) }
+		edges = right.concat(down)
+		if name == "grid corner" and k > 1 {
+			{ count: k * k, edges: edges.append({ from: 0, to: k * k - 1 }) }
+		} else if name == "grid diagonals" {
+			diagonals = indices(k * k - k).keep_if(|v| v % k + 1 < k).map(|v| { from: v, to: v + k + 1 })
+			{ count: k * k, edges: edges.concat(diagonals) }
+		} else {
+			{ count: k * k, edges }
+		}
 	} else if name == "dense" {
 		{ count: n, edges: indices(n).join_map(|i| indices(8).keep_if(|d| i + d + 1 < n).map(|d| { from: i, to: i + d + 1 })) }
 	} else if name == "wide" {

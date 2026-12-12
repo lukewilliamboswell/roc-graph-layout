@@ -52,6 +52,12 @@ target = Star.suite(
 			),
 		],
 	).concat([
+		label_order("ordered"),
+		label_order("reverse"),
+		label_order("ties"),
+		label_order("shuffled"),
+		label_order("outlier"),
+		label_order("equal"),
 		label_gaps("blocked"),
 		label_gaps("clear"),
 		label_gaps("equal"),
@@ -148,6 +154,28 @@ labels = |kind, mode| Bench.workload({
 
 # Let every second label expire. A deeper label cannot fit in
 # any of the holes. The clear control frees one contiguous span.
+label_order : Str -> Target
+label_order = |kind| Bench.workload({
+	name: "label order ${kind}",
+	max_growth: Linear,
+	cases: [512.U64, 1024, 2048, 4096, 8192, 16384, 32768],
+	setup: |n| List.repeat(0, n).map_with_index(
+		|_, i| {
+			key = match kind {
+				"reverse" => (n - i).to_f64()
+				"ties" => ((n - i) // 4).to_f64()
+				"shuffled" => ((157 * i) % n).to_f64()
+				"outlier" if i == 0 => 1e30
+				"outlier" => (n - i).to_f64()
+				"equal" => 0
+				_ => i.to_f64()
+			}
+			{ key, index: i }
+		},
+	),
+	run: |keys| (LayeredFlowLabels.sort(keys).get(keys.len() // 2) ?? crash "empty order").index,
+})
+
 label_gaps : Str -> Target
 label_gaps = |name| Bench.workload({
 	name: "label gaps ${name}",
