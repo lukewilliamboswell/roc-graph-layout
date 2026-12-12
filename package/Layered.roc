@@ -431,15 +431,17 @@ LayeredInternals :: {}.{
 			edges,
 		)
 		rules = hard.concat(preferred)
-		# Keep one free step on each side for each preference. Moving
-		# past the other endpoint prevents a chain of equal positions
-		# from making later searches revisit every moved node.
+		# Spread labels across the available range. A move can then
+		# pass its target without immediately tying the next vertex.
+		# Each preference changes the extremes by at most one, so
+		# reserving that many steps at each end also covers cycles.
+		stride = (U64.highest - 2 * preferred.len()) // node_count.max(1)
 		var $positions = match sorted {
 			Ok(order) => match LayeredInternals.chain_precedences(node_count, forest, rules, hard.len()) {
 				Some(accepted) => {
 					return accepted
 				}
-				None => LayeredPlace.positions(node_count, [order]).pos.map(|i| i + preferred.len())
+				None => LayeredPlace.positions(node_count, [order]).pos.map(|i| i * stride + preferred.len())
 			}
 			Err(Cyclic) => List.repeat(preferred.len(), node_count)
 		}

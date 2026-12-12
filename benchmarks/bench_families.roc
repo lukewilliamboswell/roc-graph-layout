@@ -723,7 +723,9 @@ layout_hints : Str, Str -> Target
 layout_hints = |fixture, mode| Bench.workload({
 	name: "hints ${fixture} ${mode}",
 	max_growth: Linear,
-	cases: if mode == "zigzag" or mode == "diamond" or mode.starts_with("shuffled_") {
+	cases: if mode == "pairs" {
+		small.concat([4000, 8000])
+	} else if mode == "zigzag" or mode == "diamond" or mode.starts_with("shuffled_") {
 		[256, 512, 1024, 2048, 4096, 8192]
 	} else {
 		small
