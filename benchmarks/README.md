@@ -65,7 +65,7 @@ stress iterations, so projection has to do the work. The
 | Can exact preparation skip a graph search? | Compare `stress-prepare-clique-edges`, `stress-prepare-bipartite-edges` and `stress-prepare-parallel-cycle-edges`. Size counts input edges. The last two fixtures have the same node and edge counts, but the cycle repeats each edge. |
 | Does scoring a drawing repeat searches? | The `metrics-stress-clique-edges`, `metrics-stress-bipartite-edges` and `metrics-stress-parallel-cycle-edges` cases score the same graphs on a grid. Compare them with `metrics-stress-path`, where distant neighbors still need a search. |
 | How do deep and branching trees compare? | `stress-prepare-comb` has a long spine with a leaf at each step. `stress-prepare-binary` has many short branches. `constrained-binary` also runs one exact iteration. |
-| How much work does splitting long edges add? | Compare `prepare-chain-plain` with `prepare-longspan`. The latter counts unit edges after splitting. A chain of *h* nodes and *h* extra paths between its endpoints produce *h*² − 1 unit edges from 2*h* nodes. |
+| How much work does splitting long edges add? | Compare `prepare-chain-plain` with `prepare-longspan`. The latter counts unit edges after splitting. A chain of *h* nodes and *h* extra paths between its endpoints produce *h*² − 1 unit edges from 2*h* nodes. Compare `prepare-longspan-tenths` and `prepare-longspan-mixed-tenths` at the same expanded size. |
 | How does grouping handle colliding endpoint keys? | `circular-collision-hubs` and `radial-collision-hubs` put every pair in the same initial slot of a multiplicative hash table. Each graph has four nodes per edge. |
 | Does counting close pairs depend on how many there are? | In `metrics-separation-spread` no boxes overlap. Every pair overlaps in `metrics-separation-pileup` and `metrics-separation-mixed-dense`. In the mixed grid, horizontal, vertical and diagonal neighbors overlap. `metrics-separation-mixed-shuffled` changes position order. |
 | Does a disconnected graph cost more to prepare or place? | `force-once` includes preparation. `force-disconnected` starts from prepared data. `force-hinted` skips packing and runs zero iterations. |
@@ -167,6 +167,11 @@ Use `grouped nested star` to measure edges that cross a group boundary.
 The `grouped model order` case repeats a three-node graph with nested
 groups and edge labels. Compare it with `grouped model order default seed`
 to see how different ordering choices affect allocation.
+
+For long edges, use `rank longspan`, `rank longspan tenths` and
+`rank longspan mixed tenths` to measure ranking by node count before
+splitting. Compare `virtual chains longspan` with `virtual chains per
+expanded edge` to see how the amount of generated work changes.
 
 Compare `orient dag` and `orient dag_cycles` to isolate cycle breaking.
 Rings and disjoint triangles test ties. A star with repeated edges

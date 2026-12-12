@@ -61,11 +61,13 @@ target = Star.suite([
 	rank("tree", doubling),
 	rank("grid", doubling),
 	rank("dag", doubling),
-	weighted_rank("tenths"),
-	weighted_rank("mixed tenths"),
+	weighted_rank("dag", "tenths"),
+	weighted_rank("dag", "mixed tenths"),
 	rank("dense", doubling),
 	rank("deep", doubling),
-	rank("longspan", small),
+	rank("longspan", large),
+	weighted_rank("longspan", "tenths"),
+	weighted_rank("longspan", "mixed tenths"),
 	chains("chain", doubling, False),
 	chains("longspan", small, False),
 	chains("longspan", small, True),
@@ -309,15 +311,15 @@ rank = |shape, cases| Bench.workload({
 
 ## A tenth cannot be represented exactly in binary. Hold the DAG
 ## fixed and vary how its edge weights accumulate across a cut.
-weighted_rank : Str -> Target
-weighted_rank = |shape| Bench.workload({
-	name: "rank dag ${shape}",
+weighted_rank : Str, Str -> Target
+weighted_rank = |shape, kind| Bench.workload({
+	name: "rank ${shape} ${kind}",
 	max_growth: Linear,
 	cases: large,
 	setup: |n| {
-		g = graph("dag", n)
+		g = graph(shape, n)
 		weights = g.edges.map_with_index(
-			|_, i| if shape == "tenths" {
+			|_, i| if kind == "tenths" {
 				0.1.F64
 			} else {
 				(i % 10 + 1).to_f64() / 10
