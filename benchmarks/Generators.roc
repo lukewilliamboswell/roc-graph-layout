@@ -842,6 +842,22 @@ Generators := [].{
 	routes = |name, n| Generators.indices(n).map(
 		|i| if name == "all_crossing" {
 			Line(Geom.point(0, i.to_f64()), Geom.point(1000, (n - i).to_f64()))
+		} else if name == "chords" or name == "diameters" or name == "boundary" {
+			# Rational parametrization of two opposite semicircles.
+			point = |j| {
+				t = (j % n).to_f64() / n.to_f64() * 2 - 1
+				sign = if j < n {
+					1.F64
+				} else {
+					-1.F64
+				}
+				Geom.point(sign * (1 - t * t) / (1 + t * t), sign * 2 * t / (1 + t * t))
+			}
+			match name {
+				"boundary" => Line(point(2 * i), point(2 * i + 1))
+				"chords" => Line(point(i), point(n + (i * 37) % n))
+				_ => Line(point(i), point(n + i))
+			}
 		} else if name == "diagonal_pairs" or name == "diagonal_column" {
 			j = if name == "diagonal_pairs" {
 				i

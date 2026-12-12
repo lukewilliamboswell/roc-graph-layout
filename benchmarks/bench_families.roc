@@ -274,6 +274,9 @@ target = Star.suite([
 	}),
 	crossing_case("orthogonal"),
 	crossing_case("orthogonal_clear"),
+	crossing_case("diameters"),
+	crossing_case("chords"),
+	crossing_case("boundary"),
 	crossing_case("diagonal_pairs"),
 	crossing_case("diagonal_column"),
 	crossing_case("fractional_strip"),
@@ -473,7 +476,9 @@ crossing_case : Str -> Target
 crossing_case = |shape| Bench.workload({
 	name: "metrics ${shape}",
 	max_growth: Linear,
-	cases: if shape.starts_with("orthogonal") {
+	cases: if shape == "diameters" or shape == "chords" or shape == "boundary" {
+		[125, 250, 500, 1000, 2000, 4000, 8000]
+	} else if shape.starts_with("orthogonal") {
 		[125, 250, 500, 1000, 2000, 4000, 8000, 16000]
 	} else {
 		small
@@ -525,6 +530,12 @@ expect {
 		and count("pileup") == 96 * 95 // 2
 		and count("spread") == 0
 }
+
+expect Metrics.crossings(Generators.routes("diameters", 64)) == 2016
+
+expect Metrics.crossings(Generators.routes("boundary", 64)) == 0
+
+expect Metrics.crossings(Generators.routes("chords", 64)) == 1044
 
 expect Metrics.crossings(Generators.routes("diagonal_pairs", 33)) == 16
 

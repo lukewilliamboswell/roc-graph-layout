@@ -586,6 +586,123 @@ MetricsInternals :: {}.{
 		}
 	}
 
+	# One chord per route. Split the distinct vertices about the line
+	# from the lexicographic minimum to the maximum. Each side is
+	# monotone in x, so testing the turns verifies a simple convex ring.
+	convex_crossings : List(Segment), F64 -> [General, Count(U64)]
+	convex_crossings = |segments, span| {
+		var $points = List.with_capacity(2 * segments.len())
+		var $previous = 0.U64
+		for s in segments {
+			if !$points.is_empty() and s.route == $previous {
+				return General
+			}
+			$points = $points.append(s.a).append(s.b)
+			$previous = s.route
+		}
+		points = $points
+		at = |i| points.get(i) ?? crash "missing chord end"
+		by_y = RouteSort.by_value(points.map(|p| p.y))
+		order = RouteSort.by_value(by_y.map(|i| at(i).x)).map(|k| by_y.get(k) ?? crash "missing endpoint index")
+		left = at(order.first() ?? crash "missing first endpoint")
+		right = at(order.last() ?? crash "missing last endpoint")
+		# Each product is at most span squared. Leave ample room for
+		# rounding in the differences, products and subtraction. On
+		# a strictly convex polygon a minimum-area triangle occurs at
+		# three consecutive vertices. For any fixed chord the nearest
+		# vertex on either side is adjacent to one of its ends.
+		margin = span * span * 1.0e-13
+		var $lower = List.with_capacity(order.len())
+		var $upper = List.with_capacity(order.len())
+		for i in order {
+			p = at(i)
+			if (p.x == left.x and p.y == left.y) or (p.x == right.x and p.y == right.y) {
+				$lower = $lower.append(i)
+			} else {
+				side = MetricsInternals.orient(left, right, p)
+				if side < 0 - margin {
+					$lower = $lower.append(i)
+				} else if side > margin {
+					$upper = $upper.append(i)
+				} else {
+					return General
+				}
+			}
+		}
+		ring = $lower.concat($upper.rev())
+		var $ranks = List.repeat(0.U64, ring.len())
+		var $first = 0.U64
+		var $prev = left
+		var $last = left
+		var $distinct = 0.U64
+		var $second = left
+		var $index = 0.U64
+		for i in ring {
+			p = at(i)
+			if $distinct == 0 or p.x != $last.x or p.y != $last.y {
+				if $distinct >= 2 and MetricsInternals.orient($prev, $last, p) <= margin {
+					return General
+				}
+				if $distinct == 1 {
+					$second = p
+				}
+				$prev = $last
+				$last = p
+				$first = $index
+				$distinct = $distinct + 1
+			}
+			$ranks = $ranks.set(i, $first) ?? []
+			$index = $index + 1
+		}
+		if $distinct < 4 {
+			return Count(0)
+		}
+		if MetricsInternals.orient($prev, $last, left) <= margin or MetricsInternals.orient($last, left, $second) <= margin {
+			return General
+		}
+		Count(MetricsInternals.count_chords(ring, $ranks))
+	}
+
+	# At each vertex remove all closing chords before counting.
+	# Each remaining chord opened after a closing chord crosses it.
+	# Opening chords last excludes every shared endpoint and loop.
+	count_chords : List(U64), List(U64) -> U64
+	count_chords = |ring, ranks| {
+		rank = |i| ranks.get(i) ?? crash "missing endpoint rank"
+		id = |i| ring.get(i) ?? crash "missing ring index"
+		other = |i| rank(id(i).bitwise_xor(1))
+		var $open = PrefixCounts.create(ring.len())
+		var $active = 0.U64
+		var $total = 0.U64
+		var $start = 0.U64
+		while $start < ring.len() {
+			var $end = $start
+			while $end < ring.len() and rank(id($end)) == $start {
+				peer = other($end)
+				if peer < $start {
+					$open = PrefixCounts.add($open, peer, -1)
+					$active = $active - 1
+				}
+				$end = $end + 1
+			}
+			var $begins = 0.U64
+			for k in $start..<$end {
+				peer = other(k)
+				if peer < $start {
+					$total = $total + ($active - PrefixCounts.before($open, peer + 1).to_u64_wrap())
+				} else if peer > $start {
+					$begins = $begins + 1
+				}
+			}
+			if $begins > 0 {
+				$open = PrefixCounts.add($open, $start, $begins.to_i64_wrap())
+				$active = $active + $begins
+			}
+			$start = $end
+		}
+		$total
+	}
+
 	diagonal_crossings : List(Segment) -> [General, Count(U64)]
 	diagonal_crossings = |segments| {
 		# On a 1/256-unit grid with scaled magnitudes below 2^25, the
@@ -608,9 +725,16 @@ MetricsInternals :: {}.{
 			$extent = RouteIndex.enclose($extent, box)
 			$shared = { min_x: $shared.min_x.max(box.min_x), min_y: $shared.min_y.max(box.min_y), max_x: $shared.max_x.min(box.max_x), max_y: $shared.max_y.min(box.max_y) }
 		}
+		span = ($extent.max_x - $extent.min_x).max($extent.max_y - $extent.min_y)
+		if !$exact {
+			match MetricsInternals.convex_crossings(segments, span) {
+				Count(total) => return Count(total)
+				General => {}
+			}
+		}
 		# No two boxes can be pruned if they all cover a common area.
 		if $exact and $shared.min_x < $shared.max_x and $shared.min_y < $shared.max_y {
-			return General
+			return MetricsInternals.convex_crossings(segments, span)
 		}
 		by_x = $extent.max_x - $extent.min_x >= $extent.max_y - $extent.min_y
 		low = |s| if by_x {
@@ -657,6 +781,10 @@ MetricsInternals :: {}.{
 			}
 			if $i == segments.len() {
 				return Count($count)
+			}
+			match MetricsInternals.convex_crossings(segments, span) {
+				Count(total) => return Count(total)
+				General => {}
 			}
 		}
 		Count(MetricsInternals.range_crossings(segments.len(), at, $exact))
@@ -1071,6 +1199,9 @@ Metrics :: {}.{
 	## smaller than 2^25 in magnitude also take O(n log n) time at most.
 	## On those lines, counting takes linear time if each end uses a
 	## fixed set of regularly spaced ports.
+	## For one segment per route, when all distinct endpoints form a
+	## strictly convex polygon and the turns are clear of rounding
+	## error, counting by perimeter order takes at most O(n log n).
 	## Other drawings use segment bounds to skip distant groups.
 	## Storage is linear. Overlapping bounds, nearly collinear routes
 	## and extreme coordinates can still require quadratic time.

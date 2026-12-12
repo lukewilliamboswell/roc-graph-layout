@@ -7,6 +7,39 @@ import Paths
 
 byte_at = |bytes, i| bytes.get(i) ?? 0
 
+# The points (x, x²) follow the perimeter of a strictly convex
+# polygon. Two chords cross exactly when their four ends alternate.
+check_chords : List(U8) -> Bool
+check_chords = |bytes| {
+	ends = List.repeat(0, 22).map_with_index(
+		|_, i| {
+			a = byte_at(bytes, 2 * i) % 29
+			b = byte_at(bytes, 2 * i + 1) % 29
+			{ low: a.min(b), high: a.max(b) }
+		},
+	)
+	var $expected = 0.U64
+	for p in ends {
+		for q in ends {
+			if p.low < q.low and q.low < p.high and p.high < q.high {
+				$expected = $expected + 1
+			}
+		}
+	}
+	point = |v| {
+		x = v.to_f64() - 14
+		Geom.point(x, x * x)
+	}
+	routes = ends.map_with_index(
+		|p, i| if i % 2 == 0 {
+			Line(point(p.low), point(p.high))
+		} else {
+			Line(point(p.high), point(p.low))
+		},
+	)
+	Metrics.crossings(routes) == $expected
+}
+
 # For lines joining two columns, count one crossing for each pair
 # with strictly opposite endpoint orders. Repeated ports can be far
 # apart, and the two sides need not have the same spacing.
@@ -190,6 +223,9 @@ test = |bytes| {
 	if !check_stress(bytes) {
 		crash "stress differs from unrestricted graph distances"
 	}
+	if !check_chords(bytes) {
+		crash "convex chord count disagrees with alternating endpoints"
+	}
 	if !check_ports(bytes) {
 		crash "strip crossings disagree with strict endpoint inversions"
 	}
@@ -240,6 +276,7 @@ test = |bytes| {
 
 target = Fuzz.target_with({
 	examples: [
+		Fuzz.example({ name: "shared chord endpoints", revision: "1", make: || [0, 15, 1, 14, 1, 14, 14, 2, 4, 8, 0, 0, 4, 15, 22, 6, 7, 26, 3, 19, 15, 7, 14, 10] }),
 		Fuzz.example({ name: "spaced ports", revision: "1", make: || [0, 41, 31, 4, 4, 1, 2, 3, 1, 2, 0, 3, 0, 0, 1, 0, 0, 0, 0, 0, 3, 6, 2, 5, 3, 2, 2, 1, 1, 5, 2] }),
 		Fuzz.example({ name: "descending tied fan", revision: "1", make: || [10, 193, 0, 5, 141, 2, 9, 71, 128] }),
 		Fuzz.example({ name: "tied box boundaries", revision: "1", make: || [4, 0, 0, 0, 1, 2, 3, 4, 1, 1, 2, 2, 3, 4, 5, 0, 0, 0, 0, 2, 2, 3, 1, 1, 2, 1, 2, 0, 2, 3, 1, 0, 1, 4, 2, 0, 4, 5, 5, 4, 0] }),
