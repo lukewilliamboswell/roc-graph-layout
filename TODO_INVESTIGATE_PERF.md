@@ -516,102 +516,58 @@ remove repeated full pair-list construction.
 Relevant code: `crossings_between`, `transpose_layer`, and ordering sweeps in
 `package/Layered.roc`.
 
-## H6: Circular polish rebuilds global state for every candidate swap
+## H6 and H7. Circular swaps and disconnected radial layouts
 
-**Status (2026-08-14): partially refuted, then resolved.** A zero-polish
-control retained 810,421 of the original 810,424 allocation calls at 800
-nodes, disproving polish as the source of the observed quadratic allocation.
-The dominant source was circular routing: `parallel_ranks` sent an edge list
-with a long sorted prefix into Roc's first-pivot `List.sort_with`. A flat,
-deterministic open-addressed pair table now computes parallel counts and
-source-order ranks in linear requested memory, without the per-process hash
-seed and variable allocation behavior of `Dict`.
+Roc 0.1.0 on Apple Silicon, 12 December 2026. The table gives the median
+of three native `--opt=speed` runs at 250, 500 and 1,000 nodes. Each series
+uses the same generated inputs, seed zero and the same measurement host.
+Reading just the input length took zero measured microseconds and made no
+allocations at all three sizes. Other work on the machine can affect timing.
 
-The polish hypothesis did identify real secondary work. Seat positions are now
-maintained across a round, incident edge indices are prepared once, and a
-candidate swap is scored virtually so rejected candidates do not copy the
-node-sized seat map. At 800 nodes these changes together reduce the native case
-from 869 ms, 810,424 allocation calls, and 133,175,304 requested bytes to about
-80 ms, 8,826 calls, and 900,401 bytes. Requested memory is linear through the
-10,000-node rung (11,250,401 bytes); crossing comparisons remain quadratic, as
-expected for the polish heuristic. Circular tests, its fuzz contract, and the
-native smoke suite pass. A 1,000/3,000/10,000-node ladder is now in the scale
-suite.
+| Fixture | Version | Time (µs) | Allocations + reallocations | Requested bytes | Peak live bytes |
+|---|---|---:|---:|---:|---:|
+| circular cycle_chords | Before | 12403 / 44130 / 186996 | 2776 / 5526 / 11026 | 261651 / 522901 / 1045401 | 66064 / 132064 / 264064 |
+| circular cycle_chords | After | 1873 / 4050 / 7209 | 791 / 1544 / 3048 | 189211 / 389141 / 804793 | 66064 / 132064 / 264064 |
+| circular star | Before | 4984 / 13912 / 39484 | 1534 / 3036 / 6040 | 1129221 / 4258179 / 13590895 | 46218 / 92468 / 180976 |
+| circular star | After | 2007 / 3756 / 7442 | 539 / 1042 / 2046 | 105133 / 217363 / 452815 | 36523 / 73023 / 146023 |
+| radial disconnected | Before | 8279 / 15367 / 34459 | 6185 / 12321 / 24579 | 2094645 / 7691427 / 29523429 | 36296 / 72424 / 145688 |
+| radial disconnected | After | 1142 / 2139 / 4257 | 1132 / 2198 / 4331 | 145103 / 287943 / 591445 | 32447 / 64871 / 129621 |
+| radial path | Before | 6299 / 14860 / 22641 | 2121 / 4126 / 8132 | 241597 / 498899 / 1030223 | 58184 / 117912 / 240312 |
+| radial path | After | 191 / 286 / 474 | 566 / 1071 / 2077 | 143723 / 304775 / 643599 | 58184 / 117912 / 240312 |
 
-**Hypothesis.** Circular polishing rebuilds the node-to-seat map for each seat
-and uses a nested edge scan to compute crossings touching a swap. Repeating
-that work before and after each candidate swap makes allocation at least
-quadratic and computation potentially worse on chord-heavy graphs.
+On the cycle with chords, doubling the size roughly quadrupled time while
+requested bytes doubled. The previous swap test scanned every edge for
+every incident chord. For adjacent seats only pairs with one endpoint
+at each seat can change crossings. The new test visits those pairs and
+uses cyclic distances to handle the last seat. Its cost still depends on
+the product of the two degrees. The star also exposed repeated neighbor
+counts and copying during adjacency construction. The greedy order now
+counts each parallel copy once per endpoint in a flat adjacency table.
 
-**Observation.** Cycle-with-chords fixtures made about 52,500 allocations at
-200 nodes, 205,000 at 400, and 810,000 at 800. Requested bytes grew from about
-7.7 MB to 31.2 MB to 127 MB, and the 800-node case took about 943 ms.
+A path ruled out ring depth as the cause of quadratic allocation on
+disconnected inputs. Each component allocated whole-graph queues,
+distances, seen flags and sweep tables. Components now share a queue,
+and radial discovery writes ring depths directly into the output table.
+Ordered adjacency preserves sibling order, and a single fraction table
+serves every sweep. The native 30,000-node path requested 19,088,103 bytes.
 
-**Reproduce.** Seed zero is part of this fixture's deterministic chord pattern:
+The packing control refuted the suspected quadratic sort allocation on
+this compiler. Reverse and alternating extents both requested 26,032,
+52,032 and 104,032 bytes in four allocations at the same sizes. Equal
+boxes requested 20,024, 40,024 and 80,024 in three. These inputs stay in
+the scale suite to detect compiler changes.
+
+Reproduce with the native benchmark executable described above.
 
 ```sh
-for n in 50 100 200 400 800; do
+for n in 250 500 1000; do
   "$BENCH" circular one_call generated cycle_chords "$n" 0
-done
-```
-
-**Evidence that would support it.** Allocation calls and requested bytes grow
-about 4x per doubling, with call-site profiles dominated by seat-map and
-touching-edge construction. Maintaining seat positions and incident-edge
-indices across swaps should materially change that slope.
-
-Relevant code: circular ordering and polish helpers in `package/Graph.roc`,
-especially `seats_of`, `crossings_touching`, and `polish_round`.
-
-## H7: General radial layout copies its outer ring list on deep paths
-
-**Status (2026-08-14): original hypothesis partly refuted; broader issue
-confirmed and resolved.** Preallocating the outer ring list and changing its
-updates did not materially affect the path ladder. The largest initial cost
-was shared routing: source-ordered path edges hit the quadratic case of Roc's
-first-pivot `List.sort_with` in `EdgeRoutes.parallel_ranks`. A deterministic
-flat pair table now computes counts and source-order ranks without sorting.
-
-After removing that noise, two genuine nested-state costs remained. Component
-members were accumulated by repeatedly replacing a growing inner list, and
-BFS carried node-sized distance and queue lists through one recursive wave per
-path depth. Component membership now uses flat offsets and members. BFS uses
-an imperative, bounded intrusive queue whose one flat entry list stores both
-distance and next-queue links; this is important on the pinned compiler,
-because the equivalent record-threaded functional fold copied the entry list.
-Singleton rings also skip meaningless median reordering, while wider rings
-reuse one node-indexed fraction table per sweep.
-
-At 3,000 nodes, native runtime fell from 13.5 seconds to about 46 ms and
-requested bytes from 1,140,724,128 to 3,784,799. The path remains linear in
-requested memory through 30,000 nodes (36,641,183 bytes, about 0.64 seconds).
-The current recursive ring discovery has a separate native stack limit before
-100,000 nodes, so the committed scale ladder is 1,000/3,000/10,000/30,000.
-Radial, shared path, fuzz-contract, and native smoke tests pass.
-
-**Hypothesis.** A path creates one singleton ring per node. Growing the outer
-ring list with `acc.append(next.order)` and repeatedly updating it with
-`acc.set(depth, reordered)` during median sweeps may copy a list whose length is
-proportional to depth.
-
-**Observation.** Radial paths requested about 1.4 MB at 100 nodes, 10.9 MB at
-300, 120.6 MB at 1,000, and 1.09 GB at 3,000. The 3,000-node case took about
-18.1 seconds and made 4.64 million allocations.
-
-**Reproduce.** The largest case is intentionally slow:
-
-```sh
-for n in 100 300 1000 3000; do
+  "$BENCH" circular one_call generated star "$n" 0
+  "$BENCH" radial one_call generated disconnected "$n" 0
   "$BENCH" radial one_call generated path "$n" 0
+  "$BENCH" pack run generated reverse "$n" 0
 done
 ```
-
-**Evidence that would support it.** Requested bytes and allocation calls remain
-quadratic on singleton-ring paths. Isolating ring discovery from median sweeps
-should reveal whether `append`, repeated outer-list `set`, or both dominate.
-
-Relevant code: `expand_ring_orders` and `median_sweeps` in
-`package/RadialLayout.roc`.
 
 ## H8: Metrics crossing count is a CPU scaling issue, not an allocation issue
 

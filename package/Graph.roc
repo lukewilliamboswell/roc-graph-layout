@@ -1,5 +1,6 @@
 import ForceLayout
 import Geom
+import Paths
 import RadialLayout
 import StressLayout
 import Trig
@@ -62,288 +63,155 @@ CircularInternals :: {}.{
 		}
 	}
 
-	## Non-loop neighbor lists in both directions, in edge order. Parallel
-	## edges appear once per copy, so affinity weighs them naturally.
-	neighbor_lists : U64, List({ from : U64, to : U64 }) -> List(List(U64))
-	neighbor_lists = |node_count, edges|
-		edges.fold(
-			List.repeat([], node_count),
-			|lists, edge|
-				if edge.from == edge.to {
-					lists
-				} else {
-					from_list = lists.get(edge.from) ?? []
-					with_from = lists.set(edge.from, from_list.append(edge.to)) ?? []
-					to_list = with_from.get(edge.to) ?? []
-					with_from.set(edge.to, to_list.append(edge.from)) ?? []
-				},
-		)
-
-	## The first node in `by_degree` at or after `cursor` that is not yet
-	## seated, advancing the cursor past everything it skips.
-	next_unplaced : List(U64), List(Bool), U64 -> { pick : [Some(U64), None], cursor : U64 }
-	next_unplaced = |by_degree, placed, cursor|
-		match by_degree.get(cursor) {
-			Err(_) => { pick: None, cursor }
-			Ok(candidate) =>
-				if placed.get(candidate) ?? False {
-					CircularInternals.next_unplaced(by_degree, placed, cursor + 1)
-				} else {
-					{ pick: Some(candidate), cursor }
-				}
+	## Visit nodes by descending degree, breaking ties by source index.
+	## Degrees count parallel edges, so the largest bucket index can exceed
+	## the node count. Insert in reverse index order to keep each bucket stable.
+	degree_order : Paths.Adjacency -> List(U64)
+	degree_order = |adj| {
+		count = Paths.node_count_of(adj)
+		var $heads = List.repeat(count, adj.neighbors.len() + 1)
+		var $next = List.repeat(count, count)
+		var $node = count
+		while $node > 0 {
+			$node = $node - 1
+			degree = (adj.offsets.get($node + 1) ?? 0) - (adj.offsets.get($node) ?? 0)
+			# Every degree fits the neighbor table. Each node has one link.
+			$next = $next.set($node, $heads.get(degree) ?? count) ?? []
+			$heads = $heads.set(degree, $node) ?? []
 		}
-
-	## Ring order by greedy affinity: start from the best-connected node,
-	## then repeatedly seat the unplaced node with the most edges to the one
-	## just seated — neighbors want to sit adjacent on the ring — falling
-	## back to the best-connected unplaced node when the chain runs out (a
-	## new component, or no unplaced neighbors). Ties break toward the lower
-	## index throughout, so the order is deterministic.
-	ring_order : U64, List({ from : U64, to : U64 }) -> List(U64)
-	ring_order = |node_count, edges| {
-		neighbors = CircularInternals.neighbor_lists(node_count, edges)
-		degree_order = |a, b| {
-			da = (neighbors.get(a) ?? []).len()
-			db = (neighbors.get(b) ?? []).len()
-			if da > db {
-				Before
-			} else if da < db {
-				After
-			} else if a < b {
-				Before
-			} else {
-				After
+		var $order = List.with_capacity(count)
+		var $bucket = $heads.len()
+		while $bucket > 0 {
+			$bucket = $bucket - 1
+			$node = $heads.get($bucket) ?? count
+			while $node < count {
+				$order = $order.append($node)
+				$node = $next.get($node) ?? count
 			}
 		}
-		indices = CircularInternals.indices_up_to(node_count)
-		already_ordered = indices.fold_with_index(
-			True,
-			|ordered, node, index| ordered and (index == 0 or degree_order(indices.get(index - 1) ?? node, node) != After),
-		)
-		by_degree = if already_ordered {
-			indices
-		} else {
-			indices.sort_with(degree_order)
-		}
-
-		seeded = { order: List.repeat(0, node_count), placed: List.repeat(False, node_count), cursor: 0 }
-		CircularInternals.indices_up_to(node_count).fold(
-			seeded,
-			|state, step| {
-				affinity_pick = match (
-					if step == 0 {
-						Err(Empty)
-					} else {
-						state.order.get(step - 1)
-					}
-				) {
-					Err(_) => None
-					Ok(last) => {
-						nb = neighbors.get(last) ?? []
-						nb.fold(
-							None,
-							|best, candidate|
-								if state.placed.get(candidate) ?? False {
-									best
-								} else {
-									weight = nb.count_if(|w| w == candidate)
-									match best {
-										None => Some({ node: candidate, weight })
-										Some(b) =>
-											if weight > b.weight or (weight == b.weight and candidate < b.node) {
-												Some({ node: candidate, weight })
-											} else {
-												best
-											}
-									}
-								},
-						)
-					}
-				}
-
-				match affinity_pick {
-					Some(found) => {
-						order: state.order.set(step, found.node) ?? [],
-						placed: state.placed.set(found.node, True) ?? [],
-						cursor: state.cursor,
-					}
-
-					None => {
-						advanced = CircularInternals.next_unplaced(by_degree, state.placed, state.cursor)
-						match advanced.pick {
-							None => state
-							Some(node) => {
-								order: state.order.set(step, node) ?? [],
-								placed: state.placed.set(node, True) ?? [],
-								cursor: advanced.cursor,
-							}
-						}
-					}
-				}
-			},
-		).order
+		$order
 	}
 
-	## Each node's seat around the ring: the inverse of the ring sequence.
+	## From the last seat, prefer the unplaced neighbor with the most
+	## parallel edges. A stamp makes each neighbor's count local to one
+	## seat, so we visit every edge twice without clearing the whole table.
+	## When no neighbor remains, resume the degree order at its last cursor.
+	ring_order : Paths.Adjacency -> List(U64)
+	ring_order = |adj| {
+		count = Paths.node_count_of(adj)
+		by_degree = CircularInternals.degree_order(adj)
+		var $placed = List.repeat(False, count)
+		var $weights = List.repeat({ stamp: count, weight: 0.U64 }, count)
+		var $order = List.with_capacity(count)
+		var $cursor = 0.U64
+		var $pick = count
+		while $order.len() < count {
+			if $pick == count {
+				while $cursor < count and ($placed.get(by_degree.get($cursor) ?? count) ?? True) {
+					$cursor = $cursor + 1
+				}
+				# At least one unplaced node remains in the permutation.
+				$pick = by_degree.get($cursor) ?? crash "incomplete degree order"
+			}
+			node = $pick
+			$order = $order.append(node)
+			$placed = $placed.set(node, True) ?? []
+			$pick = count
+			var $best = 0.U64
+			for neighbor in Paths.neighbors_of(adj, node) {
+				if !($placed.get(neighbor) ?? True) {
+					previous = $weights.get(neighbor) ?? { stamp: count, weight: 0 }
+					weight = if previous.stamp == node {
+						previous.weight + 1
+					} else {
+						1
+					}
+					$weights = $weights.set(neighbor, { stamp: node, weight }) ?? []
+					if weight > $best or (weight == $best and neighbor < $pick) {
+						$pick = neighbor
+						$best = weight
+					}
+				}
+			}
+		}
+		$order
+	}
+
+	## Invert a permutation of node indices. Every seat and node occurs once.
 	seats_of : List(U64), U64 -> List(U64)
 	seats_of = |sequence, node_count|
 		sequence.fold_with_index(
 			List.repeat(0, node_count),
-			|acc, node, seat| acc.set(node, seat) ?? acc,
+			|acc, node, seat| acc.set(node, seat) ?? [],
 		)
 
-	## Edge indices incident to each node, preserving source edge order.
-	incident_edge_indices : U64, List({ from : U64, to : U64 }) -> List(List(U64))
-	incident_edge_indices = |node_count, edges|
-		edges.fold_with_index(
-			List.repeat([], node_count),
-			|lists, edge, index| if edge.from == edge.to {
-				lists
-			} else {
-				from_edges = lists.get(edge.from) ?? []
-				with_from = lists.set(edge.from, from_edges.append(index)) ?? []
-				to_edges = with_from.get(edge.to) ?? []
-				with_from.set(edge.to, to_edges.append(index)) ?? []
-			},
-		)
-
-	## Whether two chords of the ring cross: never when they share an
-	## endpoint; otherwise exactly when one endpoint of the second sits
-	## strictly between the endpoints of the first, and the other does not.
-	chords_cross : { a : U64, b : U64 }, { a : U64, b : U64 } -> Bool
-	chords_cross = |e, f|
-		if f.a == e.a or f.a == e.b or f.b == e.a or f.b == e.b {
-			False
-		} else {
-			lo = if e.a < e.b {
-				e.a
-			} else {
-				e.b
-			}
-			hi = if e.a < e.b {
-				e.b
-			} else {
-				e.a
-			}
-			a_inside = f.a > lo and f.a < hi
-			b_inside = f.b > lo and f.b < hi
-			a_inside != b_inside
-		}
-
-	seat_for_swap : List(U64), U64, U64, U64, U64, U64, Bool -> U64
-	seat_for_swap = |seats, node, u, v, u_seat, v_seat, swapped|
-		if swapped and node == u {
-			v_seat
-		} else if swapped and node == v {
-			u_seat
-		} else {
-			seats.get(node) ?? 0
-		}
-
-	## Crossings involving at least one edge incident to `u` or `v`, each
-	## crossing pair counted once. Self-loops never cross anything.
-	crossings_touching : List({ from : U64, to : U64 }), List(U64), List(List(U64)), U64, U64, Bool -> U64
-	crossings_touching = |edges, seats, incident, u, v, swapped| {
-		u_seat = seats.get(u) ?? 0
-		v_seat = seats.get(v) ?? 0
-		touching = (incident.get(u) ?? []).fold(
-			incident.get(v) ?? [],
-			|indices, index| if indices.contains(index) {
-				indices
-			} else {
-				indices.append(index)
-			},
-		)
-		touching.fold(
-			0,
-			|acc, i|
-				match edges.get(i) {
-					Err(_) => acc
-					Ok(e) => {
-						e_seats = {
-							a: CircularInternals.seat_for_swap(seats, e.from, u, v, u_seat, v_seat, swapped),
-							b: CircularInternals.seat_for_swap(seats, e.to, u, v, u_seat, v_seat, swapped),
+	## Only pairs of chords with one endpoint at each swapped seat can
+	## change their crossing status. For adjacent u, v, the chords u–x
+	## and v–y cross in cyclic order u, v, x, y and stop crossing after
+	## the swap. The opposite order adds a crossing. Shared endpoints do
+	## neither. Measuring from u handles the last-to-first pair too.
+	is_improving_swap : Paths.Adjacency, List(U64), U64, U64 -> Bool
+	is_improving_swap = |adj, seats, u, v| {
+		start = seats.get(u) ?? 0
+		distance = |node| ((seats.get(node) ?? 0) + seats.len() - start) % seats.len()
+		var $before = 0.U64
+		var $after = 0.U64
+		var $i = adj.offsets.get(u) ?? 0
+		while $i < (adj.offsets.get(u + 1) ?? 0) {
+			x = adj.neighbors.get($i) ?? v
+			if x != v {
+				dx = distance(x)
+				var $j = adj.offsets.get(v) ?? 0
+				while $j < (adj.offsets.get(v + 1) ?? 0) {
+					y = adj.neighbors.get($j) ?? u
+					if y != u and x != y {
+						if dx < distance(y) {
+							$before = $before + 1
+						} else {
+							$after = $after + 1
 						}
-						edges.fold_with_index(
-							acc,
-							|inner, f, j|
-								if j == i or f.from == f.to {
-									inner
-								} else if (f.from == u or f.to == u or f.from == v or f.to == v) and j < i {
-									# already counted with the roles swapped
-									inner
-								} else {
-									f_seats = {
-										a: CircularInternals.seat_for_swap(seats, f.from, u, v, u_seat, v_seat, swapped),
-										b: CircularInternals.seat_for_swap(seats, f.to, u, v, u_seat, v_seat, swapped),
-									}
-									if CircularInternals.chords_cross(e_seats, f_seats) {
-										inner + 1
-									} else {
-										inner
-									}
-								},
-						)
 					}
-				},
-		)
-	}
-
-	## One polish round: walk every cyclic adjacency in seat order and swap
-	## the two seated nodes whenever that strictly reduces the crossings
-	## their edges are involved in — the same adjacent-swap machinery the
-	## layer sweep uses, bent around a ring.
-	polish_round : List(U64), List({ from : U64, to : U64 }), List(List(U64)), U64 -> { sequence : List(U64), improved : Bool }
-	polish_round = |sequence, edges, incident, node_count| {
-		initial_seats = CircularInternals.seats_of(sequence, node_count)
-		polished = CircularInternals.indices_up_to(sequence.len()).fold(
-			{ sequence, seats: initial_seats, improved: False },
-			|state, seat| {
-				next_seat = if seat + 1 == state.sequence.len() {
-					0
-				} else {
-					seat + 1
+					$j = $j + 1
 				}
-				u = state.sequence.get(seat) ?? 0
-				v = state.sequence.get(next_seat) ?? 0
-				u_seat = state.seats.get(u) ?? 0
-				v_seat = state.seats.get(v) ?? 0
-				before = CircularInternals.crossings_touching(edges, state.seats, incident, u, v, False)
-				after = CircularInternals.crossings_touching(edges, state.seats, incident, u, v, True)
-
-				if after < before {
-					half_swapped = state.seats.set(u, v_seat) ?? []
-					swapped_seats = half_swapped.set(v, u_seat) ?? []
-					half_sequence = state.sequence.set(seat, v) ?? []
-					swapped_sequence = half_sequence.set(next_seat, u) ?? []
-					{ sequence: swapped_sequence, seats: swapped_seats, improved: True }
-				} else {
-					state
-				}
-			},
-		)
-		{ sequence: polished.sequence, improved: polished.improved }
-	}
-
-	## Bounded adjacent-swap polish: rounds run until one makes no swap or
-	## the cap is reached, so termination never depends on convergence.
-	polish : List(U64), List({ from : U64, to : U64 }), U64, U64 -> List(U64)
-	polish = |sequence, edges, node_count, round_cap|
-		if sequence.len() < 4 or edges.len() < 2 {
-			sequence
-		} else {
-			incident = CircularInternals.incident_edge_indices(node_count, edges)
-			CircularInternals.indices_up_to(round_cap).fold(
-				{ sequence, done: False },
-				|state, _round|
-					if state.done {
-						state
-					} else {
-						round = CircularInternals.polish_round(state.sequence, edges, incident, node_count)
-						{ sequence: round.sequence, done: !round.improved }
-					},
-			).sequence
+			}
+			$i = $i + 1
 		}
+		$after < $before
+	}
+
+	## Walk cyclic adjacencies in order, accepting only strict improvements.
+	## Each comparison costs the product of the two incident degrees.
+	polish : List(U64), Paths.Adjacency, U64 -> List(U64)
+	polish = |sequence, adj, round_cap| {
+		count = sequence.len()
+		if count < 4 or adj.neighbors.len() < 4 {
+			return sequence
+		}
+		var $seats = CircularInternals.seats_of(sequence, count)
+		var $order = sequence
+		var $round = 0.U64
+		var $improved = True
+		while $improved and $round < round_cap {
+			$improved = False
+			var $seat = 0.U64
+			while $seat < count {
+				next = ($seat + 1) % count
+				u = $order.get($seat) ?? crash "missing seat"
+				v = $order.get(next) ?? crash "missing next seat"
+				if CircularInternals.is_improving_swap(adj, $seats, u, v) {
+					# Both arrays remain permutations of 0..<count.
+					$order = $order.set($seat, v) ?? []
+					$order = $order.set(next, u) ?? []
+					$seats = $seats.set(u, next) ?? []
+					$seats = $seats.set(v, $seat) ?? []
+					$improved = True
+				}
+				$seat = $seat + 1
+			}
+			$round = $round + 1
+		}
+		$order
+	}
 
 	## The safe footprint of a box on the ring whatever its angle: its
 	## diagonal. Zero-size nodes take only the configured gap.
@@ -416,8 +284,8 @@ CircularInternals :: {}.{
 				angle = settings.start_angle + dir_sign * Trig.tau * ((state.arc_cursor + slot / 2) / safe_circumference)
 				point = { x: radius * Trig.cos(angle), y: radius * Trig.sin(angle) }
 				{
-					positions: state.positions.set(node, point) ?? state.positions,
-					angles: state.angles.set(node, angle) ?? state.angles,
+					positions: state.positions.set(node, point) ?? [],
+					angles: state.angles.set(node, angle) ?? [],
 					arc_cursor: state.arc_cursor + slot,
 				}
 			},
@@ -671,8 +539,9 @@ CircularPrepared := { result : Graph.Result }.{
 			Err(problems)
 		} else {
 			node_count = spec.nodes.len()
-			sequence = CircularInternals.ring_order(node_count, spec.edges)
-			polished = CircularInternals.polish(sequence, spec.edges, node_count, CircularPrepared.round_cap)
+			adj = Paths.adjacency(node_count, spec.edges)
+			sequence = CircularInternals.ring_order(adj)
+			polished = CircularInternals.polish(sequence, adj, CircularPrepared.round_cap)
 			ring = CircularInternals.place_on_ring(polished, spec.nodes, settings)
 			routes = CircularInternals.route_edges(spec.edges, ring.positions, ring.angles, spec.nodes, settings.node_gap)
 			normalized = CircularInternals.normalize(ring.positions, spec.nodes, routes)
@@ -1270,4 +1139,22 @@ expect {
 	}
 	Graph.layout_radial(spec, Graph.default_radial_settings)
 		== RadialLayout.layout_radial(spec, RadialLayout.radial_defaults)
+}
+
+## Parallel copies determine affinity, self-loops do not. On exhaustion,
+## resume at the highest remaining degree, then take isolates by index.
+expect {
+	adj = Paths.adjacency(7, [{ from: 1, to: 2 }, { from: 1, to: 3 }, { from: 3, to: 1 }, { from: 5, to: 4 }, { from: 6, to: 6 }])
+	CircularInternals.ring_order(adj) == [1, 3, 2, 4, 5, 0, 6]
+}
+
+## The wraparound swap removes a crossing. A shared endpoint never
+## contributes, even if the pair also has parallel edges.
+expect {
+	seats = [0.U64, 1, 2, 3]
+	crossing = Paths.adjacency(4, [{ from: 3, to: 1 }, { from: 0, to: 2 }, { from: 0, to: 3 }])
+	shared = Paths.adjacency(4, [{ from: 3, to: 1 }, { from: 0, to: 1 }, { from: 1, to: 0 }])
+	CircularInternals.is_improving_swap(crossing, seats, 3, 0)
+		and !CircularInternals.is_improving_swap(shared, seats, 3, 0)
+		and !CircularInternals.is_improving_swap(crossing, [3, 1, 2, 0], 0, 3)
 }

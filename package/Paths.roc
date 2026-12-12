@@ -125,62 +125,39 @@ Paths :: {}.{
 		}
 	}
 
-	## Flood one component label outward from a frontier, marking only
-	## nodes still carrying the sentinel. Fuel bounds the recursion by the
-	## node count.
-	flood_label : Paths.Adjacency, List(U64), List(U64), U64, U64, U64 -> List(U64)
-	flood_label = |adj, labels, frontier, label, sentinel, fuel| {
-		if frontier.is_empty() or fuel == 0 {
-			labels
-		} else {
-			queue0 = List.repeat(0, fuel)
-			seeded_queue = frontier.fold_with_index(queue0, |queue, node, index| queue.set(index, node) ?? [])
-			Paths.indices_up_to(fuel).fold(
-				{ labels, queue: seeded_queue, tail: frontier.len() },
-				|state, cursor| if cursor >= state.tail {
-					state
-				} else {
-					node = state.queue.get(cursor) ?? 0
-					Paths.neighbors_of(adj, node).fold(
-						state,
-						|inner, neighbor| if (inner.labels.get(neighbor) ?? 0) == sentinel {
-							{
-								labels: inner.labels.set(neighbor, label) ?? [],
-								queue: inner.queue.set(inner.tail, neighbor) ?? [],
-								tail: inner.tail + 1,
-							}
-						} else {
-							inner
-						},
-					)
-				},
-			).labels
-		}
-	}
-
-	## Connected-component labels under the undirected reading, in O(n + m).
-	## Labels are assigned 0, 1, 2, .. in order of each component's lowest
-	## node index, so the labeling is deterministic for a given adjacency.
+	## Connected components in order of the first node in each component.
+	## Mark nodes on enqueue, so one queue of n slots handles every component
+	## and each undirected edge is visited twice in total.
 	components : Paths.Adjacency -> { labels : List(U64), count : U64 }
 	components = |adj| {
-		node_count = Paths.node_count_of(adj)
-		# Real labels are always below the component count, which is at
-		# most the node count, so the node count itself is a safe sentinel.
-		sentinel = node_count
-		Paths.indices_up_to(node_count).fold(
-			{ labels: List.repeat(sentinel, node_count), count: 0 },
-			|state, node| {
-				if (state.labels.get(node) ?? 0) != sentinel {
-					state
-				} else {
-					seeded = state.labels.set(node, state.count) ?? state.labels
-					{
-						labels: Paths.flood_label(adj, seeded, [node], state.count, sentinel, node_count),
-						count: state.count + 1,
+		n = Paths.node_count_of(adj)
+		var $labels = List.repeat(n, n)
+		var $queue = List.with_capacity(n)
+		var $cursor = 0.U64
+		var $count = 0.U64
+		var $root = 0.U64
+		while $root < n {
+			if $labels.get($root) == Ok(n) {
+				$labels = $labels.set($root, $count) ?? []
+				$queue = $queue.append($root)
+				while $cursor < $queue.len() {
+					node = $queue.get($cursor) ?? crash "missing queued node"
+					$cursor = $cursor + 1
+					var $slot = adj.offsets.get(node) ?? 0
+					while $slot < (adj.offsets.get(node + 1) ?? 0) {
+						neighbor = adj.neighbors.get($slot) ?? n
+						if $labels.get(neighbor) == Ok(n) {
+							$labels = $labels.set(neighbor, $count) ?? []
+							$queue = $queue.append(neighbor)
+						}
+						$slot = $slot + 1
 					}
 				}
-			},
-		)
+				$count = $count + 1
+			}
+			$root = $root + 1
+		}
+		{ labels: $labels, count: $count }
 	}
 
 	## `min(k, node_count)` pivots by farthest-point sampling in
@@ -331,4 +308,10 @@ expect {
 	adj = Paths.adjacency(3, [{ from: 0, to: 1 }, { from: 0, to: 2 }])
 	Paths.pivots(adj, 2) == Paths.pivots(adj, 2)
 		and Paths.pivots(adj, 2) == [0, 1]
+}
+
+## Skipping a node already in the queue preserves component numbering.
+expect {
+	adj = Paths.adjacency(8, [{ from: 6, to: 2 }, { from: 2, to: 0 }, { from: 0, to: 6 }, { from: 1, to: 7 }, { from: 7, to: 1 }])
+	Paths.components(adj) == { labels: [0, 1, 0, 2, 3, 4, 0, 1], count: 5 }
 }
