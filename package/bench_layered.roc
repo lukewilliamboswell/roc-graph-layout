@@ -34,6 +34,7 @@ target = Star.suite([
 	place("dag", doubling),
 	route("dag", doubling),
 	route("grid", doubling),
+	route("deep", doubling),
 	prepare("wide", doubling),
 	place("wide", doubling),
 	route("wide", doubling),
@@ -55,6 +56,8 @@ target = Star.suite([
 	crossings("dense", doubling),
 	transpose("chain", doubling),
 	transpose("wide", doubling),
+	transpose("fan", doubling),
+	transpose("fan_control", doubling),
 	compact("dag", doubling),
 	compact("wide", doubling),
 ])
@@ -177,7 +180,7 @@ stage = |g| {
 
 ## The one-call public layout: every phase, orthogonal routing.
 layout : Str, List(U64) -> Target
-layout = |shape, cases| Bench.workload({ name: "layout ${shape}", max_growth: NLogN, cases, setup: |n| input(graph(shape, n)), run: |i| summary(Layered.layout(i, Layered.default_settings, Layered.default_run)) })
+layout = |shape, cases| Bench.workload({ name: "layout ${shape}", max_growth: if (shape == "chain" or shape == "tree" or shape == "wide") Linear else NLogN, cases, setup: |n| input(graph(shape, n)), run: |i| summary(Layered.layout(i, Layered.default_settings, Layered.default_run)) })
 
 ## Validation, cycle breaking, ranking, virtual chains and layer ordering.
 prepare : Str, List(U64) -> Target
@@ -251,10 +254,10 @@ chains = |shape, cases, expanded| Bench.workload({
 ## The whole crossing reduction, as `Layered` runs it: up to four rounds of
 ## median sweeps, each polished by transposition and scored.
 order : Str, List(U64) -> Target
-order = |shape, cases| Bench.workload({ name: "order ${shape}", max_growth: NLogN, cases, setup: |n| stage(graph(shape, n)), run: |s| LayeredOrder.order(s.layers, s.unit_edges, 4, Median).len() })
+order = |shape, cases| Bench.workload({ name: "order ${shape}", max_growth: if (shape == "chain" or shape == "wide") Linear else NLogN, cases, setup: |n| stage(graph(shape, n)), run: |s| LayeredOrder.order(s.layers, s.unit_edges, 4, Median).len() })
 
 crossings : Str, List(U64) -> Target
-crossings = |shape, cases| Bench.workload({ name: "crossings ${shape}", max_growth: NLogN, cases, setup: |n| stage(graph(shape, n)), run: |s| LayeredOrder.total_crossings(s.layers, s.unit_edges) })
+crossings = |shape, cases| Bench.workload({ name: "crossings ${shape}", max_growth: if (shape == "dense") Linear else NLogN, cases, setup: |n| stage(graph(shape, n)), run: |s| LayeredOrder.total_crossings(s.layers, s.unit_edges) })
 
 ## One adjacent-swap pass over every layer.
 transpose : Str, List(U64) -> Target
@@ -263,7 +266,23 @@ transpose = |shape, cases| Bench.workload({
 	max_growth: Linear,
 	cases,
 	setup: |n| {
-		s = stage(graph(shape, n))
+		# The first hub moves across the layer. Putting it last gives
+		# the same degrees without the repeated swaps. Size is per layer.
+		s = if shape == "fan" or shape == "fan_control" {
+			upper = indices(n)
+			lower = upper.map(|i| i + n)
+			fan = upper.map(|i| { from: i, to: n })
+			hub = if shape == "fan" {
+				0
+			} else {
+				n - 1
+			}
+			rest = lower.drop_first(1).map(|v| { from: hub, to: v })
+			{ layers: [upper, lower], unit_edges: fan.concat(rest) }
+		} else {
+			g = stage(graph(shape, n))
+			{ layers: g.layers, unit_edges: g.unit_edges }
+		}
 		start = LayeredOrder.flatten(s.layers, s.unit_edges)
 		{ start, outgoing: LayeredRank.adjacency(start.shape.size, s.unit_edges, True), incoming: LayeredRank.adjacency(start.shape.size, s.unit_edges, False), unit_edges: s.unit_edges }
 	},

@@ -28,11 +28,11 @@ target = Star.suite(
 	["chain", "wide"].join_map(
 		|kind| [
 			phase("construct", kind, |d| LayeredFlowImport.build(d.diagram, d.sizes).model.nodes.len()),
-			Bench.workload({ name: "layers ${kind}", max_growth: NLogN, cases, setup: |n| LayeredFlowImport.build(diagram(kind, n), sizes_of(n)).model, run: |m| LayeredFlow.layered(m).nodes.len() }),
+			Bench.workload({ name: "layers ${kind}", max_growth: Linear, cases, setup: |n| LayeredFlowImport.build(diagram(kind, n), sizes_of(n)).model, run: |m| LayeredFlow.layered(m).nodes.len() }),
 			Bench.workload({ name: "order ${kind}", max_growth: Linear, cases, setup: |n| LayeredFlow.layered(LayeredFlowImport.build(diagram(kind, n), sizes_of(n)).model), run: |l| LayeredFlow.order(l, False, []).model.nodes.len() }),
 			Bench.workload({
 				name: "place ${kind}",
-				max_growth: if (kind == "chain") Linear else NLogN,
+				max_growth: Linear,
 				cases,
 				setup: |n| LayeredFlow.order(LayeredFlow.layered(LayeredFlowImport.build(diagram(kind, n), sizes_of(n)).model), False, []),
 				run: |o| LayeredFlow.placed(o.model, o.randoms).nodes.len(),
@@ -81,7 +81,7 @@ sizes_of : U64 -> LayeredFlowInput.Sizes
 sizes_of = |count| { nodes: List.repeat({ width: 51, height: 77 }, count + 1), edge_labels: List.repeat(None, count), group_titles: [] }
 
 phase : Str, Str, ({ diagram : LayeredFlowInput.Input, sizes : LayeredFlowInput.Sizes } -> U64) -> Target
-phase = |name, kind, run| Bench.workload({ name: "${name} ${kind}", max_growth: if (kind == "chain" or name == "construct") Linear else NLogN, cases, setup: |n| { diagram: diagram(kind, n), sizes: sizes_of(n) }, run })
+phase = |name, kind, run| Bench.workload({ name: "${name} ${kind}", max_growth: Linear, cases, setup: |n| { diagram: diagram(kind, n), sizes: sizes_of(n) }, run })
 
 ## Endpoint-label margins for every edge, or the same phase with no labels.
 labels : Str, Bool -> Target
