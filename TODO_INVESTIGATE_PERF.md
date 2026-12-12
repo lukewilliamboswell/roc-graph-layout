@@ -1,5 +1,45 @@
 # Performance hypotheses to investigate
 
+## Placement and routing of independent subgraphs
+
+The generated input `LayeredFlowFuzz.diagram([10, 42], n)` repeats one
+diagram 8, 16 and 32 times. Roc 0.1.0 on Apple Silicon ran each phase
+with roc-star 0.10.0 and `--opt=speed --debug` on 12 December 2026.
+The phase controls measure placement with no routing, and root routing
+after placement and child routing. Each control starts from an ordered
+model. The combined test runs both phases on every graph.
+
+| Phase | Version | Time (ms) | Instructions (millions) | Allocation calls | Requested (MiB) | Peak live (KiB) |
+|---|---|---:|---:|---:|---:|---:|
+| Placement | Before | 1.08 / 2.61 / 6.23 | 11.61 / 25.68 / 62.29 | 6,436 / 12.7k / 25.3k | 4.4 / 16.5 / 63.6 | 263 / 524 / 1,024 |
+| Placement | After | 1.66 / 3.42 / 8.44 | 11.21 / 22.18 / 44.92 | 7,298 / 14.5k / 28.8k | 0.85 / 1.7 / 3.4 | 304 / 606 / 1,229 |
+| Root routing | Before | 0.617 / 1.91 / 5.96 | 6.78 / 18.90 / 60.70 | 2,775 / 5,333 / 10.4k | 0.51 / 1.1 / 2.3 | 236 / 472 / 943 |
+| Root routing | After | 0.518 / 1.12 / 2.81 | 4.22 / 8.16 / 16.76 | 2,781 / 5,339 / 10.4k | 0.52 / 1.1 / 2.4 | 236 / 472 / 943 |
+| Combined | Before | 2.12 / 5.51 / 13.69 | 21.93 / 51.71 / 136.54 | 12.7k / 25.1k / 49.8k | 4.8 / 16.7 / 62.0 | 327 / 651 / 1,331 |
+| Combined | After | 2.59 / 5.19 / 10.80 | 19.35 / 38.38 / 77.49 | 13.6k / 26.9k / 53.3k | 1.5 / 3.0 / 6.3 | 368 / 733 / 1,434 |
+
+The placement profile confirmed repeated allocation of diagram-sized
+arrays for each subgraph. Small subgraphs now use local node, port and
+edge indices. This costs more allocation calls and peak memory, but the
+requested bytes grow with the subgraph sizes. Timings varied by 19% in
+the placement run. The measurements support a reduction in requested
+bytes and instructions, with no reliable placement speedup.
+
+Routing now compares only segments that can affect each other. Dense
+overlapping spans can still require all pairs. A fourth rung at 64 copies
+took 155.02 million instructions and requested 13.5 MiB. The four-point
+fit classified instructions and allocation calls as linear, elapsed time
+as n log n and requested bytes as n^1.10. These data cover this input
+family only.
+
+Repeat the combined test with the committed workload. Add
+`--sizes=8,16,32,64` to include the fourth rung.
+
+```sh
+roc build --opt=speed --debug package/bench_flow.roc --output=flow-bench
+./flow-bench bench 'place and route independent copies' --agent
+```
+
 ## November 18 benchmark startup migration (2026-11-19)
 
 Hosted Linux completed all 38 DEV fuzz campaigns, then the first benchmark
