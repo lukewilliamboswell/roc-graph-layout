@@ -66,7 +66,10 @@ statement = |choice, id|
 	}
 
 target = Fuzz.target_with!({
-	examples: [],
+	examples: [
+		Fuzz.example({ name: "nested-statements", revision: "1", make: || [1, 2, 7, 3, 4, 5, 6, 0] }),
+		Fuzz.example({ name: "ungrouped-statements", revision: "1", make: || [0, 1, 2, 3, 4, 5, 6, 7] }),
+	],
 	name: "mermaid-flowchart-scaling",
 	generator: Fuzz.raw_bytes,
 	test!,

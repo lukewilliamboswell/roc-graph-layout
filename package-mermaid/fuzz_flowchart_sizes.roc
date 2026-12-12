@@ -92,7 +92,9 @@ block_ok : FlowGeometry.TextBlock -> Bool
 block_ok = |b| valid(b.width) and valid(b.height) and (b.width == 0.0 or b.height > 0.0)
 
 target = Fuzz.target_with!({
-	examples: [],
+	examples: [
+		Fuzz.example({ name: "group-and-multiline-label", revision: "1", make: || "flowchart TD\nsubgraph g [Order]\nA[Start<br/>review] -->|approved| B[Done]\nend\n".to_utf8() }),
+	],
 	name: "mermaid-flowchart-sizes",
 	generator: Fuzz.raw_bytes,
 	test!,

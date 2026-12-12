@@ -89,10 +89,22 @@ mkdir -p .roc-star/corpus/geom
 ./fuzz_geom run .roc-star/corpus/geom --time=60
 ----
 
-Save the failing bytes, compiler version and command. Replay the saved
-file with `./fuzz_geom replay finding.bin`, substituting the actual path.
-Add a permanent `expect` with a `## fuzz regression:` comment beside the
-affected code. Include the smallest reproducer when
+Save the failing bytes, compiler version and command. For a finding
+saved as `finding.bin`, replay the original and keep it while you reduce
+the case. Give the example a name that describes the failure.
+
+[source,sh]
+----
+./fuzz_geom replay finding.bin
+./fuzz_geom retain finding.bin --name narrow-gap --output .roc-star/retained
+./fuzz_geom minimize finding.bin .roc-star/small.bin
+----
+
+Add the `Fuzz.saved` value printed by `retain` to the target's `examples`
+list. It preserves the original bytes and checks the decoded input.
+Use the reduced case for a permanent `expect` with a `## fuzz regression:`
+comment beside the affected code. Rebuild the target and run
+`./fuzz_geom check` to replay the examples without exploring new inputs. Include the smallest reproducer when
 https://github.com/lukewilliamboswell/roc-graph-layout/issues[reporting a bug].
 
 == Preview documentation

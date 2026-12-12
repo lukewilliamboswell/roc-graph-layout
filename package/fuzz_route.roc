@@ -473,7 +473,20 @@ test! = |bytes| {
 	test(bytes)
 }
 
-target = Fuzz.target_with!({ examples: [], name: "graph-layout-route", generator: Fuzz.list(Fuzz.u8, 208), test!, show: |input| Str.inspect(input) })
+target = Fuzz.target_with!({
+	examples: [
+		Fuzz.saved({
+			name: "blocked-loop-extension",
+			revision: "1",
+			bytes: [143, 10, 197, 197, 197, 150, 29, 197, 197, 143, 10, 197, 197, 197, 61, 204, 204, 204, 204, 204, 204, 204, 204, 204, 204, 204, 204, 204, 204, 197, 197, 255, 255, 251, 150],
+			shown_sha256: "a9636282977a6b35f55b8a61275d2d6a723940eafdadb10132769e5ec2703a77",
+		}),
+	],
+	name: "graph-layout-route",
+	generator: Fuzz.list(Fuzz.u8, 208),
+	test!,
+	show: |input| Str.inspect(input),
+})
 
 ## fuzz regression: nodes 3, 5 and 6 sit inside a group they do not belong
 ## to, so every L-shaped leg was blocked and the old exhaustive search gave

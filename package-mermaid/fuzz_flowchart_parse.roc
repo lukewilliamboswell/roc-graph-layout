@@ -68,7 +68,10 @@ acyclic = |groups|
 	)
 
 target = Fuzz.target_with({
-	examples: [],
+	examples: [
+		Fuzz.example({ name: "group-and-edge", revision: "1", make: || "flowchart LR\nsubgraph g [Review]\nA[Start] -->|next| B[Done]\nend\nB --> C\n".to_utf8() }),
+		Fuzz.example({ name: "missing-endpoint", revision: "1", make: || "flowchart TD\nA -->\n".to_utf8() }),
+	],
 	name: "mermaid-flowchart-parse",
 	generator: Fuzz.raw_bytes,
 	test,

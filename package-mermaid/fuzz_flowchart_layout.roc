@@ -218,7 +218,11 @@ check = |diagram, g| {
 }
 
 target = Fuzz.target_with!({
-	examples: [],
+	examples: [
+		Fuzz.example({ name: "narrow-self-loop", revision: "1", make: || [1, 47, 50] }),
+		Fuzz.example({ name: "nested-subgraphs", revision: "1", make: || [40, 21, 1, 138, 149, 28, 140, 41] }),
+		Fuzz.example({ name: "empty-group-edges", revision: "1", make: || [85, 217, 107, 27, 27, 27, 27, 27, 19] }),
+	],
 	name: "mermaid-flowchart-layout",
 	generator: Fuzz.raw_bytes,
 	test!,

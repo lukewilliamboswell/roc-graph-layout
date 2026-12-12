@@ -9,7 +9,19 @@ import mermaid.Mermaid
 import mermaid.Svg
 import mermaid.Theme
 
-target = Fuzz.target_with({ examples: [], name: "Mermaid public dispatch and themes", generator: Fuzz.raw_bytes, test: verify, show: Str.inspect })
+target = Fuzz.target_with({
+	examples: [
+		Fuzz.example({ name: "flowchart-cycle", revision: "1", make: || [0, 32, 20, 64] }),
+		Fuzz.example({ name: "sequence-actor", revision: "1", make: || [1, 16, 40, 80] }),
+		Fuzz.example({ name: "entity-key", revision: "1", make: || [2, 16, 60, 80] }),
+		Fuzz.example({ name: "class-inheritance", revision: "1", make: || [3, 24, 100, 64] }),
+		Fuzz.example({ name: "state-retry", revision: "1", make: || [4, 12, 0, 70, 12, 1, 10, 1] }),
+	],
+	name: "Mermaid public dispatch and themes",
+	generator: Fuzz.raw_bytes,
+	test: verify,
+	show: Str.inspect,
+})
 
 ## Exercise every family even from an empty corpus, varying text size,
 ## wrapping and padding. The same picture must back both public outputs.
