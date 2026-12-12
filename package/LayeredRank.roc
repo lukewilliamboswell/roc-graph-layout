@@ -4,11 +4,9 @@ import NetworkSimplex
 ## Internal layer assignment for the layered family: cycle breaking by a
 ## greedy vertex ordering, then exact weighted ranking by network simplex.
 ##
-## Both phases reproduce the original reference definitions exactly (same
-## tie-breaking, same pivot sequence, same result bits) while keeping every
-## step near-linear: flat edge-index adjacency tables, binary heaps with lazy
-## deletion, postorder subtree numbering for tree-side tests, and subtree
-## sums for cut values.
+## Stable source indices break ties. Ranking skips exchanges when every
+## edge is already tight and updates integer cuts on the exchanged path.
+## Fractional weights retain the shared solver's summation order.
 LayeredRank :: {}.{
 
 	## Edge indices grouped by one endpoint: the edges of node `v` are
@@ -414,14 +412,339 @@ LayeredRank :: {}.{
 		{ ranks: $ranks, tree: $tree }
 	}
 
+	## Root the forest once. The cut value of each tree edge is the net
+	## incoming weight of its head side. Sum from leaves to roots, negating
+	## a subtree's total when its parent edge points out of it.
+	initial_cuts : U64, List({ from : U64, to : U64 }), List(Bool), Adjacency, Adjacency, List(F64) -> { parent : List(U64), component : List(U64), cuts : List(F64), pending : List(Entry) }
+	initial_cuts = |count, edges, tree, outgoing, incoming, weights| {
+		m = edges.len()
+		var $net = List.repeat(0.F64, count)
+		for i in 0..<m {
+			e = edges.get(i) ?? crash "edge index"
+			w = weights.get(i) ?? 1
+			$net = $net.set(e.to, ($net.get(e.to) ?? 0) + w) ?? []
+			$net = $net.set(e.from, ($net.get(e.from) ?? 0) - w) ?? []
+		}
+		var $component = List.repeat(count, count)
+		var $parent = List.repeat(m, count)
+		var $order = List.with_capacity(count)
+		var $cursor = 0
+		for start in 0..<count {
+			if ($component.get(start) ?? count) == count {
+				$component = $component.set(start, start) ?? []
+				$order = $order.append(start)
+				while $cursor < $order.len() {
+					v = $order.get($cursor) ?? crash "forest queue"
+					$cursor = $cursor + 1
+					for dir in 0..<2 {
+						for i in LayeredRank.edges_of(
+							if dir == 0 {
+								outgoing
+							} else {
+								incoming
+							},
+							v,
+						) {
+							if (tree.get(i) ?? False) and i != ($parent.get(v) ?? m) {
+								e = edges.get(i) ?? crash "forest edge"
+								w = if e.from == v {
+									e.to
+								} else {
+									e.from
+								}
+								$component = $component.set(w, start) ?? []
+								$parent = $parent.set(w, i) ?? []
+								$order = $order.append(w)
+							}
+						}
+					}
+				}
+			}
+		}
+		var $cuts = List.repeat(0.F64, m)
+		var $pending = []
+		for j in 0..<count {
+			v = $order.get(count - 1 - j) ?? crash "reverse forest order"
+			i = $parent.get(v) ?? m
+			if i != m {
+				e = edges.get(i) ?? crash "parent index"
+				p = if v == e.to {
+					e.from
+				} else {
+					e.to
+				}
+				sum = $net.get(v) ?? 0
+				$net = $net.set(p, ($net.get(p) ?? 0) + sum) ?? []
+				cut = if v == e.to {
+					sum
+				} else {
+					0 - sum
+				}
+				$cuts = $cuts.set(i, cut) ?? []
+				if cut < 0 {
+					$pending = LayeredRank.heap_push($pending, { key: 0, item: i })
+				}
+			}
+		}
+		{ parent: $parent, component: $component, cuts: $cuts, pending: $pending }
+	}
+
+	# Start from each endpoint of the entering edge. Walk up alternating
+	# branches until they meet. A short cycle costs just its path length,
+	# even deep in a tree.
+	ancestor : List({ from : U64, to : U64 }), List(U64), U64, U64, List(U64), U64 -> { meet : U64, seen : List(U64) }
+	ancestor = |edges, parent, left, right, seen, stamp| {
+		var $seen = seen
+		var $a = left
+		var $b = right
+		var $meet = parent.len()
+		while $meet == parent.len() {
+			v = $a
+			$a = $b
+			if v < parent.len() {
+				if ($seen.get(v) ?? 0) == stamp {
+					$meet = v
+				} else {
+					$seen = $seen.set(v, stamp) ?? []
+					$b = match edges.get(parent.get(v) ?? edges.len()) {
+						Ok(e) => if e.from == v {
+							e.to
+						} else {
+							e.from
+						}
+						Err(_) => parent.len()
+					}
+				}
+			} else {
+				$b = parent.len()
+			}
+		}
+		{ meet: $meet, seen: $seen }
+	}
+
+	## For exactly summable weights, a tree exchange only changes cuts on
+	## the cycle closed by the entering edge. Keep negative cuts in a heap
+	## keyed by edge index. Discard stale entries when they reach the top.
+	incremental : U64, List({ from : U64, to : U64 }), List(F64), List(U64), List(I64), List(Bool), U64 -> List(I64)
+	incremental = |count, edges, weights, spans, init_ranks, init_tree, cap| {
+		m = edges.len()
+		outgoing = LayeredRank.adjacency(count, edges, True)
+		incoming = LayeredRank.adjacency(count, edges, False)
+		{ parent, component, cuts, pending } = LayeredRank.initial_cuts(count, edges, init_tree, outgoing, incoming, weights)
+		if pending.is_empty() {
+			return init_ranks
+		}
+		var $parent = parent
+		var $cuts = cuts
+		var $pending = pending
+		# A stale negative can become negative again before it is
+		# popped. Keep at most one pending entry per edge.
+		var $queued = cuts.map(|cut| cut < 0)
+		var $tree = init_tree
+		var $ranks = init_ranks
+		var $offset = List.repeat(0.I64, count)
+		var $seen = List.repeat(0.U64, count)
+		var $queue = List.repeat(0.U64, count)
+		var $steps = 0
+		while !$pending.is_empty() and $steps < cap {
+			out = ($pending.get(0) ?? crash "negative cut heap").item
+			$pending = LayeredRank.heap_pop($pending)
+			$queued = $queued.set(out, False) ?? []
+			delta = $cuts.get(out) ?? 0
+			if delta < 0 {
+				$steps = $steps + 1
+				leaving = edges.get(out) ?? crash "leaving edge"
+				# Grow both sides one node at a time, stopping as soon as one
+				# is complete. The queues grow from opposite ends and cannot
+				# overlap because deleting a tree edge separates its endpoints.
+				head = 3 * $steps
+				tail = head + 1
+				$seen = ($seen.set(leaving.to, head) ?? []).set(leaving.from, tail) ?? []
+				$queue = ($queue.set(0, leaving.to) ?? []).set(count - 1, leaving.from) ?? []
+				var $heads = 1
+				var $tails = 1
+				var $cursor = 0
+				while $cursor < $heads and $cursor < $tails {
+					for dir in 0..<2 {
+						stamp = if dir == 0 {
+							head
+						} else {
+							tail
+						}
+						v = $queue.get(
+							if dir == 0 {
+								$cursor
+							} else {
+								count - 1 - $cursor
+							},
+						) ?? crash "side queue"
+						for pass in 0..<2 {
+							for i in LayeredRank.edges_of(
+								if pass == 0 {
+									outgoing
+								} else {
+									incoming
+								},
+								v,
+							) {
+								if i != out and ($tree.get(i) ?? False) {
+									e = edges.get(i) ?? crash "tree edge"
+									w = if e.from == v {
+										e.to
+									} else {
+										e.from
+									}
+									if ($seen.get(w) ?? 0) != stamp {
+										$seen = $seen.set(w, stamp) ?? []
+										if dir == 0 {
+											$queue = $queue.set($heads, w) ?? []
+											$heads = $heads + 1
+										} else {
+											$queue = $queue.set(count - 1 - $tails, w) ?? []
+											$tails = $tails + 1
+										}
+									}
+								}
+							}
+						}
+					}
+					$cursor = $cursor + 1
+				}
+				small_head = $heads == $cursor
+				inside = if small_head {
+					head
+				} else {
+					tail
+				}
+				candidates = if small_head {
+					outgoing
+				} else {
+					incoming
+				}
+				start = if small_head {
+					0
+				} else {
+					count - $cursor
+				}
+				var $best = { key: 0.I64, item: m }
+				for k in start..<(start + $cursor) {
+					v = $queue.get(k) ?? crash "cut member"
+					for i in LayeredRank.edges_of(candidates, v) {
+						e = edges.get(i) ?? crash "incident edge"
+						w = if small_head {
+							e.to
+						} else {
+							e.from
+						}
+						if ($seen.get(w) ?? 0) != inside {
+							key = ($ranks.get(e.to) ?? 0) - ($ranks.get(e.from) ?? 0) - (spans.get(i) ?? 1).to_i64_wrap()
+							if $best.item == m or LayeredRank.entry_before({ key, item: i }, $best) {
+								$best = { key, item: i }
+							}
+						}
+					}
+				}
+				enter = $best.item
+				if enter == m {
+					$steps = cap
+				} else {
+					hit = edges.get(enter) ?? crash "entering edge"
+					# Moving the tail by -slack is equivalent to shifting
+					# the head by slack plus a component-wide offset.
+					if $best.key != 0 {
+						shift = if small_head {
+							$best.key
+						} else {
+							0 - $best.key
+						}
+						if !small_head {
+							root = component.get(hit.from) ?? crash "component"
+							$offset = $offset.set(root, ($offset.get(root) ?? 0) + $best.key) ?? []
+						}
+						for k in start..<(start + $cursor) {
+							v = $queue.get(k) ?? crash "rank shift"
+							$ranks = $ranks.set(v, ($ranks.get(v) ?? 0) + shift) ?? []
+						}
+					}
+					{ meet, seen } = LayeredRank.ancestor(edges, $parent, hit.from, hit.to, $seen, tail + 1)
+					$seen = seen
+					detached_head = ($parent.get(leaving.to) ?? m) == out
+					# Route -delta along the entering edge. Subtract it
+					# from forward edges on the old tree path and add it
+					# to backward edges. This cancels the leaving cut.
+					for dir in 0..<2 {
+						var $v = if dir == 0 {
+							hit.from
+						} else {
+							hit.to
+						}
+						var $reverse = (dir == 0) == detached_head
+						var $previous = enter
+						while $v != meet {
+							i = $parent.get($v) ?? crash "path to ancestor"
+							e = edges.get(i) ?? crash "path edge"
+							forward = (e.from == $v) == (dir == 0)
+							before = $cuts.get(i) ?? 0
+							after = if forward {
+								before + delta
+							} else {
+								before - delta
+							}
+							$cuts = $cuts.set(i, after) ?? []
+							if after < 0 and !($queued.get(i) ?? False) {
+								$queued = $queued.set(i, True) ?? []
+								$pending = LayeredRank.heap_push($pending, { key: 0, item: i })
+							}
+							# Reattach the detached branch at the hit and
+							# reverse parent links up to the leaving edge.
+							if $reverse {
+								$parent = $parent.set($v, $previous) ?? []
+								$previous = i
+								$reverse = i != out
+							}
+							$v = if e.from == $v {
+								e.to
+							} else {
+								e.from
+							}
+						}
+					}
+					$tree = ($tree.set(out, False) ?? []).set(enter, True) ?? []
+					$cuts = $cuts.set(enter, 0 - delta) ?? []
+				}
+			}
+		}
+		for v in 0..<count {
+			$ranks = $ranks.set(v, ($ranks.get(v) ?? 0) + ($offset.get(component.get(v) ?? 0) ?? 0)) ?? []
+		}
+		$ranks
+	}
+
 	## Network-simplex refinement with weighted cut values: while some tree
 	## edge (lowest index first) has a negative cut value, exchange it for the
 	## least-slack non-tree edge (lowest index on ties) crossing the cut the
 	## other way, and shift the head side so that edge becomes tight. At most
 	## `8 + 4 * (node_count + edge_count)` exchanges.
 	improve : U64, List({ from : U64, to : U64 }), List(F64), List(U64), List(I64), List(Bool) -> List(I64)
-	improve = |node_count, edges, weights, spans, init_ranks, init_tree|
-		NetworkSimplex.refine(node_count, edges, weights, spans, init_ranks, init_tree, { effort_cap: 8 + 4 * (node_count + edges.len()), cut_tolerance: 0, order: ByIndex })
+	improve = |node_count, edges, weights, spans, init_ranks, init_tree| {
+		cap = 8 + 4 * (node_count + edges.len())
+		# Match the exact summation bounds in NetworkSimplex. For
+		# fractional or large weights, preserve reference rounding.
+		var $whole = True
+		var $total = 0.F64
+		for i in 0..<edges.len() {
+			w = weights.get(i) ?? 1
+			$total = $total + w.abs()
+			if !(w.abs() < 1.0e15 and w.to_i64_wrap().to_f64() == w) {
+				$whole = False
+			}
+		}
+		if $whole and $total < 4.0e15 {
+			LayeredRank.incremental(node_count, edges, weights, spans, init_ranks, init_tree, cap)
+		} else {
+			NetworkSimplex.refine(node_count, edges, weights, spans, init_ranks, init_tree, { effort_cap: cap, cut_tolerance: 0, order: ByIndex })
+		}
+	}
 
 	## Shift every weakly connected component so its lowest rank is 0.
 	normalize : U64, List({ from : U64, to : U64 }), List(I64) -> List(U64)
@@ -553,4 +876,16 @@ expect {
 expect {
 	edges = [{ from: 4, to: 1 }, { from: 3, to: 1 }, { from: 2, to: 2 }, { from: 5, to: 4 }, { from: 5, to: 3 }, { from: 5, to: 3 }]
 	LayeredRank.rank(6, edges, [2, 1, 6, 3, 5, 4], [1, 3, 9, 4, 2, 2]) == [0, 5, 0, 2, 4, 0]
+}
+
+## Four exchanges include two zero-slack ties and shifts of both the
+## larger and smaller sides. Compare rank offsets before normalization.
+expect {
+	edges = [{ from: 2, to: 4 }, { from: 3, to: 6 }, { from: 2, to: 5 }, { from: 0, to: 3 }, { from: 1, to: 5 }, { from: 1, to: 3 }, { from: 0, to: 5 }, { from: 3, to: 5 }, { from: 4, to: 6 }, { from: 1, to: 2 }, { from: 0, to: 4 }]
+	weights = [5, 7, 2, 5, 4, 2, 8, 6, 3, 5, 8]
+	spans = [1, 4, 4, 2, 4, 4, 4, 2, 4, 3, 4]
+	forest = LayeredRank.tight_forest(7, edges, spans, [0, 0, 3, 4, 4, 7, 8])
+	expected = [3, 0, 3, 5, 7, 7, 11]
+	LayeredRank.improve(7, edges, weights, spans, forest.ranks, forest.tree) == expected
+		and NetworkSimplex.refine(7, edges, weights, spans, forest.ranks, forest.tree, { effort_cap: 80, cut_tolerance: 0, order: ByIndex }) == expected
 }
