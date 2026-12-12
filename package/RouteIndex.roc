@@ -92,8 +92,13 @@ RouteIndex :: {}.{
 	overlaps = |a, b| a.min_x <= b.max_x and b.min_x <= a.max_x and a.min_y <= b.max_y and b.min_y <= a.max_y
 
 	## Whether `cell` is where the overlap of `query` and `box` is reported.
-	reported_here : Grid, Bounds, Bounds, U64, U64 -> Bool
-	reported_here = |grid, query, box, column, row| RouteIndex.column_of(grid, query.min_x.max(box.min_x)) == column and RouteIndex.row_of(grid, query.min_y.max(box.min_y)) == row
+	reported_here : Grid, U64, U64, Bounds, U64, U64 -> Bool
+	reported_here = |grid, c0, r0, box, column, row| {
+		# The overlap begins where the later of query and box begins.
+		# Both occupy this cell, so no conversion is needed on the
+		# first column or row of the query.
+		(column == c0 or RouteIndex.column_of(grid, box.min_x) == column) and (row == r0 or RouteIndex.row_of(grid, box.min_y) == row)
+	}
 
 	segment_extent : Point, Point -> Bounds
 	segment_extent = |a, b| { min_x: a.x.min(b.x), min_y: a.y.min(b.y), max_x: a.x.max(b.x), max_y: a.y.max(b.y) }
@@ -203,7 +208,7 @@ RouteIndex :: {}.{
 				for slot in (index.offsets.get(cell) ?? 0)..<(index.offsets.get(cell + 1) ?? 0) {
 					id = index.entries.get(slot) ?? 0
 					box = index.boxes.get(id) ?? query
-					if RouteIndex.overlaps(query, box) and RouteIndex.reported_here(grid, query, box, column, row) {
+					if RouteIndex.overlaps(query, box) and RouteIndex.reported_here(grid, c0, r0, box, column, row) {
 						$found = $found.append(id)
 					}
 				}
@@ -334,6 +339,64 @@ RouteIndex :: {}.{
 	strategy : List(Bounds), List(Point), List({ from : U64, to : U64 }) -> Strategy
 	strategy = |obstacles, positions, edges| {
 		grid = RouteIndex.grid_for(obstacles, (positions.len() + edges.len()) * 2)
+		if RouteIndex.fits(grid, positions, edges) {
+			return Cells(grid)
+		}
+		# Wide drawings may still have short connections across rows,
+		# or tall drawings across columns. Try strips along the local
+		# axis before switching to the hierarchy.
+		bands = positions.len().max(1).min(262144)
+		columns = 4.U64
+		width = grid.cell_width * grid.columns.to_f64()
+		height = grid.cell_height * grid.rows.to_f64()
+		for rows in [True, False] {
+			w = if rows {
+				columns
+			} else {
+				bands
+			}
+			h = if rows {
+				bands
+			} else {
+				columns
+			}
+			other = { ..grid, columns: w, rows: h, cell_width: width / w.to_f64(), cell_height: height / h.to_f64() }
+			if RouteIndex.fits(other, positions, edges) and RouteIndex.distributed(other, positions, rows) {
+				return Cells(other)
+			}
+		}
+		Hierarchy
+	}
+
+	# A short average span alone also describes a single crowded
+	# strip, as in a collinear star. Keep the hierarchy for those.
+	distributed : Grid, List(Point), Bool -> Bool
+	distributed = |grid, positions, rows| {
+		var $counts = List.repeat(
+			0.U64,
+			if rows {
+				grid.rows
+			} else {
+				grid.columns
+			},
+		)
+		for p in positions {
+			band = if rows {
+				RouteIndex.row_of(grid, p.y)
+			} else {
+				RouteIndex.column_of(grid, p.x)
+			}
+			count = $counts.get(band) ?? crash "missing strip"
+			if count >= 32 {
+				return False
+			}
+			$counts = $counts.set(band, count + 1) ?? []
+		}
+		True
+	}
+
+	fits : Grid, List(Point), List({ from : U64, to : U64 }) -> Bool
+	fits = |grid, positions, edges| {
 		var $span = 0.U64
 		for edge in edges {
 			a = positions.get(edge.from) ?? crash "missing source"
@@ -343,10 +406,10 @@ RouteIndex :: {}.{
 			height = RouteIndex.row_of(grid, box.max_y) - RouteIndex.row_of(grid, box.min_y)
 			$span = $span + width + height
 			if $span > edges.len() * 8 {
-				return Hierarchy
+				return False
 			}
 		}
-		Cells(grid)
+		True
 	}
 
 	Segments : {
@@ -640,8 +703,11 @@ RouteIndex :: {}.{
 		var $found = initial
 		match index.mode {
 			Cells(grid) => {
-				for row in RouteIndex.row_of(grid, query.min_y)..=RouteIndex.row_of(grid, query.max_y) {
-					for column in RouteIndex.column_of(grid, query.min_x)..=RouteIndex.column_of(grid, query.max_x) {
+				c0 = RouteIndex.column_of(grid, query.min_x)
+				r0 = RouteIndex.row_of(grid, query.min_y)
+				c1 = RouteIndex.column_of(grid, query.max_x)
+				for row in r0..=RouteIndex.row_of(grid, query.max_y) {
+					for column in c0..=c1 {
 						var $slot = index.heads.get(row * grid.columns + column) ?? RouteIndex.no_link
 						while $slot != RouteIndex.no_link {
 							link = index.links.get($slot) ?? crash "missing segment link"
@@ -649,7 +715,7 @@ RouteIndex :: {}.{
 							id = link.id
 							if (index.alive.get(id) ?? False) and (index.owners.get(id) ?? excluded) != excluded {
 								box = index.touch.get(id) ?? query
-								if RouteIndex.overlaps(query, box) and RouteIndex.reported_here(grid, query, box, column, row) {
+								if RouteIndex.overlaps(query, box) and RouteIndex.reported_here(grid, c0, r0, box, column, row) {
 									$found = visit($found, id)
 									if done($found) {
 										return $found
@@ -737,5 +803,20 @@ RouteIndex :: {}.{
 			}
 		}
 		$boxes
+	}
+}
+
+## Alternating sides of a long chain stays local along one axis. A fan
+## along one line must not collapse into a single crowded strip.
+expect {
+	nodes = List.repeat(0, 100).map_with_index(|_, i| i)
+	mode = |positions, edges| RouteIndex.strategy(positions.map(|p| RouteIndex.segment_extent(p, p)), positions, edges)
+	chain = nodes.drop_first(1).map(|i| { from: i - 1, to: i })
+	fan = nodes.drop_first(1).map(|i| { from: 0, to: i })
+	alternating = nodes.map(|i| { x: (i % 2).to_f64() * 1000, y: i.to_f64() })
+	collinear = nodes.map(|i| { x: i.to_f64(), y: 0.F64 })
+	match (mode(alternating, chain), mode(alternating.map(|p| { x: p.y, y: p.x }), chain), mode(collinear, fan)) {
+		(Cells(a), Cells(b), Hierarchy) => a.rows == 100 and b.columns == 100
+		_ => False
 	}
 }

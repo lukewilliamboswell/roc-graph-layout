@@ -1623,9 +1623,21 @@ RouteInternals :: {}.{
 		}
 	}
 
+	# The direct candidates all start and end with the same two legs.
+	# Count contacts on those legs once. Keep them in the sum in path
+	# order so fractional penalties still give the same tie breaks.
+	EndHits : { first : U64, second : U64, penultimate : U64, last : U64 }
+
+	hits : Geom.Point, Geom.Point, Prior, Route.Settings -> U64
+	hits = |a, b, prior, settings| if settings.shared_path_penalty == 0 {
+		0
+	} else {
+		RouteIndex.touching(prior.segments, a, b, prior.excluded)
+	}
+
 	## Length plus bend and shared-segment penalties of a candidate path.
-	path_cost : List(Geom.Point), Prior, Route.Settings -> F64
-	path_cost = |points, prior, settings| points.fold_with_index(
+	path_cost : List(Geom.Point), Prior, Route.Settings, [None, Ends(EndHits)] -> F64
+	path_cost = |points, prior, settings, cached| points.fold_with_index(
 		0,
 		|cost, a, i| match points.get(i + 1) {
 			Ok(b) => {
@@ -1640,10 +1652,12 @@ RouteInternals :: {}.{
 						settings.bend_penalty
 					}
 				}
-				shared = if settings.shared_path_penalty == 0 {
-					0
-				} else {
-					RouteIndex.touching(prior.segments, a, b, prior.excluded)
+				shared = match cached {
+					Ends(h) if i == 0 => h.first
+					Ends(h) if i == 1 => h.second
+					Ends(h) if i + 3 == points.len() => h.penultimate
+					Ends(h) if i + 2 == points.len() => h.last
+					_ => RouteInternals.hits(a, b, prior, settings)
 				}
 				cost + length + bend + shared.to_f64() * settings.shared_path_penalty
 			}
@@ -1659,7 +1673,7 @@ RouteInternals :: {}.{
 		hv_clear = RouteInternals.view_visible(ctx, view, hv)
 		vh_clear = RouteInternals.view_visible(ctx, view, vh)
 		if hv_clear and vh_clear {
-			if RouteInternals.path_cost(hv, prior, settings) <= RouteInternals.path_cost(vh, prior, settings) {
+			if RouteInternals.path_cost(hv, prior, settings, None) <= RouteInternals.path_cost(vh, prior, settings, None) {
 				hv
 			} else {
 				vh
@@ -1892,23 +1906,35 @@ RouteInternals :: {}.{
 			hv = [a.point, ap, af, { x: bf.x, y: af.y }, bf, bp, b.point]
 			vh = [a.point, ap, af, { x: af.x, y: bf.y }, bf, bp, b.point]
 			z = RouteInternals.channel_path(a, b, ap, af, bf, bp)
-			clear = |candidate| RouteInternals.view_visible(ctx, body, candidate.drop_first(1).drop_last(1))
+			# Check the common fan steps only once. A zero-length step
+			# lies on the adjacent segment, which is checked below.
+			skip = RouteInternals.skips(ctx, body)
+			common_clear = (ap == af or !RouteIndex.segment_blocked(ctx.obstacles, ap, af, skip)) and (bp == bf or !RouteIndex.segment_blocked(ctx.obstacles, bf, bp, skip))
+			clear = |candidate| common_clear and RouteInternals.view_visible(ctx, body, candidate.drop_first(2).drop_last(2))
 			# Candidates in order of preference; a later one must be strictly
 			# cheaper to replace an earlier one.
 			candidates = z.concat([hv, vh]).keep_if(clear)
 			chosen = match candidates.first() {
 				Ok(only) if candidates.len() == 1 => only
-				Ok(first) => candidates.drop_first(1).fold(
-					{ path: first, cost: RouteInternals.path_cost(first, prior, settings) },
-					|best, candidate| {
-						cost = RouteInternals.path_cost(candidate, prior, settings)
-						if cost < best.cost {
-							{ path: candidate, cost }
-						} else {
-							best
-						}
-					},
-				).path
+				Ok(first) => {
+					cached = Ends({
+						first: RouteInternals.hits(a.point, ap, prior, settings),
+						second: RouteInternals.hits(ap, af, prior, settings),
+						penultimate: RouteInternals.hits(bf, bp, prior, settings),
+						last: RouteInternals.hits(bp, b.point, prior, settings),
+					})
+					candidates.drop_first(1).fold(
+						{ path: first, cost: RouteInternals.path_cost(first, prior, settings, cached) },
+						|best, candidate| {
+							cost = RouteInternals.path_cost(candidate, prior, settings, cached)
+							if cost < best.cost {
+								{ path: candidate, cost }
+							} else {
+								best
+							}
+						},
+					).path
+				}
 				Err(_) => {
 					searched = RouteInternals.search_path(ctx, body, af, bf, prior)
 					if searched.is_empty() {

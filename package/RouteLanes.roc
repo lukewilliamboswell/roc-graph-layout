@@ -79,37 +79,39 @@ RouteLanes :: {}.{
 			while $end < order.len() and (segments.get(order.get($end) ?? 0) ?? nothing).horizontal == first.horizontal and (segments.get(order.get($end) ?? 0) ?? nothing).coord == first.coord {
 				$end = $end + 1
 			}
-			# One line, in segment order (sorting kept equal lines in input order).
-			line = order.sublist({ start: $start, len: $end - $start })
-			lows_order = RouteSort.by_value(line.map(|id| (segments.get(id) ?? nothing).low))
-			highs_order = RouteSort.by_value(line.map(|id| (segments.get(id) ?? nothing).high))
-			lows = lows_order.map(|k| (segments.get(line.get(k) ?? 0) ?? nothing).low)
-			highs = highs_order.map(|k| (segments.get(line.get(k) ?? 0) ?? nothing).high)
-			low_place = lows_order.fold_with_index(List.repeat(0, line.len()), |acc, k, place| acc.set(k, place) ?? [])
-			high_place = highs_order.fold_with_index(List.repeat(0, line.len()), |acc, k, place| acc.set(k, place) ?? [])
-			var $low_tree = List.repeat(0, line.len())
-			var $high_tree = List.repeat(0, line.len())
-			for k in 0..<line.len() {
-				id = line.get(k) ?? 0
-				s = segments.get(id) ?? nothing
-				# Segments overlapping `s`: those starting before it ends, less
-				# those ending where it starts or earlier.
-				reach = RouteLanes.first_at_least(lows, s.high)
-				behind = RouteLanes.first_above(highs, s.low)
-				count = reach - behind
-				rank = RouteLanes.prefix($low_tree, reach) - RouteLanes.prefix($high_tree, behind)
-				if count > 1 {
-					$result = $result.set(id, s.coord + (rank.to_f64() - (count - 1).to_f64() / 2) * gap) ?? []
-				}
-				var $at = (low_place.get(k) ?? 0) + 1
-				while $at <= line.len() {
-					$low_tree = $low_tree.set($at - 1, ($low_tree.get($at - 1) ?? 0) + 1) ?? []
-					$at = $at + ($at - $at.bitwise_and($at - 1))
-				}
-				$at = (high_place.get(k) ?? 0) + 1
-				while $at <= line.len() {
-					$high_tree = $high_tree.set($at - 1, ($high_tree.get($at - 1) ?? 0) + 1) ?? []
-					$at = $at + ($at - $at.bitwise_and($at - 1))
+			if $end > $start + 1 {
+				# One line, in segment order (sorting kept equal lines in input order).
+				line = order.sublist({ start: $start, len: $end - $start })
+				lows_order = RouteSort.by_value(line.map(|id| (segments.get(id) ?? nothing).low))
+				highs_order = RouteSort.by_value(line.map(|id| (segments.get(id) ?? nothing).high))
+				lows = lows_order.map(|k| (segments.get(line.get(k) ?? 0) ?? nothing).low)
+				highs = highs_order.map(|k| (segments.get(line.get(k) ?? 0) ?? nothing).high)
+				low_place = lows_order.fold_with_index(List.repeat(0, line.len()), |acc, k, place| acc.set(k, place) ?? [])
+				high_place = highs_order.fold_with_index(List.repeat(0, line.len()), |acc, k, place| acc.set(k, place) ?? [])
+				var $low_tree = List.repeat(0, line.len())
+				var $high_tree = List.repeat(0, line.len())
+				for k in 0..<line.len() {
+					id = line.get(k) ?? 0
+					s = segments.get(id) ?? nothing
+					# Segments overlapping `s`: those starting before it ends, less
+					# those ending where it starts or earlier.
+					reach = RouteLanes.first_at_least(lows, s.high)
+					behind = RouteLanes.first_above(highs, s.low)
+					count = reach - behind
+					rank = RouteLanes.prefix($low_tree, reach) - RouteLanes.prefix($high_tree, behind)
+					if count > 1 {
+						$result = $result.set(id, s.coord + (rank.to_f64() - (count - 1).to_f64() / 2) * gap) ?? []
+					}
+					var $at = (low_place.get(k) ?? 0) + 1
+					while $at <= line.len() {
+						$low_tree = $low_tree.set($at - 1, ($low_tree.get($at - 1) ?? 0) + 1) ?? []
+						$at = $at + ($at - $at.bitwise_and($at - 1))
+					}
+					$at = (high_place.get(k) ?? 0) + 1
+					while $at <= line.len() {
+						$high_tree = $high_tree.set($at - 1, ($high_tree.get($at - 1) ?? 0) + 1) ?? []
+						$at = $at + ($at - $at.bitwise_and($at - 1))
+					}
 				}
 			}
 			$start = $end
