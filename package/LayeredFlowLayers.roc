@@ -878,9 +878,6 @@ LayeredFlowLayers :: {}.{
 		$out
 	}
 
-	# TODO: https://github.com/roc-lang/roc/issues/13214
-	# Recheck this unchanged-write guard with the sort workaround below; restore
-	# the bounds-only update only after native models and original cost gates pass.
 	set_flag : List(Bool), U64 -> List(Bool)
 	set_flag = |flags, i| if i < flags.len() and !(flags.get(i) ?? True) {
 		flags.set(i, True) ?? []
@@ -1212,12 +1209,6 @@ LayeredFlowLayers :: {}.{
 
 	NodeInfo : { source_port : U64, from_edges : I64, model_order : [None, Some(I64)] }
 
-	# TODO: https://github.com/roc-lang/roc/issues/13214
-	# Recheck these guarded sort paths and set_flag's unchanged-write guard after
-	# the upstream allocation fix. To back out, call general_node_indices here,
-	# remove the key/guard helpers, and restore set_flag's bounds-only update.
-	# Keep the comparator regressions, both retained witnesses and scale ladder;
-	# require identical native models and the original cost bound before removal.
 	## The sort's relation state is internal; callers need only item indices.
 	sort_node_indices : Model, Previous, List(U64), List(NodeInfo) -> List(U64)
 	sort_node_indices = |mm, prev, port_position, info| {
@@ -1267,10 +1258,19 @@ LayeredFlowLayers :: {}.{
 		}
 	}
 
+	# Keep the engine's exact merge order even for nontransitive
+	# preferences. Insertion preserves the order of the existing prefix.
+	# Merging takes the chosen front before its peer and preserves both
+	# runs. The last-left/first-right probe either concatenates the runs
+	# or puts first-right before last-left. If both reach the front, the
+	# same ordered pair gives the same answer. Ties always take the left.
+	#
+	# The output therefore respects every comparison made. Their
+	# transitive closure can only repeat those choices, so we need no
+	# relation table. The stateful comparator remains the test oracle.
 	general_node_indices : Model, Previous, List(U64), List(NodeInfo) -> List(U64)
 	general_node_indices = |m, previous, ports, info| {
-		(sorted, _) = LayeredFlowGraph.merge_sort(LayeredFlowLayers.upto(info.len()), LayeredFlowLayers.relations(info.len()), |r, i, j| LayeredFlowLayers.compare_nodes(m, previous, ports, info, r, i, j))
-		sorted
+		LayeredFlowGraph.sort_by(LayeredFlowLayers.upto(info.len()), |i, j| LayeredFlowLayers.node_order(m, previous, ports, info, i, j))
 	}
 
 	## Numeric authored comparisons must agree strictly with the candidate.
@@ -1329,49 +1329,58 @@ LayeredFlowLayers :: {}.{
 		match prior {
 			Known(v) => (r, v)
 			Unknown => {
-				blank = { source_port: LayeredFlowLayers.nil, from_edges: 2147483647, model_order: None }
-				a = info.get(i1) ?? blank
-				b = info.get(i2) ?? blank
-				answer = |big_first, value| if (big_first) (LayeredFlowLayers.record(r, i1, i2), value) else (LayeredFlowLayers.record(r, i2, i1), value)
-				both_ordered = a.model_order != None and b.model_order != None
-				if !both_ordered {
-					sp1 = a.source_port
-					sp2 = b.source_port
-					by_source = if sp1 != LayeredFlowLayers.nil and sp2 != LayeredFlowLayers.nil {
-						s1 = LayeredFlowGraph.port(m, sp1).node
-						s2 = LayeredFlowGraph.port(m, sp2).node
-						if s1 == s2 {
-							# Whichever port comes first on the shared source.
-							if (port_position.get(sp1) ?? 0) <= (port_position.get(sp2) ?? 0) {
-								Decided(answer(False, -1))
-							} else {
-								Decided(answer(True, 1))
-							}
-						} else {
-							match LayeredFlowLayers.first_in_previous(previous, s1, s2) {
-								First(x) => if (x == s1) Decided(answer(False, -1)) else Decided(answer(True, 1))
-								Neither => Undecided
-							}
-						}
-					} else {
-						Undecided
-					}
-					match by_source {
-						Decided(result) => result
-						Undecided => answer(a.from_edges > b.from_edges, LayeredFlowLayers.cmp_i64(a.from_edges, b.from_edges))
-					}
+				value = LayeredFlowLayers.node_order(m, previous, port_position, info, i1, i2)
+				if value > 0 {
+					(LayeredFlowLayers.record(r, i1, i2), value)
 				} else {
-					oa = match a.model_order {
-						Some(o) => o
-						None => 0
-					}
-					ob = match b.model_order {
-						Some(o) => o
-						None => 0
-					}
-					answer(oa > ob, LayeredFlowLayers.cmp_i64(oa, ob))
+					(LayeredFlowLayers.record(r, i2, i1), value)
 				}
 			}
+		}
+	}
+
+	node_order : Model, Previous, List(U64), List(NodeInfo), U64, U64 -> I64
+	node_order = |m, previous, port_position, info, i1, i2| {
+		blank = { source_port: LayeredFlowLayers.nil, from_edges: 2147483647, model_order: None }
+		a = info.get(i1) ?? blank
+		b = info.get(i2) ?? blank
+		both_ordered = a.model_order != None and b.model_order != None
+		if !both_ordered {
+			sp1 = a.source_port
+			sp2 = b.source_port
+			by_source = if sp1 != LayeredFlowLayers.nil and sp2 != LayeredFlowLayers.nil {
+				s1 = LayeredFlowGraph.port(m, sp1).node
+				s2 = LayeredFlowGraph.port(m, sp2).node
+				if s1 == s2 {
+					# Whichever port comes first on the shared source.
+					if (port_position.get(sp1) ?? 0) <= (port_position.get(sp2) ?? 0) {
+						Decided(-1)
+					} else {
+						Decided(1)
+					}
+				} else {
+					match LayeredFlowLayers.first_in_previous(previous, s1, s2) {
+						First(x) => if (x == s1) Decided(-1) else Decided(1)
+						Neither => Undecided
+					}
+				}
+			} else {
+				Undecided
+			}
+			match by_source {
+				Decided(result) => result
+				Undecided => LayeredFlowLayers.cmp_i64(a.from_edges, b.from_edges)
+			}
+		} else {
+			oa = match a.model_order {
+				Some(o) => o
+				None => 0
+			}
+			ob = match b.model_order {
+				Some(o) => o
+				None => 0
+			}
+			LayeredFlowLayers.cmp_i64(oa, ob)
 		}
 	}
 }
@@ -1513,3 +1522,20 @@ expect [0.U64, 1, 6, 7, 16, 64].all(
 			)
 	},
 )
+
+## Mixing source and authored preferences creates cycles. With A and C
+## authored, A precedes B and B precedes C by edge order, but C precedes
+## A by authored order. Include ties, missing sources and both run orders.
+expect {
+	cycle = [
+		{ source_port: LayeredFlowGraph.nil, from_edges: 0, model_order: Some(2) },
+		{ source_port: LayeredFlowGraph.nil, from_edges: 1, model_order: None },
+		{ source_port: LayeredFlowGraph.nil, from_edges: 2, model_order: Some(0) },
+	]
+	[3.U64, 6, 7, 8, 13, 31, 65].all(
+		|n| {
+			items = List.repeat({}, n).map_with_index(|_, i| cycle.get(i % 3) ?? crash "cycle item")
+			node_order_case(items) and node_order_case(items.rev())
+		},
+	)
+}
