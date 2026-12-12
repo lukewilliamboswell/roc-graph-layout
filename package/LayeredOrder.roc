@@ -7,7 +7,8 @@ import LayeredRank
 ##
 ## Ordering works on one flat, layer-major node list with a node-indexed
 ## position table and edge-index adjacency. Median sweeps group nodes
-## by doubled neighbor positions. Sorting each node's neighbors and
+## by doubled neighbor positions. A nonempty bit mask gives small,
+## distinct neighbor sets in order. Sorting larger neighbor sets and
 ## counting crossings can take O(e log e) per layer pair. Equal keys
 ## keep their input order.
 LayeredOrder :: {}.{
@@ -368,6 +369,21 @@ LayeredOrder :: {}.{
 	median_key : Positions, U64 -> U64
 	median_key = |positions, fallback| match positions {
 		One(f) => 2 * f
+		Mask(bits) => {
+			# Remove positions below the lower median. The next
+			# one or two set bits determine the doubled key.
+			var $rest = bits
+			count = bits.count_one_bits().to_u64()
+			for _ in 0..<((count - 1) // 2) {
+				$rest = $rest.bitwise_and($rest - 1)
+			}
+			low = $rest.count_trailing_zero_bits().to_u64()
+			if count % 2 == 0 {
+				low + $rest.bitwise_and($rest - 1).count_trailing_zero_bits().to_u64()
+			} else {
+				2 * low
+			}
+		}
 		Many([]) => 2 * fallback
 		Many([a, b]) => a + b
 		Many(values) => {
@@ -457,6 +473,15 @@ LayeredOrder :: {}.{
 						neighbors = LayeredOrder.positions_in(shape, $pos, adjacency, edges, v, j, direction == Down, None)
 						key = match neighbors {
 							One(f) => f.to_f64()
+							Mask(bits) => {
+								var $sum = 0.U64
+								var $rest = bits
+								while $rest != 0 {
+									$sum = $sum + $rest.count_trailing_zero_bits().to_u64()
+									$rest = $rest.bitwise_and($rest - 1)
+								}
+								$sum.to_f64() / bits.count_one_bits().to_u64().to_f64()
+							}
 							Many([]) => (k - start).to_f64()
 							Many(values) => values.fold(0.F64, |sum, at| sum + at.to_f64()) / values.len().to_f64()
 						}
@@ -489,14 +514,27 @@ LayeredOrder :: {}.{
 		LayeredOrder.unflatten(start.shape, LayeredOrder.sweep(start.shape, start.order, outgoing, incoming, edges, direction, Median).flat)
 	}
 
-	## A virtual node has only one neighbor on each side. Keep that
-	## position inline and allocate a list only for a second neighbor.
-	Positions : [One(U64), Many(List(U64))]
+	## Keep a single position inline. Up to 64 distinct positions in
+	## the first 64 slots fit one word in sorted order. Repeated
+	## neighbors need a list so parallel edges retain their weight.
+	Positions : [One(U64), Mask(U64), Many(List(U64))]
 	positions_in : Shape, List(U64), LayeredRank.Adjacency, List({ from : U64, to : U64 }), U64, U64, Bool, [Some(U64), None] -> Positions
 	positions_in = |shape, pos, adjacency, edges, v, j, use_from, median_limit| {
 		first_edge = adjacency.offsets.get(v) ?? 0
 		stop = adjacency.offsets.get(v + 1) ?? first_edge
-		var $first = None
+		if stop - first_edge == 1 {
+			e = adjacency.items.get(first_edge) ?? crash "missing neighbor edge"
+			edge = edges.get(e) ?? crash "missing neighbor edge"
+			u = if (use_from) edge.from else edge.to
+			if (shape.layer_of.get(u) ?? 0) == j {
+				return One(pos.get(u) ?? 0)
+			}
+			return match median_limit {
+				Some(limit) if u <= limit => One(0)
+				_ => Many([])
+			}
+		}
+		var $mask = 0.U64
 		var $values = []
 		for slot in first_edge..<stop {
 			e = adjacency.items.get(slot) ?? crash "missing neighbor edge"
@@ -508,34 +546,81 @@ LayeredOrder :: {}.{
 				Some(limit) => u <= limit
 			} {
 				at = if (adjacent_layer) (pos.get(u) ?? 0) else 0
-				match $first {
-					None => {
-						$first = Some(at)
-					}
-					Some(f) => {
-						if $values.is_empty() {
-							$values = List.with_capacity(stop - first_edge).append(f)
+				bit = (1.U64).shl_wrap(at.to_u8_wrap())
+				if $values.is_empty() and at < 64 and $mask.bitwise_and(bit) == 0 {
+					$mask = $mask.bitwise_or(bit)
+				} else {
+					if $values.is_empty() {
+						# Decode the prefix once, preserving its multiplicities.
+						# Its sum is at most 0 + ... + 63 and stays exact
+						# in any order in the average sweep.
+						$values = List.with_capacity(stop - first_edge)
+						while $mask != 0 {
+							$values = $values.append($mask.count_trailing_zero_bits().to_u64())
+							$mask = $mask.bitwise_and($mask - 1)
 						}
-						$values = $values.append(at)
 					}
+					$values = $values.append(at)
 				}
 			}
 		}
-		match $first {
-			Some(f) if $values.is_empty() => One(f)
-			_ => Many($values)
+		if $mask == 0 {
+			Many($values)
+		} else {
+			Mask($mask)
 		}
 	}
 
 	sorted_neighbors : Positions -> Positions
 	sorted_neighbors = |positions| match positions {
 		One(_) => positions
+		Mask(_) => positions
 		Many(values) => Many(LayeredOrder.sort_values(values))
+	}
+
+	# Strict comparisons exclude the key itself, including at bit 63.
+	around_mask : U64, U64 -> { before : U64, after : U64 }
+	around_mask = |bits, key| {
+		if key >= 64 {
+			{ before: bits.count_one_bits().to_u64(), after: 0 }
+		} else {
+			less = (1.U64).shl_wrap(key.to_u8_wrap()) - 1
+			{ before: bits.bitwise_and(less).count_one_bits().to_u64(), after: bits.shr_zf_wrap(key.to_u8_wrap()).shr_zf_wrap(1).count_one_bits().to_u64() }
+		}
+	}
+
+	mask_pairs : U64, [Mask(U64), Many(List(U64))] -> { before : U64, after : U64 }
+	mask_pairs = |bits, other| {
+		var $before = 0.U64
+		var $after = 0.U64
+		var $rest = bits
+		while $rest != 0 {
+			bit = $rest.count_trailing_zero_bits().to_u64()
+			pairs = match other {
+				Mask(mask) => LayeredOrder.around_mask(mask, bit)
+				Many(xs) => LayeredOrder.count_around(xs, bit)
+			}
+			$before = $before + pairs.before
+			$after = $after + pairs.after
+			$rest = $rest.bitwise_and($rest - 1)
+		}
+		{ before: $before, after: $after }
 	}
 
 	changes : Positions, Positions -> { before : U64, after : U64 }
 	changes = |a, b| match (a, b) {
 		(One(x), One(y)) => { before: if (x > y) 1 else 0, after: if (x < y) 1 else 0 }
+		(One(x), Mask(ys)) => LayeredOrder.around_mask(ys, x)
+		(Mask(xs), One(y)) => {
+			pairs = LayeredOrder.around_mask(xs, y)
+			{ before: pairs.after, after: pairs.before }
+		}
+		(Mask(xs), Mask(ys)) => LayeredOrder.mask_pairs(xs, Mask(ys))
+		(Mask(xs), Many(ys)) => LayeredOrder.mask_pairs(xs, Many(ys))
+		(Many(xs), Mask(ys)) => {
+			pairs = LayeredOrder.mask_pairs(ys, Many(xs))
+			{ before: pairs.after, after: pairs.before }
+		}
 		(One(x), Many(ys)) => LayeredOrder.count_around(ys, x)
 		(Many(xs), One(y)) => {
 			pairs = LayeredOrder.count_around(xs, y)
@@ -762,6 +847,29 @@ expect {
 	lower = LayeredOrder.indices(9).map(|i| i + 4)
 	edges = [4.U64, 1, 4, 6, 2, 1, 6, 0, 4].map_with_index(|key, i| [{ from: key // 2, to: i + 4 }, { from: (key + 1) // 2, to: i + 4 }]).join()
 	LayeredOrder.sweep_layers([upper, lower], edges, Down) == [upper, [11, 5, 9, 8, 4, 6, 12, 7, 10]]
+}
+
+## The mask and list representations agree on medians and crossing
+## deltas. Equal positions never count, including at the word boundary.
+expect {
+	ends = (1.U64).shl_wrap(63).bitwise_or(1)
+	middle = ends.bitwise_or(8)
+	other = [0.U64, 3, 3, 64]
+	LayeredOrder.median_key(Mask(ends), 1) == 63
+		and LayeredOrder.median_key(Mask(middle), 1) == 6
+		and LayeredOrder.changes(Mask(ends), Mask(middle)) == LayeredOrder.pair_order([0, 63], [0, 3, 63])
+		and LayeredOrder.changes(Mask(middle), Many(other)) == LayeredOrder.pair_order([0, 3, 63], other)
+		and LayeredOrder.changes(Many(other), Mask(middle)) == LayeredOrder.pair_order(other, [0, 3, 63])
+		and LayeredOrder.changes(One(63), Mask(middle)) == { before: 2, after: 0 }
+		and LayeredOrder.changes(Mask(middle), One(64)) == { before: 0, after: 3 }
+}
+
+## The second copy of position 63 and a position beyond the mask
+## both force a list without losing earlier entries or changing ties.
+expect {
+	upper = LayeredOrder.indices(65)
+	edges = [63.U64, 0, 63].map(|from| { from, to: 65.U64 }).concat([{ from: 63, to: 66 }, { from: 0, to: 66 }, { from: 64, to: 66 }, { from: 45, to: 67 }])
+	LayeredOrder.sweep_layers([upper, [66, 65, 67]], edges, Down) == [upper, [67, 66, 65]]
 }
 
 ## Bit 63 and repeated endpoints count strictly smaller targets from
