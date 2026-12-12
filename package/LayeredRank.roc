@@ -258,8 +258,10 @@ LayeredRank :: {}.{
 	## For cyclic input this is the bounded node-count-pass relaxation the
 	## reference definition specifies.
 	initial_ranks : U64, List({ from : U64, to : U64 }), List(U64) -> List(U64)
-	initial_ranks = |node_count, edges, spans| {
-		outgoing = LayeredRank.adjacency(node_count, edges, True)
+	initial_ranks = |node_count, edges, spans| LayeredRank.longest_paths(node_count, edges, spans, LayeredRank.adjacency(node_count, edges, True))
+
+	longest_paths : U64, List({ from : U64, to : U64 }), List(U64), Adjacency -> List(U64)
+	longest_paths = |node_count, edges, spans, outgoing| {
 		match EdgeIndex.topological_order(node_count, edges, outgoing) {
 			Ok(order) => {
 				var $ranks = List.repeat(0, node_count)
@@ -1262,6 +1264,85 @@ LayeredRank :: {}.{
 		Some($ranks)
 	}
 
+	# A directed path of tight edges fixes a lower bound on the
+	# span of any shortcut joining its ends. If every loose edge
+	# has such a path, no edge can shorten. Every cut crossed by a
+	# loose edge also has a tight crossing in the same direction,
+	# so the simplex can only exchange edges with zero slack.
+	#
+	# Share one search per source across all its shortcuts. Stop
+	# after a linear number of edge visits and use the regular
+	# solver if many searches would cover the same ground.
+	tight_paths_cover : List(U64), List({ from : U64, to : U64 }), List(U64), Adjacency -> Bool
+	tight_paths_cover = |ranks, edges, spans, outgoing| {
+		n = ranks.len()
+		var $budget = 4 * edges.len()
+		var $seen = List.repeat(n, n)
+		var $queue = List.repeat(0.U64, n)
+		for source in 0..<n {
+			base = ranks.get(source) ?? crash "shortcut source"
+			var $head = 0.U64
+			var $tail = 0.U64
+			for i in LayeredRank.edges_of(outgoing, source) {
+				target = (edges.get(i) ?? crash "shortcut edge").to
+				end = ranks.get(target) ?? crash "shortcut target"
+				if source != target and end != base + (spans.get(i) ?? 1) {
+					if end < base + (spans.get(i) ?? 1) {
+						return False
+					}
+					if $tail == 0 {
+						$queue = $queue.set(0, source) ?? []
+						$seen = $seen.set(source, source) ?? []
+						$tail = 1
+					}
+					while $seen.get(target) != Ok(source) {
+						if $head == $tail {
+							return False
+						}
+						v = $queue.get($head) ?? crash "shortcut queue"
+						$head = $head + 1
+						level = ranks.get(v) ?? crash "path source"
+						for j in LayeredRank.edges_of(outgoing, v) {
+							if $budget == 0 {
+								return False
+							}
+							$budget = $budget - 1
+							w = (edges.get(j) ?? crash "path edge").to
+							if $seen.get(w) != Ok(source) and ranks.get(w) == Ok(level + (spans.get(j) ?? 1)) {
+								# Each vertex enters the queue at most once per source.
+								$seen = $seen.set(w, source) ?? []
+								$queue = $queue.set($tail, w) ?? []
+								$tail = $tail + 1
+							}
+						}
+					}
+				}
+			}
+		}
+		True
+	}
+
+	# Without loops all three arrays already use the solver's edge
+	# indices, including omitted defaults.
+	without_loops : List({ from : U64, to : U64 }), List(F64), List(U64), U64 -> { edges : List({ from : U64, to : U64 }), weights : List(F64), spans : List(U64) }
+	without_loops = |edges, weights, spans, loops| {
+		if loops == 0 {
+			return { edges, weights, spans }
+		}
+		var $spanning = List.with_capacity(edges.len() - loops)
+		var $spanning_weights = List.with_capacity(edges.len() - loops)
+		var $spanning_spans = List.with_capacity(edges.len() - loops)
+		for i in 0..<edges.len() {
+			e = edges.get(i) ?? crash "missing ranking edge"
+			if e.from != e.to {
+				$spanning = $spanning.append(e)
+				$spanning_weights = $spanning_weights.append(weights.get(i) ?? 1)
+				$spanning_spans = $spanning_spans.append(spans.get(i) ?? 1)
+			}
+		}
+		{ edges: $spanning, weights: $spanning_weights, spans: $spanning_spans }
+	}
+
 	## Exact weighted ranking: every edge spans at least its minimum, and the
 	## total of weight times span is minimal. Self-loops are ignored; each
 	## weakly connected component starts at rank 0. Input should be acyclic
@@ -1271,11 +1352,13 @@ LayeredRank :: {}.{
 		if node_count == 0 {
 			[]
 		} else {
-			init = LayeredRank.initial_ranks(node_count, edges, spans)
+			outgoing = LayeredRank.adjacency(node_count, edges, True)
+			init = LayeredRank.longest_paths(node_count, edges, spans, outgoing)
 			# With every edge tight, all forest exchanges have zero slack.
 			# Each component already has a source at rank zero.
 			var $tight = True
 			var $tight_count = 0.U64
+			var $loops = 0.U64
 			for i in 0..<edges.len() {
 				e = edges.get(i) ?? { from: 0, to: 0 }
 				if e.from != e.to {
@@ -1284,6 +1367,8 @@ LayeredRank :: {}.{
 					} else {
 						$tight = False
 					}
+				} else {
+					$loops = $loops + 1
 				}
 			}
 			# With unit spans, reaching rank n - 1 requires a path through
@@ -1300,27 +1385,20 @@ LayeredRank :: {}.{
 						None => {}
 					}
 				}
-				var $spanning = List.with_capacity(edges.len())
-				var $spanning_weights = List.with_capacity(edges.len())
-				var $spanning_spans = List.with_capacity(edges.len())
-				for i in 0..<edges.len() {
-					e = edges.get(i) ?? { from: 0, to: 0 }
-					if e.from != e.to {
-						$spanning = $spanning.append(e)
-						$spanning_weights = $spanning_weights.append(weights.get(i) ?? 1)
-						$spanning_spans = $spanning_spans.append(spans.get(i) ?? 1)
-					}
+				if LayeredRank.tight_paths_cover(init, edges, spans, outgoing) {
+					return init
 				}
+				active = LayeredRank.without_loops(edges, weights, spans, $loops)
 				# Forests have fewer edges than nodes. A disconnected graph
 				# can still contain cycles, so verify every equality.
-				if $spanning.len() < node_count {
-					match LayeredRank.tight_components(node_count, $spanning, $spanning_spans) {
+				if active.edges.len() < node_count {
+					match LayeredRank.tight_components(node_count, active.edges, active.spans) {
 						Some(ranks) => return ranks
 						None => {}
 					}
 				}
-				forest = LayeredRank.tight_forest(node_count, $spanning, $spanning_spans, init.map(|r| r.to_i64_wrap()))
-				refined = LayeredRank.improve(node_count, $spanning, $spanning_weights, $spanning_spans, forest.ranks, forest.tree)
+				forest = LayeredRank.tight_forest(node_count, active.edges, active.spans, init.map(|r| r.to_i64_wrap()))
+				refined = LayeredRank.improve(node_count, active.edges, active.weights, active.spans, forest.ranks, forest.tree)
 				LayeredRank.normalize(node_count, edges, refined)
 			}
 		}
@@ -1402,6 +1480,31 @@ expect {
 	edges = [{ from: 2, to: 1 }, { from: 2, to: 1 }, { from: 2, to: 0 }, { from: 3, to: 3 }, { from: 0, to: 3 }, { from: 3, to: 1 }]
 	LayeredRank.rank(4, edges, [], []) == [1, 3, 0, 2]
 		and LayeredRank.rank(4, edges.rev(), List.repeat(1, 6), List.repeat(1, 6)) == [1, 3, 0, 2]
+}
+
+## The diagonal and corner shortcuts cannot shorten, even with
+## fractional weights, extra minimum spans or reversed input order.
+expect {
+	ids = List.repeat(0, 9).map_with_index(|_, i| i)
+	right = ids.keep_if(|i| i % 3 != 2).map(|i| { from: i, to: i + 1 })
+	down = ids.take_first(6).map(|i| { from: i, to: i + 3 })
+	shortcuts = [{ from: 0, to: 4 }, { from: 0, to: 8 }, { from: 0, to: 8 }, { from: 4, to: 4 }, { from: 4, to: 8 }]
+	edges = right.concat(down).concat(shortcuts)
+	spans = List.repeat(2.U64, 12)
+	weights = List.repeat(0.1.F64, edges.len())
+	initial = [0.U64, 2, 4, 2, 4, 6, 4, 6, 8, 0]
+	LayeredRank.tight_paths_cover(initial, edges, spans, LayeredRank.adjacency(10, edges, True))
+		and LayeredRank.rank(10, edges, weights, spans) == initial
+		and LayeredRank.rank(10, edges.rev(), weights, List.repeat(1, shortcuts.len()).concat(spans)) == initial
+}
+
+## A path to the same target from a different source cannot certify
+## a shortcut. Its source must move to tighten the last edge.
+expect {
+	edges = [{ from: 0, to: 1 }, { from: 1, to: 2 }, { from: 2, to: 3 }, { from: 0, to: 3 }, { from: 4, to: 3 }]
+	initial = [0.U64, 1, 2, 3, 0]
+	!LayeredRank.tight_paths_cover(initial, edges, [], LayeredRank.adjacency(5, edges, True))
+		and LayeredRank.rank(5, edges, [], []) == [0, 1, 2, 3, 2]
 }
 
 ## A larger minimum span can reach rank n - 1 without a spanning path.
