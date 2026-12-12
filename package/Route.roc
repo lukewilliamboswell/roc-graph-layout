@@ -1766,20 +1766,37 @@ RouteInternals :: {}.{
 			if a.point == b.point and a.side == b.side {
 				# Both ends must travel along the same normal. Close a rectangle
 				# outside the escape point, trying both sides of that shared stem.
-				width = d.max(1)
-				outer = { x: ap.x + a.outward.x * width, y: ap.y + a.outward.y * width }
-				loop_on = |delta| {
+				loop_on = |stem, width, delta| {
+					outer = { x: stem.x + a.outward.x * width, y: stem.y + a.outward.y * width }
 					shift = |p| { x: p.x - a.outward.y * delta, y: p.y + a.outward.x * delta }
-					[ap, outer, shift(outer), shift(ap), ap]
+					path = [a.point, outer, shift(outer), shift(stem), stem]
+					if stem == a.point {
+						path
+					} else {
+						path.append(a.point)
+					}
 				}
-				first = loop_on(width)
-				second = loop_on(0 - width)
-				chosen_loop = if RouteInternals.view_visible(ctx, body, first) or !RouteInternals.view_visible(ctx, body, second) {
-					first
-				} else {
-					second
+				# Include the stem in the clearance check. If a neighbour blocks
+				# the full loop, try successively smaller loops at the escape.
+				view = { ..body, endpoints: False }
+				var $width = d.max(1)
+				for attempt in 0..<5 {
+					stem = if attempt == 0 {
+						ap
+					} else {
+						base_ap
+					}
+					first = loop_on(stem, $width, $width)
+					if RouteInternals.view_visible(ctx, view, first) {
+						return Polyline(first)
+					}
+					second = loop_on(stem, $width, 0 - $width)
+					if RouteInternals.view_visible(ctx, view, second) {
+						return Polyline(second)
+					}
+					$width = $width / 2
 				}
-				return Polyline(RouteInternals.simplify([a.point].concat(chosen_loop).append(b.point)))
+				return Polyline(loop_on(base_ap, $width, $width))
 			}
 			node = input.graph.nodes.get(edge.from) ?? { width: 0, height: 0 }
 			center = input.positions.get(edge.from) ?? a.point
