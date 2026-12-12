@@ -83,6 +83,104 @@ LayeredRank :: {}.{
 		}
 	}
 
+	# Bit positions follow the greedy order. Sinks occupy the first
+	# n positions, sources the next n. For the remaining vertices
+	# use increasing indegree minus outdegree, then source index.
+	Priorities : { n : U64, bias : U64, ranks : List(U64), owners : List(U64), slots : U64 }
+
+	# Small degree ranges fit directly into one bit per (score,node)
+	# pair. For larger ranges, count only the scores each vertex can
+	# attain before it becomes a source or sink. With in and out both
+	# positive, 1-out <= score <= in-1. Thus all ranges together
+	# need at most two slots per edge, even for stars.
+	priorities : { incoming : Adjacency, outgoing : Adjacency, indeg : List(U64), outdeg : List(U64) } -> Priorities
+	priorities = |{ incoming, outgoing, indeg, outdeg }| {
+		n = indeg.len()
+		bias = outdeg.fold(0.U64, |a, b| a.max(b))
+		width = bias + indeg.fold(0.U64, |a, b| a.max(b))
+		if width <= 64 {
+			return { n, bias, ranks: [], owners: [], slots: (2 + width) * n }
+		}
+		var $ends = List.repeat(0.U64, width)
+		for i in 0..<n {
+			out = outdeg.get(i) ?? 0
+			inn = indeg.get(i) ?? 0
+			if out > 0 and inn > 0 {
+				for score in (bias + 1 - out)..<(bias + inn) {
+					$ends = $ends.set(score, ($ends.get(score) ?? 0) + 1) ?? []
+				}
+			}
+		}
+		var $total = 0.U64
+		for score in 0..<width {
+			count = $ends.get(score) ?? 0
+			$ends = $ends.set(score, $total) ?? []
+			$total = $total + count
+		}
+		var $ranks = List.repeat(0.U64, incoming.items.len() * 2)
+		var $owners = List.repeat(0.U64, $total)
+		for i in 0..<n {
+			out = outdeg.get(i) ?? 0
+			inn = indeg.get(i) ?? 0
+			if out > 0 and inn > 0 {
+				center = (outgoing.offsets.get(i + 1) ?? 0) + (incoming.offsets.get(i) ?? 0)
+				for score in (bias + 1 - out)..<(bias + inn) {
+					at = $ends.get(score) ?? crash "missing score cursor"
+					$ends = $ends.set(score, at + 1) ?? []
+					$ranks = $ranks.set(center + score - bias, 2 * n + at) ?? []
+					$owners = $owners.set(at, i) ?? []
+				}
+			}
+		}
+		{ n, bias, ranks: $ranks, owners: $owners, slots: 2 * n + $total }
+	}
+
+	priority : Priorities, { node : U64, inn : U64, out : U64, center : U64 } -> U64
+	priority = |order, { node, inn, out, center }| {
+		if out == 0 {
+			node
+		}
+		else if inn == 0 {
+			order.n + node
+		}
+		else if order.ranks.is_empty() {
+			2 * order.n + (order.bias + inn - out) * order.n + node
+		}
+		else {
+			order.ranks.get(center + inn - out) ?? crash "missing score rank"
+		}
+	}
+
+	# Each summary bit means that a descendant word is nonempty.
+	# A change can stop at the first word that stays nonempty.
+	toggle : List(U64), { base : U64, slot : U64 } -> List(U64)
+	toggle = |words, { base, slot }| {
+		var $words = words
+		var $word = base + slot // 64
+		var $bit = slot % 64
+		while True {
+			old = $words.get($word) ?? crash "missing priority word"
+			new = old.bitwise_xor((1.U64).shl_wrap($bit.to_u8_wrap()))
+			$words = $words.set($word, new) ?? []
+			if $word == 0 or (old != 0 and new != 0) {
+				break
+			}
+			$bit = ($word - 1) % 64
+			$word = ($word - 1) // 64
+		}
+		$words
+	}
+
+	first_slot : List(U64), U64 -> U64
+	first_slot = |words, base| {
+		var $word = 0.U64
+		while $word < base {
+			bits = words.get($word) ?? crash "missing priority summary"
+			$word = 64 * $word + 1 + bits.count_trailing_zero_bits().to_u64()
+		}
+		($word - base) * 64 + (words.get($word) ?? crash "missing priority leaf").count_trailing_zero_bits().to_u64()
+	}
+
 	## Orient every edge forward along the greedy (Eades-Lin-Smyth) vertex
 	## ordering: repeatedly take the lowest-index sink to the right end, else
 	## the lowest-index source to the left end, else the lowest-index vertex
@@ -104,107 +202,71 @@ LayeredRank :: {}.{
 						$indeg = $indeg.set(e.to, ($indeg.get(e.to) ?? 0) + 1) ?? []
 					}
 				}
-				score = |out, inn| out.to_i64_wrap() - inn.to_i64_wrap()
-				var $sinks = []
-				var $sources = []
-				var $best = []
-				for v in 0..<node_count {
-					out = $outdeg.get(v) ?? 0
-					inn = $indeg.get(v) ?? 0
-					if out == 0 {
-						$sinks = LayeredRank.heap_push($sinks, { key: 0, item: v })
-					}
-					if inn == 0 {
-						$sources = LayeredRank.heap_push($sources, { key: 0, item: v })
-					}
-					$best = LayeredRank.heap_push($best, { key: 0 - score(out, inn), item: v })
+				order = LayeredRank.priorities({ incoming, outgoing, indeg: $indeg, outdeg: $outdeg })
+				leaves = (order.slots + 63) // 64
+				var $base = 0.U64
+				var $width = 1.U64
+				while $width < leaves {
+					$base = $base + $width
+					$width = $width * 64
 				}
-				var $remaining = List.repeat(True, node_count)
-				var $left = []
-				var $right = []
+				base = $base
+				var $bits = List.repeat(0.U64, base + leaves)
+				var $active = List.with_capacity(node_count)
+				center = |v| (outgoing.offsets.get(v + 1) ?? 0) + (incoming.offsets.get(v) ?? 0)
+				for node in 0..<node_count {
+					slot = LayeredRank.priority(order, { node, inn: $indeg.get(node) ?? 0, out: $outdeg.get(node) ?? 0, center: center(node) })
+					$active = $active.append(slot)
+					$bits = LayeredRank.toggle($bits, { base, slot })
+				}
+				var $position = List.repeat(node_count, node_count)
+				var $left = 0.U64
+				var $right = node_count
 				for _ in 0..<node_count {
-					# Drop stale heap tops.
-					while !$sinks.is_empty() and !($remaining.get(($sinks.get(0) ?? { key: 0, item: 0 }).item) ?? False) {
-						$sinks = LayeredRank.heap_pop($sinks)
+					slot = LayeredRank.first_slot($bits, base)
+					v = if slot < 2 * order.n or order.ranks.is_empty() {
+						slot % node_count
+					} else {
+						order.owners.get(slot - 2 * order.n) ?? crash "missing priority owner"
 					}
-					while !$sources.is_empty() and !($remaining.get(($sources.get(0) ?? { key: 0, item: 0 }).item) ?? False) {
-						$sources = LayeredRank.heap_pop($sources)
+					$bits = LayeredRank.toggle($bits, { base, slot })
+					if slot < node_count {
+						$right = $right - 1
+						$position = $position.set(v, $right) ?? []
+					} else {
+						$position = $position.set(v, $left) ?? []
+						$left = $left + 1
 					}
-					var $chosen = node_count
-					match $sinks.get(0) {
-						Ok(top) => {
-							$chosen = top.item
-							$right = $right.append(top.item)
-							$sinks = LayeredRank.heap_pop($sinks)
-						}
-						Err(_) =>
-							match $sources.get(0) {
-								Ok(top) => {
-									$chosen = top.item
-									$left = $left.append(top.item)
-									$sources = LayeredRank.heap_pop($sources)
-								}
-								Err(_) => {
-									var $searching = True
-									while $searching and !$best.is_empty() {
-										top = $best.get(0) ?? { key: 0, item: 0 }
-										current = 0 - score($outdeg.get(top.item) ?? 0, $indeg.get(top.item) ?? 0)
-										if ($remaining.get(top.item) ?? False) and current == top.key {
-											$searching = False
-										} else {
-											$best = LayeredRank.heap_pop($best)
-										}
-									}
-									match $best.get(0) {
-										Ok(top) => {
-											$chosen = top.item
-											$left = $left.append(top.item)
-											$best = LayeredRank.heap_pop($best)
-										}
-										Err(_) => {}
-									}
-								}
-							}
-					}
-					v = $chosen
-					if v < node_count {
-						$remaining = $remaining.set(v, False) ?? []
-						for i in LayeredRank.edges_of(outgoing, v) {
-							w = (edges.get(i) ?? { from: 0, to: 0 }).to
-							if w != v and ($remaining.get(w) ?? False) {
-								left_in = ($indeg.get(w) ?? 1) - 1
-								$indeg = $indeg.set(w, left_in) ?? []
-								if left_in == 0 {
-									$sources = LayeredRank.heap_push($sources, { key: 0, item: w })
-								}
-								$best = LayeredRank.heap_push($best, { key: 0 - score($outdeg.get(w) ?? 0, left_in), item: w })
-							}
-						}
-						for i in LayeredRank.edges_of(incoming, v) {
-							u = (edges.get(i) ?? { from: 0, to: 0 }).from
-							if u != v and ($remaining.get(u) ?? False) {
-								left_out = ($outdeg.get(u) ?? 1) - 1
-								$outdeg = $outdeg.set(u, left_out) ?? []
-								if left_out == 0 {
-									$sinks = LayeredRank.heap_push($sinks, { key: 0, item: u })
-								}
-								$best = LayeredRank.heap_push($best, { key: 0 - score(left_out, $indeg.get(u) ?? 0), item: u })
+					for k in (outgoing.offsets.get(v) ?? 0)..<(outgoing.offsets.get(v + 1) ?? 0) {
+						i = outgoing.items.get(k) ?? crash "missing outgoing edge"
+						w = (edges.get(i) ?? crash "invalid outgoing edge").to
+						if $position.get(w) == Ok(node_count) {
+							left_in = ($indeg.get(w) ?? 1) - 1
+							$indeg = $indeg.set(w, left_in) ?? []
+							old = $active.get(w) ?? crash "missing outgoing neighbor"
+							next = LayeredRank.priority(order, { node: w, inn: left_in, out: $outdeg.get(w) ?? 0, center: center(w) })
+							if old != next {
+								$active = $active.set(w, next) ?? []
+								$bits = LayeredRank.toggle($bits, { base, slot: old })
+								$bits = LayeredRank.toggle($bits, { base, slot: next })
 							}
 						}
 					}
-				}
-				# Sinks were conceptually prepended to the right-hand sequence, so
-				# their removal order reverses into final order.
-				var $position = List.repeat(0.U64, node_count)
-				var $next = 0.U64
-				for v in $left {
-					$position = $position.set(v, $next) ?? []
-					$next = $next + 1
-				}
-				for k in 0..<$right.len() {
-					v = $right.get($right.len() - 1 - k) ?? 0
-					$position = $position.set(v, $next) ?? []
-					$next = $next + 1
+					for k in (incoming.offsets.get(v) ?? 0)..<(incoming.offsets.get(v + 1) ?? 0) {
+						i = incoming.items.get(k) ?? crash "missing incoming edge"
+						u = (edges.get(i) ?? crash "invalid incoming edge").from
+						if $position.get(u) == Ok(node_count) {
+							left_out = ($outdeg.get(u) ?? 1) - 1
+							$outdeg = $outdeg.set(u, left_out) ?? []
+							old = $active.get(u) ?? crash "missing incoming neighbor"
+							next = LayeredRank.priority(order, { node: u, inn: $indeg.get(u) ?? 0, out: left_out, center: center(u) })
+							if old != next {
+								$active = $active.set(u, next) ?? []
+								$bits = LayeredRank.toggle($bits, { base, slot: old })
+								$bits = LayeredRank.toggle($bits, { base, slot: next })
+							}
+						}
+					}
 				}
 				position = $position
 				var $oriented = List.with_capacity(edges.len())
@@ -1135,6 +1197,15 @@ expect {
 expect {
 	oriented = LayeredRank.orient(3, [{ from: 0, to: 1 }, { from: 1, to: 2 }, { from: 2, to: 0 }])
 	oriented.reversed.len() == 1
+}
+
+## Every leaf of a high-degree hub wins the same tie. The compact
+## score ranges must preserve both copies of each returning edge.
+expect {
+	leaves = List.repeat(0, 69).map_with_index(|_, i| i + 1)
+	edges = leaves.join_map(|node| [{ from: 0, to: node }, { from: node, to: 0 }, { from: node, to: 0 }])
+	oriented = LayeredRank.orient(70, edges)
+	oriented.reversed == leaves.map(|node| 3 * (node - 1)) and oriented.reversed_flags == leaves.join_map(|_| [True, False, False])
 }
 
 ## A diamond ranks by longest path; a lone node ranks 0; empty input is empty.

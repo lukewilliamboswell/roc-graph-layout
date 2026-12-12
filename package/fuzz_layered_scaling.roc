@@ -194,10 +194,79 @@ check_crossings = |bytes| {
 	{}
 }
 
+## On a single motif, recompute each remaining degree from scratch.
+## A tie keeps the earlier node. Check every route back to its input edge.
+check_orientation : Graph -> {}
+check_orientation = |g| {
+	var $position = List.repeat(g.count, g.count)
+	var $left = 0.U64
+	var $right = g.count
+	for _ in 0..<g.count {
+		var $best = g.count
+		var $priority = 0.U64
+		for node in 0..<g.count {
+			if $position.get(node) == Ok(g.count) {
+				var $inn = 0.U64
+				var $out = 0.U64
+				for e in g.edges {
+					if e.from != e.to and $position.get(e.from) == Ok(g.count) and $position.get(e.to) == Ok(g.count) {
+						if node == e.from {
+							$out = $out + 1
+						}
+						if node == e.to {
+							$inn = $inn + 1
+						}
+					}
+				}
+				priority = if $out == 0 {
+					2 * g.edges.len() + 2
+				} else if $inn == 0 {
+					2 * g.edges.len() + 1
+				} else {
+					g.edges.len() + $out - $inn
+				}
+				if $best == g.count or priority > $priority {
+					$best = node
+					$priority = priority
+				}
+			}
+		}
+		if $priority == 2 * g.edges.len() + 2 {
+			$right = $right - 1
+			$position = $position.set($best, $right) ?? []
+		} else {
+			$position = $position.set($best, $left) ?? []
+			$left = $left + 1
+		}
+	}
+	actual = LayeredRank.orient(g.count, g.edges)
+	var $reversed = []
+	for i in 0..<g.edges.len() {
+		e = g.edges.get(i) ?? crash "missing motif edge"
+		backward = ($position.get(e.from) ?? g.count) > ($position.get(e.to) ?? g.count)
+		if backward {
+			$reversed = $reversed.append(i)
+		}
+		expected = if backward {
+			{ from: e.to, to: e.from }
+		} else {
+			e
+		}
+		if actual.edges.get(i) != Ok(expected) or actual.reversed_flags.get(i) != Ok(backward) {
+			crash "greedy orientation differs from full degree scan"
+		}
+	}
+	if actual.reversed != $reversed or actual.edges.len() != g.edges.len() or actual.reversed_flags.len() != g.edges.len() {
+		crash "orientation lost edge alignment"
+	}
+	{}
+}
+
 test! : List(U8) => Fuzz.Outcome
 test! = |bytes| {
 	check_crossings(bytes)
 	small_graph = graph(bytes, 1)
+	check_orientation(small_graph)
 	large_graph = graph(bytes, 8)
 	small = stage(small_graph)
 	large = stage(large_graph)

@@ -113,7 +113,12 @@ determines sibling order around a ring, and node extents affect spacing.
 and routes edges. These phases optimize different parts of the drawing.
 
 1. Break cycles internally while preserving acyclic input. Report edges
-   drawn against the flow in `backward_edges`.
+   drawn against the flow in `backward_edges`. On cyclic input, take a sink
+   from the right or a source from the left, in that order of preference.
+   When neither exists, take the node with the most outgoing edges minus
+   incoming edges from the left. The lowest input index breaks ties.
+   A bit index tracks the active choices. Only neighbors of the removed
+   node need an update.
 2. Assign integer layers to reduce weighted edge span subject to the rank
    constraints. Non-ranking edges still need routes.
 3. Insert intermediate points on long edges so neighboring layers can be

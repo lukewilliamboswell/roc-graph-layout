@@ -41,7 +41,12 @@ target = Star.suite([
 	prepare("wide", doubling),
 	place("wide", doubling),
 	route("wide", doubling),
-	orient("dag_cycles", doubling),
+	orient("dag", orientation_sizes),
+	orient("dag_cycles", orientation_sizes),
+	orient("ring", orientation_sizes),
+	orient("triangles", orientation_sizes),
+	orient("symmetric", orientation_sizes),
+	orient("parallel", orientation_sizes),
 	rank("tree", doubling),
 	rank("grid", doubling),
 	rank("dag", doubling),
@@ -55,6 +60,8 @@ target = Star.suite([
 	order("grid", doubling),
 	order("dag", doubling),
 	order("dense", doubling),
+	one_round("dag"),
+	one_round("dense"),
 	order("wide", doubling),
 	crossings("grid", doubling),
 	crossings("dense", doubling),
@@ -67,6 +74,9 @@ target = Star.suite([
 	compact("dag", doubling),
 	compact("wide", doubling),
 ])
+
+orientation_sizes : List(U64)
+orientation_sizes = [125, 250, 500, 1000, 2000, 4000, 8000]
 
 doubling : List(U64)
 doubling = [125, 250, 500, 1000, 2000]
@@ -103,12 +113,35 @@ mix = |i| {
 ##   layers, the middle one n wide.
 ## - `deep`: a chain with a skip edge of five; long edges and n layers.
 ## - `dag_cycles`: `dag` with every tenth node pointing back to an ancestor.
+## - `ring` and `triangles`: one cycle or many disjoint three-cycles.
+## - `symmetric`: a path with an edge in each direction.
+## - `parallel`: a star with two returning edges per leaf.
 ## - `longspan`: a chain of n/2 nodes and n/2 side nodes, each fed by the
 ##   chain's head and feeding its tail, so its edges span ~n/2 layers and the
 ##   split graph has ~n^2/4 virtual nodes.
 graph : Str, U64 -> Graph
 graph = |name, n| {
-	if name == "chain" {
+	if name == "ring" {
+		{ count: n, edges: indices(n).map(|i| { from: i, to: (i + 1) % n }) }
+	} else if name == "triangles" {
+		{
+			count: n,
+			edges: indices(n // 3 * 3).map(
+				|i| {
+					from: i,
+					to: if i % 3 == 2 {
+						i - 2
+					} else {
+						i + 1
+					},
+				},
+			),
+		}
+	} else if name == "symmetric" {
+		{ count: n, edges: indices(n - 1).join_map(|i| [{ from: i, to: i + 1 }, { from: i + 1, to: i }]) }
+	} else if name == "parallel" {
+		{ count: n, edges: indices(n - 1).join_map(|i| [{ from: 0, to: i + 1 }, { from: i + 1, to: 0 }, { from: i + 1, to: 0 }]) }
+	} else if name == "chain" {
 		{ count: n, edges: indices(n - 1).map(|i| { from: i, to: i + 1 }) }
 	} else if name == "tree" {
 		{ count: n, edges: indices(n - 1).map(|i| { from: i // 2, to: i + 1 }) }
@@ -238,7 +271,7 @@ route = |shape, cases| Bench.workload({
 })
 
 orient : Str, List(U64) -> Target
-orient = |shape, cases| Bench.workload({ name: "orient ${shape}", max_growth: NLogN, cases, setup: |n| graph(shape, n), run: |g| LayeredRank.orient(g.count, g.edges).reversed.len() })
+orient = |shape, cases| Bench.workload({ name: "orient ${shape}", max_growth: Linear, cases, setup: |n| graph(shape, n), run: |g| LayeredRank.orient(g.count, g.edges).reversed.len() })
 
 rank : Str, List(U64) -> Target
 rank = |shape, cases| Bench.workload({
@@ -273,11 +306,21 @@ chains = |shape, cases, expanded| Bench.workload({
 
 ## The whole crossing reduction, as `Layered` runs it: up to four rounds of
 ## median sweeps, each polished by transposition and scored.
+
+one_round : Str -> Target
+one_round = |shape| Bench.workload({
+	name: "order ${shape} one round",
+	max_growth: Linear,
+	cases: [250.U64, 500, 1000, 2000, 4000],
+	setup: |n| stage(graph(shape, n)),
+	run: |s| LayeredOrder.order(s.layers, s.unit_edges, 1, Median).len(),
+})
+
 order : Str, List(U64) -> Target
-order = |shape, cases| Bench.workload({ name: "order ${shape}", max_growth: if (shape == "chain" or shape == "wide") Linear else NLogN, cases, setup: |n| stage(graph(shape, n)), run: |s| LayeredOrder.order(s.layers, s.unit_edges, 4, Median).len() })
+order = |shape, cases| Bench.workload({ name: "order ${shape}", max_growth: if (shape == "chain" or shape == "wide" or shape == "grid") Linear else NLogN, cases, setup: |n| stage(graph(shape, n)), run: |s| LayeredOrder.order(s.layers, s.unit_edges, 4, Median).len() })
 
 crossings : Str, List(U64) -> Target
-crossings = |shape, cases| Bench.workload({ name: "crossings ${shape}", max_growth: if (shape == "dense") Linear else NLogN, cases, setup: |n| stage(graph(shape, n)), run: |s| LayeredOrder.total_crossings(s.layers, s.unit_edges) })
+crossings = |shape, cases| Bench.workload({ name: "crossings ${shape}", max_growth: Linear, cases, setup: |n| stage(graph(shape, n)), run: |s| LayeredOrder.total_crossings(s.layers, s.unit_edges) })
 
 ## Each pair of layers reverses the 64 destinations, then repeats
 ## either one or two of them. Size counts independent layer pairs.
