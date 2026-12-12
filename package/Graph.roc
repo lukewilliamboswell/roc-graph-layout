@@ -119,7 +119,8 @@ CircularInternals :: {}.{
 			$placed = $placed.set(node, True) ?? []
 			$pick = count
 			var $best = 0.U64
-			for neighbor in Paths.neighbors_of(adj, node) {
+			for i in (adj.offsets.get(node) ?? 0)..<(adj.offsets.get(node + 1) ?? 0) {
+				neighbor = adj.neighbors.get(i) ?? crash "missing adjacent node"
 				if !($placed.get(neighbor) ?? True) {
 					previous = $weights.get(neighbor) ?? { stamp: count, weight: 0 }
 					weight = if previous.stamp == node {
@@ -184,10 +185,32 @@ CircularInternals :: {}.{
 	# immediately after u. The relative order of those seats stays fixed
 	# throughout a run of accepted swaps moving u clockwise. Keep repeated
 	# seats so every parallel chord contributes its own crossings.
-	neighbor_keys : Paths.Adjacency, List(U64), U64, U64 -> List(U64)
+	NeighborKeys : [Dense(List(U64)), Sparse(List(U64))]
+
+	neighbor_keys : Paths.Adjacency, List(U64), U64, U64 -> NeighborKeys
 	neighbor_keys = |adj, seats, u, start| {
 		first = adj.offsets.get(u) ?? 0
 		stop = adj.offsets.get(u + 1) ?? first
+		# For a hub, one prefix table replaces both the comparison
+		# sort and every binary search. Cap its size by degree so
+		# that many small neighborhoods cannot multiply the cost.
+		if stop - first >= seats.len() // 8 {
+			# Distance lies in 1..<n because adjacency omits loops.
+			# After summing, prefix[k] counts keys strictly below k.
+			var $prefix = List.repeat(0.U64, seats.len())
+			for i in first..<stop {
+				node = adj.neighbors.get(i) ?? crash "missing neighbor"
+				seat = seats.get(node) ?? crash "missing seat"
+				distance = (seat + seats.len() - start) % seats.len()
+				$prefix = $prefix.set(distance, ($prefix.get(distance) ?? 0) + 1) ?? []
+			}
+			var $sum = 0.U64
+			for i in 0..<seats.len() {
+				$sum = $sum + ($prefix.get(i) ?? 0)
+				$prefix = $prefix.set(i, $sum) ?? []
+			}
+			return Dense($prefix)
+		}
 		var $keys = List.with_capacity(stop - first)
 		var $ordered = True
 		var $previous = 0.U64
@@ -201,14 +224,18 @@ CircularInternals :: {}.{
 			$keys = $keys.append(key)
 		}
 		if $ordered {
-			return $keys
+			return Sparse($keys)
 		}
 		keys = $keys
-		RouteSort.by(keys.len(), |a, b| (keys.get(a) ?? 0) < (keys.get(b) ?? 0)).map(|i| keys.get(i) ?? 0)
+		Sparse(RouteSort.by(keys.len(), |a, b| (keys.get(a) ?? 0) < (keys.get(b) ?? 0)).map(|i| keys.get(i) ?? 0))
 	}
 
-	lower_bound : List(U64), U64 -> U64
-	lower_bound = |keys, value| {
+	lower_bound : NeighborKeys, U64 -> U64
+	lower_bound = |index, value| {
+		keys = match index {
+			Dense(prefix) => return prefix.get(value) ?? crash "missing prefix"
+			Sparse(values) => values
+		}
 		var $low = 0.U64
 		var $high = keys.len()
 		while $low < $high {
@@ -225,11 +252,12 @@ CircularInternals :: {}.{
 	# Each move rotates the circle without u by one place. The next
 	# neighbor v has key moved. Count the u chords strictly on each
 	# side of v–y in cyclic order, excluding both shared endpoints.
-	indexed_swap : Paths.Adjacency, List(U64), U64, U64, U64, U64, List(U64) -> Bool
+	indexed_swap : Paths.Adjacency, List(U64), U64, U64, U64, U64, NeighborKeys -> Bool
 	indexed_swap = |adj, seats, u, v, seat, moved, keys| {
+		degree = (adj.offsets.get(u + 1) ?? 0) - (adj.offsets.get(u) ?? 0)
 		left = CircularInternals.lower_bound(keys, moved)
 		right = CircularInternals.lower_bound(keys, moved + 1)
-		if right - left == keys.len() {
+		if right - left == degree {
 			return False
 		}
 		var $before = 0.U64
@@ -243,9 +271,9 @@ CircularInternals :: {}.{
 				high = CircularInternals.lower_bound(keys, key + 1)
 				if moved < key {
 					$before = $before + (low - right)
-					$after = $after + (keys.len() - high) + left
+					$after = $after + (degree - high) + left
 				} else {
-					$before = $before + (keys.len() - right) + low
+					$before = $before + (degree - right) + low
 					$after = $after + (left - high)
 				}
 			}
@@ -254,9 +282,10 @@ CircularInternals :: {}.{
 	}
 
 	## Walk cyclic adjacencies in order, accepting only strict improvements.
-	## Compare small degrees directly. Each larger left endpoint needs one
-	## sort for its entire run. Each right endpoint is visited once per
-	## sweep, plus the wraparound step. This bounds a sweep by O(n + m log m).
+	## Compare small degrees directly. Index each larger left endpoint
+	## once per run. Dense hubs use prefix counts, sparse neighborhoods
+	## use sorted keys. Each right endpoint is visited once per sweep,
+	## plus the wraparound step. A sweep takes O(n + m log m) in general.
 	polish : List(U64), Paths.Adjacency, U64 -> List(U64)
 	polish = |sequence, adj, round_cap| {
 		count = sequence.len()
@@ -271,8 +300,8 @@ CircularInternals :: {}.{
 			$improved = False
 			var $seat = 0.U64
 			var $first = True
-			var $indexed_at = 0.U64
-			var $keys = []
+			var $indexed_at = count
+			var $keys = Sparse([])
 			while $seat < count {
 				next = ($seat + 1) % count
 				u = $order.get($seat) ?? crash "missing seat"
@@ -283,7 +312,7 @@ CircularInternals :: {}.{
 				improves = if degree <= 16 or ($first and (adj.offsets.get(v + 1) ?? 0) - (adj.offsets.get(v) ?? 0) <= 8) {
 					CircularInternals.is_improving_swap(adj, $seats, u, v)
 				} else {
-					if $keys.is_empty() {
+					if $indexed_at == count {
 						$indexed_at = $seat
 						$keys = CircularInternals.neighbor_keys(adj, $seats, u, $seat)
 					}
@@ -297,7 +326,8 @@ CircularInternals :: {}.{
 					$seats = $seats.set(v, $seat) ?? []
 					$improved = True
 				} else {
-					$keys = []
+					$indexed_at = count
+					$keys = Sparse([])
 				}
 				$first = !improves
 				$seat = $seat + 1
@@ -388,64 +418,61 @@ CircularInternals :: {}.{
 		{ positions: placed.positions, angles: placed.angles }
 	}
 
-	## For each edge, its rank among the edges joining the same unordered
-	## node pair, and how many there are — what deterministic fanning needs.
-	pair_slot : List(Bool), List(U64), List(U64), U64, U64, U64, U64 -> U64
-	pair_slot = |occupied, lows, highs, lo, hi, start, step| {
-		capacity = occupied.len()
-		slot = (start + step) % capacity
-		if step + 1 >= capacity or !(occupied.get(slot) ?? False) or ((lows.get(slot) ?? 0) == lo and (highs.get(slot) ?? 0) == hi) {
-			slot
-		} else {
-			CircularInternals.pair_slot(occupied, lows, highs, lo, hi, start, step + 1)
+	## Group undirected edges by their lower endpoint. Building each
+	## chain backwards puts its edges in input order. Within that chain
+	## the higher endpoint indexes a counter. A row stamp lets the next
+	## chain reuse the counters without clearing the entire table.
+	parallel_ranks : U64, List({ from : U64, to : U64 }) -> List({ rank : U64, count : U64 })
+	parallel_ranks = |count, edges| {
+		size = edges.len()
+		if size < 2 {
+			return List.repeat({ rank: 0, count: 1 }, size)
 		}
-	}
-
-	parallel_ranks : List({ from : U64, to : U64 }) -> List({ rank : U64, count : U64 })
-	parallel_ranks = |edges| {
-		key_of = |edge| {
-			lo = if edge.from < edge.to {
-				edge.from
-			} else {
-				edge.to
-			}
-			hi = if edge.from < edge.to {
-				edge.to
-			} else {
-				edge.from
-			}
-			{ lo, hi }
+		# Validation proves both endpoints fit the node tables.
+		# Each link holds an edge index or the end marker size.
+		var $heads = List.repeat(size, count)
+		var $links = List.repeat(size, size)
+		var $index = size
+		while $index > 0 {
+			$index = $index - 1
+			edge = edges.get($index) ?? crash "missing edge"
+			low = edge.from.min(edge.to)
+			$links = $links.set($index, $heads.get(low) ?? size) ?? []
+			$heads = $heads.set(low, $index) ?? []
 		}
-		capacity = edges.len() * 2 + 1
-		counted = edges.fold(
-			{ occupied: List.repeat(False, capacity), lows: List.repeat(0, capacity), highs: List.repeat(0, capacity), counts: List.repeat(0, capacity) },
-			|table, edge| {
-				key = key_of(edge)
-				start = key.lo.times_wrap(11400714819323198485).plus_wrap(key.hi.times_wrap(14029467366897019727)) % capacity
-				slot = CircularInternals.pair_slot(table.occupied, table.lows, table.highs, key.lo, key.hi, start, 0)
-				{
-					occupied: table.occupied.set(slot, True) ?? [],
-					lows: table.lows.set(slot, key.lo) ?? [],
-					highs: table.highs.set(slot, key.hi) ?? [],
-					counts: table.counts.set(slot, (table.counts.get(slot) ?? 0) + 1) ?? [],
+		var $counts = List.repeat({ row: count, value: 0.U64 }, count)
+		var $ranks = List.repeat({ rank: 0.U64, count: 1.U64 }, size)
+		for low in 0..<count {
+			first = $heads.get(low) ?? size
+			# A singleton row already has the default rank and count.
+			if first < size and $links.get(first) != Ok(size) {
+				$index = first
+				while $index < size {
+					edge = edges.get($index) ?? crash "invalid edge link"
+					high = edge.from.max(edge.to)
+					previous = $counts.get(high) ?? crash "invalid endpoint"
+					rank = if previous.row == low {
+						previous.value
+					} else {
+						0
+					}
+					$counts = $counts.set(high, { row: low, value: rank + 1 }) ?? []
+					$ranks = $ranks.set($index, { rank, count: 1 }) ?? []
+					$index = $links.get($index) ?? size
 				}
-			},
-		)
-		ranked = edges.fold_with_index(
-			{ seen: List.repeat(0, capacity), ranks: List.repeat({ rank: 0, count: 1 }, edges.len()) },
-			|state, edge, index| {
-				key = key_of(edge)
-				start = key.lo.times_wrap(11400714819323198485).plus_wrap(key.hi.times_wrap(14029467366897019727)) % capacity
-				slot = CircularInternals.pair_slot(counted.occupied, counted.lows, counted.highs, key.lo, key.hi, start, 0)
-				rank = state.seen.get(slot) ?? 0
-				count = counted.counts.get(slot) ?? 1
-				{
-					seen: state.seen.set(slot, rank + 1) ?? [],
-					ranks: state.ranks.set(index, { rank, count }) ?? [],
+				$index = first
+				while $index < size {
+					edge = edges.get($index) ?? crash "invalid edge link"
+					total = ($counts.get(edge.from.max(edge.to)) ?? crash "invalid endpoint").value
+					if total > 1 {
+						rank = ($ranks.get($index) ?? crash "missing rank").rank
+						$ranks = $ranks.set($index, { rank, count: total }) ?? []
+					}
+					$index = $links.get($index) ?? size
 				}
-			},
-		)
-		ranked.ranks
+			}
+		}
+		$ranks
 	}
 
 	## A smooth teardrop beside the node, pointing away from the ring's
@@ -482,7 +509,7 @@ CircularInternals :: {}.{
 	## Endpoints attach where the straight chord crosses each node's box.
 	route_edges : List({ from : U64, to : U64 }), List({ x : F64, y : F64 }), List(F64), List({ width : F64, height : F64 }), F64 -> List(Geom.Route)
 	route_edges = |edges, positions, angles, nodes, node_gap| {
-		ranks = CircularInternals.parallel_ranks(edges)
+		ranks = CircularInternals.parallel_ranks(nodes.len(), edges)
 		edges.map_with_index(
 			|edge, index| {
 				from_point = positions.get(edge.from) ?? { x: 0, y: 0 }
@@ -1027,13 +1054,16 @@ expect {
 ## Parallel edges fan apart: two edges over the same pair take different
 ## cubic bows, offset to opposite sides.
 expect
-	CircularInternals.parallel_ranks([
-		{ from: 0, to: 1 },
-		{ from: 2, to: 3 },
-		{ from: 1, to: 0 },
-		{ from: 0, to: 1 },
-		{ from: 3, to: 2 },
-	])
+	CircularInternals.parallel_ranks(
+		4,
+		[
+			{ from: 0, to: 1 },
+			{ from: 2, to: 3 },
+			{ from: 1, to: 0 },
+			{ from: 0, to: 1 },
+			{ from: 3, to: 2 },
+		],
+	)
 		== [
 			{ rank: 0, count: 3 },
 			{ rank: 0, count: 2 },
@@ -1281,4 +1311,32 @@ expect {
 				== CircularInternals.is_improving_swap(adj, seats, 0, next)
 		},
 	)
+}
+
+## Opposite directions share a counter, but two rows can use the
+## same upper endpoint without sharing counts. Include a loop and
+## a singleton row between repeated pairs.
+expect {
+	edges = [{ from: 0, to: 4 }, { from: 4, to: 2 }, { from: 1, to: 4 }, { from: 4, to: 0 }, { from: 2, to: 2 }, { from: 2, to: 4 }]
+	CircularInternals.parallel_ranks(5, edges) == [
+		{ rank: 0, count: 2 },
+		{ rank: 0, count: 2 },
+		{ rank: 0, count: 1 },
+		{ rank: 1, count: 2 },
+		{ rank: 0, count: 1 },
+		{ rank: 1, count: 2 },
+	]
+}
+
+## Both index representations count each parallel chord. The first
+## seat follows the hub across the wraparound and the last key can
+## reach the final prefix slot.
+expect {
+	check = |n| {
+		edges = [1.U64, n - 2, 0, 1, 0].map(|to| { from: n - 1, to })
+		adj = Paths.adjacency(n, edges)
+		keys = CircularInternals.neighbor_keys(adj, CircularInternals.indices_up_to(n), n - 1, n - 1)
+		[0.U64, 1, 2, n - 2, n - 1].map(|k| CircularInternals.lower_bound(keys, k)) == [0, 2, 4, 4, 5]
+	}
+	check(20.U64) and check(200.U64)
 }
