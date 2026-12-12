@@ -26,9 +26,9 @@ import RouteCases
 ##     ./families-bench bench --list
 ##     ./families-bench bench 'circular cycle_chords' --agent
 target = Star.suite([
-	Bench.workload({ name: "tree tidy star", cases: big, setup: |n| Generators.tree("star", n), run: |t| tree_size(Tree.layout(t, Tree.default_settings)) }),
-	Bench.workload({ name: "tree tidy chain", cases: big, setup: |n| Generators.tree("chain", n), run: |t| tree_size(Tree.layout(t, Tree.default_settings)) }),
-	Bench.workload({ name: "tree radial chain", cases: big, setup: |n| Generators.tree("chain", n), run: |t| tree_size(Tree.layout_radial(t, Tree.default_radial_settings)) }),
+	Bench.workload({ name: "tree tidy star", max_growth: Linear, cases: big, setup: |n| Generators.tree("star", n), run: |t| tree_size(Tree.layout(t, Tree.default_settings)) }),
+	Bench.workload({ name: "tree tidy chain", max_growth: Linear, cases: big, setup: |n| Generators.tree("chain", n), run: |t| tree_size(Tree.layout(t, Tree.default_settings)) }),
+	Bench.workload({ name: "tree radial chain", max_growth: Linear, cases: big, setup: |n| Generators.tree("chain", n), run: |t| tree_size(Tree.layout_radial(t, Tree.default_radial_settings)) }),
 	circular("cycle_chords"),
 	circular("star"),
 	radial("path"),
@@ -58,6 +58,7 @@ target = Star.suite([
 	}),
 	Bench.workload({
 		name: "force star, one iteration",
+		max_growth: NLogN,
 		cases: big,
 		setup: |n| match ForceLayout.prepare_force(Generators.graph("star", n, 0), { ..ForceLayout.force_defaults, max_iterations: 1 }) {
 			Ok(prepared) => prepared
@@ -67,6 +68,7 @@ target = Star.suite([
 	}),
 	Bench.workload({
 		name: "stress path, one iteration",
+		max_growth: Linear,
 		cases: big,
 		setup: |n| match StressLayout.prepare_stress(Generators.graph("path", n, 0), { ..StressLayout.stress_defaults, mode: Pivots(n.min(16)), max_iterations: 1 }) {
 			Ok(prepared) => prepared
@@ -74,12 +76,12 @@ target = Star.suite([
 		},
 		run: |p| StressLayout.place_stress(p, StressLayout.stress_default_run).positions.len(),
 	}),
-	Bench.workload({ name: "overlap pileup", cases: small, setup: |n| { positions: Generators.positions("pileup", n), sizes: List.repeat({ width: 24, height: 16 }, n) }, run: |i| Overlap.remove(i.positions, i.sizes, 4).len() }),
+	Bench.workload({ name: "overlap pileup", cases: small, setup: |n| { positions: Generators.positions("pileup", n), sizes: List.repeat({ width: 24, height: 16 }, n) }, run: |i| Overlap.remove(i.positions, i.sizes, 4).len(), max_growth: Linear }),
 	pack("equal"),
 	pack("ordered"),
 	pack("reverse"),
 	pack("alternating"),
-	Bench.workload({ name: "metrics bends", cases: big, setup: |n| Generators.routes("parallel", n), run: |routes| Metrics.bends(routes) }),
+	Bench.workload({ name: "metrics bends", max_growth: Linear, cases: big, setup: |n| Generators.routes("parallel", n), run: |routes| Metrics.bends(routes) }),
 	Bench.workload({
 		name: "metrics crossings",
 		cases: big,
@@ -103,6 +105,12 @@ target = Star.suite([
 	}),
 	route("disjoint", small),
 	route("shared_port", small),
+	Bench.workload({
+		name: "route shared port without refinement",
+		cases: small,
+		setup: |n| RouteCases.make("shared_port", n),
+		run: |input| routed_count(input, { ..Route.default_settings, max_sweeps: 0 }),
+	}),
 	route("parallel_tracks", [30, 60, 120]),
 	route("loop_ports", [30, 60, 120]),
 ])
@@ -122,11 +130,15 @@ route = |fixture, cases| Bench.workload({
 	name: "route ${fixture}",
 	cases,
 	setup: |n| RouteCases.make(fixture, n),
-	run: |input| match Route.layout(input, Route.default_settings) {
-		Ok(value) => value.layout.routes.len()
-		Err(_) => crash "invalid route benchmark input"
-	},
+	run: |input| routed_count(input, Route.default_settings),
+	max_growth: if (fixture == "shared_port") Unlimited else Linear,
 })
+
+routed_count : Route.Input, Route.Settings -> U64
+routed_count = |input, settings| match Route.layout(input, settings) {
+	Ok(value) => value.layout.routes.len()
+	Err(_) => crash "invalid route benchmark input"
+}
 
 pack = |fixture| Bench.workload({
 	name: "pack ${fixture}",

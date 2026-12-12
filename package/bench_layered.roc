@@ -190,7 +190,7 @@ prepare = |shape, cases| Bench.workload({
 
 ## Coordinate assignment and straight routes from a prepared layering.
 place : Str, List(U64) -> Target
-place = |shape, cases| Bench.workload({ name: "place ${shape}", cases, setup: |n| prepared(graph(shape, n), straight), run: |p| summary(Ok(Layered.layout_prepared(p, Layered.default_run))) })
+place = |shape, cases| Bench.workload({ name: "place ${shape}", max_growth: Linear, cases, setup: |n| prepared(graph(shape, n), straight), run: |p| summary(Ok(Layered.layout_prepared(p, Layered.default_run))) })
 
 ## Orthogonal edge routing alone, around the positions a straight layered
 ## layout chose.
@@ -210,7 +210,7 @@ route = |shape, cases| Bench.workload({
 })
 
 orient : Str, List(U64) -> Target
-orient = |shape, cases| Bench.workload({ name: "orient ${shape}", cases, setup: |n| graph(shape, n), run: |g| LayeredRank.orient(g.count, g.edges).reversed.len() })
+orient = |shape, cases| Bench.workload({ name: "orient ${shape}", max_growth: NLogN, cases, setup: |n| graph(shape, n), run: |g| LayeredRank.orient(g.count, g.edges).reversed.len() })
 
 rank : Str, List(U64) -> Target
 rank = |shape, cases| Bench.workload({
@@ -238,15 +238,16 @@ chains = |shape, cases| Bench.workload({
 ## The whole crossing reduction, as `Layered` runs it: up to four rounds of
 ## median sweeps, each polished by transposition and scored.
 order : Str, List(U64) -> Target
-order = |shape, cases| Bench.workload({ name: "order ${shape}", cases, setup: |n| stage(graph(shape, n)), run: |s| LayeredOrder.order(s.layers, s.unit_edges, 4, Median).len() })
+order = |shape, cases| Bench.workload({ name: "order ${shape}", max_growth: NLogN, cases, setup: |n| stage(graph(shape, n)), run: |s| LayeredOrder.order(s.layers, s.unit_edges, 4, Median).len() })
 
 crossings : Str, List(U64) -> Target
-crossings = |shape, cases| Bench.workload({ name: "crossings ${shape}", cases, setup: |n| stage(graph(shape, n)), run: |s| LayeredOrder.total_crossings(s.layers, s.unit_edges) })
+crossings = |shape, cases| Bench.workload({ name: "crossings ${shape}", max_growth: NLogN, cases, setup: |n| stage(graph(shape, n)), run: |s| LayeredOrder.total_crossings(s.layers, s.unit_edges) })
 
 ## One adjacent-swap pass over every layer.
 transpose : Str, List(U64) -> Target
 transpose = |shape, cases| Bench.workload({
 	name: "transpose ${shape}",
+	max_growth: Linear,
 	cases,
 	setup: |n| {
 		s = stage(graph(shape, n))
@@ -260,6 +261,7 @@ transpose = |shape, cases| Bench.workload({
 compact : Str, List(U64) -> Target
 compact = |shape, cases| Bench.workload({
 	name: "compact ${shape}",
+	max_growth: Linear,
 	cases,
 	setup: |n| {
 		s = stage(graph(shape, n))

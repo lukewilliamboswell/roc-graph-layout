@@ -32,8 +32,11 @@ fit classified instructions and allocation calls as linear, elapsed time
 as n log n and requested bytes as n^1.10. These data cover this input
 family only.
 
-Repeat the combined test with the committed workload. Add
-`--sizes=8,16,32,64` to include the fourth rung.
+On `nightly-2026-12-12-a6ebb0e` the four sizes requested 1.8, 4.2,
+10.7 and 30.5 MiB. Instruction counts remained linear, but requested
+bytes grew faster. Keep the compiler version with every comparison.
+
+Repeat the combined test at all four sizes with the committed workload.
 
 ```sh
 roc build --opt=speed --debug package/bench_flow.roc --output=flow-bench
@@ -368,52 +371,29 @@ accounts for the growth.
 Relevant code: `package/ForceLayout.roc`, especially `one_iteration`,
 `spring_disp`, the position fold, and `coincides`.
 
-## H2: Dense overlap removal compounds quadratic constraints with global merges
+## H2. Separating equal boxes at one center
 
-**Status (2026-08-14): confirmed and mitigated.** The dominant cost occurred
-before block merging. `Overlap.remove` emits its dense pair constraints in the
-same canonical order that `Solver.project` requires, but `project` sorted them
-again. The built-in `List.sort_with` uses its first item as the quicksort pivot,
-so this already-sorted list of O(n^2) constraints triggered O(n^4) sorting work.
-A linear sortedness check now preserves canonical input directly and retains
-sorting for other callers. At 80 piled-up nodes this reduced the native case
-from 22.1 seconds and 825,592,880 requested bytes to 2.64 ms and 745,144 bytes.
-The formerly unattempted 160-node case completes in 6.3 ms. Dense constraint
-construction and solver work remain at least quadratic, as expected; their
-bounded 320/640/1,000-node ladder is now practical in the scale suite.
+The general solver creates one constraint per overlapping pair. For equal
+boxes at one center its merge order reduces to a growing prefix and one
+more box. `Overlap.remove` now repeats those additions in order without
+constructing the pairs. It falls back to the general solver for mixed
+inputs and whenever rounding invalidates a merge or a clearance check.
 
-**Hypothesis.** A pileup creates quadratic pair constraints, after which every
-solver merge scans all constraints and variables and repeated sweeps revisit
-the full constraint list. Persistent list updates may add further copying, so
-dense cases grow substantially worse than the pair-generation lower bound.
+The vertical control used 320, 640 and 1,000 boxes on Apple Silicon with
+Roc 0.1.0 and `--opt=speed`. The empty control took 0–14 µs with no
+allocations. At this scale the new timings are near the measurement floor.
 
-**Observation.** A pileup grew from roughly 305,000 allocations and 45 MB
-requested at 40 nodes to 4.99 million allocations, 787 MB requested, and 23.8
-seconds at 80 nodes. The 160-node case was not attempted after that growth.
+| Measurement | Before | After |
+|---|---:|---:|
+| Time (µs) | 24,506 / 191,107 / 989,486 | 5 / 7 / 9 |
+| Calls including reallocations | 357 / 680 / 1,043 | 1 / 1 / 1 |
+| Requested bytes | 3,541,848 / 13,607,408 / 48,621,896 | 5,128 / 10,248 / 16,008 |
+| Peak live bytes | 1,308,997 / 5,127,724 / 20,298,754 | 33,869 / 58,100 / 95,306 |
 
-**Reproduce.** Start small; the final case can take tens of seconds:
-
-```sh
-for n in 10 20 40 80; do
-  "$BENCH" overlap run generated pileup "$n" 0
-done
-```
-
-For a separated-input control:
-
-```sh
-for n in 100 300; do
-  "$BENCH" overlap run generated grid "$n" 0
-done
-```
-
-**Evidence that would support it.** Doubling a dense pileup increases allocation
-calls and requested bytes much faster than 4x, with profiles attributing work
-to constraint-wide folds in block merging and sweeping. Refute or narrow it if
-constraint construction alone explains the growth.
-
-Relevant code: pair generation in `package/Overlap.roc` and `merge_blocks`,
-`sweep`, and repeated sweeping in `package/Solver.roc`.
+The native comparison against the original solver matched all 2,592
+cases, including ties, fractional sizes and large translations. Use
+`overlap-pileup` in the scale suite for repeated measurements and the
+`overlap pileup` roc-star workload to check linear growth.
 
 ## H3: Pack copies the growing placement list
 
@@ -609,30 +589,52 @@ for n in 250 500 1000; do
 done
 ```
 
-## H8: Metrics crossing count is a CPU scaling issue, not an allocation issue
+## H8. Counting crossings and measuring stress
 
-**Hypothesis.** The nested segment-pair scan is quadratic in segment count, but
-its inner loop allocates little. It will become a runtime hotspot at large
-route counts without producing the dramatic allocation telemetry seen above.
+The parallel control took almost as long as the all-crossing case.
+Testing each pair dominated both. Straight edges between two columns
+with small integer coordinates now use endpoint order. Ordered or strictly
+reversed inputs take a linear scan. Mixed endpoints take O(n log n).
+At 1,000 edges the counts stayed at 499,500 for reversed endpoints,
+239,950 for mixed endpoints and zero for parallel edges. General segments
+still need pairwise tests.
 
-**Observation.** From 100 to 3,000 all-crossing routes, allocation calls stayed
-near one per route and requested bytes remained below 1 MB, while runtime rose
-from roughly 0.34 ms to 22 ms.
+Stress now reuses traversal buffers and visits reachable nodes. The
+disconnected control shows that this removes the repeated initialization
+cost. A connected path still needs work for every pair of vertices.
 
-**Reproduce.** This fixture intentionally makes every pair intersect:
+These are medians of three fresh processes on Apple Silicon with
+`nightly-2026-12-12-a6ebb0e` and `--opt=speed`. Other jobs ran concurrently.
+Crossing fixtures have 250, 500 and 1,000 edges. Stress fixtures have
+64, 128 and 256 nodes. The scale suite includes both sets.
 
-```sh
-for n in 100 300 1000 3000; do
-  "$BENCH" metrics_crossings run generated all_crossing "$n" 0
-done
-```
+| Input | Revision | Time (ns) | Allocation calls | Requested bytes | Peak live bytes |
+|---|---|---:|---:|---:|---:|
+| all_crossing | Before | 988,000 / 2,121,000 / 5,069,000 | 251 / 501 / 1,001 | 39,480 / 92,696 / 209,912 | 21,584 / 45,984 / 98,384 |
+| all_crossing | After | 13,000 / 14,000 / 18,000 | 1 / 1 / 1 | 4,008 / 8,008 / 16,008 | 14,024 / 28,024 / 56,024 |
+| disconnected | Before | 466,000 / 1,325,000 / 3,274,000 | 835 / 1,667 / 3,331 | 353,832 / 1,362,984 / 5,347,368 | 10,152 / 20,136 / 40,104 |
+| disconnected | After | 65,000 / 76,000 / 122,000 | 12 / 12 / 12 | 10,216 / 20,344 / 40,584 | 6,720 / 13,376 / 26,688 |
+| mixed | Before | 983,000 / 2,308,000 / 5,748,000 | 251 / 501 / 1,001 | 39,480 / 92,696 / 209,912 | 21,584 / 45,984 / 98,384 |
+| mixed | After | 64,000 / 94,000 / 159,000 | 9 / 9 / 9 | 22,904 / 44,904 / 88,904 | 22,056 / 44,056 / 88,056 |
+| parallel | Before | 925,000 / 2,268,000 / 4,780,000 | 251 / 501 / 1,001 | 39,480 / 92,696 / 209,912 | 21,584 / 45,984 / 98,384 |
+| parallel | After | 13,000 / 14,000 / 15,000 | 1 / 1 / 1 | 4,008 / 8,008 / 16,008 | 14,024 / 28,024 / 56,024 |
+| path | Before | 1,265,000 / 5,703,000 / 32,842,000 | 7,585 / 29,505 / 116,353 | 2,558,712 / 18,601,464 / 141,470,712 | 9,008 / 17,712 / 35,120 |
+| path | After | 128,000 / 249,000 / 775,000 | 12 / 12 / 12 | 10,336 / 20,592 / 41,088 | 7,200 / 14,368 / 28,704 |
 
-**Evidence that would support it.** Runtime trends toward quadratic while
-allocation counts and requested bytes stay near-linear. This should be
-addressed with a sweep-line or inversion-counting algorithm, but allocation
-micro-optimizations alone should not materially change the slope.
+## Routing quality and cost
 
-Relevant code: crossing measurement in `package/Metrics.roc`.
+The parallel-track fixture puts three edges between each pair of nodes.
+At 30, 60 and 120 edges the original routes crossed 20, 40 and 80 times.
+Ordering the turns removed every crossing while keeping two bends per
+edge. At 120 edges, allocation calls fell from 3,110 to 844 and requested
+bytes from 745,449 to 589,417. Peak live bytes rose from 127,792 to
+130,672. The disjoint control stayed at 559 allocation calls and 295,817
+requested bytes. The same-port loop control now has four turns per edge.
+Its previous zero bends came from collapsed loops.
+
+The dedicated quality target checks geometry separately from throughput.
+The scale cases count routes, so a faster run cannot establish that the
+result still clears boxes or keeps tracks separate.
 
 ## H9: Layered layout is superlinear in every phase, and routing dominates
 
@@ -837,26 +839,32 @@ by `n` inside a callback that never runs may assume `n != 0` and fold
 `n == 0` away (roc-lang/roc#12556); the fuzz and corpus generators guard
 their divisors with `.max(1)`.
 
-## Resolved: shared fixed-port ranking repeated sorts
+## Many edges sharing a fixed port
 
-**Finding.** Ranking each endpoint by filtering and sorting its complete peer
-group once per edge produced pathological shared-port behavior. In the
-optimized native benchmark, 100 edges took about 338 ms and requested 166 MB;
-300 edges took 7.78 s and requested 4.78 GB. The original hypothesis was
-confirmed: repeated peer-list allocation plus the pinned compiler's sort made
-this substantially worse than the surrounding routing work.
+On Apple Silicon with `nightly-2026-12-12-a6ebb0e` and `--opt=speed`,
+routing 100, 300 and 600 edges from one port produced these medians
+over three processes. Other builds ran concurrently. The disjoint and
+zero-sweep controls separate ordinary routing from refinement.
 
-**Change.** Rank is now computed by one deterministic peer scan per endpoint,
-using the same ordering and stable edge-index tie-breaker without allocating or
-sorting a bucket. The same native fixture now measures about 22.6 ms / 7.1 MB
-at 100 edges, 133 ms / 86.2 MB at 300, and 848 ms / 1.02 GB at 1,000. The
-remaining requested-byte growth is still worth monitoring, but all three
-practical rungs complete reliably and remain in `benchmarks/cases/scale.jsonl`.
+| Sweeps | Revision | Time (ms) | Allocation calls | Requested bytes | Peak live bytes |
+|---|---|---:|---:|---:|---:|
+| 0 | Before | 7.51 / 53.21 / 187.28 | 1,557 / 4,356 / 8,518 | 1,763,693 / 12,697,773 / 47,634,577 | 146,740 / 505,220 / 1,837,048 |
+| 0 | After | 3.19 / 16.11 / 70.53 | 1,141 / 3,078 / 5,968 | 1,131,453 / 6,977,437 / 23,374,801 | 146,740 / 505,220 / 1,837,048 |
+| 4 | Before | 95.20 / 524.71 / 1,701.51 | 6,129 / 18,216 / 36,223 | 15,256,189 / 160,312,309 / 637,557,521 | 151,052 / 527,436 / 1,874,736 |
+| 4 | After | 7.54 / 62.64 / 312.42 | 2,064 / 5,947 / 11,798 | 1,731,245 / 14,115,525 / 52,911,937 | 146,900 / 515,116 / 1,850,128 |
 
-The fixture also exposed two narrow inferred integer accumulators: attachment
-slots overflowed at node index 64 and route crossing telemetry overflowed at
-64 interactions. Both are now explicitly `U64`, and the 100-edge smoke case
-guards the native path.
+Counting touches directly in the spatial index cuts traffic even without
+refinement. With refinement enabled the router checks for any conflict
+before collecting lengths and sorting them. Only a different candidate
+needs both scores. All 36 comparisons matched every route point. At
+600 disjoint edges both revisions requested 1,633,969 bytes in 2,479
+allocations and peaked at 431,264 live bytes.
+
+Refinement explains much of the cost, but the zero-sweep control also
+grows faster than linearly. Across 125 to 2,000 edges the fitted instruction
+exponents were 2.56 with refinement and 2.46 without it. Compare
+`route shared_port` and `route shared port without refinement` in
+`benchmarks/bench_families.roc`.
 
 ## Investigation discipline
 
