@@ -19,6 +19,7 @@ import layout.StressLayout
 import layout.ForceLayout
 import layout.Tree
 import Generators
+import GeometryHash
 import GroupedCases
 import RouteCases
 
@@ -662,3 +663,15 @@ layout_hints = |fixture, mode| Bench.workload({
 	setup: |n| Generators.hinted_layout(Generators.graph(fixture, n, 0), "hints_${mode}"),
 	run: |s| Layered.layout_prepared(s.prepared, s.args).layout.positions.len(),
 })
+
+## Both piles contain the same number of boxes. Varying the longer
+## dimension keeps the centers fixed, but changing the preferred axis
+## must change the sample fingerprint.
+expect {
+	fingerprint = |shape| {
+		s = Generators.overlap(shape, 32)
+		GeometryHash.points("", Overlap.remove(s.positions, s.sizes, s.gap))
+	}
+	fingerprint("pile_width") == fingerprint("pile_fixed")
+		and fingerprint("pile_height") != fingerprint("pile_fixed")
+}

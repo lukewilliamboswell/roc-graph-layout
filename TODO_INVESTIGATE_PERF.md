@@ -10,15 +10,18 @@ example, a program that repeatedly copies one large list can have a small
 live set while requesting gigabytes over a run.
 
 On Apple Silicon with Roc `nightly-2026-12-12-a6ebb0e`, roc-star 0.10.0
-and `--opt=speed`, all 564 scale cases completed with 1,704 measured samples.
-All 1,599 observations shared with `92ce1f3` matched. Each case
-also returned the same result count and allocation counters on every run.
-The growth suites cover 217 workloads and 1,250 cases. Of their
-instruction ceilings, 210 are linear, five are n log n and two are quadratic.
+and `--opt=speed`, all 667 scale cases completed with 2,013 measured samples.
+Repeated samples agreed on result counts and allocation counters. For
+495 cases the harness also compared geometry fingerprints. All 465
+fingerprints shared with `ce32fec` matched. The other 30 cover larger
+piles where the reference would materialize every pair.
+
+The growth suites cover 236 workloads and 1,384 cases. Of their
+instruction ceilings, 226 are linear, eight are n log n and two are quadratic.
 The ceilings apply to the listed fixtures and ranges. They do not prove
 worst-case complexity.
 
-The five n log n limits cover one force iteration on a star, DAG
+The eight n log n limits cover four force runs on stars, DAG
 preparation, routing and layout, and dense layered layout. The two
 quadratic cases measure an exact stress step on a connected path and
 splitting long edges into unit edges. Compare the corresponding
@@ -37,78 +40,93 @@ concurrently, so prefer instructions to elapsed time for comparisons.
 
 | Workload | Size | Exponent | Reference instructions | Current instructions | Requested MB | Peak live MB |
 |---|---:|---:|---:|---:|---:|---:|
-| circular cycle_chords (families) | 1,000–16,000 | 1.00 | 60.39 | 29.32 | 6.42 | 3.46 |
-| circular star (families) | 1,000–16,000 | 1.03 | 35.52 | 16.03 | 3.73 | 1.41 |
+| circular cycle_chords (families) | 1,000–16,000 | 1.00 | 60.39 | 29.33 | 6.42 | 3.46 |
+| circular star (families) | 1,000–16,000 | 1.03 | 35.52 | 16.05 | 3.73 | 1.41 |
 | circular double_star (families) | 125–2,000 | 0.97 | — | 2.80 | 0.48 | 0.18 |
-| circular parallel_hubs (families) | 125–2,000 | 0.99 | — | 2.75 | 0.66 | 0.32 |
+| circular parallel_hubs (families) | 125–2,000 | 0.99 | — | 2.76 | 0.66 | 0.32 |
 | circular shuffled_hubs (families) | 125–2,000 | 0.97 | — | 2.80 | 0.48 | 0.18 |
 | circular reverse_hubs (families) | 125–2,000 | 0.99 | — | 2.96 | 0.53 | 0.18 |
-| circular collision_hubs (families) | 512–8,192 | 1.02 | — | 6.94 | 1.32 | 0.44 |
+| circular collision_hubs (families) | 512–8,192 | 1.02 | — | 7.03 | 1.32 | 0.44 |
 | radial collision_hubs (families) | 512–8,192 | 1.02 | — | 38.21 | 5.19 | 0.99 |
-| grouped nested star (families) | 50–800 | 1.00 | — | 178.21 | 17.61 | 4.92 |
-| grouped model order (families) | 12–192 | 1.00 | — | 290.04 | 31.73 | 8.71 |
-| grouped model order default seed (families) | 12–192 | 1.00 | — | 289.59 | 31.71 | 8.71 |
+| grouped nested star (families) | 50–800 | 1.00 | — | 178.30 | 17.61 | 4.92 |
+| grouped model order (families) | 12–192 | 1.00 | — | 290.54 | 31.73 | 8.71 |
+| grouped model order default seed (families) | 12–192 | 1.00 | — | 289.89 | 31.71 | 8.71 |
 | grouped mixed labels (families) | 51–801 | 1.00 | — | 86.66 | 10.24 | 2.80 |
-| grouped end labels (families) | 51–801 | 1.00 | — | 86.31 | 10.19 | 2.80 |
-| grouped label control (families) | 51–801 | 1.00 | — | 79.02 | 7.94 | 2.15 |
+| grouped end labels (families) | 51–801 | 1.00 | — | 86.35 | 10.19 | 2.80 |
+| grouped label control (families) | 51–801 | 1.00 | — | 79.25 | 7.94 | 2.15 |
 | project ordered rules (families) | 125–2,000 | 0.99 | — | 1.39 | 1.00 | 0.26 |
 | project reversed rules (families) | 125–2,000 | 0.99 | — | 1.44 | 1.05 | 0.30 |
 | project backward rules (families) | 125–2,000 | 0.99 | — | 1.39 | 1.00 | 0.26 |
 | project fractional rules (families) | 125–2,000 | 0.99 | — | 1.39 | 1.00 | 0.26 |
-| project inward rules (families) | 125–2,000 | 0.99 | — | 2.31 | 1.24 | 0.45 |
-| project cascade rules (families) | 125–2,000 | 1.00 | — | 2.49 | 1.24 | 0.45 |
-| constrained exact disconnected, one iteration (families) | 125–2,000 | 1.00 | — | 2.12 | 0.73 | 0.27 |
+| project inward rules (families) | 125–2,000 | 0.99 | — | 2.36 | 1.24 | 0.45 |
+| project cascade rules (families) | 250–8,000 | 1.01 | — | 10.37 | 4.90 | 1.79 |
+| project cascade_head rules (families) | 250–8,000 | 1.02 | — | 27.97 | 5.47 | 1.99 |
+| project cascade_tail rules (families) | 250–8,000 | 1.03 | — | 24.20 | 5.09 | 1.80 |
+| project cascade_dual rules (families) | 250–8,000 | 1.02 | — | 20.97 | 5.09 | 1.80 |
+| constrained exact disconnected, one iteration (families) | 125–2,000 | 1.00 | — | 2.11 | 0.73 | 0.27 |
 | constrained exact edgeless, one iteration (families) | 125–2,000 | 0.97 | — | 0.40 | 0.31 | 0.14 |
 | constrained exact path, zero iterations (families) | 125–2,000 | 1.00 | — | 0.90 | 0.50 | 0.24 |
-| constrained align_forward (families) | 1,000–64,000 | 1.03 | — | 56.00 | 27.25 | 8.94 |
+| constrained align_forward (families) | 1,000–64,000 | 1.03 | — | 54.32 | 27.25 | 8.94 |
 | constrained align_reverse (families) | 1,000–64,000 | 1.03 | — | 56.14 | 27.25 | 8.94 |
-| constrained align_hub (families) | 1,000–64,000 | 1.03 | — | 56.25 | 27.25 | 8.94 |
-| constrained gap_first (families) | 125–2,000 | 1.04 | — | 5.29 | 2.20 | 0.63 |
-| constrained gap_first_reverse (families) | 125–2,000 | 1.04 | — | 5.30 | 2.20 | 0.63 |
-| constrained gap_last (families) | 125–2,000 | 1.04 | — | 5.32 | 2.20 | 0.63 |
-| constrained gap_unpinned (families) | 125–2,000 | 1.05 | — | 4.59 | 1.76 | 0.54 |
-| constrained align_hub ordered hints (families) | 1,000–64,000 | 1.03 | — | 49.77 | 23.04 | 7.68 |
+| constrained align_hub (families) | 1,000–64,000 | 1.03 | — | 55.47 | 27.25 | 8.94 |
+| constrained gap_first (families) | 125–2,000 | 1.04 | — | 5.87 | 2.25 | 0.63 |
+| constrained gap_first_reverse (families) | 125–2,000 | 1.04 | — | 5.87 | 2.25 | 0.63 |
+| constrained gap_last (families) | 125–2,000 | 1.04 | — | 5.91 | 2.25 | 0.63 |
+| constrained gap_unpinned (families) | 125–2,000 | 1.05 | — | 5.17 | 1.81 | 0.54 |
+| constrained align_hub ordered hints (families) | 1,000–64,000 | 1.03 | — | 50.32 | 23.04 | 7.68 |
 | constrained gap_first_reverse ordered hints (families) | 125–2,000 | 0.99 | — | 2.49 | 1.67 | 0.36 |
 | constrained gap_last ordered hints (families) | 125–2,000 | 0.99 | — | 2.51 | 1.67 | 0.36 |
 | stress disconnected exact placement (families) | 125–2,000 | 1.00 | — | 2.07 | 0.68 | 0.28 |
-| stress disconnected exact layout (families) | 125–8,000 | 1.00 | — | 18.26 | 5.86 | 1.10 |
-| stress disconnected pivots layout (families) | 125–8,000 | 1.01 | — | 56.62 | 8.87 | 1.74 |
-| prepare exact path (families) | 125–100,000 | 0.99 | — | 39.90 | 11.20 | 8.00 |
-| prepare exact folded_path (families) | 125–100,000 | 0.99 | — | 39.91 | 11.20 | 8.00 |
-| prepare exact cycle (families) | 125–100,000 | 1.00 | — | 43.24 | 11.20 | 8.00 |
-| prepare exact star (families) | 125–100,000 | 0.99 | — | 35.70 | 11.20 | 8.00 |
-| prepare exact double_star (families) | 125–100,000 | 0.99 | — | 35.71 | 11.20 | 8.00 |
+| stress disconnected exact layout (families) | 125–8,000 | 1.00 | — | 18.29 | 5.86 | 1.10 |
+| stress disconnected pivots layout (families) | 125–8,000 | 1.01 | — | 56.52 | 8.87 | 1.74 |
+| prepare exact path (families) | 125–100,000 | 0.99 | — | 40.02 | 11.20 | 8.00 |
+| prepare exact folded_path (families) | 125–100,000 | 0.99 | — | 39.93 | 11.20 | 8.00 |
+| prepare exact cycle (families) | 125–100,000 | 1.00 | — | 43.66 | 11.20 | 8.00 |
+| prepare exact star (families) | 125–100,000 | 0.99 | — | 35.71 | 11.20 | 8.00 |
+| prepare exact double_star (families) | 125–100,000 | 0.99 | — | 35.74 | 11.20 | 8.00 |
 | prepare exact binary (families) | 125–100,000 | 0.99 | — | 47.72 | 18.40 | 12.80 |
 | prepare exact comb (families) | 125–100,000 | 0.99 | — | 47.39 | 18.40 | 12.80 |
-| prepare exact clique_edges (families) | 496–130,816 | 0.98 | — | 34.13 | 3.21 | 3.18 |
+| prepare exact clique_edges (families) | 496–130,816 | 0.98 | — | 34.11 | 3.21 | 3.18 |
 | prepare exact bipartite_edges (families) | 256–65,536 | 0.96 | — | 19.29 | 2.16 | 2.14 |
 | prepare exact parallel_cycle_edges (families) | 256–65,536 | 0.95 | — | 14.01 | 1.11 | 1.07 |
 | overlap column (families) | 125–2,000 | 0.99 | — | 0.08 | 0.00 | 0.00 |
 | constrained binary per reachable pair (families) | 496–130,816 | 0.97 | — | 37.33 | 0.22 | 0.09 |
 | constrained path, one iteration (families) | 32–256 | 1.85 | 65.90 | 5.64 | 0.09 | 0.03 |
-| constrained path, 16 pivots (families) | 125–2,000 | 1.00 | — | 16.86 | 1.21 | 0.40 |
+| constrained path, 16 pivots (families) | 125–2,000 | 1.00 | — | 16.85 | 1.21 | 0.40 |
 | compound rows (families) | 125–2,000 | 1.00 | 435.59 | 5.67 | 1.60 | 0.74 |
-| force star, zero iterations (families) | 4,000–64,000 | 0.93 | — | 20.99 | 14.96 | 6.14 |
-| force star, one iteration (families) | 4,000–64,000 | 1.12 | — | 525.57 | 40.70 | 22.48 |
-| overlap pairs (families) | 125–8,000 | 0.99 | — | 4.10 | 1.19 | 0.33 |
-| overlap pairs_reverse (families) | 125–8,000 | 0.98 | — | 3.81 | 1.06 | 0.33 |
-| overlap pairs_shuffled (families) | 125–8,000 | 0.93 | — | 8.48 | 1.54 | 0.33 |
-| overlap pairs_horizontal (families) | 125–8,000 | 0.99 | — | 3.92 | 0.96 | 0.32 |
-| overlap pairs_vertical (families) | 125–8,000 | 0.99 | — | 4.10 | 0.96 | 0.24 |
+| force star, zero iterations (families) | 4,000–64,000 | 0.93 | — | 21.15 | 14.96 | 6.14 |
+| force star, one iteration (families) | 4,000–64,000 | 1.12 | — | 530.24 | 40.70 | 22.48 |
+| force edgeless hinted_one (families) | 500–8,000 | 1.00 | — | 26.54 | 1.86 | 0.13 |
+| force edgeless hinted_budget (families) | 500–8,000 | 1.00 | — | 26.59 | 1.86 | 0.13 |
+| force star hinted_pairs (families) | 2,000–16,000 | 1.13 | — | 99.71 | 7.98 | 5.56 |
+| force star hinted_neighbors (families) | 2,000–16,000 | 1.13 | — | 99.52 | 7.98 | 5.56 |
+| force star hinted_distinct (families) | 2,000–16,000 | 1.12 | — | 108.53 | 13.86 | 9.97 |
+| force star hinted_outlier (families) | 2,000–16,000 | 1.00 | — | 9.88 | 1.92 | 1.66 |
+| overlap pairs (families) | 125–8,000 | 0.99 | — | 4.15 | 1.19 | 0.33 |
+| overlap pairs_reverse (families) | 125–8,000 | 0.98 | — | 3.86 | 1.06 | 0.33 |
+| overlap pairs_shuffled (families) | 125–8,000 | 0.93 | — | 8.53 | 1.54 | 0.33 |
+| overlap pairs_horizontal (families) | 125–8,000 | 0.99 | — | 3.96 | 0.96 | 0.32 |
+| overlap pairs_vertical (families) | 125–8,000 | 0.99 | — | 4.16 | 0.96 | 0.24 |
 | overlap column_pairs (families) | 64–1,024 | 0.97 | — | 0.32 | 0.05 | 0.02 |
-| overlap column_groups (families) | 64–1,024 | 0.99 | — | 1.35 | 0.07 | 0.03 |
-| overlap column_shuffled (families) | 64–1,024 | 0.99 | — | 2.91 | 0.52 | 0.23 |
+| overlap column_groups (families) | 64–1,024 | 0.99 | — | 1.36 | 0.07 | 0.03 |
+| overlap column_shuffled (families) | 64–1,024 | 0.99 | — | 2.97 | 0.52 | 0.23 |
 | overlap column_chain (families) | 64–1,024 | 0.99 | — | 1.45 | 0.07 | 0.03 |
 | overlap mixed_row (families) | 125–2,000 | 0.98 | — | 0.47 | 0.06 | 0.05 |
-| overlap mixed_column (families) | 125–2,000 | 0.98 | — | 0.46 | 0.06 | 0.05 |
-| overlap row_outlier (families) | 125–8,000 | 1.00 | — | 4.65 | 0.51 | 0.19 |
-| overlap column_outlier (families) | 125–8,000 | 1.00 | — | 4.66 | 0.51 | 0.19 |
-| overlap row_moved (families) | 125–8,000 | 1.00 | — | 6.51 | 1.04 | 0.32 |
-| overlap column_moved (families) | 125–8,000 | 1.00 | — | 9.02 | 0.83 | 0.26 |
-| overlap grid_fraction (families) | 125–8,000 | 0.99 | — | 8.44 | 1.02 | 0.26 |
+| overlap mixed_column (families) | 125–2,000 | 0.98 | — | 0.47 | 0.06 | 0.05 |
+| overlap row_outlier (families) | 125–8,000 | 1.00 | — | 4.79 | 0.51 | 0.19 |
+| overlap column_outlier (families) | 125–8,000 | 1.00 | — | 4.79 | 0.51 | 0.19 |
+| overlap row_moved (families) | 125–8,000 | 1.00 | — | 6.67 | 1.04 | 0.32 |
+| overlap column_moved (families) | 125–8,000 | 1.00 | — | 9.17 | 0.83 | 0.26 |
+| overlap grid_fraction (families) | 125–8,000 | 0.99 | — | 8.49 | 1.02 | 0.26 |
+| overlap pile_fixed (families) | 64–16,384 | 0.99 | — | 1.64 | 0.26 | 0.26 |
+| overlap pile_width (families) | 64–16,384 | 0.99 | — | 1.64 | 0.26 | 0.26 |
+| overlap pile_height (families) | 64–16,384 | 0.99 | — | 1.61 | 0.26 | 0.26 |
+| overlap pile_ordered (families) | 64–16,384 | 0.99 | — | 1.64 | 0.26 | 0.26 |
+| overlap pile_two (families) | 64–16,384 | 0.99 | — | 39.69 | 4.34 | 0.79 |
+| overlap pile_many (families) | 64–16,384 | 0.99 | — | 38.36 | 16.07 | 4.34 |
 | metrics mixed endpoints (families) | 1,000–16,000 | 0.82 | 16.63 | 2.17 | 0.03 | 0.03 |
 | metrics mixed endpoints spaced (families) | 1,000–16,000 | 0.88 | — | 3.33 | 0.03 | 0.03 |
-| metrics orthogonal (families) | 125–16,000 | 1.00 | — | 20.12 | 1.54 | 1.54 |
+| metrics orthogonal (families) | 125–16,000 | 1.00 | — | 20.11 | 1.54 | 1.54 |
 | metrics orthogonal_clear (families) | 125–16,000 | 0.99 | — | 13.67 | 1.54 | 1.54 |
 | metrics diagonal_pairs (families) | 125–2,000 | 1.01 | — | 0.45 | 0.08 | 0.08 |
 | metrics diagonal_column (families) | 125–2,000 | 1.01 | — | 0.47 | 0.08 | 0.08 |
@@ -118,40 +136,40 @@ concurrently, so prefer instructions to elapsed time for comparisons.
 | metrics separation mixed_dense (families) | 125–2,000 | 1.00 | — | 0.20 | 0.00 | 0.00 |
 | metrics separation mixed_grid (families) | 125–16,000 | 1.05 | — | 11.61 | 0.16 | 0.16 |
 | metrics separation mixed_shuffled (families) | 125–16,000 | 1.05 | — | 11.61 | 0.16 | 0.16 |
-| metrics stress clique_edges (families) | 496–130,816 | 0.98 | — | 28.93 | 2.13 | 2.12 |
-| metrics stress bipartite_edges (families) | 256–65,536 | 0.98 | — | 18.29 | 1.08 | 1.07 |
+| metrics stress clique_edges (families) | 496–130,816 | 0.98 | — | 28.92 | 2.13 | 2.12 |
+| metrics stress bipartite_edges (families) | 256–65,536 | 0.98 | — | 18.28 | 1.08 | 1.07 |
 | metrics stress parallel_cycle_edges (families) | 256–65,536 | 0.98 | — | 30.27 | 1.09 | 1.07 |
 | metrics disconnected stress (families) | 1,000–16,000 | 1.02 | 7.02 | 6.55 | 1.12 | 0.83 |
-| route shared_port (families) | 125–8,000 | 1.04 | — | 592.39 | 79.59 | 18.58 |
-| route shared port without refinement (families) | 125–8,000 | 1.02 | — | 348.91 | 72.36 | 18.58 |
-| route shared port without penalty (families) | 125–8,000 | 1.04 | — | 470.05 | 76.37 | 18.58 |
-| route shared port without gap (families) | 125–8,000 | 1.02 | — | 489.41 | 53.84 | 18.57 |
+| route shared_port (families) | 125–8,000 | 1.04 | — | 592.79 | 79.59 | 18.58 |
+| route shared port without refinement (families) | 125–8,000 | 1.02 | — | 350.64 | 72.36 | 18.58 |
+| route shared port without penalty (families) | 125–8,000 | 1.04 | — | 470.94 | 76.37 | 18.58 |
+| route shared port without gap (families) | 125–8,000 | 1.02 | — | 489.31 | 53.84 | 18.57 |
 | route loop_ports (families) | 30–120 | 0.98 | 8.90 | 6.45 | 0.91 | 0.16 |
-| route loop_blocked (families) | 125–1,000 | 1.01 | — | 32.72 | 4.13 | 1.12 |
-| route loop_clear (families) | 125–1,000 | 1.01 | — | 33.50 | 4.14 | 1.14 |
-| route jog_blocked (families) | 32–256 | 0.99 | — | 16.82 | 2.28 | 0.42 |
+| route loop_blocked (families) | 125–1,000 | 1.01 | — | 32.74 | 4.13 | 1.12 |
+| route loop_clear (families) | 125–1,000 | 1.01 | — | 33.52 | 4.14 | 1.14 |
+| route jog_blocked (families) | 32–256 | 0.99 | — | 16.81 | 2.28 | 0.42 |
 | route jog_clear (families) | 32–256 | 0.99 | — | 19.56 | 2.38 | 0.43 |
 | route jog_unguided (families) | 32–256 | 1.00 | — | 31.75 | 5.45 | 0.42 |
 | layers wide (flow) | 50–800 | 0.99 | 44.37 | 15.59 | 1.51 | 0.52 |
 | labels wide (flow) | 50–3,200 | 1.01 | — | 16.55 | 4.86 | 1.82 |
-| layout wide (flow) | 50–800 | 0.99 | 514.75 | 75.83 | 6.71 | 1.68 |
-| label gaps blocked (flow) | 256–32,768 | 1.00 | — | 20.93 | 3.35 | 2.69 |
+| layout wide (flow) | 50–800 | 0.99 | 514.75 | 75.79 | 6.71 | 1.68 |
+| label gaps blocked (flow) | 256–32,768 | 1.00 | — | 20.81 | 3.35 | 2.69 |
 | label gaps clear (flow) | 256–32,768 | 0.99 | — | 8.62 | 1.57 | 1.57 |
 | label gaps equal (flow) | 256–32,768 | 1.01 | — | 5.87 | 1.32 | 0.79 |
-| label gaps varied (flow) | 256–32,768 | 1.00 | — | 20.82 | 3.35 | 2.69 |
+| label gaps varied (flow) | 256–32,768 | 1.00 | — | 20.83 | 3.35 | 2.69 |
 | placement index dense (flow) | 128–16,384 | 0.99 | — | 0.80 | 0.13 | 0.13 |
 | placement index reverse (flow) | 128–16,384 | 0.99 | — | 0.80 | 0.13 | 0.13 |
 | placement index sparse (flow) | 128–16,384 | 0.99 | — | 1.30 | 0.52 | 0.52 |
 | placement index scattered (flow) | 128–16,384 | 0.99 | — | 0.80 | 0.13 | 0.13 |
 | placement index blocked (flow) | 128–16,384 | 0.99 | — | 1.60 | 0.16 | 0.16 |
-| labels mixed wide (flow) | 50–3,200 | 1.01 | — | 17.34 | 4.97 | 1.82 |
-| place and route independent copies (flow) | 8–64 | 1.00 | 162.00 | 138.84 | 13.94 | 3.07 |
-| layout grid (layered) | 125–16,000 | 1.03 | — | 1,198.77 | 182.30 | 39.48 |
-| layout dense (layered) | 125–4,000 | 1.07 | — | 10,689.96 | 808.34 | 49.01 |
-| layout wide (layered) | 125–2,000 | 1.03 | 70,592.61 | 192.38 | 32.84 | 9.55 |
-| layout deep (layered) | 125–16,000 | 1.02 | — | 5,083.48 | 489.26 | 41.40 |
-| route dag (layered) | 125–16,000 | 1.15 | — | 2,234.39 | 286.53 | 19.59 |
-| route dag without refinement (layered) | 125–16,000 | 1.03 | — | 879.02 | 131.09 | 19.22 |
+| labels mixed wide (flow) | 50–3,200 | 1.01 | — | 17.33 | 4.97 | 1.82 |
+| place and route independent copies (flow) | 8–64 | 1.00 | 162.00 | 138.73 | 13.94 | 3.07 |
+| layout grid (layered) | 125–16,000 | 1.03 | — | 1,196.70 | 182.30 | 39.48 |
+| layout dense (layered) | 125–4,000 | 1.07 | — | 10,656.72 | 808.34 | 49.01 |
+| layout wide (layered) | 125–2,000 | 1.03 | 70,592.61 | 192.64 | 32.84 | 9.55 |
+| layout deep (layered) | 125–16,000 | 1.02 | — | 5,065.02 | 489.26 | 41.40 |
+| route dag (layered) | 125–16,000 | 1.15 | — | 2,230.61 | 286.53 | 19.59 |
+| route dag without refinement (layered) | 125–16,000 | 1.03 | — | 877.88 | 131.09 | 19.22 |
 | search staggered (layered) | 125–2,000 | 0.84 | — | 3.17 | 1.00 | 0.43 |
 | search nested (layered) | 125–2,000 | 0.87 | — | 4.55 | 1.20 | 0.65 |
 | search tracks (layered) | 125–2,000 | 0.91 | — | 7.11 | 1.84 | 0.91 |
@@ -160,28 +178,33 @@ concurrently, so prefer instructions to elapsed time for comparisons.
 | coordinates reverse (layered) | 512–32,768 | 0.94 | — | 0.50 | 0.79 | 0.79 |
 | coordinates cluster (layered) | 512–32,768 | 0.97 | — | 22.81 | 1.85 | 1.05 |
 | coordinates equal (layered) | 512–32,768 | 0.93 | — | 0.43 | 0.79 | 0.79 |
-| route grid (layered) | 125–16,000 | 1.04 | — | 843.44 | 119.80 | 36.04 |
-| route deep (layered) | 125–16,000 | 1.01 | — | 2,160.30 | 185.82 | 35.67 |
-| route dense (layered) | 125–2,000 | 1.07 | — | 2,266.62 | 100.99 | 21.62 |
-| route dense without refinement (layered) | 125–2,000 | 1.03 | — | 544.51 | 57.82 | 16.79 |
-| route wide (layered) | 125–2,000 | 1.04 | 70,864.90 | 149.07 | 23.92 | 9.11 |
+| route grid (layered) | 125–16,000 | 1.04 | — | 838.84 | 119.80 | 36.04 |
+| route deep (layered) | 125–16,000 | 1.01 | — | 2,165.98 | 185.82 | 35.67 |
+| route dense (layered) | 125–2,000 | 1.07 | — | 2,270.47 | 100.99 | 21.62 |
+| route dense without refinement (layered) | 125–2,000 | 1.04 | — | 547.12 | 57.82 | 16.79 |
+| route wide (layered) | 125–2,000 | 1.04 | 70,864.90 | 148.84 | 23.92 | 9.11 |
 | orient dag (layered) | 125–8,000 | 1.00 | — | 1.43 | 0.35 | 0.34 |
-| orient dag_cycles (layered) | 125–8,000 | 1.00 | — | 5.83 | 0.97 | 0.58 |
-| orient ring (layered) | 125–8,000 | 1.01 | — | 4.90 | 0.84 | 0.52 |
-| orient triangles (layered) | 125–8,000 | 1.01 | — | 5.00 | 0.93 | 0.52 |
-| orient symmetric (layered) | 125–8,000 | 1.01 | — | 7.80 | 1.32 | 0.65 |
-| orient parallel (layered) | 125–8,000 | 1.01 | — | 13.26 | 2.48 | 1.54 |
-| rank grid (layered) | 125–2,000 | 1.01 | 1,456.94 | 0.81 | 0.11 | 0.09 |
-| rank dag (layered) | 125–2,000 | 1.05 | 90.38 | 8.09 | 1.04 | 0.53 |
-| rank dense (layered) | 125–2,000 | 1.01 | 49.42 | 2.58 | 0.21 | 0.19 |
+| orient dag_cycles (layered) | 125–8,000 | 1.00 | — | 5.99 | 0.97 | 0.58 |
+| orient ring (layered) | 125–8,000 | 1.01 | — | 5.04 | 0.84 | 0.52 |
+| orient triangles (layered) | 125–8,000 | 1.01 | — | 5.16 | 0.93 | 0.52 |
+| orient symmetric (layered) | 125–8,000 | 1.01 | — | 7.97 | 1.32 | 0.65 |
+| orient parallel (layered) | 125–8,000 | 1.01 | — | 13.46 | 2.48 | 1.54 |
+| rank grid (layered) | 125–2,000 | 1.01 | 1,456.94 | 0.82 | 0.11 | 0.09 |
+| rank dag (layered) | 125–2,000 | 1.05 | 90.38 | 8.15 | 1.04 | 0.53 |
+| rank dag tenths (layered) | 125–16,000 | 1.07 | — | 79.19 | 8.57 | 4.32 |
+| rank dag mixed tenths (layered) | 125–16,000 | 1.07 | — | 83.03 | 11.60 | 7.34 |
+| rank dense (layered) | 125–2,000 | 1.01 | 49.42 | 2.56 | 0.21 | 0.19 |
+| rank longspan (layered) | 125–16,000 | 1.00 | — | 7.44 | 1.02 | 0.70 |
+| rank longspan tenths (layered) | 125–16,000 | 1.00 | — | 8.17 | 1.02 | 0.70 |
+| rank longspan mixed tenths (layered) | 125–16,000 | 1.00 | — | 8.61 | 1.15 | 0.70 |
 | virtual chains chain (layered) | 125–2,000 | 1.02 | — | 0.47 | 0.16 | 0.16 |
 | virtual chains longspan (layered) | 32–512 | 1.85 | 9.80 | 3.93 | 2.65 | 2.65 |
 | virtual chains per expanded edge (layered) | 255–65,535 | 0.92 | — | 3.93 | 2.65 | 2.65 |
-| order dag (layered) | 250–16,000 | 1.01 | — | 121.31 | 2.73 | 1.90 |
-| order dense (layered) | 250–4,000 | 1.00 | — | 442.38 | 10.78 | 7.89 |
-| order dag one round (layered) | 125–4,000 | 1.01 | — | 10.01 | 0.51 | 0.47 |
-| order dense one round (layered) | 125–4,000 | 1.01 | — | 137.62 | 7.99 | 7.89 |
-| crossings dense (layered) | 125–2,000 | 1.02 | 55.44 | 13.74 | 2.44 | 2.44 |
+| order dag (layered) | 250–16,000 | 1.01 | — | 120.85 | 2.73 | 1.90 |
+| order dense (layered) | 250–4,000 | 1.00 | — | 441.23 | 10.78 | 7.89 |
+| order dag one round (layered) | 125–4,000 | 1.01 | — | 9.98 | 0.51 | 0.47 |
+| order dense one round (layered) | 125–4,000 | 1.01 | — | 137.05 | 7.99 | 7.89 |
+| crossings dense (layered) | 125–2,000 | 1.02 | 55.44 | 13.75 | 2.44 | 2.44 |
 | crossings one repeated target (layered) | 8–128 | 1.01 | — | 3.10 | 0.66 | 0.66 |
 | crossings two repeated targets (layered) | 8–128 | 1.01 | — | 4.60 | 0.73 | 0.66 |
 | transpose fan (layered) | 125–2,000 | 1.04 | — | 2.19 | 0.27 | 0.10 |
@@ -227,7 +250,30 @@ minimum spans. Returning those ranks avoids unnecessary exchanges. For
 integer weights, the DAG workload updates cuts along the exchange cycle.
 At 2,000 nodes its candidate index raised peak live memory from 0.31 to
 0.53 MB. Wide cuts can exhaust the index budget and require scans.
-Fractional or very large weights retain the original summation order.
+For fractional weights, the sign of a cut determines whether the solver
+can exchange an edge. Scaled integer sums identify cuts whose sign is
+certain. When rounding could affect that decision, the solver adds the
+crossing weights in input order. Extreme totals use the general solver.
+
+Against `ce32fec`, ranking a 2,048-node DAG with weight 0.1 on every edge
+fell from 1.49 billion to 8.79 million instructions and from 99.06 ms to
+676 µs. Calls rose from 69 to 86, requested memory from 756 KiB to 1 MiB
+and peak memory from 307 to 540 KiB. Cycling the weights from 0.1 to 1
+reduced 797 million instructions to 9.19 million and 48.56 ms to 722 µs.
+That case used 87 calls, 1.4 MiB requested and 917 KiB peak. The unit
+weight control took 8.33 million instructions on both revisions.
+
+In a graph with a central path, some branches can move independently.
+Each such branch leaves the path and rejoins it several layers later.
+When the tight edges form the initial tree and each branch has a single
+exit, only the incoming and outgoing weights determine its rank. Equal
+weights leave the branch in its initial layer.
+
+At 4,000 nodes the mixed-weight long-span case fell from 546 to 2.24
+million instructions and 38.71 ms to 153 µs against `dd675f8`. Allocation
+calls fell from 109 to eight, requests from 3.2 MiB to 281 KiB and
+peak memory from 1.9 MiB to 172 KiB. With weight 0.1 throughout, time
+fell from 10.32 ms to 144 µs. These figures cover ranking only.
 
 For long edges, compare the number of source nodes with the number of
 unit edges produced by splitting. The long-span fixture produces
@@ -572,6 +618,22 @@ the implementation at `f30d260`.
 | One iteration | 174 / 352 / 717 | 2,414 / 4,802 / 9,613 | 0.49 / 0.97 / 1.96 | 0.03 / 0.06 / 0.11 |
 | Including preparation | 187 / 380 / 782 | 2,447 / 4,839 / 9,654 | 0.58 / 1.16 / 2.38 | 0.04 / 0.09 / 0.18 |
 
+With one isolated node per component, force refinement ends after one
+step in each component. Compare a limit of one with a limit equal to
+the number of nodes. Allocating a list as long as the limit in every
+component made the second case quadratic. At 4,000 nodes, stopping on
+convergence cut 319 million instructions to 13.2 million and 29.86 ms
+to 701 µs against `ce32fec`. Calls fell from 36,001 to 28,001, requested
+memory from 385 MB to 928 kB and peak memory from 160 to 64 kB.
+
+Use paired starting positions on a star to check for unnecessary
+subdivision. If residents coincide and the running center of mass
+remains exact, a cell can carry the whole mass until a distinct point
+arrives. At 16,000 nodes, paired hints fell from 274 to 100 million
+instructions and 32.56 to 9.08 ms. Calls fell from 34 to 27, requests
+from 190 to 8 MB and peak memory from 142 to 5.6 MB. Compare adjacent
+and interleaved pairs with distinct starting positions on the same line.
+
 Coincident hints test the seeded jitter that separates stationary nodes.
 The first stationary node triggers a single check for repeated positions.
 Identical positions take one scan. Mixed positions may need sorting.
@@ -725,8 +787,19 @@ cascade the last merge forces the preceding links to move.
 
 The second index costs memory, but lets a merge scan the smaller set
 of incident rules when offsets are exact. Varying fractional gaps may
-still require individual additions to preserve rounding. Overlapping
-ranges of active rules can cause repeated scans.
+still require individual additions to preserve rounding. If the solver revisits
+long ranges, it switches to a list of rules touching each changed block.
+A later rule can still run in the same sweep. The next sweep revisits
+all remaining rules at the boundary in their original order.
+
+Compare a cascade with a satisfied rule at either end and a pair of
+independent cascades. At 4,000 variables the first extra rule raised the
+reference time from 174 µs to 21.49 ms. After switching to the boundary
+lists it took 616 µs. Against `ce32fec`, calls rose from 10 to 13,
+requests from 640 to 737 kB and peak memory from 656 to 689 kB. With a
+satisfied rule at the end, time fell from 10.54 ms to 476 µs. Two
+independent chains fell from 8.07 ms to 402 µs. The single cascade
+still used nine allocations and took 175 µs.
 
 Ordered grids and columns of 250, 500 and 1,000 separated boxes needed
 zero allocations. A shuffled placement can use a sorted sweep to prove
@@ -758,8 +831,18 @@ the same size, proving that the projected ranges stay separate reduced
 the cost from 388 million to 1.27 million instructions. Shuffling the
 input brings sorting back into the cost. When projected ranges overlap
 and the ordered pass cannot establish the result, the general solver
-can still need quadratic storage for constraints. Equal boxes piled at one
-center have a separate linear projection when rounding permits.
+can still need quadratic storage for constraints. For coincident boxes, the solver can project the
+pile directly if all pairs move along one axis and their sizes along
+that axis never increase. It checks rounding and whether separately
+projected piles could interact before accepting the result.
+
+At 512 boxes with fixed width and varying height, avoiding all pairs
+cut 91.87 million instructions to 51 thousand and 6.83 ms to 2.75 µs
+against `ce32fec`. Allocations fell from 79 to one, requested memory
+from 17.8 MiB to 8 KiB and peak memory from 8.8 MiB to 8 KiB. Two
+separate piles fell from 2.64 ms to 61 µs. A single uniform pile
+took 3.29 µs, up from 2.92 µs. Unordered sizes on the separating axis
+can still require the general projection.
 
 For disconnected paths of four nodes, compare the full stress layout
 with the placement control. The full layout clears overlaps after packing.

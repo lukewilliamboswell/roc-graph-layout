@@ -4,11 +4,55 @@ import star.Fuzz
 import LayeredRank
 import NetworkSimplex
 
+# Each branch leaves a chain and rejoins it at least three layers later.
+# Include ties, adjacent floating-point weights and reversed producer order.
+check_branches : List(U8) -> {}
+check_branches = |bytes| {
+	length = 4 + ((bytes.first() ?? 0) % 8).to_u64()
+	count = 1 + ((bytes.get(1) ?? 0) % 7).to_u64()
+	var $edges = List.repeat(0, length - 1).map_with_index(|_, i| { from: i, to: i + 1 })
+	var $weights = List.repeat(1.F64, length - 1)
+	for i in 0..<count {
+		b = bytes.get(2 + i * 2) ?? 0
+		c = bytes.get(3 + i * 2) ?? 0
+		start = b.to_u64() % (length - 3)
+		end = start + 3 + c.to_u64() % (length - start - 3)
+		$edges = $edges.append({ from: start, to: length + i }).append({ from: length + i, to: end })
+		enter = (b % 10 + 1).to_f64() / 10
+		exit = match c % 4 {
+			0 => enter
+			1 => F64.from_bits(enter.to_bits() + 1)
+			2 => F64.from_bits(enter.to_bits() - 1)
+			_ => (c % 10 + 1).to_f64() / 10
+		}
+		$weights = $weights.append(enter).append(exit)
+	}
+	n = length + count
+	edges = if count % 2 == 0 {
+		$edges.rev()
+	} else {
+		$edges
+	}
+	weights = if count % 2 == 0 {
+		$weights.rev()
+	} else {
+		$weights
+	}
+	init = LayeredRank.initial_ranks(n, edges, [])
+	forest = LayeredRank.tight_forest(n, edges, [], init.map(|r| r.to_i64_wrap()))
+	reference = NetworkSimplex.refine(n, edges, weights, [], forest.ranks, forest.tree, { effort_cap: 8 + 4 * (n + edges.len()), cut_tolerance: 0, order: ByIndex })
+	if LayeredRank.rank(n, edges, weights, []) != LayeredRank.normalize(n, edges, reference) {
+		crash "independent branch ranks disagree with full cut recomputation"
+	}
+	{}
+}
+
 ## Exercise tied cuts, parallel edges, isolated nodes and both vertex
 ## orders. Compare the unnormalized ranks too, so a wrong side shift
 ## cannot disappear when a component is moved back to zero.
 test : List(U8) -> Fuzz.Outcome
 test = |bytes| {
+	check_branches(bytes)
 	n = ((bytes.get(0) ?? 0) % 24).to_u64()
 	mode = bytes.get(1) ?? 0
 	var $edges = []
@@ -51,11 +95,9 @@ test = |bytes| {
 		crash "rank refinement disagrees with full cut recomputation"
 	}
 	# Force both immediate and mid-solve fallback to cut traversal.
-	if mode % 8 != 0 {
-		budget = (mode % 7).to_u64() * edges.len()
-		if LayeredRank.incremental(n, edges, weights, spans, forest.ranks, forest.tree, cap, budget) != expected {
-			crash "crossing index budget changed the result"
-		}
+	budget = (mode % 7).to_u64() * edges.len()
+	if LayeredRank.incremental(n, edges, weights, spans, forest.ranks, forest.tree, cap, budget) != expected {
+		crash "crossing index budget changed the result"
 	}
 	ranks = LayeredRank.rank(n, edges, weights, spans)
 	if ranks.len() != n or ranks != LayeredRank.normalize(n, edges, expected) or ranks != LayeredRank.rank(n, edges, weights, spans) {
@@ -72,6 +114,7 @@ test = |bytes| {
 
 target = Fuzz.target_with({
 	examples: [
+		Fuzz.example({ name: "branch weights one bit apart", revision: "1", make: || [7, 3, 1, 1, 3, 2, 5, 4, 6, 7] }),
 		Fuzz.example({ name: "fractional weights on parallel edges", revision: "1", make: || [6, 8, 0, 5, 0, 10, 1, 2, 2, 1, 4, 3] }),
 		Fuzz.example({ name: "reverse edges with no cut index budget", revision: "1", make: || [5, 7, 0, 1, 1, 3, 2, 4, 0, 3, 2, 2] }),
 	],

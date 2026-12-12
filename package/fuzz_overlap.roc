@@ -118,7 +118,41 @@ check_packed = |bytes| {
 	{}
 }
 
+# Two piles alternate in source order. Only the longer dimension varies
+# in each pile, so the exact centers form equally spaced rows or columns.
+check_piles : List(U8) -> {}
+check_piles = |bytes| {
+	n = 16 + (byte_at(bytes, 0) % 16).to_u64()
+	ids = List.repeat(0, 2 * n).map_with_index(|_, i| i)
+	points = ids.map(|i| { x: (i % 2).to_f64() * 1024, y: 0.F64 })
+	sizes = ids.map(
+		|i| {
+			long = 20.F64 + (byte_at(bytes, i + 1) % 10).to_f64()
+			if i % 2 == 0 {
+				{ width: 12.F64, height: long }
+			} else {
+				{ width: long, height: 12.F64 }
+			}
+		},
+	)
+	expected = points.map_with_index(
+		|p, i| {
+			shift = ((i // 2).to_f64() - (n - 1).to_f64() / 2) * 13
+			if i % 2 == 0 {
+				{ ..p, x: p.x + shift }
+			} else {
+				{ ..p, y: p.y + shift }
+			}
+		},
+	)
+	if Overlap.remove(points, sizes, 1) != expected {
+		crash "piled boxes lost their axis, spacing or source order"
+	}
+	{}
+}
+
 test = |bytes| {
+	check_piles(bytes)
 	check_packed(bytes)
 	check_pairs(bytes)
 	check_groups(bytes)
@@ -204,6 +238,7 @@ test = |bytes| {
 
 target = Fuzz.target_with({
 	examples: [
+		Fuzz.example({ name: "alternating horizontal and vertical piles", revision: "1", make: || [15, 1, 9, 2, 8] }),
 		Fuzz.example({ name: "packed groups", revision: "1", make: || [0, 10, 25, 15, 65, 8, 130, 81] }),
 		Fuzz.example({ name: "shuffled column groups", revision: "1", make: || [2, 3, 2, 0, 1, 5, 1, 4, 2] }),
 		Fuzz.example({ name: "vertical pairs", revision: "1", make: || [7] }),
