@@ -52,11 +52,18 @@ its own directory. The archive's Python launcher changes to the suite root
 so example paths resolve there. Keep `tests/examples.json`, the launcher's
 arguments and the application's working directory consistent.
 
-For a release, leave `nightly-tag` empty to resolve the latest compiler
-once or supply an exact `nightly-YYYY-MM-DD-<hash>` tag. The build, archive
-tests and documentation use the selected compiler. The scheduled
-compatibility workflow separately checks the published archive on the
-latest nightly.
+Leave `nightly-tag` empty to build with the latest nightly or supply an
+exact `nightly-YYYY-MM-DD-<hash>` tag. The release workflow also resolves
+the [latest stable Roc release](https://github.com/roc-lang/roc/releases/latest)
+once per run. It verifies the compiler archive and checks both packages
+with that version independently of the nightly build. The `roc-stable`
+version in `Blueprint.roc` runs the scripts and does not select the
+compatibility check.
+
+Before publishing, the workflow tests the same candidate bundles and
+archived examples with both compilers. A failure on either compiler
+blocks publication. The scheduled compatibility workflow separately
+checks the published archive on the latest nightly.
 
 ## Admit fixed build inputs
 
