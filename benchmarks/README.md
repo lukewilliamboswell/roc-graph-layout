@@ -26,10 +26,12 @@ Measurement excludes fixture creation and reporting. Inspect
 `samples.jsonl` for failures and timeouts. A failed sample can skip later
 sizes in its series. The command fails if any sample fails.
 
-For grouped layouts, `scale` also fails if a larger case requests more
-than twice as many bytes per node as the smallest case in its series.
-This check uses medians and skips the zero-work controls. It catches
-repeated table copies even when instruction growth stays within budget.
+Both tiers check that all repeats agree on the result count and allocation
+counters. The scale tier also compares median bytes requested per unit
+of input, such as a node or route. It fails when a larger case exceeds
+twice the smallest case's rate. Only the grouped zero-work controls skip
+this comparison. A repeated copy can exceed this limit even when
+instruction growth stays within budget.
 `compare` uses the last successful sample of each shared case, so review
 the medians in `summary.csv` or `summary.md` as well.
 
@@ -42,6 +44,9 @@ stress iterations, so projection has to do the work. The
 
 | Question | Cases to compare |
 | --- | --- |
+| Do two adjacent hubs slow down circular layout? | Compare `circular-double-star` with `circular-shuffled-hubs` and `circular-parallel-hubs`. Hub degrees stay the same as leaf order and the number of distinct neighbors change. |
+| Does exact preparation depend on node order? | `stress-prepare-path` and `stress-prepare-folded-path` number the same path differently. Compare them with the cycle, star and double-star cases. These stop before the first iteration. |
+| Does counting close pairs depend on how many there are? | In `metrics-separation-spread` no boxes overlap. Every pair overlaps in `metrics-separation-pileup` and `metrics-separation-mixed-dense`. In the mixed grid, horizontal, vertical and diagonal neighbors overlap. |
 | Does a disconnected graph cost more to prepare or place? | `force-once` includes preparation. `force-disconnected` starts from prepared data. `force-hinted` skips packing and runs zero iterations. |
 | Do exact distances cost time for unreachable pairs? | Compare `constrained-disconnected` with `constrained-edgeless`. The `constrained-path-zero` control has one component and skips the distance table. |
 | Does clearing overlaps dominate disconnected layouts? | `stress-disconnected-exact` stops after preparation and placement. `stress-disconnected-exact-layout` includes overlap removal and routing. `stress-disconnected-pivots-layout` runs the same layout with 16 pivots. |

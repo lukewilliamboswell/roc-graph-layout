@@ -34,6 +34,9 @@ target = Star.suite([
 	Bench.workload({ name: "tree radial chain", max_growth: Linear, cases: big, setup: |n| Generators.tree("chain", n), run: |t| tree_size(Tree.layout_radial(t, Tree.default_radial_settings)) }),
 	circular("cycle_chords"),
 	circular("star"),
+	circular("double_star"),
+	circular("parallel_hubs"),
+	circular("shuffled_hubs"),
 	radial("path"),
 	radial("star"),
 	radial("disconnected"),
@@ -73,6 +76,11 @@ target = Star.suite([
 	}),
 	disconnected_stress("exact"),
 	disconnected_stress("pivots"),
+	prepare_exact("path"),
+	prepare_exact("folded_path"),
+	prepare_exact("cycle"),
+	prepare_exact("star"),
+	prepare_exact("double_star"),
 	separated("column"),
 	separated("grid"),
 	Bench.workload({
@@ -175,6 +183,10 @@ target = Star.suite([
 	crossing_case("diagonal_pairs"),
 	crossing_case("diagonal_column"),
 	crossing_case("fractional_strip"),
+	separation("spread"),
+	separation("pileup"),
+	separation("mixed_dense"),
+	separation("mixed_grid"),
 	Bench.workload({
 		name: "metrics disconnected stress",
 		cases: big,
@@ -206,6 +218,18 @@ grouped = |name, fixture, operation, cases, seed| Bench.workload({
 	run: |s| match Layered.layout_grouped(s.input, s.settings, s.args) {
 		Ok(value) => value.nodes.len() + value.layout.routes.len() + value.groups.len() + value.end_label_placements.len()
 		Err(_) => crash "invalid grouped benchmark input"
+	},
+})
+
+prepare_exact : Str -> Target
+prepare_exact = |shape| Bench.workload({
+	name: "prepare exact ${shape}",
+	max_growth: Linear,
+	cases: small,
+	setup: |n| Generators.graph(shape, n, 0),
+	run: |graph| match StressLayout.prepare_stress(graph, { ..StressLayout.stress_defaults, max_iterations: 1 }) {
+		Ok(_) => 1
+		Err(_) => crash "invalid exact stress input"
 	},
 })
 
@@ -294,6 +318,32 @@ mixed_overlap = |shape| Bench.workload({
 	run: |s| Overlap.remove(s.positions, s.sizes, s.gap).len(),
 })
 
+separation : Str -> Target
+separation = |shape| Bench.workload({
+	name: "metrics separation ${shape}",
+	max_growth: if shape == "mixed_grid" {
+		NLogN
+	} else {
+		Linear
+	},
+	cases: small,
+	setup: |n| Generators.separation(shape, n),
+	run: |s| Metrics.separation_violations(s.positions, s.sizes, 0),
+})
+
+expect {
+	count = |name| {
+		s = Generators.separation(name, 96)
+		Metrics.separation_violations(s.positions, s.sizes, 0)
+	}
+	# Three rows of 32 boxes. Each adjacent pair of rows adds
+	# 32 vertical contacts and 31 diagonal contacts in each direction.
+	count("mixed_grid") == 3 * 31 + 2 * (32 + 2 * 31)
+		and count("mixed_dense") == 96 * 95 // 2
+		and count("pileup") == 96 * 95 // 2
+		and count("spread") == 0
+}
+
 expect Metrics.crossings(Generators.routes("diagonal_pairs", 33)) == 16
 
 expect Metrics.crossings(Generators.routes("diagonal_column", 33)) == 16
@@ -348,13 +398,21 @@ pack = |fixture| Bench.workload({
 
 circular = |fixture| Bench.workload({
 	name: "circular ${fixture}",
-	cases: big,
+	cases: if fixture == "double_star" or fixture.ends_with("_hubs") {
+		small
+	} else {
+		big
+	},
 	setup: |n| Generators.graph(fixture, n, 0),
 	run: |g| match Graph.layout_circular(g, Graph.default_circular_settings) {
 		Ok(value) => value.layout.positions.len() + value.order.len()
 		Err(_) => crash "invalid circular benchmark input"
 	},
-	max_growth: Linear,
+	max_growth: if fixture == "double_star" or fixture == "shuffled_hubs" {
+		NLogN
+	} else {
+		Linear
+	},
 })
 
 radial = |fixture| Bench.workload({

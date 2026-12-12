@@ -178,14 +178,20 @@ run_case! = |family, operation, source, fixture, n, seed| {
 		pivot_count = n.min(16)
 		settings = {
 			..StressLayout.stress_defaults,
-			mode: if operation == "exact_placement" or operation == "exact" {
+			mode: if operation == "exact_placement" or operation == "exact" or operation == "prepare_exact" {
 				Exact
 			} else {
 				Pivots(pivot_count)
 			},
 			max_iterations: 1,
 		}
-		if operation == "exact_placement" {
+		if operation == "prepare_exact" {
+			_ = Measure.start!({})
+			match StressLayout.prepare_stress(graph, settings) {
+				Ok(_) => Measure.finish!(1)
+				Err(_) => crash "invalid exact stress input"
+			}
+		} else if operation == "exact_placement" {
 			_ = Measure.start!({})
 			match StressLayout.prepare_stress(graph, settings) {
 				Ok(prepared) => Measure.finish!(StressLayout.place_stress(prepared, StressLayout.stress_default_run).positions.len())
@@ -270,6 +276,10 @@ run_case! = |family, operation, source, fixture, n, seed| {
 			Err(problems) => problems.len()
 		}
 		Measure.finish!(observation)
+	} else if family == "metrics_separation" {
+		boxes = Generators.separation(fixture, n)
+		_ = Measure.start!({})
+		Measure.finish!(Metrics.separation_violations(boxes.positions, boxes.sizes, 0))
 	} else if family == "metrics_stress" {
 		positions = Generators.positions(fixture, n)
 		_ = Measure.start!({})
@@ -304,7 +314,7 @@ main! = |args| {
 	n = parse_u64(arg_at(args, 5, "1"), 1)
 	seed = parse_u64(arg_at(args, 6, "0"), 0)
 	telemetry = run_case!(family, operation, source, fixture, n, seed)
-	m = if family == "constrained" and operation == "project" {
+	m = if family == "metrics_separation" or (family == "constrained" and operation == "project") {
 		0
 	} else if family == "route" {
 		n

@@ -27,6 +27,36 @@ Generators := [].{
 			)
 		} else if name == "star" {
 			Generators.indices(n - 1).map(|i| { from: 0, to: i + 1 })
+		} else if name == "double_star" or name == "shuffled_hubs" or name == "parallel_hubs" {
+			# Keep the same degrees at the two hubs, changing only how
+			# many distinct neighbors each hub has.
+			[{ from: 0, to: 1 }].concat(
+				Generators.indices(n - 2).map(
+					|i| {
+						hub = i % 2
+						{
+							from: hub,
+							to: if name == "parallel_hubs" {
+								2 + hub
+							} else if name == "shuffled_hubs" {
+								# 101 and n - 2 are coprime on the measured ladder.
+								2 + (101 * i) % (n - 2)
+							} else {
+								2 + i
+							},
+						}
+					},
+				),
+			)
+		} else if name == "folded_path" {
+			node = |i| if i % 2 == 0 {
+				i // 2
+			} else {
+				n - 1 - i // 2
+			}
+			Generators.indices(n - 1).map(|i| { from: node(i), to: node(i + 1) })
+		} else if name == "cycle" {
+			Generators.indices(n).map(|i| { from: i, to: (i + 1) % n })
 		} else if name == "cycle_chords" {
 			Generators.indices(n).map(|i| { from: i, to: (i + 1) % n }).concat(
 				Generators.indices(n).map(|i| { from: i, to: (i + n / 2 + seed % n) % n }),
@@ -261,6 +291,31 @@ Generators := [].{
 			Geom.point((i % 100).to_f64() * 40, (i / 100).to_f64() * 30)
 		},
 	)
+
+	## Use the same varying sizes for a crowded grid and a drawing
+	## where every pair overlaps. The spread and pileup use equal boxes.
+	separation = |name, n| {
+		ids = Generators.indices(n)
+		centers = ids.map(
+			|i| if name == "spread" {
+				Geom.point(i.to_f64() * 32, 0)
+			} else if name == "pileup" {
+				Geom.point(0, 0)
+			} else if name == "mixed_dense" {
+				Geom.point((i % 5).to_f64(), (i % 7).to_f64())
+			} else if name == "mixed_grid" {
+				Geom.point((i % 32).to_f64() * 10, (i // 32).to_f64() * 8)
+			} else {
+				crash "unknown separation fixture"
+			},
+		)
+		sizes = if name == "spread" or name == "pileup" {
+			List.repeat({ width: 24.F64, height: 16.F64 }, n)
+		} else {
+			ids.map(|i| { width: 16 + (i % 3).to_f64(), height: 12 + (i % 5).to_f64() })
+		}
+		{ positions: centers, sizes }
+	}
 
 	## Alternate box sizes so the largest extent alone cannot prove
 	## clearance. Each close pair resolves on one of the two axes.
