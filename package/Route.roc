@@ -2791,9 +2791,15 @@ Route :: {}.{
 	default_settings : Settings
 	default_settings = { obstacle_gap: 8, bend_penalty: 16, shared_path_penalty: 4, edge_gap: 6, max_sweeps: 4 }
 
+	## Check the graph, positions, routing rules and settings without
+	## computing any routes. An empty list means `layout` accepts the input.
+	## Otherwise the list contains the same problems in the same order.
+	validate : Input, Settings -> List(Problem)
+	validate = |input, settings| RouteInternals.problems(input, settings)
+
 	layout : Input, Settings -> [Ok(Result), Err(List(Problem))]
 	layout = |input, settings| {
-		problems = RouteInternals.problems(input, settings)
+		problems = Route.validate(input, settings)
 		if problems.is_empty() {
 			Ok(RouteInternals.compute(input, settings))
 		} else {
@@ -3287,4 +3293,13 @@ expect {
 			),
 		),
 	)
+}
+
+expect {
+	input = { ..Route.default_input, graph: { nodes: [], edges: [{ from: 1, to: 2 }] } }
+	settings = { ..Route.default_settings, obstacle_gap: -1 }
+	problems = Route.validate(input, settings)
+	problems == [InvalidEdgeFrom(0), InvalidEdgeTo(0), InvalidObstacleGap]
+		and Route.layout(input, settings) == Err(problems)
+		and Route.validate(Route.default_input, Route.default_settings).is_empty()
 }
