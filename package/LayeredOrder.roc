@@ -96,37 +96,44 @@ LayeredOrder :: {}.{
 	## Node indices grouped by rank: ascending rank, then ascending index.
 	group_by_rank : List(U64) -> List(List(U64))
 	group_by_rank = |ranks| {
-		layer_count = ranks.fold(
-			0,
-			|acc, r| if r + 1 > acc {
-				r + 1
-			} else {
-				acc
-			},
-		)
-		var $starts = List.repeat(0, layer_count + 1)
-		for r in ranks {
-			$starts = $starts.set(r + 1, ($starts.get(r + 1) ?? 0) + 1) ?? []
+		var $layer_count = 0.U64
+		for rank in ranks {
+			$layer_count = $layer_count.max(rank + 1)
 		}
-		for i in 0..<layer_count {
-			$starts = $starts.set(i + 1, ($starts.get(i + 1) ?? 0) + ($starts.get(i) ?? 0)) ?? []
+		# Reuse each rank's count as its next slot. After the last
+		# write these slots are the exclusive ends of the layers.
+		var $next = List.repeat(0.U64, $layer_count)
+		for rank in ranks {
+			$next = $next.set(rank, ($next.get(rank) ?? 0) + 1) ?? []
 		}
-		starts = $starts
-		var $fill = starts
-		var $flat = List.repeat(0, ranks.len())
+		var $start = 0.U64
+		for i in 0..<$layer_count {
+			count = $next.get(i) ?? 0
+			$next = $next.set(i, $start) ?? []
+			$start = $start + count
+		}
+		var $flat = List.repeat(0.U64, ranks.len())
 		for v in 0..<ranks.len() {
-			r = ranks.get(v) ?? 0
-			at = $fill.get(r) ?? 0
+			rank = ranks.get(v) ?? 0
+			at = $next.get(rank) ?? 0
 			$flat = $flat.set(at, v) ?? []
-			$fill = $fill.set(r, at + 1) ?? []
+			$next = $next.set(rank, at + 1) ?? []
 		}
-		flat = $flat
-		LayeredOrder.indices(layer_count).map(
-			|i| {
-				start = starts.get(i) ?? 0
-				flat.sublist({ start, len: (starts.get(i + 1) ?? start) - start })
-			},
-		)
+		$start = 0
+		var $layers = List.with_capacity($layer_count)
+		for end in $next {
+			$layers = $layers.append($flat.sublist({ start: $start, len: end - $start }))
+			$start = end
+		}
+		$layers
+	}
+
+	# Only the ranks strictly between the endpoints need extra nodes.
+	interior_count : U64, U64 -> U64
+	interior_count = |start, end| if end > start {
+		end - start - 1
+	} else {
+		0
 	}
 
 	## Split every edge spanning more than one rank into a chain of unit
@@ -135,35 +142,52 @@ LayeredOrder :: {}.{
 	## node indices from `from` to `to`.
 	insert_virtual_chains : List(U64), List({ from : U64, to : U64 }) -> { ranks : List(U64), unit_edges : List({ from : U64, to : U64 }), chains : List(List(U64)) }
 	insert_virtual_chains = |real_ranks, edges| {
-		var $ranks = real_ranks
-		var $unit_edges = List.with_capacity(edges.len())
-		var $chains = List.with_capacity(edges.len())
+		# Edges refer only to real nodes. Count the interior nodes before
+		# expanding, so even a single long edge needs no growing buffers.
+		var $extra = 0.U64
 		for edge in edges {
-			from_rank = $ranks.get(edge.from) ?? 0
-			to_rank = $ranks.get(edge.to) ?? 0
-			span = if to_rank > from_rank {
-				to_rank - from_rank
-			} else {
-				1
+			start = real_ranks.get(edge.from) ?? crash "missing source rank"
+			end = real_ranks.get(edge.to) ?? crash "missing destination rank"
+			$extra = $extra + LayeredOrder.interior_count(start, end)
+		}
+		var $nodes = List.with_capacity(2 * edges.len() + $extra)
+		if $extra == 0 {
+			for edge in edges {
+				$nodes = $nodes.append(edge.from).append(edge.to)
 			}
-			if span <= 1 {
-				$unit_edges = $unit_edges.append(edge)
-				$chains = $chains.append([edge.from, edge.to])
-			} else {
-				first_virtual = $ranks.len()
-				var $chain = List.with_capacity(span + 1)
-				$chain = $chain.append(edge.from)
-				var $previous = edge.from
-				for i in 0..<(span - 1) {
-					v = first_virtual + i
-					$ranks = $ranks.append(from_rank + 1 + i)
-					$chain = $chain.append(v)
-					$unit_edges = $unit_edges.append({ from: $previous, to: v })
-					$previous = v
-				}
-				$unit_edges = $unit_edges.append({ from: $previous, to: edge.to })
-				$chains = $chains.append($chain.append(edge.to))
+			var $short = List.with_capacity(edges.len())
+			for i in 0..<edges.len() {
+				$short = $short.append($nodes.sublist({ start: 2 * i, len: 2 }))
 			}
+			return { ranks: real_ranks, unit_edges: edges, chains: $short }
+		}
+		var $ranks = real_ranks.reserve($extra)
+		var $unit_edges = List.with_capacity(edges.len() + $extra)
+		for edge in edges {
+			start = $ranks.get(edge.from) ?? crash "missing source rank"
+			end = $ranks.get(edge.to) ?? crash "missing destination rank"
+			$nodes = $nodes.append(edge.from)
+			first = $ranks.len()
+			var $previous = edge.from
+			for i in 0..<LayeredOrder.interior_count(start, end) {
+				v = first + i
+				$ranks = $ranks.append(start + 1 + i)
+				$nodes = $nodes.append(v)
+				$unit_edges = $unit_edges.append({ from: $previous, to: v })
+				$previous = v
+			}
+			$unit_edges = $unit_edges.append({ from: $previous, to: edge.to })
+			$nodes = $nodes.append(edge.to)
+		}
+		# Slice only after all writes so the chains share one allocation.
+		var $chains = List.with_capacity(edges.len())
+		var $cursor = 0.U64
+		for edge in edges {
+			start = $ranks.get(edge.from) ?? crash "missing source rank"
+			end = $ranks.get(edge.to) ?? crash "missing destination rank"
+			len = 2 + LayeredOrder.interior_count(start, end)
+			$chains = $chains.append($nodes.sublist({ start: $cursor, len }))
+			$cursor = $cursor + len
 		}
 		{ ranks: $ranks, unit_edges: $unit_edges, chains: $chains }
 	}
@@ -623,6 +647,34 @@ expect LayeredOrder.group_by_rank([1, 0, 1, 2, 0]) == [[1, 4], [0, 2], [3]]
 expect LayeredOrder.group_by_rank([]) == []
 
 expect LayeredOrder.insert_virtual_chains([0, 2], [{ from: 0, to: 1 }]) == { ranks: [0, 2, 1], unit_edges: [{ from: 0, to: 2 }, { from: 2, to: 1 }], chains: [[0, 2, 1]] }
+
+## Missing ranks keep their empty layers. Indices within a layer stay
+## in source order even if ranks arrive in descending order.
+expect LayeredOrder.group_by_rank([4, 4, 2, 2, 1]) == [[], [4], [2, 3], [], [0, 1]]
+
+## Parallel edges have separate interior nodes. Short and backward
+## edges between them keep their original endpoints.
+expect {
+	edges = [{ from: 0, to: 2 }, { from: 1, to: 2 }, { from: 2, to: 0 }, { from: 0, to: 2 }]
+	result = LayeredOrder.insert_virtual_chains([0, 2, 3], edges)
+	result.ranks == [0, 2, 3, 1, 2, 1, 2]
+		and result.chains == [[0, 3, 4, 2], [1, 2], [2, 0], [0, 5, 6, 2]]
+		and result.unit_edges == [
+			{ from: 0, to: 3 },
+			{ from: 3, to: 4 },
+			{ from: 4, to: 2 },
+			{ from: 1, to: 2 },
+			{ from: 2, to: 0 },
+			{ from: 0, to: 5 },
+			{ from: 5, to: 6 },
+			{ from: 6, to: 2 },
+		]
+}
+
+expect {
+	edges = [{ from: 0, to: 1 }, { from: 1, to: 1 }, { from: 0, to: 1 }]
+	LayeredOrder.insert_virtual_chains([0, 1], edges) == { ranks: [0, 1], unit_edges: edges, chains: [[0, 1], [1, 1], [0, 1]] }
+}
 
 ## Crossings count strict inversions only: a shared endpoint never crosses.
 expect LayeredOrder.total_crossings([[0, 1], [2, 3]], [{ from: 0, to: 3 }, { from: 1, to: 2 }]) == 1

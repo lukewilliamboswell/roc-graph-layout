@@ -105,12 +105,69 @@ chains = |s| {
 	extended.unit_edges.len() + extended.ranks.len() + extended.chains.len() + LayeredOrder.group_by_rank(extended.ranks).len()
 }
 
+# Check every element outside the timed phase. The original edge order
+# determines both the chain indices and the numbering of interior nodes.
+check_chains : Staged -> {}
+check_chains = |s| {
+	result = LayeredOrder.insert_virtual_chains(s.ranks, s.oriented)
+	if result.chains.len() != s.oriented.len() or result.ranks.take_first(s.count) != s.ranks {
+		crash "expansion lost a node or chain"
+	}
+	var $node = s.count
+	var $unit = 0.U64
+	for i in 0..<s.oriented.len() {
+		e = s.oriented.get(i) ?? crash "missing source edge"
+		chain = result.chains.get(i) ?? crash "missing chain"
+		start = s.ranks.get(e.from) ?? crash "missing source rank"
+		end = s.ranks.get(e.to) ?? crash "missing destination rank"
+		span = end.max(start + 1) - start
+		if chain.len() != span + 1 or chain.first() != Ok(e.from) or chain.last() != Ok(e.to) {
+			crash "chain has the wrong endpoints or length"
+		}
+		var $from = e.from
+		for step in 1..<(span + 1) {
+			to = chain.get(step) ?? crash "missing chain member"
+			if step < span {
+				if to != $node or result.ranks.get(to) != Ok(start + step) {
+					crash "out-of-order interior node or layer"
+				}
+				$node = $node + 1
+			}
+			if result.unit_edges.get($unit) != Ok({ from: $from, to }) {
+				crash "unit edge does not match its chain"
+			}
+			$from = to
+			$unit = $unit + 1
+		}
+	}
+	if $node != result.ranks.len() or $unit != result.unit_edges.len() {
+		crash "expansion returned unused nodes or edges"
+	}
+	var $seen = 0.U64
+	for rank in 0..<s.layers.len() {
+		var $previous = 0.U64
+		for v in s.layers.get(rank) ?? [] {
+			if result.ranks.get(v) != Ok(rank) or v < $previous {
+				crash "rank grouping changed source order or membership"
+			}
+			$previous = v + 1
+			$seen = $seen + 1
+		}
+	}
+	if $seen != result.ranks.len() or s.layers.len() != (result.ranks.max() ?? 0) + 1 {
+		crash "rank grouping changed the node or layer count"
+	}
+	{}
+}
+
 test! : List(U8) => Fuzz.Outcome
 test! = |bytes| {
 	small_graph = graph(bytes, 1)
 	large_graph = graph(bytes, 8)
 	small = stage(small_graph)
 	large = stage(large_graph)
+	check_chains(small)
+	check_chains(large)
 	graph_size = |g, _| g.count + g.edges.len()
 	split_size = |_, s| s.widths.len() + s.unit_edges.len()
 	phase! = |name, size, run|
@@ -186,6 +243,7 @@ sparse_bridges = [79, 79, 10, 79, 79, 79, 79]
 
 target = Fuzz.target_with!({
 	examples: [
+		Fuzz.example({ name: "parallel-shortcuts", revision: "1", make: || [2, 5, 0, 1, 1, 2, 2, 3, 0, 3, 0, 3] }),
 		Fuzz.example({ name: "sparse-bridges", revision: "1", make: || sparse_bridges }),
 	],
 	name: "graph-layout-layered-scaling",
