@@ -26,7 +26,6 @@ RouteInternals :: {}.{
 		node_boxes : List(Bounds),
 		group_boxes : List(Bounds),
 		obstacles : RouteIndex.Boxes,
-		grid : RouteIndex.Grid,
 	}
 
 	finite_point : { x : F64, y : F64 } -> Bool
@@ -1477,7 +1476,6 @@ RouteInternals :: {}.{
 			node_boxes,
 			group_boxes,
 			obstacles: RouteIndex.boxes(node_boxes.concat(group_boxes)),
-			grid: RouteIndex.grid_for(node_boxes, (input.graph.nodes.len() + edge_count) * 2),
 		}
 	}
 
@@ -1634,7 +1632,11 @@ RouteInternals :: {}.{
 						settings.bend_penalty
 					}
 				}
-				shared = RouteIndex.touching(prior.segments, a, b, prior.excluded)
+				shared = if settings.shared_path_penalty == 0 {
+					0
+				} else {
+					RouteIndex.touching(prior.segments, a, b, prior.excluded)
+				}
 				cost + length + bend + shared.to_f64() * settings.shared_path_penalty
 			}
 			Err(_) => cost
@@ -1887,6 +1889,7 @@ RouteInternals :: {}.{
 			# cheaper to replace an earlier one.
 			candidates = z.concat([hv, vh]).keep_if(clear)
 			chosen = match candidates.first() {
+				Ok(only) if candidates.len() == 1 => only
 				Ok(first) => candidates.drop_first(1).fold(
 					{ path: first, cost: RouteInternals.path_cost(first, prior, settings) },
 					|best, candidate| {
@@ -2144,14 +2147,11 @@ RouteInternals :: {}.{
 		for i in 1..<points.len().max(1) {
 			a = points.get(i - 1) ?? crash "has_conflict needs the previous point"
 			b = points.get(i) ?? crash "has_conflict needs the current point"
-			found = RouteIndex.fold_meeting(
+			found = RouteIndex.any_meeting(
 				others,
 				RouteIndex.segment_extent(a, b),
 				excluded,
-				False,
-				|seen, id| if seen {
-					True
-				} else {
+				|id| {
 					c = others.starts.get(id) ?? a
 					d = others.ends.get(id) ?? a
 					RouteInternals.proper_crossing(a, b, c, d) or (settings.shared_path_penalty != 0 and RouteInternals.shared_length(a, b, c, d) > 0)
@@ -2316,14 +2316,19 @@ RouteInternals :: {}.{
 	## its terminal escapes. The route's ends never move.
 	straighten : Context, Geom.Route, U64, { from : U64, to : U64 }, RouteIndex.Segments -> Geom.Route
 	straighten = |ctx, route, edge_index, edge, others| {
+		points = RouteInternals.route_points(route)
+		# Moving either side of a jog needs a fifth point to keep
+		# both endpoints fixed.
+		if points.len() < 5 {
+			return route
+		}
 		nowhere = { point: { x: 0, y: 0 }, outward: { x: 0, y: 0 }, side: Top }
 		a = ctx.from_terminals.get(edge_index) ?? nowhere
 		b = ctx.to_terminals.get(edge_index) ?? nowhere
 		body = { from: edge.from, to: edge.to, endpoints: True, leg: Whole }
 		limit = ctx.settings.edge_gap * 3
-		before = RouteInternals.crowds(RouteInternals.route_points(route), others, edge_index, ctx.settings.edge_gap)
-		acceptable = |candidate| RouteInternals.view_visible(ctx, body, candidate.drop_first(1).drop_last(1)) and RouteInternals.terminal_path_valid(ctx, candidate, edge, a, b) and (before or !RouteInternals.crowds(candidate, others, edge_index, ctx.settings.edge_gap))
-		var $points = RouteInternals.route_points(route)
+		acceptable = |candidate| RouteInternals.view_visible(ctx, body, candidate.drop_first(1).drop_last(1)) and RouteInternals.terminal_path_valid(ctx, candidate, edge, a, b) and (RouteInternals.crowds(points, others, edge_index, ctx.settings.edge_gap) or !RouteInternals.crowds(candidate, others, edge_index, ctx.settings.edge_gap))
+		var $points = points
 		var $changed = True
 		var $fuel = $points.len()
 		while $changed and $fuel > 0 {
@@ -2412,7 +2417,10 @@ RouteInternals :: {}.{
 	tidy : Context, List(Geom.Route) -> List(Geom.Route)
 	tidy = |ctx, routes| {
 		nudged = RouteInternals.nudge_all(ctx, routes)
-		others = nudged.fold_with_index(RouteIndex.segments(ctx.grid, nudged.len()), |acc, route, edge| RouteIndex.set_route(acc, edge, RouteInternals.route_points(route)))
+		if nudged.all(|route| RouteInternals.route_points(route).len() < 5) {
+			return nudged
+		}
+		others = nudged.fold_with_index(RouteIndex.segments(nudged.len()), |acc, route, edge| RouteIndex.set_route(acc, edge, RouteInternals.route_points(route)))
 		nudged.map_with_index(
 			|route, edge_index| {
 				edge = ctx.input.graph.edges.get(edge_index) ?? { from: 0, to: 0 }
@@ -2433,7 +2441,10 @@ RouteInternals :: {}.{
 		|found, a, i| match points.get(i + 1) {
 			Ok(b) if !found => {
 				reach = { min_x: a.x.min(b.x) - gap, min_y: a.y.min(b.y) - gap, max_x: a.x.max(b.x) + gap, max_y: a.y.max(b.y) + gap }
-				RouteIndex.segments_meeting(others, reach, excluded).any(
+				RouteIndex.any_meeting(
+					others,
+					reach,
+					excluded,
 					|id| {
 						c = others.starts.get(id) ?? a
 						d = others.ends.get(id) ?? a
@@ -2456,7 +2467,7 @@ RouteInternals :: {}.{
 	initial_routes = |ctx, ranks, fan_table| {
 		edge_count = ctx.input.graph.edges.len()
 		var $routes = List.with_capacity(edge_count)
-		var $segments = RouteIndex.segments(ctx.grid, edge_count)
+		var $segments = RouteIndex.segments(edge_count)
 		for edge_index in 0..<edge_count {
 			edge = ctx.input.graph.edges.get(edge_index) ?? { from: 0, to: 0 }
 			route = RouteInternals.route_one(ctx, edge_index, edge, ranks.get(edge_index) ?? { rank: 0, count: 1 }, fan_table.get(edge_index) ?? { from: { rank: 0.U64, count: 1.U64 }, to: { rank: 0.U64, count: 1.U64 } }, { segments: $segments, excluded: RouteInternals.no_edge }, True)
@@ -2571,9 +2582,9 @@ RouteInternals :: {}.{
 					},
 				),
 			)
-			route_segments = label_routes.fold_with_index(RouteIndex.segments(ctx.grid, label_routes.len()), |acc, route, edge| RouteIndex.set_route(acc, edge, RouteInternals.route_points(route)))
+			route_segments = label_routes.fold_with_index(RouteIndex.segments(label_routes.len()), |acc, route, edge| RouteIndex.set_route(acc, edge, RouteInternals.route_points(route)))
 			var $placed = []
-			var $placed_index = RouteIndex.segments(ctx.grid, input.edge_labels.len())
+			var $placed_index = RouteIndex.segments(input.edge_labels.len())
 			for label in input.edge_labels {
 				route = label_routes.get(label.edge) ?? Polyline([])
 				base = RouteInternals.anchor_for(route, label.placement)
@@ -3273,8 +3284,7 @@ expect {
 ## flag. A shared endpoint is harmless. A shared length counts only when
 ## the caller penalizes it. Exclude the route under consideration.
 expect {
-	grid = RouteIndex.grid_for([{ min_x: -10, min_y: -10, max_x: 10, max_y: 10 }], 16)
-	index = RouteIndex.set_route(RouteIndex.segments(grid, 2), 0, [Geom.point(-10, 0), Geom.point(10, 0)])
+	index = RouteIndex.set_route(RouteIndex.segments(2), 0, [Geom.point(-10, 0), Geom.point(10, 0)])
 	paths = [
 		Polyline([Geom.point(0, -8), Geom.point(0, 8)]),
 		Polyline([Geom.point(0, 0), Geom.point(0, 8)]),

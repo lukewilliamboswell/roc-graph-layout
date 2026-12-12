@@ -1,15 +1,6 @@
-## Internal spatial indices for the router: a uniform grid of cells over the
-## drawing, so that a question about one segment or one box reads only the
-## cells it covers instead of every obstacle or every earlier route.
-##
-## `Boxes` is fixed once built and holds obstacles such as node boxes.
-## `Segments` holds route segments; routes are added and removed as the
-## router places and replaces them. Points outside the grid fall into its
-## border cells, so every query is exact wherever the geometry lies: a box
-## is registered in every cell its closed extent touches, and a query reads
-## every cell its own closed extent touches. A box reached through several
-## cells is reported once, from the cell holding the lower corner of its
-## overlap with the query.
+## Internal spatial indices for the router. Fixed obstacle boxes use
+## a uniform grid. Dynamic route segments use a hierarchy of bounds,
+## so even a segment spanning the entire drawing has only one entry.
 RouteIndex :: {}.{
 	Point : { x : F64, y : F64 }
 	Bounds : { min_x : F64, min_y : F64, max_x : F64, max_y : F64 }
@@ -238,15 +229,28 @@ RouteIndex :: {}.{
 
 	# ---- Route segments ----
 
-	## Route segments, each owned by one edge. A segment is registered by its
-	## touching box: its extent grown by 0.000001 on every side, the margin
-	## within which another segment counts as sharing it. Removing a route
-	## marks its segments dead; they stay in the cells and are skipped.
+	# Routes often share a long run at the same position in the path.
+	# Group those segments together, so a query at a busy port can count
+	# an entire subtree in one step. Long routes share the last bucket.
+	#
+	# Each bucket is a stack of complete binary trees. Pushing a leaf
+	# merges equal-sized neighbours, like carrying in binary. That costs
+	# fewer than two nodes per segment over all insertions. Inside a tree,
+	# next skips the whole subtree, so even a full scan needs no stack.
+	Tree : {
+		outer : Bounds,
+		inner : Bounds,
+		size : U64,
+		live : U64,
+		parent : U64,
+		next : U64,
+		first : U64,
+	}
+
 	Segments : {
-		grid : Grid,
 		heads : List(U64),
-		link_segment : List(U64),
-		link_next : List(U64),
+		trees : List(Tree),
+		leaves : List(U64),
 		touch : List(Bounds),
 		starts : List(Point),
 		ends : List(Point),
@@ -259,13 +263,11 @@ RouteIndex :: {}.{
 	no_link : U64
 	no_link = U64.highest
 
-	## An empty set of segments for `edges` routes over a grid of `grid`.
-	segments : Grid, U64 -> Segments
-	segments = |grid, edges| {
-		grid,
-		heads: List.repeat(RouteIndex.no_link, grid.columns * grid.rows),
-		link_segment: [],
-		link_next: [],
+	segments : U64 -> Segments
+	segments = |edges| {
+		heads: List.repeat(RouteIndex.no_link, 8),
+		trees: [],
+		leaves: [],
 		touch: [],
 		starts: [],
 		ends: [],
@@ -278,19 +280,42 @@ RouteIndex :: {}.{
 	touch_box : Point, Point -> Bounds
 	touch_box = |c, d| { min_x: c.x.min(d.x) - 0.000001, min_y: c.y.min(d.y) - 0.000001, max_x: c.x.max(d.x) + 0.000001, max_y: c.y.max(d.y) + 0.000001 }
 
+	# Outer bounds give the weakest hit test among descendants, inner
+	# bounds the strongest. Inner bounds may be inverted. A segment that
+	# spans both extremes still touches every box in the subtree.
+	merge : Tree, Tree, U64 -> Tree
+	merge = |a, b, first| {
+		outer: { min_x: a.outer.min_x.min(b.outer.min_x), min_y: a.outer.min_y.min(b.outer.min_y), max_x: a.outer.max_x.max(b.outer.max_x), max_y: a.outer.max_y.max(b.outer.max_y) },
+		inner: { min_x: a.inner.min_x.max(b.inner.min_x), min_y: a.inner.min_y.max(b.inner.min_y), max_x: a.inner.max_x.min(b.inner.max_x), max_y: a.inner.max_y.min(b.inner.max_y) },
+		size: a.size + b.size,
+		live: a.live + b.live,
+		parent: RouteIndex.no_link,
+		next: b.next,
+		first,
+	}
+
 	## Add `points` as the route of `edge`, replacing any route it had.
 	set_route : Segments, U64, List(Point) -> Segments
 	set_route = |index, edge, points| {
-		{ grid, heads, link_segment, link_next, touch, starts, ends, owners, positions, alive, routes } = index
+		{ heads, trees, leaves, touch, starts, ends, owners, positions, alive, routes } = index
 		previous = routes.get(edge) ?? { first: 0, count: 0 }
 		var $alive = alive
+		var $trees = trees
+		# Removing leaves only weakens the bounds. Repair the counts up
+		# to each root so whole-subtree queries still give exact totals.
 		for k in 0..<previous.count {
-			$alive = $alive.set(previous.first + k, False) ?? []
+			id = previous.first + k
+			$alive = $alive.set(id, False) ?? []
+			var $at = leaves.get(id) ?? RouteIndex.no_link
+			while $at != RouteIndex.no_link {
+				node = $trees.get($at) ?? crash "missing segment ancestor"
+				$trees = $trees.set($at, { ..node, live: node.live - 1 }) ?? []
+				$at = node.parent
+			}
 		}
 		first = starts.len()
 		var $heads = heads
-		var $link_segment = link_segment
-		var $link_next = link_next
+		var $leaves = leaves
 		var $touch = touch
 		var $starts = starts
 		var $ends = ends
@@ -309,16 +334,24 @@ RouteIndex :: {}.{
 					$owners = $owners.append(edge)
 					$positions = $positions.append($position)
 					$alive = $alive.append(True)
+					bucket = $position.min($heads.len() - 1)
 					$position = $position + 1
-					for row in RouteIndex.row_of(grid, box.min_y)..=RouteIndex.row_of(grid, box.max_y) {
-						for column in RouteIndex.column_of(grid, box.min_x)..=RouteIndex.column_of(grid, box.max_x) {
-							cell = row * grid.columns + column
-							link = $link_segment.len()
-							$link_segment = $link_segment.append(id)
-							$link_next = $link_next.append($heads.get(cell) ?? RouteIndex.no_link)
-							$heads = $heads.set(cell, link) ?? []
+					$leaves = $leaves.append($trees.len())
+					var $root = { outer: box, inner: box, first: id, size: 1.U64, live: 1.U64, next: $heads.get(bucket) ?? RouteIndex.no_link, parent: RouteIndex.no_link }
+					while $root.next != RouteIndex.no_link {
+						right = $trees.get($root.next) ?? crash "missing segment tree"
+						if right.size != $root.size {
+							break
 						}
+						# Each existing root index is in trees. The new parent
+						# immediately follows the new left child.
+						left = $trees.len()
+						$trees = $trees.set($root.next, { ..right, parent: left + 1 }) ?? []
+						$trees = $trees.append({ ..$root, parent: left + 1 })
+						$root = RouteIndex.merge($root, right, left)
 					}
+					$heads = $heads.set(bucket, $trees.len()) ?? []
+					$trees = $trees.append($root)
 				}
 				Err(_) => {}
 			}
@@ -326,10 +359,9 @@ RouteIndex :: {}.{
 		}
 		count = $starts.len() - first
 		{
-			grid,
 			heads: $heads,
-			link_segment: $link_segment,
-			link_next: $link_next,
+			trees: $trees,
+			leaves: $leaves,
 			touch: $touch,
 			starts: $starts,
 			ends: $ends,
@@ -340,58 +372,63 @@ RouteIndex :: {}.{
 		}
 	}
 
-	## The live segments, other than those of `excluded`, whose touching box
-	## meets the closed `query`; each once, as segment ids.
+	## Report each live segment meeting the closed query once, excluding one edge.
 	segments_meeting : Segments, Bounds, U64 -> List(U64)
-	segments_meeting = |index, query, excluded| RouteIndex.fold_meeting(index, query, excluded, [], |ids, id| ids.append(id))
+	segments_meeting = |index, query, excluded| RouteIndex.fold_meeting(index, query, excluded, [], |ids, id| ids.append(id), |_| False)
 
-	# Counting touches for a candidate path only needs a running sum.
-	fold_meeting : Segments, Bounds, U64, a, (a, U64 -> a) -> a
-	fold_meeting = |index, query, excluded, initial, visit| {
-		grid = index.grid
-		c0 = RouteIndex.column_of(grid, query.min_x)
-		c1 = RouteIndex.column_of(grid, query.max_x)
-		r0 = RouteIndex.row_of(grid, query.min_y)
-		r1 = RouteIndex.row_of(grid, query.max_y)
+	any_meeting : Segments, Bounds, U64, (U64 -> Bool) -> Bool
+	any_meeting = |index, query, excluded, test| RouteIndex.fold_meeting(index, query, excluded, False, |_, id| test(id), |found| found)
+
+	fold_meeting : Segments, Bounds, U64, a, (a, U64 -> a), (a -> Bool) -> a
+	fold_meeting = |index, query, excluded, initial, visit, done| {
 		var $found = initial
-		for row in r0..=r1 {
-			for column in c0..=c1 {
-				var $link = index.heads.get(row * grid.columns + column) ?? RouteIndex.no_link
-				while $link != RouteIndex.no_link {
-					id = index.link_segment.get($link) ?? 0
-					if (index.alive.get(id) ?? False) and (index.owners.get(id) ?? excluded) != excluded {
-						box = index.touch.get(id) ?? query
-						if RouteIndex.overlaps(query, box) and RouteIndex.reported_here(grid, query, box, column, row) {
-							$found = visit($found, id)
+		for head in index.heads {
+			var $at = head
+			while $at != RouteIndex.no_link {
+				node = index.trees.get($at) ?? crash "missing segment tree"
+				$at = node.next
+				if node.live > 0 and RouteIndex.overlaps(query, node.outer) {
+					if node.size > 1 {
+						$at = node.first
+					} else if (index.owners.get(node.first) ?? excluded) != excluded {
+						$found = visit($found, node.first)
+						if done($found) {
+							return $found
 						}
 					}
-					$link = index.link_next.get($link) ?? RouteIndex.no_link
 				}
 			}
 		}
 		$found
 	}
 
-	## How many live segments of routes other than `excluded` segment `a`-`b`
-	## touches. Matches counting `segment_hits(a, b, touch_box(c, d))` over every
-	## segment `c`-`d` of every such route.
+	## Count live segments hit by this leg, subtracting the excluded
+	## route once after counting to permit whole-subtree shortcuts.
 	touching : Segments, Point, Point, U64 -> U64
 	touching = |index, a, b, excluded| {
-		if a.x != b.x and a.y != b.y {
-			0
-		} else {
-			RouteIndex.fold_meeting(
-				index,
-				RouteIndex.segment_extent(a, b),
-				excluded,
-				0,
-				|count, id| if RouteIndex.segment_hits(a, b, index.touch.get(id) ?? RouteIndex.segment_extent(a, b)) {
-					count + 1
-				} else {
-					count
-				},
-			)
+		var $hits = 0.U64
+		for head in index.heads {
+			var $at = head
+			while $at != RouteIndex.no_link {
+				node = index.trees.get($at) ?? crash "missing segment tree"
+				$at = node.next
+				if node.live > 0 and RouteIndex.segment_hits(a, b, node.outer) {
+					if node.size == 1 or RouteIndex.segment_hits(a, b, node.inner) {
+						$hits = $hits + node.live
+					} else {
+						$at = node.first
+					}
+				}
+			}
 		}
+		route = index.routes.get(excluded) ?? { first: 0, count: 0 }
+		for k in 0..<route.count {
+			box = index.touch.get(route.first + k) ?? crash "missing excluded segment"
+			if RouteIndex.segment_hits(a, b, box) {
+				$hits = $hits - 1
+			}
+		}
+		$hits
 	}
 
 	## The touching box of every live segment of routes other than `excluded`.

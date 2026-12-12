@@ -73,8 +73,7 @@ hits = |a, b, box| RouteIndex.segment_hits(a, b, box)
 ## every fifth, as the router does when it improves routes.
 edited : Shape -> RouteIndex.Segments
 edited = |s| {
-	grid = RouteIndex.grid_for(s.boxes, s.boxes.len() + s.routes.len())
-	first = s.routes.fold_with_index(RouteIndex.segments(grid, s.routes.len()), |acc, points, edge| RouteIndex.set_route(acc, edge, points))
+	first = s.routes.fold_with_index(RouteIndex.segments(s.routes.len()), |acc, points, edge| RouteIndex.set_route(acc, edge, points))
 	s.routes.fold_with_index(
 		first,
 		|acc, _, edge| if edge % 5 == 4 {
@@ -229,3 +228,31 @@ expect {
 # Keep the existing growth bounds on that same quantity.
 allocation_calls : Star.Stats -> U64
 allocation_calls = |stats| stats.allocs + stats.reallocs
+
+# Long runs with a shared port, disjoint intervals spanned by a single
+# query, and repeated turns in the last bucket. Edits leave dead leaves
+# below several complete trees. A query on the touching margin lists a
+# segment even when it misses the open interior used for counting.
+expect {
+	p = |x, y| { x, y }
+	routes = List.repeat(0, 33).map_with_index(
+		|_, i| {
+			x = (i + 1).to_f64() * 1000
+			[p(0, 0), p(x, 0), p(x, 1), p(x + 2, 1), p(x + 2, 0), p(x, 0), p(x, 1), p(x, 1), p(x, 2), p(x + 2, 2), p(x + 2, 3)]
+		},
+	)
+	[routes, routes.map_with_index(|_, i| routes.get(routes.len() - i - 1) ?? []), List.repeat(routes.first() ?? [], 33)].all(
+		|paths| check({
+			boxes: [],
+			routes: paths,
+			queries: [
+				{ a: p(0, 0), b: p(0, 0) },
+				{ a: p(0, 0.000001), b: p(40000, 0.000001) },
+				{ a: p(40000, 1), b: p(0, 1) },
+				{ a: p(0, 2), b: p(40000, 2) },
+				{ a: p(1000, 4), b: p(1000, -1) },
+				{ a: p(7002, -1), b: p(7002, 4) },
+			],
+		}),
+	)
+}
