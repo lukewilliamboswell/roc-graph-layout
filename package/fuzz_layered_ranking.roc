@@ -50,6 +50,13 @@ test = |bytes| {
 	if actual != expected {
 		crash "rank refinement disagrees with full cut recomputation"
 	}
+	# Force both immediate and mid-solve fallback to cut traversal.
+	if mode % 8 != 0 {
+		budget = (mode % 7).to_u64() * edges.len()
+		if LayeredRank.incremental(n, edges, weights, spans, forest.ranks, forest.tree, cap, budget) != expected {
+			crash "crossing index budget changed the result"
+		}
+	}
 	ranks = LayeredRank.rank(n, edges, weights, spans)
 	if ranks.len() != n or ranks != LayeredRank.normalize(n, edges, expected) or ranks != LayeredRank.rank(n, edges, weights, spans) {
 		crash "ranks are missing, misaligned, or inconsistent"
