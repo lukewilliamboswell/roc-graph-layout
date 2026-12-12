@@ -362,6 +362,69 @@ LayeredFlowRoute :: {}.{
 		}
 	}
 
+	## Only segments whose spans overlap or come within one of the two
+	## conflict thresholds can affect one another. Walk those pairs in
+	## start order. Disjoint copies no longer compare every pair of lanes.
+	dependencies : List(Segment), F64, F64 -> { gap : Gap, critical_count : I64 }
+	dependencies = |segs, critical_threshold, conflict_threshold| {
+		margin = critical_threshold.max(conflict_threshold)
+		active = LayeredFlowRoute.upto(segs.len()).keep_if(|i| !LayeredFlowRoute.straight(segs.get(i) ?? crash "missing lane segment"))
+		start = |i| (segs.get(i) ?? crash "missing lane segment").start
+		order = LayeredFlowGraph.sort_by(active, |a, b| if (start(a) < start(b)) -1 else if (start(a) > start(b)) 1 else 0)
+		var $gap = { segs, deps: [], critical_threshold, conflict_threshold }
+		var $critical_count = 0
+		for k in 0..<order.len() {
+			i = order.get(k) ?? crash "missing lane index"
+			end = (segs.get(i) ?? crash "missing lane segment").end
+			var $next = k + 1
+			while $next < order.len() {
+				j = order.get($next) ?? crash "missing lane index"
+				# Check both directions of the floating-point comparison used
+				# by count_conflicts, including a touching endpoint.
+				if start(j) > end + margin and start(j) - margin > end {
+					break
+				}
+				(updated, count) = LayeredFlowRoute.create_dependency($gap, i.min(j), i.max(j))
+				$gap = updated
+				$critical_count = $critical_count + count
+				$next = $next + 1
+			}
+		}
+		# Cycle handling uses the original pair order. Two stable counting
+		# passes restore it in linear time, preserving ties within a pair.
+		by_second = LayeredFlowRoute.by_endpoint($gap.deps, segs.len(), |d| d.source.max(d.target))
+		deps = LayeredFlowRoute.by_endpoint(by_second, segs.len(), |d| d.source.min(d.target))
+		{ gap: { ..$gap, deps }, critical_count: $critical_count }
+	}
+
+	by_endpoint : List(Dependency), U64, (Dependency -> U64) -> List(Dependency)
+	by_endpoint = |deps, count, key| {
+		if deps.len() < 2 {
+			return deps
+		}
+		# Every key names an existing segment. Each input fills the next
+		# position in its own disjoint range of the output.
+		var $next = List.repeat(0, count)
+		for d in deps {
+			i = key(d)
+			$next = $next.set(i, ($next.get(i) ?? 0) + 1) ?? []
+		}
+		var $offset = 0
+		for i in 0..<count {
+			size = $next.get(i) ?? 0
+			$next = $next.set(i, $offset) ?? []
+			$offset = $offset + size
+		}
+		var $out = List.repeat(LayeredFlowRoute.no_dep, deps.len())
+		for d in deps {
+			i = key(d)
+			index = $next.get(i) ?? crash "missing lane dependency range"
+			$out = $out.set(index, d) ?? []
+			$next = $next.set(i, index + 1) ?? []
+		}
+		$out
+	}
+
 	## The lanes of one gap: returns how many lanes it needs.
 	route_gap : Model, List(U64), List(U64), F64, F64, LayeredFlowRandom.Random, List(Bool) -> { model : Model, slots : U64, random : LayeredFlowRandom.Random, mapped : List(Bool) }
 	route_gap = |m0, left_nodes, right_nodes, start_pos, edge_spacing, random0, mapped0| {
@@ -414,18 +477,10 @@ LayeredFlowRoute :: {}.{
 			$best
 		}
 		critical_threshold = 0.2 * min_diff(segments0.fold([], |a, s| a.concat(s.incoming))).min(min_diff(segments0.fold([], |a, s| a.concat(s.outgoing))))
-		var $gap = { segs: segments0, deps: [], critical_threshold, conflict_threshold: 0.5 * edge_spacing }
-		var $critical_count = 0
-		n0 = segments0.len()
-		for i in 0..<n0 {
-			for j in (i + 1)..<n0 {
-				(g1, c) = LayeredFlowRoute.create_dependency($gap, i, j)
-				$gap = g1
-				$critical_count = $critical_count + c
-			}
-		}
+		initial = LayeredFlowRoute.dependencies(segments0, critical_threshold, 0.5 * edge_spacing)
+		var $gap = initial.gap
 		var $random = random0
-		if $critical_count >= 2 {
+		if initial.critical_count >= 2 {
 			(r1, cycle_deps) = LayeredFlowRoute.detect_cycles($gap, True, $random)
 			$random = r1
 			$gap = LayeredFlowRoute.split_segments($gap, cycle_deps)
@@ -658,6 +713,8 @@ LayeredFlowRoute :: {}.{
 		var $next_sink = mark_base - 1
 		var $next_source = mark_base + 1
 		var $random = random0
+		# The adjacency tables include only live dependencies whose ends
+		# are in 0..<n. All queues and state arrays use those same indices.
 		update = |state, node| {
 			var $st = state
 			for k in outs_of(node) {
@@ -666,9 +723,9 @@ LayeredFlowRoute :: {}.{
 					t = d.target
 					if ($st.mark.get(t) ?? 0) < 0 and d.weight > 0 {
 						iw = ($st.in_w.get(t) ?? 0) - d.weight
-						$st = { ..$st, in_w: $st.in_w.set(t, iw) ?? $st.in_w }
+						$st = { ..$st, in_w: $st.in_w.set(t, iw) ?? [] }
 						if d.critical {
-							$st = { ..$st, crit_in: $st.crit_in.set(t, ($st.crit_in.get(t) ?? 0) - d.weight) ?? $st.crit_in }
+							$st = { ..$st, crit_in: $st.crit_in.set(t, ($st.crit_in.get(t) ?? 0) - d.weight) ?? [] }
 						}
 						if iw <= 0 and ($st.out_w.get(t) ?? 0) > 0 {
 							$st = { ..$st, sources: $st.sources.append(t) }
@@ -682,9 +739,9 @@ LayeredFlowRoute :: {}.{
 					s = d.source
 					if ($st.mark.get(s) ?? 0) < 0 and d.weight > 0 {
 						ow = ($st.out_w.get(s) ?? 0) - d.weight
-						$st = { ..$st, out_w: $st.out_w.set(s, ow) ?? $st.out_w }
+						$st = { ..$st, out_w: $st.out_w.set(s, ow) ?? [] }
 						if d.critical {
-							$st = { ..$st, crit_out: $st.crit_out.set(s, ($st.crit_out.get(s) ?? 0) - d.weight) ?? $st.crit_out }
+							$st = { ..$st, crit_out: $st.crit_out.set(s, ($st.crit_out.get(s) ?? 0) - d.weight) ?? [] }
 						}
 						if ow <= 0 and ($st.in_w.get(s) ?? 0) > 0 {
 							$st = { ..$st, sinks: $st.sinks.append(s) }
@@ -701,10 +758,10 @@ LayeredFlowRoute :: {}.{
 				s = $state.sinks.first() ?? 0
 				$state = { ..$state, sinks: $state.sinks.drop_first(1) }
 				if $unprocessed.get(s) ?? False {
-					$unprocessed = $unprocessed.set(s, False) ?? $unprocessed
+					$unprocessed = $unprocessed.set(s, False) ?? []
 					$remaining = $remaining - 1
 				}
-				$state = { ..$state, mark: $state.mark.set(s, $next_sink) ?? $state.mark }
+				$state = { ..$state, mark: $state.mark.set(s, $next_sink) ?? [] }
 				$next_sink = $next_sink - 1
 				$state = update($state, s)
 			}
@@ -712,28 +769,24 @@ LayeredFlowRoute :: {}.{
 				s = $state.sources.first() ?? 0
 				$state = { ..$state, sources: $state.sources.drop_first(1) }
 				if $unprocessed.get(s) ?? False {
-					$unprocessed = $unprocessed.set(s, False) ?? $unprocessed
+					$unprocessed = $unprocessed.set(s, False) ?? []
 					$remaining = $remaining - 1
 				}
-				$state = { ..$state, mark: $state.mark.set(s, $next_source) ?? $state.mark }
+				$state = { ..$state, mark: $state.mark.set(s, $next_source) ?? [] }
 				$next_source = $next_source + 1
 				$state = update($state, s)
 			}
-			# The unprocessed set iterates by mark, as a tree set ordered by
-			# marks does.
-			candidates = LayeredFlowGraph.sort_by(
-				LayeredFlowRoute.upto(n).keep_if(|i| $unprocessed.get(i) ?? False),
-				|a, b| {
-					ma = $state.mark.get(a) ?? 0
-					mb = $state.mark.get(b) ?? 0
-					if (ma < mb) -1 else if (ma > mb) 1 else 0
-				},
-			)
+			# Each unprocessed mark is still -1-index. Visiting the indices
+			# backwards keeps the same tie order without sorting them again.
+			if $remaining == 0 {
+				break
+			}
 			var $max_flow = -2147483648
 			var $max_segments = []
 			var $stop = False
-			for c in candidates {
-				if !$stop {
+			for i in 0..<n {
+				c = n - 1 - i
+				if !$stop and ($unprocessed.get(c) ?? False) {
 					if !critical_only and ($state.crit_out.get(c) ?? 0) > 0 and ($state.crit_in.get(c) ?? 0) <= 0 {
 						$max_segments = [c]
 						$stop = True
@@ -754,10 +807,10 @@ LayeredFlowRoute :: {}.{
 				$random = r
 				node = $max_segments.get(pick) ?? 0
 				if $unprocessed.get(node) ?? False {
-					$unprocessed = $unprocessed.set(node, False) ?? $unprocessed
+					$unprocessed = $unprocessed.set(node, False) ?? []
 					$remaining = $remaining - 1
 				}
-				$state = { ..$state, mark: $state.mark.set(node, $next_source) ?? $state.mark }
+				$state = { ..$state, mark: $state.mark.set(node, $next_source) ?? [] }
 				$next_source = $next_source + 1
 				$state = update($state, node)
 			}
@@ -1013,6 +1066,7 @@ LayeredFlowRoute :: {}.{
 		adj = LayeredFlowRoute.adjacency(n, deps.map(|d| { ..d, alive: True }))
 		outs_of = |i| LayeredFlowRoute.adjacent_out(adj, i).map(|k| deps.get(k) ?? LayeredFlowRoute.no_dep)
 		ins_of = |i| LayeredFlowRoute.adjacent_in(adj, i).map(|k| deps.get(k) ?? LayeredFlowRoute.no_dep)
+		# As above, adjacency excludes dependencies outside these arrays.
 		var $slot = List.repeat(0, n)
 		var $in_w = List.repeat(0, n).map_with_index(|_, i| ins_of(i).len().to_i64_wrap())
 		var $out_w = List.repeat(0, n).map_with_index(|_, i| outs_of(i).len().to_i64_wrap())
@@ -1034,10 +1088,10 @@ LayeredFlowRoute :: {}.{
 			$head = $head + 1
 			for d in outs_of(i) {
 				t = d.target
-				$slot = $slot.set(t, ($slot.get(t) ?? 0).max(($slot.get(i) ?? 0) + 1)) ?? $slot
+				$slot = $slot.set(t, ($slot.get(t) ?? 0).max(($slot.get(i) ?? 0) + 1)) ?? []
 				$max_rank = $max_rank.max($slot.get(t) ?? 0)
 				w = ($in_w.get(t) ?? 0) - 1
-				$in_w = $in_w.set(t, w) ?? $in_w
+				$in_w = $in_w.set(t, w) ?? []
 				if w == 0 {
 					$sources = $sources.append(t)
 				}
@@ -1045,7 +1099,7 @@ LayeredFlowRoute :: {}.{
 		}
 		if $max_rank > -1 {
 			for i in $rightward {
-				$slot = $slot.set(i, $max_rank) ?? $slot
+				$slot = $slot.set(i, $max_rank) ?? []
 			}
 			var $h = 0
 			while $h < $rightward.len() {
@@ -1055,9 +1109,9 @@ LayeredFlowRoute :: {}.{
 					s = d.source
 					source_seg = segments.get(s) ?? LayeredFlowRoute.no_segment
 					if source_seg.incoming.is_empty() {
-						$slot = $slot.set(s, ($slot.get(s) ?? 0).min(($slot.get(i) ?? 0) - 1)) ?? $slot
+						$slot = $slot.set(s, ($slot.get(s) ?? 0).min(($slot.get(i) ?? 0) - 1)) ?? []
 						w = ($out_w.get(s) ?? 0) - 1
-						$out_w = $out_w.set(s, w) ?? $out_w
+						$out_w = $out_w.set(s, w) ?? []
 						if w == 0 {
 							$rightward = $rightward.append(s)
 						}
@@ -1169,4 +1223,44 @@ expect {
 	d = LayeredFlowGraph.node($m, setup.node_of.get(3) ?? 0)
 	root = LayeredFlowGraph.graph($m, 0)
 	group.width == 507.484375 and group.height == 479 and group.margin.top == 9.2421875 and d.x + root.offset_x + root.padding.left == 569.484375
+}
+
+## Compare the sweep with all pairs, including input order and ties.
+## The same spans arrive sorted, reversed and interleaved. Touching ends,
+## straight segments and closely spaced ports exercise both thresholds.
+expect {
+	segment = |a, b| LayeredFlowRoute.with_extent({
+		..LayeredFlowRoute.no_segment,
+		incoming: [a],
+		outgoing: [b],
+	})
+	spans = [
+		segment(-10, 5),
+		segment(0, 0),
+		segment(1, 6),
+		segment(6, 1),
+		segment(1, 45),
+		segment(12, 5),
+		segment(12, 19),
+		segment(17, 20),
+		segment(20.25, 21),
+		segment(70, 80),
+	]
+	orders = [[], spans, spans.rev(), spans.drop_first(4).concat(spans.take_first(4)), List.repeat(segment(1, 6), 8)]
+	orders.all(
+		|segs| [(0, 0), (0.25, 0.5), (0.5, 0.25), (1, 6)].all(
+			|(critical_threshold, conflict_threshold)| {
+				var $gap = { segs, deps: [], critical_threshold, conflict_threshold }
+				var $critical_count = 0
+				for i in 0..<segs.len() {
+					for j in (i + 1)..<segs.len() {
+						(updated, count) = LayeredFlowRoute.create_dependency($gap, i, j)
+						$gap = updated
+						$critical_count = $critical_count + count
+					}
+				}
+				LayeredFlowRoute.dependencies(segs, critical_threshold, conflict_threshold) == { gap: $gap, critical_count: $critical_count }
+			},
+		),
+	)
 }

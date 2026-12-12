@@ -11,9 +11,8 @@ import LayeredFlowGraph
 import LayeredFlowImport
 import LayeredFlowRandom
 
-## The placement and routing phases together (routing needs each inner
-## graph placed and sized first): every edge's bends are finite, and every
-## bend lies inside its graph's box.
+## Place and route each inner graph before its parent. Every bend and
+## graph size must be finite.
 
 Input : { model : LayeredFlowGraph.Model, randoms : List(LayeredFlowRandom.Random) }
 
@@ -88,13 +87,23 @@ test = |bytes|
 	}
 
 target = Fuzz.target_with!({
-	examples: [],
+	examples: [
+		Fuzz.example({ name: "separate lane bundles", revision: "1", make: || [10, 42] }),
+	],
 	name: "graph-layout-flow-routing",
 	generator: Fuzz.raw_bytes,
 	test!,
 	show: |bytes| LayeredFlowFuzz.text(bytes, 1),
 })
 
+## fuzz regression: two independent lane bundles grew quadratically when
+## repeated. The named example also runs the allocation check natively.
+expect {
+	_ = test([10, 42])
+	True
+}
+
+## Exercise a generated mix of statements and sizes.
 expect {
 	_ = test([0].concat("abcdefghijklmnopqrstuvwxyz0123456789".to_utf8()))
 	True
