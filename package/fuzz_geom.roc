@@ -26,7 +26,10 @@ test = |bytes| {
 }
 
 target = Fuzz.target_with({
-	examples: [],
+	examples: [
+		Fuzz.example({ name: "diagonal through a corner", revision: "1", make: || [20, 20, 24, 12, 60, 45] }),
+		Fuzz.example({ name: "zero width at a negative center", revision: "1", make: || [4, 8, 0, 14, 28, 26] }),
+	],
 	name: "graph-layout-geom",
 	generator: Fuzz.list(Fuzz.u8, 8),
 	test,

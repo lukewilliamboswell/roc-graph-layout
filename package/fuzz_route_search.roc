@@ -259,7 +259,10 @@ test! = |bytes| {
 }
 
 target = Fuzz.target_with!({
-	examples: [],
+	examples: [
+		Fuzz.example({ name: "detour around a zero width wall", revision: "1", make: || [1, 0, 0, 1, 4, 1, 2, 0, 0, 0, 2, 0, 0, 3] }),
+		Fuzz.example({ name: "short detour shares a previous route", revision: "1", make: || [1, 1, 0, 3, 8, 3, 1, 2, 0, 0, 3, 2, 3, 4].concat(List.repeat(0, 46)).concat([0, 2, 8]) }),
+	],
 	name: "graph-layout-route-search",
 	generator: Fuzz.raw_bytes,
 	test!,

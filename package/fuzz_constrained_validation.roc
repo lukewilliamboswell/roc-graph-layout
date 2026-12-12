@@ -86,7 +86,10 @@ test = |bytes| {
 }
 
 target = Fuzz.target_with({
-	examples: [],
+	examples: [
+		Fuzz.example({ name: "opposing separations", revision: "1", make: || [4, 19, 0, 11, 0] }),
+		Fuzz.example({ name: "separation inside an alignment", revision: "1", make: || [2, 7, 1, 17, 1] }),
+	],
 	name: "graph-layout-constrained-validation",
 	generator: Fuzz.list(Fuzz.u8, 32),
 	test,

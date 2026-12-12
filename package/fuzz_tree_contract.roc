@@ -77,7 +77,10 @@ test = |bytes| {
 }
 
 target = Fuzz.target_with({
-	examples: [],
+	examples: [
+		Fuzz.example({ name: "leftward tree with counterclockwise rings", revision: "1", make: || [16, 8, 21, 6, 8, 30, 2, 10, 17, 6, 14, 3, 22, 17, 2, 7, 14, 9, 12, 160, 1] }),
+		Fuzz.example({ name: "point leaves with zero gaps", revision: "1", make: || [22, 18, 16, 12, 0, 0, 0, 0, 8, 24] }),
+	],
 	name: "graph-layout-tree-contract",
 	generator: Fuzz.list(Fuzz.u8, 32),
 	test,

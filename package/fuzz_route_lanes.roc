@@ -95,7 +95,10 @@ test! = |bytes| {
 }
 
 target = Fuzz.target_with!({
-	examples: [],
+	examples: [
+		Fuzz.example({ name: "overlapping and touching horizontal spans", revision: "1", make: || [5, 12].concat(List.repeat(0, 8)).concat([0, 3, 6, 1, 3, 6, 0, 3, 0, 0, 3, 6, 4, 1, 6]) }),
+		Fuzz.example({ name: "coincident vertical spans with zero gap", revision: "1", make: || [4].concat(List.repeat(0, 9)).concat([2, 3, 7, 2, 3, 7, 2, 3, 7, 2, 0, 7]) }),
+	],
 	name: "graph-layout-route-lanes",
 	generator: Fuzz.raw_bytes,
 	test!,

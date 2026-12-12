@@ -294,7 +294,19 @@ test! = |bytes| {
 }
 
 target = Fuzz.target_with!({
-	examples: [],
+	examples: [
+		Fuzz.example({
+			name: "replace and remove crossing routes",
+			revision: "1",
+			make: || {
+				boxes = [2, 5, 2].concat(List.repeat(0, 7)).concat([4, 3, 2, 2, 6, 3, 0, 2])
+				lengths = [2, 2, 1, 2, 2, 0, 0, 1, 0, 1]
+				paths = [1, 4, 8, 7, 0, 0, 0, 0, 5, 2, 8, 7, 0, 0, 0, 0, 2, 6, 7, 0, 0, 0, 0, 0, 6, 1, 9, 2, 0, 0, 0, 0, 1, 5, 9, 6]
+				queries = [0, 4, 0, 10, 5, 0, 1, 9, 6, 2, 1, 7]
+				boxes.concat(List.repeat(0, 42)).concat(lengths).concat(paths).concat(List.repeat(0, 14)).concat(queries)
+			},
+		}),
+	],
 	name: "graph-layout-route-index",
 	generator: Fuzz.raw_bytes,
 	test!,

@@ -163,7 +163,10 @@ test = |bytes| {
 }
 
 target = Fuzz.target_with({
-	examples: [],
+	examples: [
+		Fuzz.example({ name: "siblings in reverse node order", revision: "1", make: || [2, 24, 16, 8, 32].concat(List.repeat(0, 26)).concat([1, 0, 1, 2, 3, 4, 5]).concat(List.repeat(0, 10)).concat([0, 1]) }),
+		Fuzz.example({ name: "rows with reserved headers", revision: "1", make: || [3, 6, 14, 20, 6, 0, 0].concat(List.repeat(0, 23)).concat([6, 0, 1]).concat(List.repeat(0, 49)).concat([1, 0, 1]).concat(List.repeat(0, 9)).concat([8, 0, 3]) }),
+	],
 	name: "graph-layout-compound",
 	generator: Fuzz.list(Fuzz.u8, 128),
 	test,

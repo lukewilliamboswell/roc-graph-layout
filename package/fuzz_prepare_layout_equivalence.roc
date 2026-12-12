@@ -52,7 +52,10 @@ test = |bytes| {
 }
 
 target = Fuzz.target_with({
-	examples: [],
+	examples: [
+		Fuzz.example({ name: "parallel edges and an isolated node", revision: "1", make: || [4, 4, 30, 12, 8, 24, 15, 9, 12, 12, 0, 1, 0, 1, 1, 2, 2, 2, 14, 8, 42] }),
+		Fuzz.example({ name: "cycle with zero iterations", revision: "1", make: || [3, 3, 4, 4, 12, 8, 0, 0, 0, 1, 1, 2, 2, 0, 10, 0, 17] }),
+	],
 	name: "graph-layout-prepare-equivalence",
 	generator: Fuzz.list(Fuzz.u8, 96),
 	test,

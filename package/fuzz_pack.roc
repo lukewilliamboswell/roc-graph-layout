@@ -54,7 +54,10 @@ test = |bytes| {
 }
 
 target = Fuzz.target_with({
-	examples: [],
+	examples: [
+		Fuzz.example({ name: "tall and wide boxes with gaps", revision: "1", make: || [4, 30, 4, 5, 27, 5, 27, 30, 4].concat(List.repeat(0, 15)).concat([6, 7]) }),
+		Fuzz.example({ name: "zero width and height among squares", revision: "1", make: || [5, 12, 12, 0, 6, 9, 0, 0, 0, 12, 12] }),
+	],
 	name: "graph-layout-pack",
 	generator: Fuzz.list(Fuzz.u8, 28),
 	test,

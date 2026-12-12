@@ -70,7 +70,10 @@ test = |bytes| {
 }
 
 target = Fuzz.target_with({
-	examples: [],
+	examples: [
+		Fuzz.example({ name: "exact path with wide gaps", revision: "1", make: || [2, 39, 8, 16, 12, 6, 4, 32, 18, 9, 42] }),
+		Fuzz.example({ name: "aligned path with two pivots", revision: "1", make: || [4, 11, 8, 14, 9, 6, 20, 16, 24, 11, 3, 4, 6, 8, 7] }),
+	],
 	name: "graph-layout-constrained-rules",
 	generator: Fuzz.list(Fuzz.u8, 64),
 	test,
