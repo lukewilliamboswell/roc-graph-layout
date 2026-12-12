@@ -305,12 +305,53 @@ StressKernel :: {}.{
 		}
 	}
 
+	# Parallel edges affect the physical unit, which the caller has
+	# already computed. For hop distances a neighbor is needed only
+	# once. Avoid allocating another graph when all neighbors differ.
+	distinct_neighbors : Paths.Adjacency -> Paths.Adjacency
+	distinct_neighbors = |adj| {
+		n = Paths.node_count_of(adj)
+		var $seen = List.repeat(n, n)
+		var $count = 0.U64
+		for i in 0..<n {
+			start = adj.offsets.get(i) ?? 0
+			stop = adj.offsets.get(i + 1) ?? 0
+			for k in start..<stop {
+				j = adj.neighbors.get(k) ?? crash "missing neighbor"
+				if $seen.get(j) != Ok(i) {
+					$seen = $seen.set(j, i) ?? []
+					$count = $count + 1
+				}
+			}
+		}
+		if $count == adj.neighbors.len() {
+			return adj
+		}
+		# Use a fresh generation for each row. All neighbors are
+		# valid source indices, so every marker has an allocated slot.
+		var $offsets = List.with_capacity(n + 1)
+		var $neighbors = List.with_capacity($count)
+		for i in 0..<n {
+			$offsets = $offsets.append($neighbors.len())
+			start = adj.offsets.get(i) ?? 0
+			stop = adj.offsets.get(i + 1) ?? 0
+			for k in start..<stop {
+				j = adj.neighbors.get(k) ?? crash "missing neighbor"
+				if $seen.get(j) != Ok(n + 1 + i) {
+					$seen = $seen.set(j, n + 1 + i) ?? []
+					$neighbors = $neighbors.append(j)
+				}
+			}
+		}
+		{ offsets: $offsets.append($neighbors.len()), neighbors: $neighbors }
+	}
+
 	## Group members once, preserving source order within each component.
 	## Rows stay indexed by source even when components are interleaved.
 	exact_table : Paths.Adjacency, F64, { labels : List(U64), count : U64 } -> ExactTable
-	exact_table = |adj, unit, components| {
+	exact_table = |raw, unit, components| {
 		n = components.labels.len()
-		if adj.neighbors.is_empty() or !(unit > 0 and F64.is_finite(unit)) {
+		if raw.neighbors.is_empty() or !(unit > 0 and F64.is_finite(unit)) {
 			return StressKernel.empty_table
 		}
 		var $ends = List.repeat(0.U64, components.count + 1)
@@ -321,7 +362,17 @@ StressKernel :: {}.{
 			$ends = $ends.set(c + 1, ($ends.get(c + 1) ?? 0) + ($ends.get(c) ?? 0)) ?? []
 		}
 		ends = $ends
-		parts = StressKernel.classify(adj, components, ends)
+		original = StressKernel.classify(raw, components, ends)
+		adj = if original.any(|part| part.shape == General) {
+			StressKernel.distinct_neighbors(raw)
+		} else {
+			raw
+		}
+		parts = if adj.neighbors.len() == raw.neighbors.len() {
+			original
+		} else {
+			StressKernel.classify(adj, components, ends)
+		}
 		var $cursor = List.repeat(0.U64, components.count)
 		var $members = List.repeat(0.U64, n)
 		var $rows = List.with_capacity(n)
@@ -433,6 +484,15 @@ StressKernel :: {}.{
 		if $pairs == 0 {
 			return { rows, members, unit, forest, values: [], terms: $terms }
 		}
+		# A nonadjacent pair can only have neighbors among the other
+		# count-2 vertices. If the degrees sum to more, they share a
+		# neighbor. Counting distinct neighbors makes this a proof even
+		# when the input contains parallel edges in either direction.
+		var $minimum = List.repeat(n, components.count)
+		for i in 0..<n {
+			c = components.labels.get(i) ?? crash "missing component"
+			$minimum = $minimum.set(c, ($minimum.get(c) ?? n).min(StressKernel.degree(adj, i))) ?? []
+		}
 		# Mark on enqueue. The source doubles as a generation number so
 		# a short traversal never has to clear a graph-sized array.
 		var $visits = List.repeat({ source: n, hops: 0.F64 }, n)
@@ -445,7 +505,15 @@ StressKernel :: {}.{
 				var $tail = 1.U64
 				$queue = $queue.set(0, i) ?? []
 				$visits = $visits.set(i, { source: i, hops: 0 }) ?? []
-				while $head < $tail {
+				count = row.stop - row.start
+				c = components.labels.get(i) ?? crash "missing component"
+				two_hops = StressKernel.degree(adj, i) + ($minimum.get(c) ?? 0) >= count - 1
+				limit = if two_hops {
+					1
+				} else {
+					count
+				}
+				while $head < $tail and $head < limit and $tail < count {
 					node = $queue.get($head) ?? crash "missing queued node"
 					$head = $head + 1
 					hops = ($visits.get(node) ?? crash "missing queued visit").hops + 1
@@ -463,7 +531,16 @@ StressKernel :: {}.{
 				}
 				for k in (row.here + 1)..<row.stop {
 					j = members.get(k) ?? crash "missing component member"
-					d = ($visits.get(j) ?? crash "missing distance").hops * unit
+					visit = $visits.get(j) ?? crash "missing distance"
+					d = (
+						if visit.source == i {
+							visit.hops
+						} else if two_hops {
+							2.F64
+						} else {
+							crash "component member unreachable"
+						}
+					) * unit
 					$values = $values.append(d)
 					if F64.is_finite(d) and d > 0 {
 						$terms = $terms + 1
@@ -780,14 +857,13 @@ StressKernel :: {}.{
 	}
 }
 
-## A parallel edge makes the first component use the general table
-## for (0, 2), (0, 4) and (2, 4). The path (1, 3) and the isolated
-## node need no entries. Both representations preserve source order.
+## A parallel edge leaves the first component's hop distances
+## unchanged. Both paths retain source order and need no pair table.
 expect {
 	adj = Paths.adjacency(6, [{ from: 4, to: 2 }, { from: 1, to: 3 }, { from: 2, to: 0 }, { from: 2, to: 0 }, { from: 5, to: 5 }])
 	table = StressKernel.exact_table(adj, 2, Paths.components(adj))
 	points = [Geom.point(0, 0), Geom.point(5, 3), Geom.point(2, 0), Geom.point(5, 5), Geom.point(4, 0), Geom.point(-1, 3)]
-	table.members == [0, 2, 4, 1, 3, 5] and table.values == [2, 4, 2]
+	table.members == [0, 2, 4, 1, 3, 5] and table.values.is_empty()
 		and StressKernel.stress_of(points, AllPairs(table)) == 0
 		and StressKernel.stress_of(List.repeat(Geom.point(0, 0), 6), AllPairs(table)) == 4
 		and StressKernel.exact_step(points, { data: table, pin_at: List.repeat(Free, 6) }).next == points
@@ -923,4 +999,24 @@ expect {
 	actual = StressKernel.exact_step(points, { data, pin_at: pins })
 	bits = |pt| (pt.x.to_bits(), pt.y.to_bits())
 	actual.next.map(bits) == reference.map(bits) and actual.stress.to_bits() == StressKernel.stress_of(points, AllPairs(data)).to_bits()
+}
+
+## The endpoints of two triangles joined by one bridge are three
+## hops apart. Repeating edges in both directions must not raise their
+## distinct degree enough to trigger the two-hop shortcut.
+expect {
+	edges = [{ from: 0, to: 1 }, { from: 1, to: 2 }, { from: 2, to: 0 }, { from: 2, to: 3 }, { from: 3, to: 4 }, { from: 4, to: 5 }, { from: 5, to: 3 }]
+	adj = Paths.adjacency(6, edges.concat(edges.map(|e| { from: e.to, to: e.from })))
+	table = StressKernel.exact_table(adj, 1, Paths.components(adj))
+	table.values == [1, 1, 2, 3, 3, 1, 2, 3, 3, 1, 2, 2, 1, 1, 1] and table.terms == 15
+		and StressKernel.exact_table(adj, F64.highest, Paths.components(adj)).terms == 7
+}
+
+## In K(2,3) the minimum degree is two. A degree sum of four for
+## five vertices is just enough to guarantee a common neighbor.
+expect {
+	edges = Paths.indices_up_to(2).join_map(|i| Paths.indices_up_to(3).map(|j| { from: i, to: j + 2 }))
+	adj = Paths.adjacency(5, edges)
+	table = StressKernel.exact_table(adj, 1, Paths.components(adj))
+	table.values == [2, 1, 1, 1, 1, 1, 1, 2, 2, 2]
 }

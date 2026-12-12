@@ -72,6 +72,14 @@ test = |bytes| {
 		forest = links.keep_if(|e| byte_at(bytes, e.to + 2) % 13 != 12)
 		check_distances({ nodes: List.repeat({}, count), edges: forest }, 0.1)
 	}
+	# Compare both sides of the two-hop threshold, sometimes
+	# repeating edges to make raw degrees misleading.
+	if byte_at(bytes, 1) >= 160 and byte_at(bytes, 1) < 192 {
+		count = 4 + (byte_at(bytes, 0) % 21).to_u64()
+		edges_dense = Paths.indices_up_to(count).join_map(|i| Paths.indices_up_to(i).keep_if(|j| byte_at(bytes, i * (i - 1) // 2 + j + 2) % 4 != 1).map(|j| { from: i, to: j }))
+		duplicates = edges_dense.keep_if(|e| e.to % 2 == 0).map(|e| { from: e.to, to: e.from })
+		check_distances({ nodes: List.repeat({}, count), edges: edges_dense.concat(duplicates) }, 0.25)
+	}
 	node_count = 1 + (byte_at(bytes, 0) % 7).to_u64()
 	edge_count = (byte_at(bytes, 1) % 13).to_u64()
 	nodes = List.repeat({}, node_count).map_with_index(
@@ -196,6 +204,7 @@ test = |bytes| {
 
 target = Fuzz.target_with({
 	examples: [
+		Fuzz.example({ name: "dense with repeated neighbors", revision: "1", make: || [8, 162, 0, 0, 1, 1, 2, 3, 1, 0] }),
 		Fuzz.example({ name: "branching tree", revision: "1", make: || [6, 224, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 2, 2] }),
 		Fuzz.example({ name: "folded path", revision: "1", make: || [6, 64] }),
 		Fuzz.example({ name: "cycle", revision: "1", make: || [5, 128] }),
