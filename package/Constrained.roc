@@ -862,8 +862,17 @@ ConstrainedPrepared := {
 		# Projecting the start (pins included) keeps even a zero-iteration
 		# run inside the feasible region.
 		start = ConstrainedInternals.apply_rules(base, prepared.rules)
-		floor = prepared.tolerance * prepared.stress_terms
-		solved = StressKernel.solve(start, prepared.distances, prepared.rules.pin_at, prepared.tolerance, floor, prepared.max_iterations, |points| ConstrainedInternals.apply_rules(points, prepared.rules))
+		solved = StressKernel.solve(
+			start,
+			{
+				distances: prepared.distances,
+				pin_at: prepared.rules.pin_at,
+				tolerance: prepared.tolerance,
+				terms: prepared.stress_terms,
+				max_iterations: prepared.max_iterations,
+				project: |points| ConstrainedInternals.apply_rules(points, prepared.rules),
+			},
+		)
 
 		outwards = ConstrainedInternals.outward_directions(solved.positions)
 		routes = EdgeRoutes.route_edges(prepared.edges, solved.positions, outwards, prepared.nodes, prepared.node_gap)

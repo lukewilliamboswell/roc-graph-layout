@@ -407,8 +407,17 @@ StressPrepared := {
 				},
 		)
 
-		floor = prepared.tolerance * prepared.stress_terms
-		solved = StressKernel.solve(start, prepared.distances, prepared.pin_at, prepared.tolerance, floor, prepared.max_iterations, |points| points)
+		solved = StressKernel.solve(
+			start,
+			{
+				distances: prepared.distances,
+				pin_at: prepared.pin_at,
+				tolerance: prepared.tolerance,
+				terms: prepared.stress_terms,
+				max_iterations: prepared.max_iterations,
+				project: |points| points,
+			},
+		)
 		# Full finite hints carry the caller's component arrangement — a
 		# previous drawing already placed its components — so packing is
 		# skipped and the hinted placement is preserved (with zero

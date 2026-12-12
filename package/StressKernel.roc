@@ -253,8 +253,8 @@ StressKernel :: {}.{
 		{ visits: $visits, minima: $minima, shift, blocks }
 	}
 
-	tree_hops : Forest, U64, U64 -> U64
-	tree_hops = |forest, a, b| {
+	tree_hops : Forest, { a : U64, b : U64 } -> U64
+	tree_hops = |forest, { a, b }| {
 		start = a.min(b)
 		end = a.max(b)
 		x = forest.visits.get(start) ?? crash "missing tree source"
@@ -282,7 +282,7 @@ StressKernel :: {}.{
 		if row.shape != General {
 			other = (data.rows.get(j) ?? crash "missing component position").offset
 			if row.shape == Tree {
-				return StressKernel.tree_hops(data.forest, row.offset, other).to_f64() * data.unit
+				return StressKernel.tree_hops(data.forest, { a: row.offset, b: other }).to_f64() * data.unit
 			}
 			if row.shape == Hubs {
 				link = if row.offset % 2 == other % 2 {
@@ -421,7 +421,7 @@ StressKernel :: {}.{
 					for k in (row.here + 1)..<row.stop {
 						j = $members.get(k) ?? crash "missing tree member"
 						other = $rows.get(j) ?? crash "missing tree row"
-						if F64.is_finite(StressKernel.tree_hops(forest, row.offset, other.offset).to_f64() * unit) {
+						if F64.is_finite(StressKernel.tree_hops(forest, { a: row.offset, b: other.offset }).to_f64() * unit) {
 							$terms = $terms + 1
 						}
 					}
@@ -554,8 +554,8 @@ StressKernel :: {}.{
 	Point : { x : F64, y : F64 }
 	Sum : { x : F64, y : F64, weight : F64 }
 
-	position_of : Sum, Point, PinSlot -> Point
-	position_of = |sum, at, pin| match pin {
+	position_of : Sum, { at : Point, pin : PinSlot } -> Point
+	position_of = |sum, { at, pin }| match pin {
 		Pin(fixed) => fixed
 		Free => if sum.weight > 0 and F64.is_finite(sum.x / sum.weight) and F64.is_finite(sum.y / sum.weight) {
 			{ x: sum.x / sum.weight, y: sum.y / sum.weight }
@@ -568,8 +568,8 @@ StressKernel :: {}.{
 	# already contributed to i in source order. Add the later members
 	# in that same order, then finish i. Only old positions affect
 	# the pulls. Accumulate the objective in the order of stress_of.
-	exact_step : List(Point), ExactTable, List(PinSlot) -> { next : List(Point), stress : F64 }
-	exact_step = |positions, data, pin_at| {
+	exact_step : List(Point), { data : ExactTable, pin_at : List(PinSlot) } -> { next : List(Point), stress : F64 }
+	exact_step = |positions, { data, pin_at }| {
 		if data.rows.is_empty() {
 			return {
 				next: positions.map_with_index(
@@ -617,13 +617,13 @@ StressKernel :: {}.{
 					$sums = $sums.set(j, { x: r.x + w * (at.x + d * back.x), y: r.y + w * (at.y + d * back.y), weight: r.weight + w }) ?? []
 				}
 			}
-			$next = $next.append(StressKernel.position_of($sum, at, pin_at.get(i) ?? Free))
+			$next = $next.append(StressKernel.position_of($sum, { at, pin: pin_at.get(i) ?? Free }))
 		}
 		{ next: $next, stress: $stress }
 	}
 
-	pivot_step : List(Point), PivotTable, List(PinSlot) -> List(Point)
-	pivot_step = |positions, data, pin_at| positions.map_with_index(
+	pivot_step : List(Point), { data : PivotTable, pin_at : List(PinSlot) } -> List(Point)
+	pivot_step = |positions, { data, pin_at }| positions.map_with_index(
 		|at, i| match pin_at.get(i) ?? Free {
 			Pin(pin) => pin
 			Free => {
@@ -641,7 +641,7 @@ StressKernel :: {}.{
 						}
 					},
 				)
-				StressKernel.position_of(sums, at, Free)
+				StressKernel.position_of(sums, { at, pin: Free })
 			}
 		},
 	)
@@ -649,35 +649,45 @@ StressKernel :: {}.{
 	# Measure convergence at the projected positions. The last pass
 	# only needs the objective. Until then an exact pass computes a
 	# proposal while reading the same pair distances for the objective.
-	solve : List(Point), Distances, List(PinSlot), F64, F64, U64, (List(Point) -> List(Point)) -> { positions : List(Point), iterations : U64, converged : Bool }
-	solve = |start, distances, pin_at, tolerance, floor, limit, project| {
+	SolveSettings : {
+		distances : Distances,
+		pin_at : List(PinSlot),
+		tolerance : F64,
+		terms : F64,
+		max_iterations : U64,
+		project : List(Point) -> List(Point),
+	}
+
+	solve : List(Point), SolveSettings -> { positions : List(Point), iterations : U64, converged : Bool }
+	solve = |start, { distances, pin_at, tolerance, terms, max_iterations, project }| {
+		floor = tolerance * terms
 		var $positions = start
 		var $prev = 0.F64
 		var $done = 0.U64
-		while $done < limit {
+		while $done < max_iterations {
 			current = $positions
 			pass = match distances {
-				AllPairs(data) => StressKernel.exact_step(current, data, pin_at)
+				AllPairs(data) => StressKernel.exact_step(current, { data, pin_at })
 				PivotRows(_) => { stress: StressKernel.stress_of(current, distances), next: [] }
 			}
-			if $done > 0 and StressKernel.converged($prev, pass.stress, tolerance, floor) {
+			if $done > 0 and StressKernel.converged({ previous: $prev, current: pass.stress, tolerance, floor }) {
 				return { positions: current, iterations: $done, converged: True }
 			}
 			proposal = match distances {
 				AllPairs(_) => pass.next
-				PivotRows(data) => StressKernel.pivot_step(current, data, pin_at)
+				PivotRows(data) => StressKernel.pivot_step(current, { data, pin_at })
 			}
 			$positions = project(proposal)
 			$prev = pass.stress
 			$done = $done + 1
 		}
-		{ positions: $positions, iterations: $done, converged: $done > 0 and StressKernel.converged($prev, StressKernel.stress_of($positions, distances), tolerance, floor) }
+		{ positions: $positions, iterations: $done, converged: $done > 0 and StressKernel.converged({ previous: $prev, current: StressKernel.stress_of($positions, distances), tolerance, floor }) }
 	}
 
 	# The floor is tolerance times the term count. It catches
 	# near-zero errors even when the relative improvement stays large.
-	converged : F64, F64, F64, F64 -> Bool
-	converged = |previous, current, tolerance, floor| current < floor or (previous - current).abs() / previous.max(1e-12) < tolerance
+	converged : { previous : F64, current : F64, tolerance : F64, floor : F64 } -> Bool
+	converged = |{ previous, current, tolerance, floor }| current < floor or (previous - current).abs() / previous.max(1e-12) < tolerance
 
 	## The stress of a layout over exactly the pairs the update sums:
 	## unordered pairs with finite positive distance in exact mode, and
@@ -780,7 +790,7 @@ expect {
 	table.members == [0, 2, 4, 1, 3, 5] and table.values == [2, 4, 2]
 		and StressKernel.stress_of(points, AllPairs(table)) == 0
 		and StressKernel.stress_of(List.repeat(Geom.point(0, 0), 6), AllPairs(table)) == 4
-		and StressKernel.exact_step(points, table, List.repeat(Free, 6)).next == points
+		and StressKernel.exact_step(points, { data: table, pin_at: List.repeat(Free, 6) }).next == points
 }
 
 ## Zero and overflowing distances never contribute to the convergence floor.
@@ -907,10 +917,10 @@ expect {
 					$sum = { x: $sum.x + w * t.x, y: $sum.y + w * t.y, weight: $sum.weight + w }
 				}
 			}
-			StressKernel.position_of($sum, at, pins.get(i) ?? Free)
+			StressKernel.position_of($sum, { at, pin: pins.get(i) ?? Free })
 		},
 	)
-	actual = StressKernel.exact_step(points, data, pins)
+	actual = StressKernel.exact_step(points, { data, pin_at: pins })
 	bits = |pt| (pt.x.to_bits(), pt.y.to_bits())
 	actual.next.map(bits) == reference.map(bits) and actual.stress.to_bits() == StressKernel.stress_of(points, AllPairs(data)).to_bits()
 }
