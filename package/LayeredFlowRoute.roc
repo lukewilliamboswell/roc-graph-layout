@@ -7,6 +7,7 @@ import LayeredFlowOrder
 import LayeredFlowPlace
 import LayeredFlowRandom
 import RouteSort
+import SlotSet
 
 ## Where layers go along the flow and how edges bend, as the input policy's layout
 ## engine routes them: each gap between layers gets as many vertical lanes
@@ -510,9 +511,51 @@ LayeredFlowRoute :: {}.{
 			None => {}
 		}
 		order = LayeredFlowRoute.fan_order(segs)
-		match LayeredFlowRoute.grouped_fan(segs, order, critical_threshold, conflict_threshold) {
+		# Beyond both thresholds there is no dependency between runs.
+		# A FIFO queue preserves the order within each independent run
+		# even when their original input indices interleave.
+		margin = critical_threshold.max(conflict_threshold)
+		at = |k| segs.get(order.get(k) ?? crash "missing lane index") ?? crash "missing lane"
+		var $deps = []
+		var $first = 0
+		while $first < order.len() {
+			var $end = at($first).end
+			var $next = $first + 1
+			while $next < order.len() {
+				s = at($next)
+				if s.start > $end + margin and s.start - margin > $end {
+					break
+				}
+				$end = $end.max(s.end)
+				$next = $next + 1
+			}
+			if $next > $first + 1 {
+				run = order.drop_first($first).take_first($next - $first)
+				result = LayeredFlowRoute.fan_run(segs, run, critical_threshold, conflict_threshold)
+				if run.len() == order.len() {
+					return result
+				}
+				match result {
+					None => return None
+					Some(gap) => {
+						$deps = $deps.concat(gap.deps)
+					}
+				}
+			}
+			$first = $next
+		}
+		Some({ segs, deps: $deps, critical_threshold, conflict_threshold })
+	}
+
+	fan_run : List(Segment), List(U64), F64, F64 -> [Some(Gap), None]
+	fan_run = |segs, run, critical_threshold, conflict_threshold| {
+		match LayeredFlowRoute.grouped_fan(segs, run, critical_threshold, conflict_threshold) {
+			Some(gap) => return Some(gap)
+			None => {}
+		}
+		match LayeredFlowRoute.overlapping_fan(segs, run, critical_threshold, conflict_threshold) {
 			Some(gap) => Some(gap)
-			None => LayeredFlowRoute.overlapping_fan(segs, order, critical_threshold, conflict_threshold)
+			None => LayeredFlowRoute.irregular_fan(segs, run, critical_threshold, conflict_threshold)
 		}
 	}
 
@@ -678,15 +721,258 @@ LayeredFlowRoute :: {}.{
 		}
 		lanes = if nested {
 			# Zero weights make all spans sinks in input order.
-			LayeredFlowRoute.upto(segs.len()).keep_if(|i| !LayeredFlowRoute.straight(at(i))).rev()
+			if order.len() == segs.len() {
+				LayeredFlowRoute.upto(segs.len()).rev()
+			} else {
+				RouteSort.by_value(order.map(|i| i.to_f64())).rev().map(|k| order.get(k) ?? crash "missing nested lane")
+			}
 		} else {
 			LayeredFlowRoute.interleave($rising.rev(), $falling)
 		}
+		Some(LayeredFlowRoute.lane_chain(segs, lanes, critical_threshold, conflict_threshold))
+	}
+
+	## For spans with a common overlap, one port on each end and no
+	## opposing conflicts, the positive edges form two partial orders.
+	## Each points toward spans that advance at both ends. Every other
+	## pair ties. Reproduce the cycle pass's queue order without building
+	## those pairs, then keep just the consecutive lanes as above.
+	irregular_fan : List(Segment), List(U64), F64, F64 -> [Some(Gap), None]
+	irregular_fan = |segs, order, critical_threshold, conflict_threshold| {
+		margin = critical_threshold.max(conflict_threshold)
+		at = |i| segs.get(i) ?? crash "missing lane segment"
+		last = at(order.last() ?? return None)
+		# Each opposed pair has one crossing either way. Check
+		# adjacent changes of direction in both endpoint orders
+		# to exclude pairs where only one direction conflicts.
+		near = |a, b| a == b or b - margin < a or b < a + margin
+		var $rising = []
+		var $falling = []
+		var $previous = None
+		for i in order {
+			s = at(i)
+			if s.incoming.len() != 1 or s.outgoing.len() != 1 or s.end < last.start or s.start + margin > s.end or s.end - margin < s.start {
+				return None
+			}
+			rising = (s.incoming.first() ?? 0) > (s.outgoing.first() ?? 0)
+			match $previous {
+				Some(p) if rising != p.rising and near(p.value, s.start) => return None
+				_ => {}
+			}
+			$previous = Some({ value: s.start, rising })
+			if rising {
+				$rising = $rising.append({ index: i, start: s.start, end: 0 - s.end })
+			} else {
+				$falling = $falling.append({ index: i, start: s.start, end: s.end })
+			}
+		}
+		if !$rising.is_empty() and !$falling.is_empty() {
+			$previous = None
+			for k in RouteSort.by_value(order.map(|i| at(i).end)) {
+				s = at(order.get(k) ?? crash "missing lane index")
+				rising = (s.incoming.first() ?? 0) > (s.outgoing.first() ?? 0)
+				match $previous {
+					Some(p) if rising != p.rising and near(p.value, s.end) => return None
+					_ => {}
+				}
+				$previous = Some({ value: s.end, rising })
+			}
+		}
+		# Reverse and negate the rising ends so both directions
+		# point towards earlier spans with lower ends.
+		lanes = LayeredFlowRoute.sink_order(LayeredFlowRoute.sink_layers($rising.rev(), True).concat(LayeredFlowRoute.sink_layers($falling, False)))
+		Some(LayeredFlowRoute.lane_chain(segs, lanes, critical_threshold, conflict_threshold))
+	}
+
+	lane_chain : List(Segment), List(U64), F64, F64 -> Gap
+	lane_chain = |segs, lanes, critical_threshold, conflict_threshold| {
 		var $gap = { segs, deps: List.with_capacity(lanes.len()), critical_threshold, conflict_threshold }
 		for k in 1..<lanes.len() {
 			$gap = LayeredFlowRoute.add_dep($gap, lanes.get(k - 1) ?? crash "missing preceding lane", lanes.get(k) ?? crash "missing lane", 1, False)
 		}
-		Some($gap)
+		$gap
+	}
+
+	## The first occupied tail at or above a position. Climb past
+	## empty suffixes, then descend through the first nonempty child.
+	next_tail : List(U64), U64, U64 -> [Some(U64), None]
+	next_tail = |words, base, rank| {
+		var $word = base + rank // 64
+		var $mask = U64.highest.shl_wrap((rank % 64).to_u8_wrap())
+		while True {
+			bits = (words.get($word) ?? crash "missing tail word").bitwise_and($mask)
+			if bits != 0 {
+				var $slot = $word * 64 + bits.count_trailing_zero_bits().to_u64()
+				while $word < base {
+					$word = $slot + 1
+					$slot = $word * 64 + (words.get($word) ?? crash "missing tail leaf").count_trailing_zero_bits().to_u64()
+				}
+				return Some($slot - base * 64)
+			}
+			if $word == 0 {
+				return None
+			}
+			# Exclude this child. Two shifts also handle child 63,
+			# whose successor can only be found farther up the tree.
+			$mask = U64.highest.shl_wrap((($word - 1) % 64).to_u8_wrap()).shl_wrap(1)
+			$word = ($word - 1) // 64
+		}
+	}
+
+	Sink : { index : U64, rank : U64, depth : U64, rising : Bool, source : Bool }
+
+	## In sink-first start order, a lane depends on every earlier
+	## lane at a lower or equal end. Stable ranks include equal ends.
+	## The depth is the longest chain to a sink. Patience sorting
+	## keeps one tail per depth, keyed by end rank in a fixed slot set.
+	sink_layers : List(Span), Bool -> List(Sink)
+	sink_layers = |points, rising| {
+		n = points.len()
+		order = RouteSort.by_value(points.map(|p| p.end))
+		var $ranks = List.repeat(0.U64, n)
+		# Reverse equal spans within equal ends. Their ranks now
+		# decrease, so none gets a positive edge to another.
+		point = |k| points.get(order.get(k) ?? crash "missing end index") ?? crash "missing lane point"
+		var $first = 0
+		while $first < n {
+			p = point($first)
+			var $last = $first + 1
+			while $last < n and point($last).start == p.start and point($last).end == p.end {
+				$last = $last + 1
+			}
+			for k in $first..<$last {
+				$ranks = $ranks.set(order.get(k) ?? crash "missing end index", $last - 1 - (k - $first)) ?? []
+			}
+			$first = $last
+		}
+		ranks = $ranks
+		{ base, words } = SlotSet.empty(n)
+		var $tails = words
+		var $depths = List.repeat(0.U64, n)
+		var $count = 0
+		for rank in ranks {
+			depth = match LayeredFlowRoute.next_tail($tails, base, rank) {
+				None => {
+					$count = $count + 1
+					$count - 1
+				}
+				Some(slot) => {
+					$tails = SlotSet.toggle($tails, { base, slot })
+					$depths.get(slot) ?? crash "missing tail depth"
+				}
+			}
+			$tails = SlotSet.toggle($tails, { base, slot: rank })
+			$depths = $depths.set(rank, depth) ?? []
+		}
+		# Sources have no incoming edges. Isolated lanes are sinks.
+		var $maximum = 0
+		var $layers = List.with_capacity(n)
+		for k in 0..<n {
+			i = n - 1 - k
+			rank = ranks.get(i) ?? crash "missing lane rank"
+			depth = $depths.get(rank) ?? crash "missing lane depth"
+			index = (points.get(i) ?? crash "missing lane point").index
+			$layers = $layers.append({ index, rank, depth, rising, source: depth > 0 and rank >= $maximum })
+			$maximum = $maximum.max(rank)
+		}
+		$layers.rev()
+	}
+
+	## FIFO drains sinks one depth at a time. In each depth ranks
+	## decrease within a direction. A lane enters the queue when the
+	## last of its neighbours one depth earlier leaves it. Those
+	## neighbours form a sliding window. Keep its maximum queue
+	## position at the front of a decreasing deque.
+	sink_order : List(Sink) -> List(U64)
+	sink_order = |layers| {
+		at = |i| layers.get(i) ?? crash "missing sink"
+		n = layers.len()
+		indices = RouteSort.by_value(layers.map(|s| s.index.to_f64()))
+		sources = indices.keep_if(|i| at(i).source).map(|i| at(i).index)
+		order = RouteSort.by_value(layers.map(|s| s.depth.to_f64()))
+		by_input = RouteSort.by_value(indices.map(|i| at(i).depth.to_f64())).map(|k| indices.get(k) ?? crash "missing input lane")
+		var $sinks = List.with_capacity(n)
+		# Both orders are permutations of 0..<n. Every lane enters
+		# the deque at most once, while processing the next depth.
+		# Slot zero releases the initial sinks. Each queued sink
+		# then gets a fresh slot for its newly exposed neighbours.
+		var $priority = List.repeat(0.U64, n)
+		var $heads = List.repeat(n, n + 1)
+		var $links = List.repeat(n, n)
+		var $slot = 0
+		var $queue = List.repeat({ rank: 0.U64, rising: False, priority: 0.U64 }, n)
+		var $previous = 0
+		var $first = 0
+		while $first < order.len() {
+			var $next = $first
+			var $parent = $previous
+			var $head = 0
+			var $tail = 0
+			depth = at(order.get($first) ?? crash "missing first sink").depth
+			while $next < order.len() {
+				i = order.get($next) ?? crash "missing sink position"
+				s = at(i)
+				if s.depth != depth {
+					break
+				}
+				$next = $next + 1
+				if !s.source {
+					while $parent < $first {
+						j = order.get($parent) ?? crash "missing parent position"
+						if j >= i {
+							break
+						}
+						$parent = $parent + 1
+						if at(j).rising == s.rising {
+							priority = $priority.get(j) ?? crash "missing sink priority"
+							while $head < $tail and ($queue.get($tail - 1) ?? crash "empty deque").priority < priority {
+								$tail = $tail - 1
+							}
+							$queue = $queue.set($tail, { rank: at(j).rank, rising: s.rising, priority }) ?? []
+							$tail = $tail + 1
+						}
+					}
+					while $head < $tail {
+						p = $queue.get($head) ?? crash "missing parent"
+						if p.rising == s.rising and p.rank < s.rank {
+							break
+						}
+						$head = $head + 1
+					}
+					release = if s.depth == 0 {
+						0
+					} else {
+						# Positive depth guarantees a neighbour one depth
+						# earlier, by the longest-chain definition.
+						($queue.get($head) ?? crash "missing releasing sink").priority
+					}
+					$priority = $priority.set(i, release) ?? []
+				}
+			}
+			# Prepending in reverse input order preserves ties when
+			# several neighbours enter the queue at the same time.
+			for k in 0..<($next - $first) {
+				i = by_input.get($next - 1 - k) ?? crash "missing sink in input order"
+				if !at(i).source {
+					release = $priority.get(i) ?? crash "missing release"
+					$links = $links.set(i, $heads.get(release) ?? crash "missing release slot") ?? []
+					$heads = $heads.set(release, i) ?? []
+				}
+			}
+			limit = $sinks.len() + 1
+			while $slot < limit {
+				var $i = $heads.get($slot) ?? crash "missing sink slot"
+				while $i < n {
+					$priority = $priority.set($i, $sinks.len() + 1) ?? []
+					$sinks = $sinks.append(at($i).index)
+					$i = $links.get($i) ?? crash "missing sink link"
+				}
+				$slot = $slot + 1
+			}
+			$previous = $first
+			$first = $next
+		}
+		sources.concat($sinks.rev())
 	}
 
 	## The two chains are in sink-first order. The cycle pass drains
@@ -1559,7 +1845,7 @@ expect {
 	upper = [segment(30, 0), segment(31, 10), segment(32, 20)]
 	lower = [segment(33, 45), segment(34, 55), segment(35, 65)]
 	tied = [segment(30, 0), segment(30, 10), segment(30, 20), segment(34, 45), segment(34, 55), segment(34, 65)]
-	runs = [upper, upper.rev(), lower, lower.rev(), tied, [segment(0, 30), segment(10, 30), segment(20, 30)], [segment(30, 0), segment(35, 0)], upper.concat(lower), upper.append(segment(32.5, 32.5)).concat(lower), [segment(0, 10), segment(10, 20), segment(20, 30)]]
+	runs = [upper, upper.rev(), lower, lower.rev(), tied, [segment(1, 2)], [segment(0, 30), segment(10, 30), segment(20, 30)], [segment(30, 0), segment(35, 0)], upper.concat(lower), upper.append(segment(32.5, 32.5)).concat(lower), [segment(0, 10), segment(10, 20), segment(20, 30)]]
 	seed = LayeredFlowRandom.from_seed(1)
 	runs.all(
 		|segs| match LayeredFlowRoute.fan_dependencies(segs, 1, 4) {
@@ -1569,7 +1855,7 @@ expect {
 				LayeredFlowRoute.detect_cycles(full, True, seed) == (seed, []) and LayeredFlowRoute.detect_cycles(full, False, seed) == (seed, []) and LayeredFlowRoute.number(segs, fan.deps) == LayeredFlowRoute.number(segs, full.deps)
 			}
 		},
-	) and [[segment(0, 20), segment(31, 2)], [segment(0, 30), segment(10, 40), segment(15, 20)], [segment(1, 2)]].all(|segs| LayeredFlowRoute.fan_dependencies(segs, 1, 4) == None)
+	) and [[segment(0, 20), segment(31, 2)], [segment(0, 30), segment(10, 40), segment(15, 18)], [segment(1, 2), segment(2, 3)]].all(|segs| LayeredFlowRoute.fan_dependencies(segs, 1, 4) == None)
 }
 
 # Exercise the full cycle pass as a test oracle. Condensing the
@@ -1608,6 +1894,39 @@ expect {
 		crossing.append(segment(42, 12)).append(segment(44, 14)),
 	]
 	runs.all(same_lanes)
+}
+
+## fuzz regression: partially nested spans can have several sinks
+## and sources at once. Equal endpoints and equal spans both matter
+## when the cycle pass releases the next group of sinks.
+expect {
+	segment = |a, b| LayeredFlowRoute.with_extent({ ..LayeredFlowRoute.no_segment, incoming: [a], outgoing: [b] })
+	partial = [segment(0, 30), segment(10, 40), segment(15, 20)]
+	mixed = [segment(172, 12), segment(180, 24), segment(8, 184), segment(180, 20), segment(172, 4), segment(180, 16), segment(0, 184)]
+	tied = mixed.concat(mixed.take_first(3)).append(segment(172, 20))
+	runs = [
+		partial,
+		partial.rev(),
+		mixed,
+		mixed.rev(),
+		tied,
+		tied.rev(),
+		mixed.append(segment(190, 190)),
+		mixed.take_first(2).concat(partial.map(|s| segment(s.start + 200, s.end + 200))).concat(mixed.drop_first(2)),
+		mixed.append(segment(200, 201)),
+	]
+	runs.all(same_lanes)
+}
+
+## The successor of the final occupied bit in one summary word
+## can live in the next word or be absent.
+expect {
+	{ base, words } = SlotSet.empty(4097)
+	occupied = SlotSet.insert(SlotSet.insert(words, base, 63), base, 4096)
+	LayeredFlowRoute.next_tail(occupied, base, 63) == Some(63)
+		and LayeredFlowRoute.next_tail(occupied, base, 64) == Some(4096)
+		and LayeredFlowRoute.next_tail(occupied, base, 4095) == Some(4096)
+		and LayeredFlowRoute.next_tail(SlotSet.toggle(occupied, { base, slot: 4096 }), base, 64) == None
 }
 
 ## fuzz regression: a narrow inner span can have conflicts across
