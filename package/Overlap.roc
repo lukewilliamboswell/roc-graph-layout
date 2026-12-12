@@ -9,26 +9,26 @@ import Solver
 Pileup :: {}.{
 	Point : { x : F64, y : F64 }
 
-	project : List(Point), List({ width : F64, height : F64 }), F64, F64 -> [Some(List(Point)), None]
+	project : List(Point), List({ width : F64, height : F64 }), F64, F64 -> [Projected(List(Point)), General]
 	project = |positions, sizes, gap, tolerance| {
 		if positions.len() < 2 {
-			return Some(positions)
+			return Projected(positions)
 		}
 		if positions.len() != sizes.len() {
-			return None
+			return General
 		}
 		center = positions.first() ?? crash "nonempty pileup"
 		size = sizes.first() ?? crash "aligned pileup sizes"
 		if !positions.all(|p| p.x.to_bits() == center.x.to_bits() and p.y.to_bits() == center.y.to_bits()) or !sizes.all(|box| box == size) {
-			return None
+			return General
 		}
 		dx = (size.width + size.width) / 2 + gap
 		dy = (size.height + size.height) / 2 + gap
 		if !F64.is_finite(dx) or !F64.is_finite(dy) or !F64.is_finite(center.x) or !F64.is_finite(center.y) {
-			return None
+			return General
 		}
 		if dx <= tolerance or dy <= tolerance {
-			return Some(positions)
+			return Projected(positions)
 		}
 		horizontal = dx <= dy
 		step = if horizontal {
@@ -50,13 +50,13 @@ Pileup :: {}.{
 		var $weight = 1.0
 		for _ in 1..<positions.len() {
 			if desired - ($sum / $weight + $offset) >= step {
-				return None
+				return General
 			}
 			$offset = $offset + step
 			$sum = $sum + desired - $offset
 			$weight = $weight + 1
 			if !F64.is_finite($sum) or !F64.is_finite($offset) {
-				return None
+				return General
 			}
 		}
 		reference = $sum / $weight
@@ -66,13 +66,13 @@ Pileup :: {}.{
 		for i in 0..<positions.len() {
 			value = reference + $offset
 			if !F64.is_finite(value) {
-				return None
+				return General
 			}
 			if horizontal {
 				# The vertical pass is empty only when every adjacent pair
 				# clears the horizontal threshold after rounding.
 				if i > 0 and value - $previous < step - tolerance {
-					return None
+					return General
 				}
 				$result = $result.append({ ..center, x: value })
 				$previous = value
@@ -84,14 +84,14 @@ Pileup :: {}.{
 					value.max($previous + step)
 				}
 				if !F64.is_finite(y) {
-					return None
+					return General
 				}
 				$result = $result.append({ ..center, y })
 				$previous = y
 			}
 			$offset = $offset + step
 		}
-		Some($result)
+		Projected($result)
 	}
 }
 
@@ -143,8 +143,8 @@ Overlap :: {}.{
 		}
 		tolerance = 0.000000001
 		match Pileup.project(positions, sizes, safe_gap, tolerance) {
-			Some(result) => return result
-			None => {}
+			Projected(result) => return result
+			General => {}
 		}
 		size_at = |i| sizes.get(i) ?? { width: 0.0, height: 0.0 }
 		need_between = |i, j| {

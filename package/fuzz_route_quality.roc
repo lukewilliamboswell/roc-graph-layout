@@ -17,6 +17,7 @@ target = Fuzz.target_with({
 		Fuzz.example({ name: "compact loop", revision: "1", make: || [2, 4, 20] }),
 		Fuzz.example({ name: "quarter-unit gap", revision: "1", make: || [2, 11, 20] }),
 		Fuzz.example({ name: "two loops at one port", revision: "1", make: || [2, 15, 20] }),
+		Fuzz.example({ name: "loop through a waypoint", revision: "1", make: || [2, 19, 20] }),
 		Fuzz.example({ name: "reverse port order", revision: "1", make: || [3, 1] }),
 	],
 	name: "graph-layout-route-quality",
@@ -226,7 +227,7 @@ check_loop = |index, size| {
 	attachment = Fixed({ side, offset: 0.5 })
 	# A neighbour leaves either eight units or a quarter unit between
 	# clearance boxes. A smaller loop can still fit in the gap.
-	scene = index // 4 % 4
+	scene = index // 4 % 5
 	compact = scene == 1 or scene == 2
 	count = if scene == 3 {
 		2
@@ -239,8 +240,12 @@ check_loop = |index, size| {
 	} else {
 		0.25
 	}
-	distance = size / 2 + Route.default_settings.obstacle_gap + radius + room
-	neighbour = match side {
+	distance = if scene == 4 {
+		size / 2 + 60
+	} else {
+		size / 2 + Route.default_settings.obstacle_gap + radius + room
+	}
+	marker = match side {
 		Top => Geom.point(0, 0 - distance)
 		Bottom => Geom.point(0, distance)
 		Left => Geom.point(0 - distance, 0)
@@ -259,9 +264,14 @@ check_loop = |index, size| {
 			edges: List.repeat({ from: 0, to: 0 }, count),
 		},
 		positions: if compact {
-			[origin, neighbour]
+			[origin, marker]
 		} else {
 			[origin]
+		},
+		waypoints: if scene == 4 {
+			[{ edge: 0, points: [marker] }]
+		} else {
+			[]
 		},
 		attachments: List.repeat({}, count).map_with_index(
 			|_, edge| [
@@ -278,9 +288,12 @@ check_loop = |index, size| {
 		if points.first() != Ok(point) or points.last() != Ok(point) {
 			crash "check_loop moved a fixed port"
 		}
+		if scene == 4 and !points.contains(marker) {
+			crash "check_loop missed the turn at the requested waypoint"
+		}
 		var $twice_area = 0.F64
 		for (a, b) in segments(points) {
-			if compact and a.x.min(b.x) < neighbour.x + radius and a.x.max(b.x) > neighbour.x - radius and a.y.min(b.y) < neighbour.y + radius and a.y.max(b.y) > neighbour.y - radius {
+			if compact and a.x.min(b.x) < marker.x + radius and a.x.max(b.x) > marker.x - radius and a.y.min(b.y) < marker.y + radius and a.y.max(b.y) > marker.y - radius {
 				crash "check_loop crossed the neighbour's clearance boundary in ${Str.inspect(points)}"
 			}
 			$twice_area = $twice_area + a.x * b.y - b.x * a.y
@@ -358,28 +371,11 @@ expect {
 	True
 }
 
-## fuzz regression: self-loops ignored exact waypoints. A loop at the
-## right port must reach the requested point before it returns.
+## fuzz regression: a loop ignored the waypoint or doubled back
+## along the outward leg. It must turn there and enclose area.
 expect {
-	point = Geom.point(70, 0)
-	attachment = Fixed({ side: Right, offset: 0.5 })
-	routes = routes_for({
-		..Route.default_input,
-		graph: {
-			nodes: [{ width: 20, height: 20 }],
-			edges: [{ from: 0, to: 0 }],
-		},
-		positions: [Geom.point(0, 0)],
-		attachments: [
-			{ edge: 0, endpoint: From, attachment },
-			{ edge: 0, endpoint: To, attachment },
-		],
-		waypoints: [{ edge: 0, points: [point] }],
-	})
-	points = points_of(routes.first() ?? crash "missing self-loop")
-	port = Geom.point(10, 0)
-	points.first() == Ok(port) and points.last() == Ok(port) and points.any(|p| p.y != 0) and segments(points).any(
-		|(a, b)| a.x.min(b.x) <= point.x and point.x <= a.x.max(b.x)
-			and a.y.min(b.y) <= point.y and point.y <= a.y.max(b.y),
-	)
+	for side in 16..<20 {
+		check_loop(side.to_u8_wrap(), 20)
+	}
+	True
 }

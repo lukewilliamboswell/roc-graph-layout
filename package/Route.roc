@@ -29,11 +29,6 @@ RouteInternals :: {}.{
 		grid : RouteIndex.Grid,
 	}
 
-	zero_distance : F64
-	zero_distance = 0
-	zero_count : U64
-	zero_count = 0
-
 	finite_point : { x : F64, y : F64 } -> Bool
 	finite_point = |p| F64.is_finite(p.x) and F64.is_finite(p.y)
 
@@ -2141,6 +2136,34 @@ RouteInternals :: {}.{
 		}
 	}
 
+	# All shared lengths are nonnegative. A single positive contribution
+	# proves the route needs another look. Only score competing paths.
+	has_conflict : Geom.Route, RouteIndex.Segments, U64, Route.Settings -> Bool
+	has_conflict = |route, others, excluded, settings| {
+		points = RouteInternals.route_points(route)
+		for i in 1..<points.len().max(1) {
+			a = points.get(i - 1) ?? crash "has_conflict needs the previous point"
+			b = points.get(i) ?? crash "has_conflict needs the current point"
+			found = RouteIndex.fold_meeting(
+				others,
+				RouteIndex.segment_extent(a, b),
+				excluded,
+				False,
+				|seen, id| if seen {
+					True
+				} else {
+					c = others.starts.get(id) ?? a
+					d = others.ends.get(id) ?? a
+					RouteInternals.proper_crossing(a, b, c, d) or (settings.shared_path_penalty != 0 and RouteInternals.shared_length(a, b, c, d) > 0)
+				},
+			)
+			if found {
+				return True
+			}
+		}
+		False
+	}
+
 	## Bounded whole-drawing improvement: each sweep reroutes, in alternating
 	## edge order, every route that crosses or shares another or passes a
 	## group portal, keeping a candidate only when it is strictly better.
@@ -2152,7 +2175,9 @@ RouteInternals :: {}.{
 		var $sweep = 0
 		var $fuel = ctx.settings.max_sweeps
 		while $fuel > 0 {
-			before = $routes
+			# Each edge is visited once per sweep. Tracking accepted moves
+			# lets the route list stay unique while updating it.
+			var $changed = False
 			for k in 0..<edge_count {
 				edge_index = if $sweep % 2 == 0 {
 					k
@@ -2161,18 +2186,22 @@ RouteInternals :: {}.{
 				}
 				edge = ctx.input.graph.edges.get(edge_index) ?? { from: 0, to: 0 }
 				old = $routes.get(edge_index) ?? Polyline([])
-				old_stats = RouteInternals.route_stats(old, $segments, edge_index, ctx.settings)
-				affected = !(ctx.portals.get(edge_index) ?? []).is_empty() or old_stats.crossings > 0 or old_stats.shared > RouteInternals.zero_distance
+				affected = !(ctx.portals.get(edge_index) ?? []).is_empty() or RouteInternals.has_conflict(old, $segments, edge_index, ctx.settings)
 				if affected {
 					candidate = RouteInternals.route_one(ctx, edge_index, edge, ranks.get(edge_index) ?? { rank: 0, count: 1 }, fan_table.get(edge_index) ?? { from: { rank: 0.U64, count: 1.U64 }, to: { rank: 0.U64, count: 1.U64 } }, { segments: $segments, excluded: edge_index }, True)
-					candidate_stats = RouteInternals.route_stats(candidate, $segments, edge_index, ctx.settings)
-					if RouteInternals.stats_better(candidate_stats, old_stats) {
-						$routes = $routes.set(edge_index, candidate) ?? []
-						$segments = RouteIndex.set_route($segments, edge_index, RouteInternals.route_points(candidate))
+					# The same path has the same score against this index.
+					if candidate != old {
+						old_stats = RouteInternals.route_stats(old, $segments, edge_index, ctx.settings)
+						candidate_stats = RouteInternals.route_stats(candidate, $segments, edge_index, ctx.settings)
+						if RouteInternals.stats_better(candidate_stats, old_stats) {
+							$changed = True
+							$routes = $routes.set(edge_index, candidate) ?? []
+							$segments = RouteIndex.set_route($segments, edge_index, RouteInternals.route_points(candidate))
+						}
 					}
 				}
 			}
-			if $routes == before {
+			if !$changed {
 				$fuel = 0
 			} else {
 				$fuel = $fuel - 1
@@ -3232,4 +3261,30 @@ expect {
 		)
 		Err(_) => False
 	}
+}
+
+## Refinement must consider exactly the routes that the full score would
+## flag. A shared endpoint is harmless. A shared length counts only when
+## the caller penalizes it. Exclude the route under consideration.
+expect {
+	grid = RouteIndex.grid_for([{ min_x: -10, min_y: -10, max_x: 10, max_y: 10 }], 16)
+	index = RouteIndex.set_route(RouteIndex.segments(grid, 2), 0, [Geom.point(-10, 0), Geom.point(10, 0)])
+	paths = [
+		Polyline([Geom.point(0, -8), Geom.point(0, 8)]),
+		Polyline([Geom.point(0, 0), Geom.point(0, 8)]),
+		Polyline([Geom.point(0, 0), Geom.point(0.25, 0)]),
+		Polyline([Geom.point(-2, -2), Geom.point(2, -2), Geom.point(2, 2)]),
+		Polyline([Geom.point(10, 0), Geom.point(12, 0)]),
+	]
+	paths.all(
+		|route| [0.U64, 1].all(
+			|excluded| [0.F64, 4].all(
+				|penalty| {
+					settings = { ..Route.default_settings, shared_path_penalty: penalty }
+					score = RouteInternals.route_stats(route, index, excluded, settings)
+					RouteInternals.has_conflict(route, index, excluded, settings) == (score.crossings > 0 or score.shared > 0)
+				},
+			),
+		),
+	)
 }

@@ -343,13 +343,17 @@ RouteIndex :: {}.{
 	## The live segments, other than those of `excluded`, whose touching box
 	## meets the closed `query`; each once, as segment ids.
 	segments_meeting : Segments, Bounds, U64 -> List(U64)
-	segments_meeting = |index, query, excluded| {
+	segments_meeting = |index, query, excluded| RouteIndex.fold_meeting(index, query, excluded, [], |ids, id| ids.append(id))
+
+	# Counting touches for a candidate path only needs a running sum.
+	fold_meeting : Segments, Bounds, U64, a, (a, U64 -> a) -> a
+	fold_meeting = |index, query, excluded, initial, visit| {
 		grid = index.grid
 		c0 = RouteIndex.column_of(grid, query.min_x)
 		c1 = RouteIndex.column_of(grid, query.max_x)
 		r0 = RouteIndex.row_of(grid, query.min_y)
 		r1 = RouteIndex.row_of(grid, query.max_y)
-		var $found = []
+		var $found = initial
 		for row in r0..=r1 {
 			for column in c0..=c1 {
 				var $link = index.heads.get(row * grid.columns + column) ?? RouteIndex.no_link
@@ -358,7 +362,7 @@ RouteIndex :: {}.{
 					if (index.alive.get(id) ?? False) and (index.owners.get(id) ?? excluded) != excluded {
 						box = index.touch.get(id) ?? query
 						if RouteIndex.overlaps(query, box) and RouteIndex.reported_here(grid, query, box, column, row) {
-							$found = $found.append(id)
+							$found = visit($found, id)
 						}
 					}
 					$link = index.link_next.get($link) ?? RouteIndex.no_link
@@ -376,7 +380,10 @@ RouteIndex :: {}.{
 		if a.x != b.x and a.y != b.y {
 			0
 		} else {
-			RouteIndex.segments_meeting(index, RouteIndex.segment_extent(a, b), excluded).fold(
+			RouteIndex.fold_meeting(
+				index,
+				RouteIndex.segment_extent(a, b),
+				excluded,
 				0,
 				|count, id| if RouteIndex.segment_hits(a, b, index.touch.get(id) ?? RouteIndex.segment_extent(a, b)) {
 					count + 1
