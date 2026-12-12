@@ -10,10 +10,10 @@ example, a program that repeatedly copies one large list can have a small
 live set while requesting gigabytes over a run.
 
 On Apple Silicon with Roc `nightly-2026-12-12-a6ebb0e`, roc-star 0.10.0
-and `--opt=speed`, all 286 scale cases completed with 870 measured samples.
-All 702 observations shared with the preceding suite matched.
-The growth suites cover 124 workloads and 616 cases. Of their
-instruction ceilings, 98 are linear, 24 are n log n and two are quadratic.
+and `--opt=speed`, all 296 scale cases completed with 900 measured samples.
+All 870 observations shared with `0d37ceb` matched.
+The growth suites cover 126 workloads and 630 cases. Of their
+instruction ceilings, 98 are linear, 26 are n log n and two are quadratic.
 The ceilings apply to the listed fixtures and ranges. They do not prove
 worst-case complexity.
 
@@ -28,29 +28,31 @@ concurrently, so prefer instructions to elapsed time for comparisons.
 
 | Workload | Size | Exponent | Reference instructions | Current instructions | Requested MB | Peak live MB |
 |---|---:|---:|---:|---:|---:|---:|
-| grouped nested star (families) | 50–800 | 1.05 | — | 224.68 | 18.11 | 4.90 |
-| grouped model order (families) | 12–192 | 1.00 | — | 308.08 | 32.51 | 8.64 |
-| grouped model order default seed (families) | 12–192 | 1.00 | — | 307.58 | 32.49 | 8.64 |
-| grouped end labels (families) | 51–801 | 1.01 | — | 99.23 | 12.96 | 3.00 |
-| grouped label control (families) | 51–801 | 1.00 | — | 87.55 | 8.19 | 2.15 |
-| project ordered rules (families) | 125–2,000 | 0.98 | — | 2.50 | 1.52 | 0.34 |
-| project reversed rules (families) | 125–2,000 | 0.98 | — | 2.55 | 1.56 | 0.37 |
-| project backward rules (families) | 125–2,000 | 0.98 | — | 2.50 | 1.52 | 0.34 |
-| project fractional rules (families) | 125–2,000 | 0.98 | — | 2.50 | 1.52 | 0.34 |
-| project inward rules (families) | 125–2,000 | 0.99 | — | 3.71 | 1.79 | 0.51 |
+| grouped nested star (families) | 50–800 | 1.05 | — | 224.89 | 18.11 | 4.90 |
+| grouped model order (families) | 12–192 | 1.00 | — | 308.61 | 32.51 | 8.64 |
+| grouped model order default seed (families) | 12–192 | 1.00 | — | 307.97 | 32.49 | 8.64 |
+| grouped end labels (families) | 51–801 | 1.01 | — | 99.25 | 12.96 | 3.00 |
+| grouped label control (families) | 51–801 | 1.00 | — | 87.56 | 8.19 | 2.15 |
+| project ordered rules (families) | 125–2,000 | 0.98 | — | 2.52 | 1.52 | 0.34 |
+| project reversed rules (families) | 125–2,000 | 0.98 | — | 2.56 | 1.56 | 0.37 |
+| project backward rules (families) | 125–2,000 | 0.98 | — | 2.51 | 1.52 | 0.34 |
+| project fractional rules (families) | 125–2,000 | 0.98 | — | 2.51 | 1.52 | 0.34 |
+| project inward rules (families) | 125–2,000 | 0.99 | — | 3.72 | 1.79 | 0.51 |
 | project cascade rules (families) | 125–2,000 | 0.99 | — | 3.90 | 1.79 | 0.51 |
 | constrained exact disconnected, one iteration (families) | 125–2,000 | 0.98 | — | 5.07 | 2.18 | 0.44 |
 | constrained exact edgeless, one iteration (families) | 125–2,000 | 0.95 | — | 1.95 | 1.63 | 0.33 |
 | constrained exact path, zero iterations (families) | 125–2,000 | 1.00 | — | 2.85 | 1.39 | 0.33 |
-| stress disconnected exact placement (families) | 125–2,000 | 0.99 | — | 3.11 | 0.86 | 0.27 |
+| stress disconnected exact placement (families) | 125–2,000 | 0.99 | — | 3.12 | 0.86 | 0.27 |
+| stress disconnected exact layout (families) | 125–8,000 | 1.05 | — | 42.95 | 9.98 | 1.58 |
+| stress disconnected pivots layout (families) | 125–8,000 | 1.03 | — | 77.41 | 12.24 | 1.74 |
 | overlap column (families) | 125–2,000 | 0.98 | — | 0.08 | 0.00 | 0.00 |
 | constrained path, one iteration (families) | 32–256 | 1.84 | 65.90 | 13.73 | 0.54 | 0.31 |
 | constrained path, 16 pivots (families) | 125–2,000 | 0.99 | — | 19.72 | 2.75 | 0.59 |
-| compound rows (families) | 125–2,000 | 1.00 | 435.59 | 5.65 | 1.60 | 0.74 |
-| overlap pairs (families) | 125–2,000 | 1.02 | — | 3.52 | 1.13 | 0.29 |
+| compound rows (families) | 125–2,000 | 1.00 | 435.59 | 5.66 | 1.60 | 0.74 |
+| overlap pairs (families) | 125–2,000 | 1.02 | — | 3.53 | 1.13 | 0.29 |
 | overlap column_pairs (families) | 64–1,024 | 0.93 | — | 0.38 | 0.12 | 0.04 |
 | overlap column_groups (families) | 64–1,024 | 1.01 | — | 1.27 | 0.16 | 0.04 |
-| overlap column_shuffled (families) | 64–1,024 | 1.03 | — | 3.75 | 0.61 | 0.23 |
+| overlap column_shuffled (families) | 64–1,024 | 1.03 | — | 3.73 | 0.61 | 0.23 |
 | overlap column_chain (families) | 64–1,024 | 1.01 | — | 1.29 | 0.16 | 0.04 |
 | overlap mixed_row (families) | 125–2,000 | 0.96 | — | 0.59 | 0.22 | 0.09 |
 | overlap mixed_column (families) | 125–2,000 | 0.96 | — | 0.59 | 0.21 | 0.08 |
@@ -60,21 +62,21 @@ concurrently, so prefer instructions to elapsed time for comparisons.
 | metrics diagonal_column (families) | 125–2,000 | 1.01 | — | 0.47 | 0.08 | 0.08 |
 | metrics fractional_strip (families) | 125–2,000 | 0.98 | — | 0.11 | 0.03 | 0.03 |
 | metrics disconnected stress (families) | 1,000–16,000 | 1.02 | 7.02 | 6.98 | 2.76 | 0.86 |
-| route shared_port (families) | 125–2,000 | 1.13 | 71,587.97 | 167.78 | 20.48 | 4.73 |
-| route shared port without refinement (families) | 125–2,000 | 1.05 | 13,560.41 | 71.70 | 18.68 | 4.73 |
+| route shared_port (families) | 125–2,000 | 1.13 | 71,587.97 | 167.80 | 20.48 | 4.73 |
+| route shared port without refinement (families) | 125–2,000 | 1.05 | 13,560.41 | 71.72 | 18.68 | 4.73 |
 | layers wide (flow) | 50–800 | 0.99 | 44.37 | 15.97 | 1.55 | 0.52 |
-| labels wide (flow) | 50–800 | 1.02 | 97.86 | 7.38 | 3.20 | 0.66 |
+| labels wide (flow) | 50–800 | 1.02 | 97.86 | 7.37 | 3.20 | 0.66 |
 | layout wide (flow) | 50–800 | 0.99 | 514.75 | 84.30 | 6.96 | 1.68 |
 | place and route independent copies (flow) | 8–64 | 1.00 | 162.00 | 152.77 | 14.23 | 3.00 |
-| layout grid (layered) | 125–2,000 | 1.03 | 1,644.61 | 185.61 | 22.91 | 4.78 |
-| layout dense (layered) | 125–2,000 | 1.08 | 26,159.25 | 6,310.46 | 437.13 | 24.65 |
-| layout wide (layered) | 125–2,000 | 1.03 | 70,592.61 | 191.99 | 33.38 | 9.58 |
-| layout deep (layered) | 125–2,000 | 1.00 | 978.85 | 742.17 | 69.24 | 5.04 |
-| route dag (layered) | 125–2,000 | 1.17 | 275.15 | 269.41 | 29.02 | 2.53 |
-| route grid (layered) | 125–2,000 | 1.04 | — | 136.97 | 15.16 | 4.34 |
-| route deep (layered) | 125–2,000 | 0.95 | — | 337.63 | 25.19 | 4.35 |
-| route dense (layered) | 125–2,000 | 1.05 | — | 3,774.07 | 115.34 | 20.79 |
-| route wide (layered) | 125–2,000 | 1.04 | 70,864.90 | 142.50 | 24.11 | 9.11 |
+| layout grid (layered) | 125–2,000 | 1.03 | 1,644.61 | 186.14 | 22.91 | 4.78 |
+| layout dense (layered) | 125–2,000 | 1.08 | 26,159.25 | 6,330.60 | 437.13 | 24.65 |
+| layout wide (layered) | 125–2,000 | 1.03 | 70,592.61 | 192.38 | 33.38 | 9.58 |
+| layout deep (layered) | 125–2,000 | 1.00 | 978.85 | 743.45 | 69.24 | 5.04 |
+| route dag (layered) | 125–2,000 | 1.17 | 275.15 | 269.91 | 29.02 | 2.53 |
+| route grid (layered) | 125–2,000 | 1.04 | — | 137.41 | 15.16 | 4.34 |
+| route deep (layered) | 125–2,000 | 0.95 | — | 338.07 | 25.19 | 4.35 |
+| route dense (layered) | 125–2,000 | 1.05 | — | 3,782.86 | 115.34 | 20.79 |
+| route wide (layered) | 125–2,000 | 1.04 | 70,864.90 | 143.29 | 24.11 | 9.11 |
 | rank grid (layered) | 125–2,000 | 1.01 | 1,456.94 | 1.20 | 0.12 | 0.09 |
 | rank dag (layered) | 125–2,000 | 1.04 | 90.38 | 9.53 | 1.15 | 0.53 |
 | rank dense (layered) | 125–2,000 | 1.01 | 49.42 | 3.71 | 0.22 | 0.19 |
@@ -366,6 +368,26 @@ input brings sorting back into the cost. When projected ranges overlap
 and the ordered pass cannot establish the result, the general solver
 can still need quadratic storage for constraints. Equal boxes piled at one
 center have a separate linear projection when rounding permits.
+
+For disconnected paths of four nodes, compare the full stress layout
+with the placement control. The full layout clears overlaps after packing.
+Across 8,000 nodes, the old vertical pass generated rules for distant
+boxes in the same column. Small groups of equal boxes now use a bound
+on how far any group member can move. That bound lets the pass skip
+distant rules. Groups of more than four nearby boxes, mixed sizes and
+uncertain clearances can still require the general solver.
+
+These measurements isolate overlap removal after one iteration with 16
+pivots. The reference is the same placement before the change in
+`f8192e1`. The extra index raises allocation counts but reduces both
+the total bytes requested and the peak live memory.
+
+| Nodes | Time (ms) | Instructions (millions) | Allocation calls | Requested MiB | Peak live MiB |
+|---|---:|---:|---:|---:|---:|
+| 1,000, reference | 2.69 | 22.88 | 73 | 3.3 | 1.5 |
+| 1,000 | 0.28 | 2.55 | 90 | 0.67 | 0.18 |
+| 8,000, reference | 69.11 | 597.75 | 81 | 60.4 | 29.0 |
+| 8,000 | 3.39 | 25.65 | 105 | 5.5 | 1.5 |
 
 ## Circular, radial and packing controls
 
