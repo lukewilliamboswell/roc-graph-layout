@@ -296,6 +296,239 @@ Nearby :: {}.{
 		}
 	}
 
+	# For a narrow column in source order, certify that each block
+	# absorbs its immediate successor until the block is final. This
+	# follows Solver.project's order and arithmetic without constructing
+	# every pair. Any uncertain comparison takes the general path.
+	ordered : List(Point), List(Size), F64, F64 -> [Projected(List(Point)), General]
+	ordered = |points, sizes, gap, tolerance| {
+		n = points.len()
+		if sizes.len() != n {
+			return General
+		}
+		var $min_x = F64.highest
+		var $max_x = 0 - F64.highest
+		var $min_width = F64.highest
+		var $max_height = 0.F64
+		var $prior_y = 0 - F64.infinity
+		for i in 0..<n {
+			p = points.get(i) ?? crash "column center"
+			s = sizes.get(i) ?? crash "column size"
+			if p.y < $prior_y or s.height <= 0 or !F64.is_finite(p.x) {
+				return General
+			}
+			$prior_y = p.y
+			$min_x = $min_x.min(p.x)
+			$max_x = $max_x.max(p.x)
+			$min_width = $min_width.min(s.width)
+			$max_height = $max_height.max(s.height)
+		}
+		min_gap = ($min_width + $min_width) / 2 + gap
+		bound = ($max_height + $max_height) / 2 + gap
+		# Every pair must have a vertical constraint.
+		if $max_x - $min_x >= min_gap - tolerance or !F64.is_finite(bound) {
+			return General
+		}
+		at = |i| points.get(i) ?? crash "column point"
+		height = |i| (sizes.get(i) ?? crash "column size").height
+		step = |i, j| (height(i) + height(j)) / 2 + gap
+		var $result = List.with_capacity(n)
+		var $offsets = List.repeat(0.F64, n)
+		var $start = 0.U64
+		var $previous = 0 - F64.infinity
+		while $start < n {
+			var $end = $start + 1
+			var $sum = at($start).y
+			var $low = $sum
+			var $high = $sum
+			var $left = $start
+			while $left < $end {
+				var $looking = True
+				while $looking and $end < n {
+					weight = ($end - $start).to_f64()
+					value = if $end == $start + 1 {
+						$sum
+					} else {
+						$sum / weight + ($offsets.get($left) ?? 0)
+					}
+					next = at($end).y
+					if next - value < step($left, $end) {
+						last = $end - 1
+						delta = ($offsets.get(last) ?? 0) + step(last, $end)
+						# The last member must impose the largest shift.
+						if last > $start and ($offsets.get(last - 1) ?? 0) + bound > delta {
+							return General
+						}
+						$offsets = $offsets.set($end, delta) ?? []
+						$sum = $sum + next - delta
+						base = $sum / (weight + 1)
+						if !F64.is_finite(base) or !F64.is_finite(base + delta) {
+							return General
+						}
+						$low = $low.min(base)
+						$high = $high.max(next).max(base + delta)
+						$end = $end + 1
+					} else {
+						# No farther singleton can merge on this row.
+						if $end + 1 < n and at($end + 1).y - value < bound {
+							return General
+						}
+						$looking = False
+					}
+				}
+				$left = $left + 1
+			}
+			# Every intermediate position must clear the previous
+			# block, including the final forward correction.
+			if $low - $previous < bound or $low <= $previous + bound {
+				return General
+			}
+			base = $sum / ($end - $start).to_f64()
+			var $older = 0 - F64.infinity
+			var $last = 0 - F64.infinity
+			for i in $start..<$end {
+				point = at(i)
+				var $y = point.y
+				if $end > $start + 1 {
+					$y = base + ($offsets.get(i) ?? 0)
+					if i > $start {
+						required = $last + step(i - 1, i)
+						if $older + bound > required {
+							return General
+						}
+						$y = $y.max(required)
+					}
+				}
+				$older = $last
+				$last = $y
+				$result = $result.append({ ..point, y: $y })
+			}
+			$previous = $high.max($last)
+			$start = $end
+		}
+		Projected($result)
+	}
+
+	# A group of k boxes can need at most k - 1 merges. At each
+	# merge one rule joins two offsets exactly its gap apart, so the
+	# span of all offsets is at most (k - 1) times the largest gap.
+	# Each position is the mean desired position plus its offset
+	# minus the mean offset. Apply that same span on both sides
+	# of the desired range to cover every intermediate position.
+	#
+	# For this shortcut the inputs must lie on a fixed grid. In units
+	# of 1/2048 the half sizes, positions and gaps are integers under
+	# 2^34. With at most 64 members the offsets stay under 2^40 and
+	# the unit-weight sums stay under 2^47, so both are exact. The
+	# division by weight and addition of an offset can round. Leave
+	# a full input unit of slack for them and the gap comparison.
+	on_grid : F64 -> Bool
+	on_grid = |v| {
+		units = v.abs() * 1024
+		units < 4294967296 and units.to_u64_wrap().to_f64() == units
+	}
+
+	groups : List(Point), List(Size), List(U64), F64, F64 -> [Projected(List(Point)), General]
+	groups = |points, sizes, order, gap, tolerance| {
+		if points.len() != sizes.len() or !Nearby.on_grid(gap) {
+			return General
+		}
+		var $largest = 0.F64
+		for i in order {
+			s = sizes.get(i) ?? crash "column size"
+			p = points.get(i) ?? crash "column point"
+			if s.height < 0 or !Nearby.on_grid(s.height) or !Nearby.on_grid(p.y) {
+				return General
+			}
+			$largest = $largest.max(s.height)
+		}
+		bound = $largest + gap
+		at = |rank| order.get(rank) ?? crash "column rank"
+		position = |i| points.get(i) ?? crash "column center"
+		var $start = 0.U64
+		var $prior = 0 - F64.infinity
+		var $rules = []
+		var $violated = False
+		while $start < order.len() {
+			var $end = $start + 1
+			while $end < order.len() and position(at($end)).y - position(at($end - 1)).y <= bound {
+				$end = $end + 1
+			}
+			if $end - $start > 64 {
+				return General
+			}
+			radius = ($end - $start - 1).to_f64() * bound + 1.0 / 1024
+			if position(at($start)).y - radius - $prior <= bound {
+				return General
+			}
+			$prior = position(at($end - 1)).y + radius
+			for k in $start..<$end {
+				i = at(k)
+				a = position(i)
+				s = sizes.get(i) ?? crash "column size"
+				for l in (k + 1)..<$end {
+					j = at(l)
+					b = position(j)
+					t = sizes.get(j) ?? crash "column size"
+					if (b.x - a.x).abs() < (s.width + t.width) / 2 + gap - tolerance {
+						dy = (s.height + t.height) / 2 + gap
+						$violated = $violated or b.y - a.y < dy - tolerance
+						$rules = $rules.append({ left: i, right: j, gap: dy })
+					}
+				}
+			}
+			$start = $end
+		}
+		if !$violated {
+			return Projected(points)
+		}
+		# The final forward correction may move a center beyond the
+		# projection envelope. Check every cut again with its actual
+		# corrected positions before accepting the result.
+		result = Nearby.vertical(points, $rules, order)
+		$prior = 0 - F64.infinity
+		var $high = $prior
+		var $previous = $prior
+		for i in order {
+			p = position(i)
+			q = result.get(i) ?? crash "corrected center"
+			if p.y - $previous > bound {
+				$prior = $high
+			}
+			if q.y <= $prior + bound {
+				return General
+			}
+			$high = $high.max(q.y)
+			$previous = p.y
+		}
+		Projected(result)
+	}
+
+	vertical : List(Point), List(Rule), List(U64) -> List(Point)
+	vertical = |with_x, y_rules, order| {
+		solved = Solver.project(
+			with_x.map(|p| { position: p.y, weight: 1.0 }),
+			y_rules,
+		)
+		projected = with_x.map_with_index(|p, i| { ..p, y: solved.get(i) ?? p.y })
+		# A redundant requirement inside a rigid block can still be
+		# violated. Every rule points forward in the original y order
+		# (ties by index). Propagate bounds in that order, visiting
+		# each rule once after its source reaches its final y.
+		outgoing = EdgeIndex.build(with_x.len(), y_rules.map(|r| { from: r.left, to: r.right }), True)
+		var $swept = projected
+		for i in order {
+			other = $swept.get(i) ?? crash "vertical order"
+			for j in EdgeIndex.items(outgoing, i) {
+				rule = y_rules.get(j) ?? crash "vertical rule"
+				point = $swept.get(rule.right) ?? crash "vertical target"
+				y = point.y.max(other.y + rule.gap)
+				$swept = $swept.set(rule.right, { ..point, y }) ?? []
+			}
+		}
+		$swept
+	}
+
 	# A narrow column can have quadratically many vertical rules.
 	# After moving x, try independent pairs. Bound all y values
 	# before and after the merge and final sweep. Strict separation
@@ -397,8 +630,10 @@ Overlap :: {}.{
 	## When the largest dimensions still leave enough room for every
 	## pair, ordered rows take linear time and other arrangements take
 	## at most O(n log n). With mixed sizes a sorted scan narrows the
-	## pairs to check. Crowded rows or columns can still require
-	## quadratic work and additional passes.
+	## pairs to check. A narrow column can often move in one pass
+	## when the input follows the column from top to bottom. Crowded
+	## rows or columns can still require quadratic work and additional
+	## passes.
 	remove : List({ x : F64, y : F64 }), List({ width : F64, height : F64 }), F64 -> List({ x : F64, y : F64 })
 	remove = |positions, sizes, gap| {
 		safe_gap = if F64.is_finite(gap) and gap > 0 {
@@ -434,33 +669,23 @@ Overlap :: {}.{
 				Projected(result) => return result
 				General => {}
 			}
+			if x_rules.is_empty() {
+				match Nearby.ordered(with_x, sizes, safe_gap, tolerance) {
+					Projected(result) => return result
+					General => {}
+				}
+			}
+			match Nearby.groups(with_x, sizes, first.column, safe_gap, tolerance) {
+				Projected(result) => return result
+				General => {}
+			}
 		}
 		second = Nearby.rules(with_x, sizes, safe_gap, tolerance, False)
 		y_rules = second.rules
 		if !second.violated {
 			with_x
 		} else {
-			solved = Solver.project(
-				with_x.map(|p| { position: p.y, weight: 1.0 }),
-				y_rules,
-			)
-			projected = with_x.map_with_index(|p, i| { ..p, y: solved.get(i) ?? p.y })
-			# A redundant requirement inside a rigid block can still be
-			# violated. Every rule points forward in the original y order
-			# (ties by index). Propagate bounds in that order, visiting
-			# each rule once after its source reaches its final y.
-			outgoing = EdgeIndex.build(with_x.len(), y_rules.map(|r| { from: r.left, to: r.right }), True)
-			var $swept = projected
-			for i in RouteSort.by_value(with_x.map(|p| p.y)) {
-				other = $swept.get(i) ?? crash "vertical order"
-				for j in EdgeIndex.items(outgoing, i) {
-					rule = y_rules.get(j) ?? crash "vertical rule"
-					point = $swept.get(rule.right) ?? crash "vertical target"
-					y = point.y.max(other.y + rule.gap)
-					$swept = $swept.set(rule.right, { ..point, y }) ?? []
-				}
-			}
-			$swept
+			Nearby.vertical(with_x, y_rules, RouteSort.by_value(with_x.map(|p| p.y)))
 		}
 	}
 }
@@ -842,4 +1067,35 @@ expect {
 	points = [{ x: 0, y: 0 }, { x: 6, y: 1 }, { x: 0, y: 64 }, { x: 6, y: 74 }]
 	sizes = List.repeat([{ width: 12, height: 16 }, { width: 18, height: 16 }], 2).join_map(|pair| pair)
 	Overlap.remove(points, sizes, 1) == [{ x: -5, y: 0 }, { x: 11, y: 1 }, { x: 0, y: 60.5 }, { x: 6, y: 77.5 }]
+}
+
+## A narrow column can merge a prefix of four unequal boxes even
+## when the first box overlaps the third. Source order breaks ties.
+expect {
+	points = [0.U64, 1, 2, 3].map(|i| { x: (i % 2).to_f64() * 3, y: i.to_f64() * 7 })
+	sizes = [14.F64, 16, 18, 14].map(|height| { width: 24.F64, height })
+	Overlap.remove(points, sizes, 1).map(|p| p.y) == [-14.75, 1.25, 19.25, 36.25]
+}
+
+## A short box can clear its predecessor while the next, taller box
+## needs more room. Do not discard a rule just because it skips a row.
+expect {
+	points = [0.F64, 10, 11].map(|y| { x: 0.F64, y })
+	sizes = [2.F64, 2, 24].map(|height| { width: 40.F64, height })
+	match Nearby.ordered(points, sizes, 0, 0.000000001) {
+		General => True
+		Projected(_) => False
+	}
+}
+
+## Cluster separation must hold during projection, even when the
+## desired centers of two groups are more than one box height apart.
+expect {
+	points = [0.F64, 1, 2, 13, 14, 15].map(|y| { x: 0.F64, y })
+	sizes = List.repeat({ width: 20.F64, height: 10.F64 }, 6)
+	order = [0.U64, 1, 2, 3, 4, 5]
+	match Nearby.groups(points, sizes, order, 0, 0.000000001) {
+		General => True
+		Projected(_) => False
+	}
 }

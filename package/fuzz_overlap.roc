@@ -68,8 +68,35 @@ check_pairs = |bytes| {
 	{}
 }
 
+# A column with four boxes per group exercises both a chain of
+# consecutive merges and the original solver in shuffled source order.
+# Each group must move exactly as it does on its own.
+check_groups : List(U8) -> {}
+check_groups = |bytes| {
+	order = match byte_at(bytes, 0) % 3 {
+		0 => [0.U64, 1, 2, 3]
+		1 => [3.U64, 2, 1, 0]
+		_ => [2.U64, 0, 3, 1]
+	}
+	var $points = []
+	var $sizes = []
+	var $expected = []
+	for group in 0.U64..<5 {
+		points = order.map(|i| { x: (i % 2).to_f64() * 3, y: group.to_f64() * 192 + i.to_f64() * 7 })
+		sizes = order.map(|i| { width: 24.F64, height: 14 + (byte_at(bytes, 1 + group * 4 + i) % 6).to_f64() })
+		$points = $points.concat(points)
+		$sizes = $sizes.concat(sizes)
+		$expected = $expected.concat(Overlap.remove(points, sizes, 1))
+	}
+	if Overlap.remove($points, $sizes, 1) != $expected {
+		crash "separate groups in a column changed each other's projection"
+	}
+	{}
+}
+
 test = |bytes| {
 	check_pairs(bytes)
+	check_groups(bytes)
 	n = (byte_at(bytes, 0) % 9).to_u64()
 	gap = (byte_at(bytes, 1) % 9).to_f64()
 	positions = List.repeat({}, n).map_with_index(
@@ -152,6 +179,7 @@ test = |bytes| {
 
 target = Fuzz.target_with({
 	examples: [
+		Fuzz.example({ name: "shuffled column groups", revision: "1", make: || [2, 3, 2, 0, 1, 5, 1, 4, 2] }),
 		Fuzz.example({ name: "vertical pairs", revision: "1", make: || [7] }),
 		Fuzz.example({ name: "mixed pair directions", revision: "1", make: || [0, 0, 1, 2, 1, 2, 0, 0, 2, 1] }),
 	],
