@@ -156,9 +156,30 @@ Separated :: {}.{
 					$ascending = $ascending and p.y - q.y >= dy
 					$descending = $descending and q.y - p.y >= dy
 				}
+				if !$ascending and !$descending and dx != 0 and dy != 0 {
+					break
+				}
 			}
 		}
 		if $ascending or $descending or dx == 0 or dy == 0 {
+			return True
+		}
+
+		# A row can vary in y. If every successive x clears the
+		# preceding box in one direction, no y sort is necessary.
+		# A close adjacent pair rules out the proof immediately.
+		var $right = True
+		var $left = True
+		for i in 1..<n {
+			p = points.get(i) ?? crash "point"
+			q = points.get(i - 1) ?? crash "previous point"
+			if !F64.is_finite(p.x) or !F64.is_finite(p.y) or ((p.x - q.x).abs() < dx and (p.y - q.y).abs() < dy) {
+				return False
+			}
+			$right = $right and p.x - q.x >= dx
+			$left = $left and q.x - p.x >= dx
+		}
+		if $right or $left {
 			return True
 		}
 
@@ -202,7 +223,9 @@ Nearby :: {}.{
 		var $max_x = 0 - F64.highest
 		var $max_y = 0 - F64.highest
 		var $finite = True
+		var $descending = True
 		for p in points {
+			$descending = $descending and p.x <= $min_x
 			$finite = $finite and F64.is_finite(p.x) and F64.is_finite(p.y)
 			$min_x = $min_x.min(p.x)
 			$max_x = $max_x.max(p.x)
@@ -223,7 +246,11 @@ Nearby :: {}.{
 		# Non-finite coordinates cannot define an order. Compare every
 		# pair in source order in that case.
 		sweep = $finite and sizes.all(|s| F64.is_finite(s.width) and F64.is_finite(s.height))
-		order = if sweep {
+		order = if sweep and !by_y and $descending and $min_x < $max_x {
+			# On x, source indices decide ties when building rules.
+			# The column fast path still needs stable y order.
+			List.repeat(0, points.len()).map_with_index(|_, i| points.len() - 1 - i)
+		} else if sweep {
 			RouteSort.by_value(points.map(axis))
 		} else {
 			List.repeat(0, points.len()).map_with_index(|_, i| i)
@@ -510,11 +537,67 @@ Nearby :: {}.{
 		Projected(result)
 	}
 
+	# Repeat the weighted sum and offsets from Solver.project, then
+	# enforce the lower bound even if it differs by a rounding error.
+	vertical_pair : F64, F64, F64 -> { left : F64, right : F64, last : F64 }
+	vertical_pair = |a, b, gap| {
+		merge = b - a < gap
+		base = (a + b - gap) / 2
+		left = if merge {
+			base + 0.F64
+		} else {
+			a
+		}
+		right = if merge {
+			base + gap
+		} else {
+			b
+		}
+		{ left, right, last: right.max(left + gap) }
+	}
+
+	# With at most one rule per point, each block is a singleton
+	# or a pair. No other merge can affect either end, so the rules
+	# can be visited in any order. Use Solver.project's unit-weight
+	# arithmetic and apply the vertical sweep to each pair immediately.
+	disjoint : List(Point), List(Rule), Bool -> [Projected(List(Point)), General]
+	disjoint = |points, constraints, horizontal| {
+		if constraints.len() > points.len() // 2 {
+			return General
+		}
+		var $used = List.repeat(False, points.len())
+		var $result = points
+		for rule in constraints {
+			i = rule.left
+			j = rule.right
+			if ($used.get(i) ?? True) or ($used.get(j) ?? True) {
+				return General
+			}
+			# Every rule names two distinct centers in this placement.
+			$used = ($used.set(i, True) ?? []).set(j, True) ?? []
+			a = points.get(i) ?? crash "missing left center"
+			b = points.get(j) ?? crash "missing right center"
+			if horizontal {
+				# Horizontal rules are emitted only for violations.
+				base = (a.x + b.x - rule.gap) / 2
+				$result = ($result.set(i, { ..a, x: base + 0.F64 }) ?? []).set(j, { ..b, x: base + rule.gap }) ?? []
+			} else {
+				pair = Nearby.vertical_pair(a.y, b.y, rule.gap)
+				$result = ($result.set(i, { ..a, y: pair.left }) ?? []).set(j, { ..b, y: pair.last }) ?? []
+			}
+		}
+		Projected($result)
+	}
+
 	project_x : List(Point), List(Rule) -> List(Point)
 	project_x = |positions, x_rules| {
 		if x_rules.is_empty() {
 			positions
 		} else {
+			match Nearby.disjoint(positions, x_rules, True) {
+				Projected(result) => return result
+				General => {}
+			}
 			solved = Solver.project(
 				positions.map(|p| { position: p.x, weight: 1.0 }),
 				x_rules,
@@ -580,21 +663,7 @@ Nearby :: {}.{
 					if (b.x - a.x).abs() < (s.width + t.width) / 2 + gap - tolerance {
 						dy = (s.height + t.height) / 2 + gap
 						$violated = $violated or b.y - a.y < dy - tolerance
-						# Match Solver.project's unit-weight singleton merge,
-						# including the additions of the two member offsets.
-						merge = b.y - a.y < dy
-						base = (a.y + b.y - dy) / 2
-						left = if merge {
-							base + 0.F64
-						} else {
-							a.y
-						}
-						right = if merge {
-							base + dy
-						} else {
-							b.y
-						}
-						last = right.max(left + dy)
+						{ left, right, last } = Nearby.vertical_pair(a.y, b.y, dy)
 						if !F64.is_finite(left) or !F64.is_finite(right) or !F64.is_finite(last) {
 							return General
 						}
@@ -829,10 +898,11 @@ Overlap :: {}.{
 	## When the largest dimensions still leave enough room for every
 	## pair, ordered rows take linear time and other arrangements take
 	## at most O(n log n). With mixed sizes a sorted scan narrows the
-	## pairs to check. A narrow column can often move in one pass
-	## when the input follows the column from top to bottom. A grid
-	## of equal boxes with small groups of overlaps can often skip
-	## distant rows. Crowded rows or columns can still require
+	## pairs to check. Disjoint pairs can move independently. A narrow
+	## column can often move in one pass when the input follows it
+	## from top to bottom. A grid of equal boxes with small groups of
+	## overlaps can often skip distant rows.
+	## Crowded rows or columns can still require
 	## quadratic work and additional passes.
 	remove : List({ x : F64, y : F64 }), List({ width : F64, height : F64 }), F64 -> List({ x : F64, y : F64 })
 	remove = |positions, sizes, gap| {
@@ -881,7 +951,10 @@ Overlap :: {}.{
 		if !second.violated {
 			with_x
 		} else {
-			Nearby.vertical(with_x, y_rules, RouteSort.by_value(with_x.map(|p| p.y)))
+			match Nearby.disjoint(with_x, y_rules, False) {
+				Projected(result) => result
+				General => Nearby.vertical(with_x, y_rules, RouteSort.by_value(with_x.map(|p| p.y)))
+			}
 		}
 	}
 }
@@ -1305,5 +1378,28 @@ expect {
 	match (Sparse.project(make(80), sizes, 0, 0.000000001), Sparse.project(make(48), sizes, 0, 0.000000001)) {
 		(Projected(result), General) => result.map(|p| p.y) == List.repeat([-24.F64, -8, 8, 24, 56, 72, 88, 104], 2).join_map(|ys| ys)
 		_ => False
+	}
+}
+
+## The first pair moves on x, the second on y. Both passes must
+## preserve source order even when the entire drawing is reversed.
+expect {
+	points = [{ x: 0, y: 0 }, { x: 6, y: 1 }, { x: 64, y: 0 }, { x: 70, y: 10 }]
+	sizes = List.repeat([{ width: 12, height: 16 }, { width: 18, height: 16 }], 2).join()
+	expected = [{ x: -5, y: 0 }, { x: 11, y: 1 }, { x: 64, y: -3.5 }, { x: 70, y: 13.5 }]
+	Overlap.remove(points, sizes, 1) == expected and Overlap.remove(points.rev(), sizes.rev(), 1) == expected.rev()
+}
+
+## The vertical sweep includes an already satisfied pair. A shared
+## end, even on the last rule, requires the general projection.
+expect {
+	points = [{ x: 3, y: -1.4 }, { x: 3, y: 2.5 }, { x: 1, y: 9.2 }, { x: 1, y: 9.2 }, { x: 0, y: 10 }, { x: 0, y: 12 }]
+	rules = [{ left: 2, right: 3, gap: 2.9 }, { left: 0, right: 1, gap: 3.1 }]
+	reference = Nearby.vertical(points, rules, [0, 1, 2, 3, 4, 5])
+	to_bits = |ps| ps.map(|p| { x: p.x.to_bits(), y: p.y.to_bits() })
+	match Nearby.disjoint(points, rules, False) {
+		Projected(result) => to_bits(reference) == to_bits(result)
+			and Nearby.disjoint(points, rules.append({ left: 3, right: 4, gap: 4 }), False) == General
+		General => False
 	}
 }
