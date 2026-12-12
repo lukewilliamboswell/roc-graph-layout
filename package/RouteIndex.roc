@@ -713,9 +713,9 @@ RouteIndex :: {}.{
 							link = index.links.get($slot) ?? crash "missing segment link"
 							$slot = link.next
 							id = link.id
-							if (index.alive.get(id) ?? False) and (index.owners.get(id) ?? excluded) != excluded {
-								box = index.touch.get(id) ?? query
-								if RouteIndex.overlaps(query, box) and RouteIndex.reported_here(grid, c0, r0, box, column, row) {
+							box = index.touch.get(id) ?? query
+							if RouteIndex.overlaps(query, box) {
+								if (index.alive.get(id) ?? False) and (index.owners.get(id) ?? excluded) != excluded and RouteIndex.reported_here(grid, c0, r0, box, column, row) {
 									$found = visit($found, id)
 									if done($found) {
 										return $found

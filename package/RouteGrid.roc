@@ -23,6 +23,15 @@ RouteGrid :: {}.{
 	## The distinct values in order of first appearance, comparing with `==`.
 	unique_values : List(F64) -> List(F64)
 	unique_values = |values| {
+		if values.len() <= 16 {
+			var $unique = List.with_capacity(values.len())
+			for v in values {
+				if !$unique.contains(v) {
+					$unique = $unique.append(v)
+				}
+			}
+			return $unique
+		}
 		order = RouteSort.by_value(values)
 		var $keep = List.repeat(False, values.len())
 		var $previous = 0.0
@@ -79,11 +88,11 @@ RouteGrid :: {}.{
 		$lo
 	}
 
-	## For every grid line (a sorted coordinate), the intervals that strictly
-	## contain it, listed in `order`. `offsets` has one more entry than there
-	## are lines; line `k`'s interval indices are `entries[offsets[k]..offsets[k + 1]]`.
-	crossing_lines : List(F64), List({ lo : F64, hi : F64 }), List(U64) -> { offsets : List(U64), entries : List(U64) }
-	crossing_lines = |sorted, intervals, order| {
+	## The two sweeps share the same ranges and counts. Only the
+	## order of intervals inside each line changes.
+	LineRanges : { offsets : List(U64), ranges : List({ from : U64, to : U64 }), total : U64 }
+	line_ranges : List(F64), List({ lo : F64, hi : F64 }) -> LineRanges
+	line_ranges = |sorted, intervals| {
 		lines = sorted.len()
 		ranges = intervals.map(|interval| { from: RouteGrid.first_above(sorted, interval.lo), to: RouteGrid.first_at_least(sorted, interval.hi) })
 		var $counts = List.repeat(0, lines + 1)
@@ -100,9 +109,17 @@ RouteGrid :: {}.{
 			$offsets = $offsets.append($total)
 			$total = $total + ($counts.get(line) ?? 0)
 		}
-		offsets = $offsets
+		{ offsets: $offsets, ranges, total: $total }
+	}
+
+	## For every grid line (a sorted coordinate), the intervals that strictly
+	## contain it, listed in `order`. `offsets` has one more entry than there
+	## are lines; line `k`'s interval indices are `entries[offsets[k]..offsets[k + 1]]`.
+	crossing_lines : LineRanges, List(U64) -> { offsets : List(U64), entries : List(U64) }
+	crossing_lines = |plan, order| {
+		{ offsets, ranges, total } = plan
 		var $cursor = offsets
-		var $entries = List.repeat(0, $total)
+		var $entries = List.repeat(0, total)
 		for index in order {
 			range = ranges.get(index) ?? { from: 0, to: 0 }
 			if range.from < range.to {
@@ -182,6 +199,11 @@ RouteGrid :: {}.{
 	## that can still lie on a cheapest path instead of every cheaper point.
 	shortest_touching : Point, Point, List(Bounds), F64, F64, List(Bounds), Bounds, U64 -> List(Point)
 	shortest_touching = |start, finish, all_boxes, bend_penalty, shared_penalty, shared, limits, budget| {
+		RouteGrid.search(start, finish, all_boxes, bend_penalty, shared_penalty, shared, limits, budget, True)
+	}
+
+	search : Point, Point, List(Bounds), F64, F64, List(Bounds), Bounds, U64, Bool -> List(Point)
+	search = |start, finish, all_boxes, bend_penalty, shared_penalty, shared, limits, budget, bounded| {
 		inside = |point, box| point.x > box.min_x and point.x < box.max_x and point.y > box.min_y and point.y < box.max_y
 		boxes = all_boxes.keep_if(|box| !inside(start, box) and !inside(finish, box))
 		low_x = limits.min_x.min(start.x).min(finish.x)
@@ -210,14 +232,14 @@ RouteGrid :: {}.{
 		x_rank = x_order.fold_with_index(List.repeat(0, nx), |acc, xi, rank| acc.set(xi, rank) ?? [])
 		y_rank = y_order.fold_with_index(List.repeat(0, ny), |acc, yi, rank| acc.set(yi, rank) ?? [])
 		every_box = RouteGrid.indices(boxes.len())
-		rows = RouteGrid.crossing_lines(sorted_y, boxes.map(|box| { lo: box.min_y, hi: box.max_y }), every_box)
-		columns = RouteGrid.crossing_lines(sorted_x, boxes.map(|box| { lo: box.min_x, hi: box.max_x }), every_box)
-		shared_y = shared.map(|box| { lo: box.min_y, hi: box.max_y })
-		shared_x = shared.map(|box| { lo: box.min_x, hi: box.max_x })
-		rows_by_min = RouteGrid.crossing_lines(sorted_y, shared_y, RouteSort.by_value(shared.map(|box| box.min_x)))
-		rows_by_max = RouteGrid.crossing_lines(sorted_y, shared_y, RouteSort.by_value(shared.map(|box| 0 - box.max_x)))
-		columns_by_min = RouteGrid.crossing_lines(sorted_x, shared_x, RouteSort.by_value(shared.map(|box| box.min_y)))
-		columns_by_max = RouteGrid.crossing_lines(sorted_x, shared_x, RouteSort.by_value(shared.map(|box| 0 - box.max_y)))
+		rows = RouteGrid.crossing_lines(RouteGrid.line_ranges(sorted_y, boxes.map(|box| { lo: box.min_y, hi: box.max_y })), every_box)
+		columns = RouteGrid.crossing_lines(RouteGrid.line_ranges(sorted_x, boxes.map(|box| { lo: box.min_x, hi: box.max_x })), every_box)
+		shared_y = RouteGrid.line_ranges(sorted_y, shared.map(|box| { lo: box.min_y, hi: box.max_y }))
+		shared_x = RouteGrid.line_ranges(sorted_x, shared.map(|box| { lo: box.min_x, hi: box.max_x }))
+		rows_by_min = RouteGrid.crossing_lines(shared_y, RouteSort.by_value(shared.map(|box| box.min_x)))
+		rows_by_max = RouteGrid.crossing_lines(shared_y, RouteSort.by_value(shared.map(|box| 0 - box.max_x)))
+		columns_by_min = RouteGrid.crossing_lines(shared_x, RouteSort.by_value(shared.map(|box| box.min_y)))
+		columns_by_max = RouteGrid.crossing_lines(shared_x, RouteSort.by_value(shared.map(|box| 0 - box.max_y)))
 		# A grid point's key orders points as the search's deterministic tie-break.
 		# Neither end lies inside a kept obstacle, so both are grid points.
 		origin = 0
@@ -240,6 +262,16 @@ RouteGrid :: {}.{
 			# visited flag live in slot-indexed lists.
 			state_count = nx * ny * 2
 			unset = state_count
+			# On large grids limit the first pass to a corridor around
+			# the direct route. Beyond the target in any direction, both
+			# candidate cost and remaining distance are nondecreasing.
+			# The allowance affects only when to retry, never the result.
+			ceiling = if bounded and state_count > 4096 {
+				remaining(origin) + 256
+			} else {
+				F64.infinity
+			}
+			var $omitted = False
 			empty = U64.highest
 			var $table = List.repeat(empty, 64)
 			var $table_slot = List.repeat(0, 64)
@@ -267,6 +299,13 @@ RouteGrid :: {}.{
 			var $expanded = 0
 			var $exhausted = False
 			while $searching {
+				# Every omitted move costs strictly more than the ceiling,
+				# including its remaining distance. Until the queue reaches
+				# it, the same states win the same ties as in a full search.
+				# If we need any omitted move, restart once without pruning.
+				if $omitted and $expanded < budget and ($heap_cost.first() ?? F64.infinity) > ceiling {
+					return RouteGrid.search(start, finish, all_boxes, bend_penalty, shared_penalty, shared, limits, budget, False)
+				}
 				if $heap_state.is_empty() {
 					$searching = False
 				} else if $expanded >= budget {
@@ -355,6 +394,10 @@ RouteGrid :: {}.{
 								$pointer = $pointer + 1
 							}
 							candidate = popped_cost + (qx - px).abs() + (py - py).abs() + row_turn + $touching.to_f64() * shared_penalty
+							if qx >= finish.x and candidate + ((qx - finish.x).abs() + (py - finish.y).abs()) > ceiling {
+								$omitted = True
+								break
+							}
 							$moves = if $move_count < $moves.len() {
 								($moves.set($move_count, { state: ((x_order.get($b) ?? 0) * ny + yi) * 2, candidate }) ?? [])
 							} else {
@@ -376,6 +419,10 @@ RouteGrid :: {}.{
 								$pointer = $pointer + 1
 							}
 							candidate = popped_cost + (qx - px).abs() + (py - py).abs() + row_turn + $touching.to_f64() * shared_penalty
+							if qx <= finish.x and candidate + ((qx - finish.x).abs() + (py - finish.y).abs()) > ceiling {
+								$omitted = True
+								break
+							}
 							$moves = if $move_count < $moves.len() {
 								($moves.set($move_count, { state: ((x_order.get($b - 1) ?? 0) * ny + yi) * 2, candidate }) ?? [])
 							} else {
@@ -414,6 +461,10 @@ RouteGrid :: {}.{
 								$pointer = $pointer + 1
 							}
 							candidate = popped_cost + (px - px).abs() + (qy - py).abs() + column_turn + $touching.to_f64() * shared_penalty
+							if qy >= finish.y and candidate + ((px - finish.x).abs() + (qy - finish.y).abs()) > ceiling {
+								$omitted = True
+								break
+							}
 							$moves = if $move_count < $moves.len() {
 								($moves.set($move_count, { state: (xi * ny + (y_order.get($c) ?? 0)) * 2 + 1, candidate }) ?? [])
 							} else {
@@ -435,6 +486,10 @@ RouteGrid :: {}.{
 								$pointer = $pointer + 1
 							}
 							candidate = popped_cost + (px - px).abs() + (qy - py).abs() + column_turn + $touching.to_f64() * shared_penalty
+							if qy <= finish.y and candidate + ((px - finish.x).abs() + (qy - finish.y).abs()) > ceiling {
+								$omitted = True
+								break
+							}
 							$moves = if $move_count < $moves.len() {
 								($moves.set($move_count, { state: (xi * ny + (y_order.get($c - 1) ?? 0)) * 2 + 1, candidate }) ?? [])
 							} else {
@@ -580,4 +635,30 @@ RouteGrid :: {}.{
 		}
 		$at
 	}
+}
+
+## A far wall forces the first search to retry past its cost ceiling.
+## A closer one fits on the first pass. Both keep the same path and
+## the same behavior at each expansion limit.
+expect {
+	start = { x: 0.F64, y: 0.F64 }
+	finish = { x: 100.F64, y: 0.F64 }
+	limits = { min_x: -1000.F64, min_y: -1000.F64, max_x: 1000.F64, max_y: 1000.F64 }
+	extras = RouteGrid.indices(30).map(
+		|i| {
+			at = 750 + i.to_f64() * 4
+			{ min_x: at, min_y: at, max_x: at + 1, max_y: at + 1 }
+		},
+	)
+	[20.F64, 500].all(
+		|height| {
+			boxes = extras.append({ min_x: 40, max_x: 60, min_y: 0 - height, max_y: height })
+			[1.U64, 3, 8, 32, 1000].all(
+				|budget| {
+					path = RouteGrid.shortest_touching(start, finish, boxes, 16, 4, [], limits, budget)
+					path == RouteGrid.search(start, finish, boxes, 16, 4, [], limits, budget, False) and (budget != 1000 or !path.is_empty())
+				},
+			)
+		},
+	)
 }

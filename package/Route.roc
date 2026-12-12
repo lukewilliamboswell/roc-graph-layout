@@ -1903,6 +1903,12 @@ RouteInternals :: {}.{
 					return Polyline(RouteInternals.simplify(track))
 				}
 			}
+			# With identical x coordinates both elbow choices only
+			# repeat an endpoint and there is no Z candidate. Compare
+			# bits so either elbow keeps the same sign on zero.
+			if af.x.to_bits() == bf.x.to_bits() and RouteInternals.view_visible(ctx, body, [ap, af, bf, bp]) {
+				return Polyline(RouteInternals.simplify([a.point, ap, af, bf, bp, b.point]))
+			}
 			hv = [a.point, ap, af, { x: bf.x, y: af.y }, bf, bp, b.point]
 			vh = [a.point, ap, af, { x: af.x, y: bf.y }, bf, bp, b.point]
 			z = RouteInternals.channel_path(a, b, ap, af, bf, bp)
