@@ -1572,13 +1572,11 @@ RouteInternals :: {}.{
 		)
 	}
 
-	## The cheapest clear orthogonal path from `start` to `finish` past the
-	## view's obstacles, or an empty list. The search first looks within a
-	## window around both points, widening it twice before trying the whole
-	## drawing, and expands a bounded number of grid points each time, so one
-	## blocked leg costs work near that leg rather than across the drawing.
-	search_path : Context, View, Geom.Point, Geom.Point, Prior -> List(Geom.Point)
-	search_path = |ctx, view, start, finish, prior| {
+	## Find a clear orthogonal path near the two ends, or return an empty
+	## list. When a route still needs clearance, try a wider window and
+	## then the whole drawing. Each attempt has its own expansion limit.
+	search_path : Context, View, Geom.Point, Geom.Point, Prior, [Local, Widen] -> List(Geom.Point)
+	search_path = |ctx, view, start, finish, prior, scope| {
 		skip = RouteInternals.skips(ctx, view)
 		span = (finish.x - start.x).abs().max((finish.y - start.y).abs())
 		reach = ctx.settings.obstacle_gap * 4 + 48 + span / 8
@@ -1609,7 +1607,7 @@ RouteInternals :: {}.{
 			RouteGrid.shortest_touching(start, finish, boxes, ctx.settings.bend_penalty, ctx.settings.shared_path_penalty, shared, window, budget)
 		}
 		near = attempt(reach, 4000)
-		if !near.is_empty() {
+		if !near.is_empty() or scope == Local {
 			near
 		} else {
 			wider = attempt(reach * 4, 16000)
@@ -1683,7 +1681,7 @@ RouteInternals :: {}.{
 		} else if vh_clear {
 			vh
 		} else {
-			searched = RouteInternals.search_path(ctx, view, start, finish, prior)
+			searched = RouteInternals.search_path(ctx, view, start, finish, prior, Widen)
 			if searched.is_empty() {
 				# No clear path exists (or none within the search bound): keep the
 				# leg orthogonal and direct.
@@ -1771,8 +1769,8 @@ RouteInternals :: {}.{
 		}
 	}
 
-	route_one : Context, U64, { from : U64, to : U64 }, { rank : U64, count : U64 }, { from : { rank : U64, count : U64 }, to : { rank : U64, count : U64 } }, Prior, Bool -> Geom.Route
-	route_one = |ctx, index, edge, parallel, endpoint_fan, prior, use_guides| {
+	route_one : Context, U64, { from : U64, to : U64 }, { rank : U64, count : U64 }, { from : { rank : U64, count : U64 }, to : { rank : U64, count : U64 } }, Prior, Bool, [Initial, Refine(Geom.Route)] -> Geom.Route
+	route_one = |ctx, index, edge, parallel, endpoint_fan, prior, use_guides, previous| {
 		input = ctx.input
 		settings = ctx.settings
 		nowhere = { point: { x: 0, y: 0 }, outward: { x: 0, y: 0 }, side: Top }
@@ -1845,7 +1843,7 @@ RouteInternals :: {}.{
 				loop(below)
 			} else {
 				# Find a way round the node and its neighbours.
-				searched = RouteInternals.search_path(ctx, body, ap, bp, prior)
+				searched = RouteInternals.search_path(ctx, body, ap, bp, prior, Widen)
 				if searched.is_empty() {
 					loop(above)
 				} else {
@@ -1890,7 +1888,7 @@ RouteInternals :: {}.{
 			if RouteInternals.guided_path_valid(ctx, candidate, edge, a, b) and RouteInternals.terminal_path_valid(ctx, candidate, edge, a, b) {
 				Polyline(candidate)
 			} else {
-				RouteInternals.route_one(ctx, index, edge, parallel, endpoint_fan, prior, False)
+				RouteInternals.route_one(ctx, index, edge, parallel, endpoint_fan, prior, False, previous)
 			}
 		} else if portals.is_empty() {
 			ap = RouteInternals.escape_point(a, edge.from, input, settings.obstacle_gap)
@@ -1942,9 +1940,19 @@ RouteInternals :: {}.{
 					).path
 				}
 				Err(_) => {
-					searched = RouteInternals.search_path(ctx, body, af, bf, prior)
+					# Only widen the search when we still need a clear route.
+					# A failed local improvement must not replace a clear detour
+					# with the unchecked elbow used as a last resort.
+					scope = match previous {
+						Refine(old) if RouteInternals.view_visible(ctx, { ..body, endpoints: False }, RouteInternals.route_points(old)) => Local
+						_ => Widen
+					}
+					searched = RouteInternals.search_path(ctx, body, af, bf, prior, scope)
 					if searched.is_empty() {
-						hv
+						match previous {
+							Refine(old) => return old
+							Initial => hv
+						}
 					} else {
 						[a.point, ap, af].concat(searched.drop_first(1)).concat([bf, bp, b.point])
 					}
@@ -2234,7 +2242,7 @@ RouteInternals :: {}.{
 				old = $routes.get(edge_index) ?? Polyline([])
 				affected = !(ctx.portals.get(edge_index) ?? []).is_empty() or RouteInternals.has_conflict(old, $segments, edge_index, ctx.settings)
 				if affected {
-					candidate = RouteInternals.route_one(ctx, edge_index, edge, ranks.get(edge_index) ?? { rank: 0, count: 1 }, fan_table.get(edge_index) ?? { from: { rank: 0.U64, count: 1.U64 }, to: { rank: 0.U64, count: 1.U64 } }, { segments: $segments, excluded: edge_index }, True)
+					candidate = RouteInternals.route_one(ctx, edge_index, edge, ranks.get(edge_index) ?? { rank: 0, count: 1 }, fan_table.get(edge_index) ?? { from: { rank: 0.U64, count: 1.U64 }, to: { rank: 0.U64, count: 1.U64 } }, { segments: $segments, excluded: edge_index }, True, Refine(old))
 					# The same path has the same score against this index.
 					if candidate != old {
 						old_stats = RouteInternals.route_stats(old, $segments, edge_index, ctx.settings)
@@ -2516,7 +2524,7 @@ RouteInternals :: {}.{
 		var $segments = RouteIndex.empty(ctx.mode, edge_count)
 		for edge_index in 0..<edge_count {
 			edge = ctx.input.graph.edges.get(edge_index) ?? { from: 0, to: 0 }
-			route = RouteInternals.route_one(ctx, edge_index, edge, ranks.get(edge_index) ?? { rank: 0, count: 1 }, fan_table.get(edge_index) ?? { from: { rank: 0.U64, count: 1.U64 }, to: { rank: 0.U64, count: 1.U64 } }, { segments: $segments, excluded: RouteInternals.no_edge }, True)
+			route = RouteInternals.route_one(ctx, edge_index, edge, ranks.get(edge_index) ?? { rank: 0, count: 1 }, fan_table.get(edge_index) ?? { from: { rank: 0.U64, count: 1.U64 }, to: { rank: 0.U64, count: 1.U64 } }, { segments: $segments, excluded: RouteInternals.no_edge }, True, Initial)
 			$routes = $routes.append(route)
 			$segments = RouteIndex.set_route($segments, edge_index, RouteInternals.route_points(route))
 		}
@@ -2782,6 +2790,8 @@ Route :: {}.{
 	## distinct corridor. Zero disables the corresponding preference.
 	## `max_sweeps` bounds deterministic whole-drawing improvement passes; zero
 	## keeps the initial routes and still performs port and lane assignment.
+	## When a connection already clears obstacles, a pass can keep that
+	## detour if it finds no better path nearby.
 	Settings : { obstacle_gap : F64, bend_penalty : F64, shared_path_penalty : F64, edge_gap : F64, max_sweeps : U64 }
 	SelectedAttachment : { point : Geom.Point, side : Side }
 	EdgeAttachments : { from : SelectedAttachment, to : SelectedAttachment }
@@ -3303,6 +3313,23 @@ expect {
 			_ => False
 		}
 	}
+}
+
+## A tall wall needs a wider search for the initial connection. Refining
+## a clear detour keeps it when the local window has no way through.
+## A blocked connection still gets the wider search.
+expect {
+	edge = { from: 0.U64, to: 2.U64 }
+	input = { ..Route.default_input, graph: { nodes: [{ width: 10, height: 10 }, { width: 30, height: 400 }, { width: 10, height: 10 }], edges: [edge] }, positions: [Geom.point(0, 0), Geom.point(50, 0), Geom.point(100, 0)] }
+	ctx = RouteInternals.prepare(input, Route.default_settings)
+	rank = { rank: 0.U64, count: 1.U64 }
+	prior = { segments: RouteIndex.segments(1), excluded: 0.U64 }
+	route = |previous| RouteInternals.route_one(ctx, 0, edge, rank, { from: rank, to: rank }, prior, True, previous)
+	initial = route(Initial)
+	blocked = Polyline([Geom.point(5, 0), Geom.point(95, 0)])
+	detour = Polyline([Geom.point(5, 0), Geom.point(20, 0), Geom.point(20, 220), Geom.point(80, 220), Geom.point(80, 0), Geom.point(95, 0)])
+	initial != blocked and RouteInternals.clear_path(ctx, RouteInternals.route_points(initial), 0, 2)
+		and route(Refine(blocked)) == initial and route(Refine(detour)) == detour
 }
 
 ## fuzz regression: repeated self-loops on zero-size nodes at coincident
