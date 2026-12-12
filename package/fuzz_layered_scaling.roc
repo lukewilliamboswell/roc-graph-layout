@@ -160,8 +160,43 @@ check_chains = |s| {
 	{}
 }
 
+# Straddle the 64-position boundary. Up to 16 edges keep a direct
+# count of inverted pairs cheap, including parallel edges and ties.
+check_crossings : List(U8) -> {}
+check_crossings = |bytes| {
+	byte = |i| (bytes.get(i) ?? 0.U8).to_u64()
+	width = 62 + byte(0) % 5
+	lower = LayeredOrder.indices(width).map(|i| i + 4)
+	edges = LayeredOrder.indices(byte(1) % 17).map(
+		|i| {
+			position = byte(2 * i + 3)
+			to = 4 + if position == 0 {
+				0
+			} else if position == 1 {
+				width - 1
+			} else {
+				position % width
+			}
+			{ from: byte(2 * i + 2) % 4, to }
+		},
+	)
+	var $expected = 0.U64
+	for a in edges {
+		for b in edges {
+			if a.from < b.from and a.to > b.to {
+				$expected = $expected + 1
+			}
+		}
+	}
+	if LayeredOrder.total_crossings([[0, 1, 2, 3], lower], edges) != $expected {
+		crash "crossing count differs from strict inversions"
+	}
+	{}
+}
+
 test! : List(U8) => Fuzz.Outcome
 test! = |bytes| {
+	check_crossings(bytes)
 	small_graph = graph(bytes, 1)
 	large_graph = graph(bytes, 8)
 	small = stage(small_graph)
@@ -243,6 +278,7 @@ sparse_bridges = [79, 79, 10, 79, 79, 79, 79]
 
 target = Fuzz.target_with!({
 	examples: [
+		Fuzz.example({ name: "two-hubs-at-mask-boundary", revision: "1", make: || [2, 7, 0, 1, 0, 1, 0, 1, 1, 0, 2, 0, 3, 0, 0, 0] }),
 		Fuzz.example({ name: "parallel-shortcuts", revision: "1", make: || [2, 5, 0, 1, 1, 2, 2, 3, 0, 3, 0, 3] }),
 		Fuzz.example({ name: "sparse-bridges", revision: "1", make: || sparse_bridges }),
 	],
