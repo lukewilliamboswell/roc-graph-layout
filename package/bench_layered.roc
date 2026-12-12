@@ -33,6 +33,7 @@ target = Star.suite([
 	prepare("dag", doubling),
 	place("dag", doubling),
 	route("dag", doubling),
+	route("grid", doubling),
 	prepare("wide", doubling),
 	place("wide", doubling),
 	route("wide", doubling),
@@ -42,7 +43,8 @@ target = Star.suite([
 	rank("dag", doubling),
 	rank("dense", doubling),
 	rank("longspan", small),
-	chains("longspan", small),
+	chains("longspan", small, False),
+	chains("longspan", small, True),
 	order("chain", doubling),
 	order("grid", doubling),
 	order("dag", doubling),
@@ -174,12 +176,13 @@ stage = |g| {
 
 ## The one-call public layout: every phase, orthogonal routing.
 layout : Str, List(U64) -> Target
-layout = |shape, cases| Bench.workload({ name: "layout ${shape}", cases, setup: |n| input(graph(shape, n)), run: |i| summary(Layered.layout(i, Layered.default_settings, Layered.default_run)) })
+layout = |shape, cases| Bench.workload({ name: "layout ${shape}", max_growth: NLogN, cases, setup: |n| input(graph(shape, n)), run: |i| summary(Layered.layout(i, Layered.default_settings, Layered.default_run)) })
 
 ## Validation, cycle breaking, ranking, virtual chains and layer ordering.
 prepare : Str, List(U64) -> Target
 prepare = |shape, cases| Bench.workload({
 	name: "prepare ${shape}",
+	max_growth: if (shape == "wide") Linear else NLogN,
 	cases,
 	setup: |n| input(graph(shape, n)),
 	run: |i| match Layered.prepare(i, straight) {
@@ -197,6 +200,7 @@ place = |shape, cases| Bench.workload({ name: "place ${shape}", max_growth: Line
 route : Str, List(U64) -> Target
 route = |shape, cases| Bench.workload({
 	name: "route ${shape}",
+	max_growth: if (shape == "wide") Linear else NLogN,
 	cases,
 	setup: |n| {
 		g = graph(shape, n)
@@ -215,7 +219,7 @@ orient = |shape, cases| Bench.workload({ name: "orient ${shape}", max_growth: NL
 rank : Str, List(U64) -> Target
 rank = |shape, cases| Bench.workload({
 	name: "rank ${shape}",
-	max_growth: if (shape == "grid" or shape == "tree") Linear else Unlimited,
+	max_growth: if (shape == "dense") NLogN else Linear,
 	cases,
 	setup: |n| {
 		g = graph(shape, n)
@@ -224,10 +228,17 @@ rank = |shape, cases| Bench.workload({
 	run: |s| LayeredRank.rank(s.count, s.oriented, [], []).len(),
 })
 
-chains : Str, List(U64) -> Target
-chains = |shape, cases| Bench.workload({
-	name: "virtual chains ${shape}",
-	measure: Bench.input(|s| { nodes: s.count, unit_edges: s.unit_edges.len() }),
+## Keep the source-size limit and independently check that emitting the
+## expanded edges costs at most linear work in their actual count.
+chains : Str, List(U64), Bool -> Target
+chains = |shape, cases, expanded| Bench.workload({
+	name: if (expanded) "virtual chains per expanded edge" else "virtual chains ${shape}",
+	measure: if expanded {
+		Bench.input(|s| { unit_edges: s.unit_edges.len() })
+	} else {
+		Bench.input(|s| { nodes: s.count, unit_edges: s.unit_edges.len() })
+	},
+	max_growth: if (expanded) Linear else Quadratic,
 	cases,
 	setup: |n| stage(graph(shape, n)),
 	run: |s| {

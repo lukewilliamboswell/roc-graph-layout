@@ -5,6 +5,7 @@ app [target] {
 
 import star.Bench
 import star.Star
+import star.Target
 import layout.Compound
 import layout.Constrained
 import layout.Graph
@@ -34,8 +35,13 @@ target = Star.suite([
 	radial("path"),
 	radial("star"),
 	radial("disconnected"),
+	projection(False),
+	projection(True),
+	separated("column"),
+	separated("grid"),
 	Bench.workload({
 		name: "constrained path, one iteration",
+		max_growth: Quadratic,
 		cases: [32.U64, 64, 128, 256],
 		setup: |n| { graph: Generators.graph("path", n, 0), constraints: [] },
 		run: |input| match Constrained.layout(input, { ..Constrained.default_settings, max_iterations: 1 }, Constrained.default_run) {
@@ -118,6 +124,7 @@ target = Star.suite([
 	route("shared_port", small),
 	Bench.workload({
 		name: "route shared port without refinement",
+		max_growth: NLogN,
 		cases: small,
 		setup: |n| RouteCases.make("shared_port", n),
 		run: |input| routed_count(input, { ..Route.default_settings, max_sweeps: 0 }),
@@ -125,6 +132,27 @@ target = Star.suite([
 	route("parallel_tracks", [30, 60, 120]),
 	route("loop_ports", [30, 60, 120]),
 ])
+
+projection : Bool -> Target
+projection = |reversed| Bench.workload({
+	name: if (reversed) "project reversed rules" else "project ordered rules",
+	max_growth: if (reversed) NLogN else Linear,
+	cases: small,
+	setup: |n| { input: Generators.separations(n, reversed), args: { seed: 0, hints: List.repeat({ x: 0, y: 0 }, n) } },
+	run: |s| match Constrained.layout(s.input, { ..Constrained.default_settings, mode: Pivots(1), max_iterations: 0 }, s.args) {
+		Ok(value) if value.unsatisfied.is_empty() => value.layout.positions.len()
+		_ => crash "invalid rule projection"
+	},
+})
+
+separated : Str -> Target
+separated = |shape| Bench.workload({
+	name: "overlap ${shape}",
+	max_growth: Linear,
+	cases: small,
+	setup: |n| { positions: Generators.positions(shape, n), sizes: List.repeat({ width: 24, height: 16 }, n) },
+	run: |s| Overlap.remove(s.positions, s.sizes, 1).len(),
+})
 
 big : List(U64)
 big = [1000, 2000, 4000, 8000, 16000]
@@ -142,7 +170,7 @@ route = |fixture, cases| Bench.workload({
 	cases,
 	setup: |n| RouteCases.make(fixture, n),
 	run: |input| routed_count(input, Route.default_settings),
-	max_growth: if (fixture == "shared_port") Unlimited else Linear,
+	max_growth: if (fixture == "shared_port") NLogN else Linear,
 })
 
 routed_count : Route.Input, Route.Settings -> U64
