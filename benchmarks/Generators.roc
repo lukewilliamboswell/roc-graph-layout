@@ -705,7 +705,7 @@ Generators := [].{
 			centers = ids.map(
 				|i| Geom.point(
 					match name {
-						"pile_two" => (i % 2).to_f64() * 16384
+						"pile_two" | "pile_unordered_two" => (i % 2).to_f64() * 16384
 						"pile_many" => (i // 8).to_f64() * 64
 						_ => 0
 					},
@@ -716,6 +716,12 @@ Generators := [].{
 				|i| match name {
 					"pile_width" => { width: 24 + (i % 7).to_f64(), height: 12.F64 }
 					"pile_height" => { width: 12, height: 24 + (i % 7).to_f64() }
+					"pile_unordered" | "pile_unordered_two" => { width: 24, height: 12 + (i % 7).to_f64() }
+					"pile_square" => { width: 12 + (i % 7).to_f64(), height: 12 + (i % 7).to_f64() }
+					"pile_wider" => { width: 13 + (i % 7).to_f64(), height: 12 + (i % 7).to_f64() }
+					"pile_horizontal" => { width: 12 + (i % 7).to_f64(), height: 24 }
+					"pile_ascending" => { width: 24, height: 12 + i.to_f64() / n.to_f64() }
+					"pile_fractional" => { width: 24, height: 12 + ((157 * i) % n).to_f64() / (n.to_f64() + 1) }
 					"pile_ordered" => { width: 24, height: 12 + (n - i).to_f64() / n.to_f64() }
 					"pile_many" | "pile_two" | "pile_fixed" => { width: 24, height: 12 }
 					_ => crash "unknown pile fixture"
