@@ -77,7 +77,7 @@ stress iterations, so projection has to do the work. The
 | Does clearing overlaps dominate disconnected layouts? | `stress-disconnected-exact` stops after preparation and placement. `stress-disconnected-exact-layout` includes overlap removal and routing. `stress-disconnected-pivots-layout` runs the same layout with 16 pivots. |
 | Which projection rules cause repeated merges? | `constrained-backward` reverses the direction of every gap. `constrained-fractional` also changes the gap to 0.1. In `constrained-inward` every rule points to the same node. In `constrained-cascade` the last gap forces earlier nodes to move. |
 | Does the solver keep revisiting satisfied rules? | `constrained-cascade-head` and `constrained-cascade-tail` add a satisfied rule at either end of the scan. `constrained-cascade-dual` puts two independent chains in the same solve. |
-| Do piled boxes need a rule for every pair? | Compare `overlap-pile-fixed` with `overlap-pile-width` and `overlap-pile-height`. The ordered case varies the dimension along which boxes move. The two-pile and many-pile cases test independent stacks. |
+| Do piled boxes need a rule for every pair? | Compare `overlap-pile-fixed` with `overlap-pile-width` and `overlap-pile-height`. Compare `overlap-pile-ordered`, `-ascending`, `-unordered` and `-fractional` to vary the dimension along which boxes move. The horizontal and square cases exercise the choice of axis. |
 | Which input rules make preparation expensive? | Compare `prepare-chain-plain` with `prepare-chain-pins`, `prepare-chain-boundaries`, `prepare-chain-attachments` and `prepare-chain-nonranking`. |
 | Does preserving a previous drawing cost more? | Compare `hints-chain-none` with `hints-chain-reflow`. Compare `hints-wide-aligned` and `hints-wide-opposed` for a whole chain of required precedences. The join and fan cases share one endpoint. The skip case orders every other node. The zigzag and diamond cases interleave hints for the two halves of the layer. The diamond rules split and rejoin. The shuffled cases use the same hints for two chains and for a binary tree. |
 | Does input order affect a grouped layout? | `grouped-incoming-ports` and `grouped-reversed-ports` feed the same node in opposite orders. `grouped-parallel-ports` also repeats the source. Compare with the `grouped-control` outgoing star. |
@@ -86,6 +86,7 @@ stress iterations, so projection has to do the work. The
 | Does the order of the pairs matter? | `overlap-pairs-reverse` and `overlap-pairs-shuffled` change the input order. Use `overlap-pairs-horizontal` and `overlap-pairs-vertical` to exercise just one direction. |
 | Can one distant box distort the sweep? | Compare `overlap-row-outlier` and `overlap-column-outlier` with `overlap-row-moved` and `overlap-column-moved`. Only the first pair needs to move in the latter two. `overlap-grid-fraction` uses a fractional height. |
 | What if moving one pair affects its neighbors? | `overlap-column-groups` places boxes in groups of four. `overlap-column-shuffled` changes only the input order. In `overlap-column-chain` each box is close to the next. |
+| How many chords actually cross? | In `metrics-crossings-diameters` every pair crosses. The `chords` case permutes the far ends. The `boundary` case connects consecutive points on the same circle and has no crossings. |
 | Does counting crossings depend on how many occur? | Every pair of paths crosses once in `metrics-crossings-orthogonal`. Reversing the vertical legs in `metrics-crossings-orthogonal-clear` removes every crossing. |
 | Does the space between ports matter? | `metrics-crossings-mixed-spaced` multiplies the port spacing in `metrics-crossings-mixed` by 1,000 and shifts each column. The crossing counts must agree. |
 | Can the counter skip distant diagonal segments? | `metrics-crossings-diagonal-pairs` puts pairs side by side. `metrics-crossings-diagonal-column` stacks pairs in reverse order on fractional coordinates. In `metrics-crossings-fractional-strip` every pair crosses. |
@@ -163,6 +164,15 @@ Compare `grouped end labels` and `grouped mixed labels` with
 label heights. To measure packing alone, compare `label gaps blocked`
 with `label gaps clear`. The same number of labels retire in one batch,
 leaving either many small gaps or one contiguous space.
+
+Compare `label order ordered`, `label order reverse` and `label order ties`
+to separate sorting from packing. The shuffled and outlier cases vary the
+distribution of coordinates.
+
+For grid ranking compare `rank grid` with `rank grid corner` and `rank grid
+diagonals`. The corner case adds one long edge. The diagonals cross every
+cell. All three grids have the same minimum ranks. The `tenths` control
+assigns fractional weights to the corner case.
 
 Compare `placement index blocked` with `placement index dense` and
 `placement index sparse` to measure the cost of mapping port and edge
