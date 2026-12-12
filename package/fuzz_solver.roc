@@ -20,6 +20,14 @@ test = |bytes| {
 		},
 	)
 	result = Solver.project(vars, rules)
+	# Exercise both schedules even on small inputs that usually finish
+	# within the initial scan budget.
+	for budget in [0.U64, rules.len(), U64.highest] {
+		candidate = Solver.project_with_budget(vars, rules, budget)
+		if candidate.map(|x| x.to_bits()) != result.map(|x| x.to_bits()) {
+			crash "rechecking incident rules changed the projection"
+		}
+	}
 	# Changing the producer order must not change which blocks merge.
 	reversed = rules.map_with_index(|rule, i| rules.get(rules.len() - i - 1) ?? rule)
 	if result != Solver.project(vars, reversed) {
@@ -60,6 +68,7 @@ target = Fuzz.target_with({
 	show: Str.inspect,
 	examples: [
 		Fuzz.example({ name: "fractional chain", revision: "1", make: || [15, 0, 8, 2, 5, 0, 3] }),
+		Fuzz.example({ name: "overlapping merge boundaries", revision: "1", make: || [10, 9, 8, 6, 5, 3, 4, 7, 2, 1, 0, 55, 53, 74, 82, 48] }),
 		Fuzz.example({ name: "empty", revision: "1", make: || [] }),
 		Fuzz.example({ name: "repeated edges", revision: "1", make: || [4, 1, 2, 1, 2, 2, 1, 6, 7, 1] }),
 	],

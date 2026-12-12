@@ -1,4 +1,5 @@
 import EdgeIndex
+import SlotSet
 
 ## Project ordered separation constraints by merging rigid blocks. A block
 ## links its members starting at its representative. The logical offset
@@ -134,12 +135,98 @@ Solver :: {}.{
 		$delta
 	}
 
+	# Once repeated sweeps cost more than building a work list, keep
+	# a ring of incident rules per block. A block's index anchors its
+	# ring. Each rule has two links, one for each end.
+	boundaries : List(Constraint), List(Member) -> List(U64)
+	boundaries = |rules, members| {
+		n = members.len()
+		var $links = List.repeat(0.U64, n + 2 * rules.len())
+		for i in 0..<n {
+			$links = $links.set(i, i) ?? []
+		}
+		for i in 0..<rules.len() {
+			r = rules.get(i) ?? crash "missing rule"
+			if r.left < n and r.right < n {
+				a = (members.get(r.left) ?? crash "left end").block
+				b = (members.get(r.right) ?? crash "right end").block
+				if a != b {
+					left = n + 2 * i
+					right = left + 1
+					$links = $links.set(left, $links.get(a) ?? crash "left ring") ?? []
+					$links = $links.set(right, $links.get(b) ?? crash "right ring") ?? []
+					$links = $links.set(a, left) ?? []
+					$links = $links.set(b, right) ?? []
+				}
+			}
+		}
+		$links
+	}
+
+	Queues : { links : List(U64), base : U64, current : List(U64), later : List(U64) }
+
+	recheck : List(Constraint), List(Member), U64, { left : U64, right : U64, left_seen : Bool, right_seen : Bool }, Queues -> Queues
+	recheck = |ordered, members, at, pair, queues| {
+		count = members.len()
+		var $links = queues.links
+		var $current = queues.current
+		var $later = queues.later
+		# A changed block can activate a later rule in
+		# this sweep. Recheck its whole boundary next
+		# sweep too, even if it merges again meanwhile.
+		for side in 0..<2 {
+			(anchor, visited) = if side == 0 {
+				(pair.left, pair.left_seen)
+			} else {
+				(pair.right, pair.right_seen)
+			}
+			if !visited {
+				var $prev = anchor
+				var $link = $links.get(anchor) ?? crash "ring anchor"
+				while $link != anchor {
+					next = $links.get($link) ?? crash "ring link"
+					# Old anchors and internal rules can never affect a merge.
+					var $keep = False
+					if $link >= count {
+						slot = ($link - count) // 2
+						edge = ordered.get(slot) ?? crash "boundary rule"
+						source = members.get(edge.left) ?? crash "source"
+						target = members.get(edge.right) ?? crash "target"
+						if source.block != target.block {
+							$keep = True
+							if slot > at {
+								$current = SlotSet.insert($current, queues.base, slot)
+							}
+							$later = SlotSet.insert($later, queues.base, slot)
+						}
+					}
+					if $keep {
+						$prev = $link
+					} else {
+						$links = $links.set($prev, next) ?? []
+					}
+					$link = next
+				}
+			}
+		}
+		# Splice the two rings by swapping successors.
+		old = $links.get(pair.left) ?? crash "retained ring"
+		$links = $links.set(pair.left, $links.get(pair.right) ?? crash "joined ring") ?? []
+		$links = $links.set(pair.right, old) ?? []
+		{ links: $links, base: queues.base, current: $current, later: $later }
+	}
+
 	## Project in deterministic constraint order, rechecking after merges.
 	## A merged block stays rigid, so a conflicting or redundant requirement
 	## inside a block may still need a correction by the caller.
 	## Skip invalid indices and self-pairs. Callers supply positive weights.
 	project : List({ position : F64, weight : F64 }), List(Constraint) -> List(F64)
-	project = |variables, constraints| {
+	project = |variables, constraints| Solver.project_with_budget(variables, constraints, 3 * constraints.len())
+
+	# Limit contiguous scans before switching to the changing boundary.
+	# Tests compare both schedules with identical arithmetic and rule order.
+	project_with_budget : List({ position : F64, weight : F64 }), List(Constraint), U64 -> List(F64)
+	project_with_budget = |variables, constraints, budget| {
 		count = variables.len()
 		desired = variables.map(|v| v.position)
 		# Already satisfied variables pass through without any block storage.
@@ -233,14 +320,49 @@ Solver :: {}.{
 		var $members = variables.map_with_index(|_, i| { block: i, offset: 0.F64, next: count })
 		var $start = 0.U64
 		var $stop = ordered.len()
+		var $budget = budget
+		var $links = []
+		var $base = 0.U64
+		var $current = []
+		var $later = []
 		# Each productive sweep reduces the number of blocks. A rule
 		# before the first incident index of any merged block has not
 		# changed. A rule beyond the last unmerged pair is internal
 		# forever. Preserve the order of everything in between.
-		for _ in 0..<count {
+		for sweep in 0..<count {
+			if $links.is_empty() {
+				if $stop - $start > $budget {
+					$links = Solver.boundaries(ordered, $members)
+					{ base, words } = SlotSet.empty(ordered.len())
+					$base = base
+					$current = words
+					$later = words
+					for slot in $start..<$stop {
+						$current = SlotSet.toggle($current, { base, slot })
+					}
+				} else {
+					$budget = $budget - ($stop - $start)
+				}
+			}
+			sparse = !$links.is_empty()
+			# Once we use the rings, first records the last sweep that
+			# visited this block. Initial rule indices never exceed len.
+			stamp = ordered.len() + 1 + sweep
 			var $rewind = ordered.len()
 			var $live_end = $start
-			for at in $start..<$stop {
+			var $cursor = $start
+			while $cursor < $stop {
+				at = if sparse {
+					if $current.first() == Ok(0) {
+						break
+					}
+					slot = SlotSet.first_slot($current, $base)
+					$current = SlotSet.toggle($current, { base: $base, slot })
+					slot
+				} else {
+					$cursor
+				}
+				$cursor = at + 1
 				rule = ordered.get(at) ?? crash "rule within sweep"
 				if rule.left < count and rule.right < count and rule.left != rule.right {
 					a = $members.get(rule.left) ?? crash "missing left member"
@@ -278,6 +400,23 @@ Solver :: {}.{
 							}
 							last = $members.get(tail) ?? crash "missing block tail"
 							$members = $members.set(tail, { ..last, next: moving }) ?? []
+							if sparse {
+								updated = Solver.recheck(
+									ordered,
+									$members,
+									at,
+									{
+										left: a.block,
+										right: b.block,
+										left_seen: lhs.first == stamp,
+										right_seen: rhs.first == stamp,
+									},
+									{ links: $links, base: $base, current: $current, later: $later },
+								)
+								$links = updated.links
+								$current = updated.current
+								$later = updated.later
+							}
 							$blocks = $blocks.set(
 								root,
 								{
@@ -286,7 +425,11 @@ Solver :: {}.{
 									weighted: lhs.weighted + rhs.weighted - delta * rhs.weight,
 									bias,
 									mass: lhs.mass + rhs.mass,
-									first,
+									first: if sparse {
+										stamp
+									} else {
+										first
+									},
 								},
 							) ?? []
 						} else {
@@ -295,11 +438,22 @@ Solver :: {}.{
 					}
 				}
 			}
-			if $rewind >= $live_end {
-				break
+			if sparse {
+				if $later.first() == Ok(0) {
+					break
+				}
+				empty = $current
+				$current = $later
+				$later = empty
+				$start = 0
+				$stop = ordered.len()
+			} else {
+				if $rewind >= $live_end {
+					break
+				}
+				$start = $rewind
+				$stop = $live_end
 			}
-			$start = $rewind
-			$stop = $live_end
 		}
 		blocks = $blocks
 		$members.map_with_index(|member, i| Solver.position_of(blocks.get(member.block) ?? crash "missing final block", member, desired.get(i) ?? 0))
@@ -477,4 +631,51 @@ expect {
 		{ left: 4, right: 3, gap: 1 },
 	]
 	Solver.project(vars, rules) == [2, 4, 7, -6, -7]
+}
+
+## Two independent chains each have a final gap that moves the entire
+## chain. Their active rules are far apart in the ordered list.
+expect {
+	n = 160.U64
+	variables = List.repeat(0, n).map_with_index(|_, i| { position: i.to_f64(), weight: 1.F64 })
+	rules = List.repeat(0, n - 1).map_with_index(|_, i| i)
+		.keep_if(|i| i != 79)
+		.map(
+			|i| {
+				left: i,
+				right: i + 1,
+				gap: if i % 80 == 78 {
+					81.F64
+				} else {
+					1
+				},
+			},
+		)
+	expected = variables.map_with_index(
+		|v, i| if i % 80 == 79 {
+			v.position + 79
+		} else {
+			v.position - 1
+		},
+	)
+	Solver.project(variables, rules) == expected
+		and Solver.project_with_budget(variables, rules, 0) == expected
+		and Solver.project_with_budget(variables, rules, U64.highest) == expected
+}
+
+## A merge can activate a later edge in the same sweep. Parallel
+## constraints and a second merge at that edge must use the same order
+## as a full scan, even when gaps have no short binary representation.
+expect {
+	vars = [0.F64, 1, 2, 3, 4, 5].map(|position| { position, weight: 1.F64 })
+	rules = [
+		{ left: 0, right: 1, gap: 1 },
+		{ left: 1, right: 2, gap: 3.1 },
+		{ left: 2, right: 3, gap: 1 },
+		{ left: 2, right: 3, gap: 0.75 },
+		{ left: 3, right: 4, gap: 1 },
+		{ left: 4, right: 5, gap: 1.25 },
+	]
+	bits = |budget| Solver.project_with_budget(vars, rules, budget).map(|v| v.to_bits())
+	bits(0) == bits(U64.highest) and bits(1) == bits(U64.highest)
 }

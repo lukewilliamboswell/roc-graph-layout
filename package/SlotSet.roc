@@ -18,6 +18,18 @@ SlotSet :: {}.{
 		{ base: $base, words: List.repeat(0.U64, $base + leaves) }
 	}
 
+	# A rule can be scheduled from both ends. Keep duplicate insertions
+	# from cancelling the first one.
+	insert : List(U64), U64, U64 -> List(U64)
+	insert = |words, base, slot| {
+		bits = words.get(base + slot // 64) ?? crash "missing slot word"
+		if bits.bitwise_and((1.U64).shl_wrap((slot % 64).to_u8_wrap())) == 0 {
+			SlotSet.toggle(words, { base, slot })
+		} else {
+			words
+		}
+	}
+
 	# Each summary bit means that a descendant word is nonempty.
 	# A change can stop at the first word that stays nonempty.
 	toggle : List(U64), { base : U64, slot : U64 } -> List(U64)
