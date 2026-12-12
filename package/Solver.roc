@@ -58,18 +58,23 @@ Solver :: {}.{
 				Same
 			}
 		}
-		already_ordered = constraints.fold_with_index(
-			True,
-			|ordered, constraint, index|
-				ordered
-					and if index == 0 {
-						True
-					} else {
-						constraint_order(constraints.get(index - 1) ?? constraint, constraint) != After
-					},
-		)
-		ordered = if already_ordered {
+		# A strictly decreasing run can be reversed without changing
+		# ties. Use the ordinary sort once the order is mixed.
+		var $ascending = True
+		var $descending = True
+		for i in 1..<constraints.len() {
+			previous = constraints.get(i - 1) ?? crash "previous constraint"
+			current = constraints.get(i) ?? crash "current constraint"
+			if constraint_order(previous, current) == After {
+				$ascending = False
+			} else {
+				$descending = False
+			}
+		}
+		ordered = if $ascending {
 			constraints
+		} else if $descending {
+			constraints.rev()
 		} else {
 			constraints.sort_with(constraint_order)
 		}
@@ -214,7 +219,7 @@ expect {
 		{ left: 1, right: 2, gap: 4 },
 	]
 	shuffled = [ordered.get(2)?, ordered.get(0)?, ordered.get(1)?]
-	Solver.project(variables, ordered) == Solver.project(variables, shuffled)
+	Solver.project(variables, ordered) == Solver.project(variables, shuffled) and Solver.project(variables, ordered) == Solver.project(variables, ordered.rev())
 }
 
 ## Empty variables are defined: constraints referencing nothing are skipped
