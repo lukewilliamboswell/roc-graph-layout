@@ -2,16 +2,15 @@ import EdgeIndex
 import RouteSort
 import Solver
 
-## All boxes share a center and size. The solver visits tied pairs by
-## left index then right index. It merges a prefix of the input with
-## one singleton at a time. After a failed comparison the remaining
-## singletons are identical, so none can merge until the next left index.
-## Check that even the last member of the prefix forces the next merge.
-## If rounding breaks that invariant, use the general projection.
+# When every pair separates along one axis, the solver visits
+# tied pairs by left index then right index. It merges a prefix of
+# the input with one singleton at a time when the required gaps
+# never increase along each row. Check the bound for every merge.
 Pileup :: {}.{
 	Point : { x : F64, y : F64 }
+	Size : { width : F64, height : F64 }
 
-	project : List(Point), List({ width : F64, height : F64 }), F64, F64 -> [Projected(List(Point)), General]
+	project : List(Point), List(Size), F64, F64 -> [Projected(List(Point)), General]
 	project = |positions, sizes, gap, tolerance| {
 		if positions.len() < 2 {
 			return Projected(positions)
@@ -20,20 +19,52 @@ Pileup :: {}.{
 			return General
 		}
 		center = positions.first() ?? crash "nonempty pileup"
-		size = sizes.first() ?? crash "aligned pileup sizes"
-		if !positions.all(|p| p.x.to_bits() == center.x.to_bits() and p.y.to_bits() == center.y.to_bits()) or !sizes.all(|box| box == size) {
+		if !positions.all(|p| p.x.to_bits() == center.x.to_bits() and p.y.to_bits() == center.y.to_bits()) {
 			return General
 		}
-		dx = (size.width + size.width) / 2 + gap
-		dy = (size.height + size.height) / 2 + gap
-		if !F64.is_finite(dx) or !F64.is_finite(dy) or !F64.is_finite(center.x) or !F64.is_finite(center.y) {
+		match Pileup.spread(center, sizes, gap, tolerance) {
+			Projected(result) => Projected(result)
+			Clear => Projected(positions)
+			General => General
+		}
+	}
+
+	spread : Point, List(Size), F64, F64 -> [Projected(List(Point)), Clear, General]
+	spread = |center, sizes, gap, tolerance| {
+		if !F64.is_finite(center.x) or !F64.is_finite(center.y) {
+			return General
+		}
+		var $min_x = F64.infinity
+		var $min_y = F64.infinity
+		var $max_x = 0.F64
+		var $max_y = 0.F64
+		for s in sizes {
+			if !(s.width >= 0 and s.height >= 0) {
+				return General
+			}
+			$min_x = $min_x.min(s.width)
+			$min_y = $min_y.min(s.height)
+			$max_x = $max_x.max(s.width)
+			$max_y = $max_y.max(s.height)
+		}
+		dx = ($max_x + $max_x) / 2 + gap
+		dy = ($max_y + $max_y) / 2 + gap
+		if !F64.is_finite(dx) or !F64.is_finite(dy) {
 			return General
 		}
 		if dx <= tolerance or dy <= tolerance {
-			return Projected(positions)
+			return Clear
 		}
-		horizontal = dx <= dy
-		step = if horizontal {
+		# Every pair must overlap and prefer the same direction.
+		# Bound each pair with the same operations as the full scan.
+		min_x = ($min_x + $min_x) / 2 + gap
+		min_y = ($min_y + $min_y) / 2 + gap
+		horizontal = dx <= min_y
+		vertical = dy < min_x
+		if min_x <= tolerance or min_y <= tolerance or (!horizontal and !vertical) {
+			return General
+		}
+		bound = if horizontal {
 			dx
 		} else {
 			dy
@@ -43,18 +74,35 @@ Pileup :: {}.{
 		} else {
 			center.y
 		}
+		length = |i| {
+			size = sizes.get(i) ?? crash "pile member"
+			if horizontal {
+				size.width
+			} else {
+				size.height
+			}
+		}
+		step = |i| (length(i - 1) + length(i)) / 2 + gap
 
-		# Every earlier member constrains the new singleton. The largest
-		# offset belongs to the last one. Repeat Solver.merge_blocks' exact
-		# additions and subtractions rather than multiplying by the index.
+		# A failed comparison rules out all subsequent singletons
+		# for this left index. Even the last prefix member must force
+		# a merge. Its offset plus the adjacent gap must be at least
+		# every earlier offset plus its gap, including rounding.
 		var $sum = desired
-		var $offset = 0.0
-		var $weight = 1.0
-		for _ in 1..<positions.len() {
-			if desired - ($sum / $weight + $offset) >= step {
+		var $offset = 0.F64
+		var $earlier = 0 - F64.infinity
+		var $weight = 1.F64
+		for i in 1..<sizes.len() {
+			distance = step(i)
+			if length(i) > length(i - 1) or desired - ($sum / $weight + $offset) >= distance {
 				return General
 			}
-			$offset = $offset + step
+			next = $offset + distance
+			if $earlier + bound > next {
+				return General
+			}
+			$earlier = $offset
+			$offset = next
 			$sum = $sum + desired - $offset
 			$weight = $weight + 1
 			if !F64.is_finite($sum) or !F64.is_finite($offset) {
@@ -63,35 +111,99 @@ Pileup :: {}.{
 		}
 		reference = $sum / $weight
 		$offset = 0
-		var $previous = reference
-		var $result = List.with_capacity(positions.len())
-		for i in 0..<positions.len() {
+		$earlier = 0 - F64.infinity
+		var $previous = $earlier
+		var $result = List.with_capacity(sizes.len())
+		for i in 0..<sizes.len() {
+			distance = if i > 0 {
+				step(i)
+			} else {
+				0.F64
+			}
+			$offset = $offset + distance
 			value = reference + $offset
 			if !F64.is_finite(value) {
 				return General
 			}
 			if horizontal {
-				# The vertical pass is empty only when every adjacent pair
-				# clears the horizontal threshold after rounding.
-				if i > 0 and value - $previous < step - tolerance {
+				# The vertical pass must be empty after rounding.
+				if value - $previous < distance - tolerance or value - $earlier < bound - tolerance {
 					return General
 				}
 				$result = $result.append({ ..center, x: value })
+				$earlier = $previous
 				$previous = value
 			} else {
-				# The last swept y is the largest prior lower bound.
-				y = if i == 0 {
-					value
-				} else {
-					value.max($previous + step)
-				}
-				if !F64.is_finite(y) {
+				# Check the last swept y imposes the largest bound.
+				y = value.max($previous + distance)
+				if !F64.is_finite(y) or y < $earlier + bound {
 					return General
 				}
 				$result = $result.append({ ..center, y })
+				$earlier = $previous
 				$previous = y
 			}
-			$offset = $offset + step
+		}
+		Projected($result)
+	}
+
+	# Only try independent piles after both one-dimensional scans
+	# become crowded. Stable x order keeps each pile in source order.
+	# Distinct piles must have no horizontal rules initially and no
+	# vertical rules after any horizontal movement.
+	groups : List(Point), List(Size), F64, F64 -> [Projected(List(Point)), General]
+	groups = |points, sizes, gap, tolerance| {
+		if points.len() != sizes.len() {
+			return General
+		}
+		width = sizes.fold(0.F64, |max_width, size| max_width.max(size.width))
+		bound = (width + width) / 2 + gap
+		if !F64.is_finite(bound) {
+			return General
+		}
+		order = RouteSort.by_value(points.map(|p| p.x))
+		at = |rank| order.get(rank) ?? crash "pile rank"
+		point = |rank| points.get(at(rank)) ?? crash "pile center"
+		var $result = List.repeat({ x: 0.F64, y: 0.F64 }, points.len())
+		var $prior = 0 - F64.infinity
+		var $start = 0.U64
+		while $start < points.len() {
+			center = point($start)
+			var $end = $start + 1
+			while $end < points.len() {
+				next = point($end)
+				if next.x - center.x >= bound {
+					break
+				}
+				if next.x.to_bits() != center.x.to_bits() or next.y.to_bits() != center.y.to_bits() {
+					return General
+				}
+				$end = $end + 1
+			}
+			if $end == $start + 1 {
+				if center.x - $prior < bound {
+					return General
+				}
+				$result = $result.set(at($start), center) ?? []
+				$prior = center.x
+			} else {
+				members = order.sublist({ start: $start, len: $end - $start }).map(|i| sizes.get(i) ?? crash "pile size")
+				match Pileup.spread(center, members, gap, tolerance) {
+					# A tiny vertical gap can still be enforced if
+					# another pile triggers the vertical pass.
+					Clear | General => return General
+					Projected(group) => {
+						if (group.first() ?? crash "first pile member").x - $prior < bound {
+							return General
+						}
+						for i in 0..<group.len() {
+							$result = $result.set(at($start + i), group.get(i) ?? crash "pile member") ?? []
+						}
+						$prior = (group.last() ?? crash "last pile member").x
+					}
+				}
+			}
+			$start = $end
 		}
 		Projected($result)
 	}
@@ -332,6 +444,12 @@ Nearby :: {}.{
 				match Sparse.project(points, sizes, gap, tolerance, horizontal) {
 					Projected(result) => return Projected(result)
 					General => {
+						if horizontal {
+							match Pileup.groups(points, sizes, gap, tolerance) {
+								Projected(result) => return Projected(result)
+								General => {}
+							}
+						}
 						$limited = False
 					}
 				}
@@ -1048,7 +1166,8 @@ Overlap :: {}.{
 	## An overlap of at most `1e-9` units counts as resolved. If all
 	## boxes already clear the gap, their centers stay unchanged.
 	##
-	## Equal boxes at one point can usually separate in linear time.
+	## Boxes at one point can usually separate in linear time when
+	## they share a shorter side, such as labels of the same height.
 	## When the largest dimensions still leave enough room for every
 	## pair, ordered rows take linear time and other arrangements take
 	## at most O(n log n). With mixed sizes a sorted scan narrows the
@@ -1434,6 +1553,49 @@ expect {
 	points = List.repeat({ x: 1.25, y: -2.75 }, 6)
 	Overlap.remove(points, List.repeat({ width: 0, height: 8 }, 6), 0) == points
 		and Overlap.remove(points, List.repeat({ width: 8, height: 1e-9 }, 6), F64.nan) == points
+}
+
+## Two interleaved piles move on different axes. Compare the bits
+## with the projection of every pair, including the vertical sweep.
+expect {
+	ids = List.repeat(0, 32).map_with_index(|_, i| i)
+	points = ids.map(|i| { x: (i % 2).to_f64() * 512, y: -3.73.F64 })
+	short = |i| 12.F64 + (32 - i).to_f64() / 17
+	sizes = ids.map(
+		|i| if i % 2 == 0 {
+			{ width: short(i), height: 24 }
+		} else {
+			{ width: 24 + (i % 5).to_f64(), height: short(i) }
+		},
+	)
+	var $xs = []
+	var $ys = []
+	for i in ids {
+		for j in (i + 1)..<ids.len() {
+			if i % 2 == j % 2 {
+				rule = { left: i, right: j, gap: (short(i) + short(j)) / 2 + 0.1 }
+				if i % 2 == 0 {
+					$xs = $xs.append(rule)
+				} else {
+					$ys = $ys.append(rule)
+				}
+			}
+		}
+	}
+	expected = Nearby.vertical(Nearby.project_x(points, $xs), $ys, ids)
+	bits = |ps| ps.map(|p| { x: p.x.to_bits(), y: p.y.to_bits() })
+	Pileup.groups(points, sizes, 0.1, 1e-9) == Projected(expected)
+		and bits(Overlap.remove(points, sizes, 0.1)) == bits(expected)
+}
+
+## Initially separate piles can touch after the first projection.
+## Larger later gaps can also activate a nonadjacent merge first.
+expect {
+	points = List.repeat([{ x: 0, y: 1 }, { x: 12, y: 1 }], 8).join()
+	sizes = List.repeat({ width: 4, height: 5 }, points.len())
+	increasing = [{ width: 2, height: 6 }, { width: 3, height: 6 }, { width: 4, height: 6 }]
+	Pileup.groups(points, sizes, 0, 1e-9) == General
+		and Pileup.spread({ x: 0, y: 0 }, increasing, 0, 1e-9) == General
 }
 
 ## Shuffled rows, touching edges and equal keys use the strip sweep.
