@@ -73,6 +73,10 @@ See the https://github.com/lukewilliamboswell/roc-graph-layout/blob/main/example
 Use `Pack` to arrange disconnected drawings and `Overlap` to move
 overlapping boxes apart. After moving nodes, recompute their edge routes.
 `Route.layout` keeps node centers fixed and returns right-angled paths.
+Use `Route.validate` to check an edit before computing routes. It returns
+the same problems in the same order as `Route.layout`. If you need routes
+immediately, call `Route.layout` once.
+
 Supply exact waypoints only when a path must pass through them. A point
 inside an obstacle can make a clear path impossible.
 

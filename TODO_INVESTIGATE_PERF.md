@@ -20,9 +20,9 @@ worst-case complexity.
 
 The exponent describes the fit across the sizes in the row. A value near
 one means doubling size roughly doubles instructions. The remaining
-columns use the largest size. The reference is the earlier migration
-measurement recorded in `e6585f8`. A dash marks a new control.
-Instructions are in millions, memory in decimal MB. Other builds ran
+columns use the largest size. The reference is the migration
+measurement reported in `e6585f8`. A dash marks a new control.
+Instructions are in millions. Memory is in decimal MB. Other builds ran
 concurrently, so prefer instructions to elapsed time for comparisons.
 
 | Workload | Size | Exponent | Reference instructions | Current instructions | Requested MB | Peak live MB |
@@ -110,8 +110,17 @@ The layering fuzz target compares eight copies with 32 and checks
 `large <= 8 * small + 8192` allocation and reallocation calls.
 Use `package/measure_flow_layering.roc` to isolate preparation, a control
 and layer assignment. Keep the compiler and optimization mode with these
-results. The mixed-order cases can request superlinear bytes even when
-the call count passes.
+results.
+
+On Roc 0.1.0 with the development backend, the dense mixed-order example
+at 8, 16 and 32 copies requested 1.89, 6.83 and 29.19 MB when node
+comparisons maintained the transitive relation table. Keeping the merge
+order and comparing the two nodes directly reduced requests to 1.12,
+2.35 and 5.25 MB. Allocation calls fell from 17,952, 55,478 and 203,549
+to 11,452, 22,720 and 45,211. The zero-work control allocated nothing.
+The retained guard passed on both compilers. A native comparison against
+the stateful ordering matched on 20,000 inputs. Port ordering still uses
+the relation table.
 
 ## Constraints and overlap
 
