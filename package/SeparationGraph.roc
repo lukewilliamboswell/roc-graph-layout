@@ -9,7 +9,7 @@ SeparationGraph :: {}.{
 
 	# Kosaraju's two walks use explicit stacks even on a single long ring.
 	# Finish a vertex only after consuming its entire outgoing row.
-	components : U64, List(Rule), EdgeIndex.Table, EdgeIndex.Table -> List(U64)
+	components : U64, List(Rule), EdgeIndex.Table, EdgeIndex.Table -> { roots : List(U64), local : List(U64), sizes : List(U64) }
 	components = |n, rules, outgoing, incoming| {
 		var $seen = List.repeat(False, n)
 		var $next = outgoing.offsets
@@ -38,6 +38,8 @@ SeparationGraph :: {}.{
 			}
 		}
 		var $root = List.repeat(n, n)
+		var $local = List.repeat(n, n)
+		var $sizes = List.repeat(0.U64, n)
 		for i in 0..<n {
 			start = $finished.get(n - 1 - i) ?? crash "missing finished vertex"
 			if $root.get(start) == Ok(n) {
@@ -55,8 +57,14 @@ SeparationGraph :: {}.{
 					}
 				}
 			}
+			# Visit every component's vertices in reverse finish order,
+			# numbering them densely for the signed constraint checks.
+			root = $root.get(start) ?? crash "missing component"
+			count = $sizes.get(root) ?? crash "missing component count"
+			$local = $local.set(start, count) ?? []
+			$sizes = $sizes.set(root, count + 1) ?? []
 		}
-		$root
+		{ roots: $root, local: $local, sizes: $sizes }
 	}
 
 	# Sum magnitudes in units of the smallest subnormal. Every finite F64
@@ -127,13 +135,141 @@ SeparationGraph :: {}.{
 		False
 	}
 
+	# In a directed cactus, cycles may meet at vertices but share no
+	# edges. Grow a tree from any vertex in the component. Each extra
+	# edge must close a path up the tree. A consumed tree edge can never
+	# be used again, so even an unsuccessful check takes linear time.
+	# These paths give all the simple cycles: each tree edge can be
+	# balanced only by the one return crossing its subtree boundary.
+	disjoint_cycles : U64, List(Rule), EdgeIndex.Table -> [Clear, Conflict(U64), Unknown]
+	disjoint_cycles = |size, rules, outgoing| {
+		unseen = rules.len()
+		used = unseen + 1
+		var $parent = List.repeat(unseen, size).set(0, used) ?? []
+		var $queue = List.with_capacity(size).append(0.U64)
+		var $head = 0.U64
+		var $result = Clear
+		while $head < $queue.len() {
+			node = $queue.get($head) ?? crash "missing queued vertex"
+			$head = $head + 1
+			for slot in EdgeIndex.items(outgoing, node) {
+				r = rules.get(slot) ?? crash "missing internal rule"
+				if $parent.get(r.right) == Ok(unseen) {
+					$parent = $parent.set(r.right, slot) ?? []
+					$queue = $queue.append(r.right)
+				} else {
+					# A pair of opposite rules needs only a comparison,
+					# with no temporary list or rounded sum.
+					prev = $parent.get(node) ?? used
+					if prev >= unseen {
+						return Unknown
+					}
+					parent = rules.get(prev) ?? crash "missing tree edge"
+					$parent = $parent.set(node, used) ?? []
+					var $last = r.index.max(parent.index)
+					positive = if parent.left == r.right {
+						r.gap > 0 - parent.gap
+					} else {
+						var $cycle = [slot, prev]
+						var $at = parent.left
+						while $at != r.right {
+							next = $parent.get($at) ?? used
+							if next >= unseen {
+								return Unknown
+							}
+							edge = rules.get(next) ?? crash "missing tree path"
+							$parent = $parent.set($at, used) ?? []
+							$cycle = $cycle.append(next)
+							$last = $last.max(edge.index)
+							$at = edge.left
+						}
+						SeparationGraph.positive_ring(rules, $cycle)
+					}
+					if positive {
+						# Preserve the ordered sweep's choice between
+						# competing contradictions.
+						if $result != Clear {
+							return Unknown
+						}
+						$result = Conflict($last)
+					}
+				}
+			}
+		}
+		$result
+	}
+
+	# Vertices are numbered in reverse DFS finishing order, so tree and
+	# forward edges can propagate signed distances in one sweep. Sweep
+	# back as well, then accept only if the candidate meets every rule.
+	proves_feasible : U64, List(Rule), EdgeIndex.Table -> Bool
+	proves_feasible = |size, rules, outgoing| {
+		var $dist = List.repeat(0.F64, size)
+		for reverse in [False, True] {
+			for i in 0..<size {
+				node = if reverse {
+					size - 1 - i
+				} else {
+					i
+				}
+				left = $dist.get(node) ?? crash "missing source"
+				for slot in EdgeIndex.items(outgoing, node) {
+					r = rules.get(slot) ?? crash "missing outgoing edge"
+					value = left + r.gap
+					if value > ($dist.get(r.right) ?? 0) {
+						$dist = $dist.set(r.right, value) ?? []
+					}
+				}
+			}
+		}
+		for r in rules {
+			left = $dist.get(r.left) ?? crash "missing left distance"
+			right = $dist.get(r.right) ?? crash "missing right distance"
+			sum = left + r.gap
+			if !F64.is_finite(sum) or sum > right {
+				return False
+			}
+			if sum == right {
+				# FastTwoSum: subtract the larger magnitude first. A
+				# discarded positive residual would break this equality.
+				if left.abs() >= r.gap.abs() {
+					if r.gap > sum - left {
+						return False
+					}
+				} else if left > sum - r.gap {
+					return False
+				}
+			}
+		}
+		True
+	}
+
 	# Sweep nonnegative gaps in dependency order before checking returns.
 	# Number just this component's vertices so independent problems don't
 	# each allocate tables for the whole graph.
 	mixed_conflict : U64, List(Rule) -> [None, Some(U64)]
 	mixed_conflict = |size, rules| {
+		all_edges = EdgeIndex.build(size, rules.map(|r| { from: r.left, to: r.right }), True)
+		match SeparationGraph.disjoint_cycles(size, rules, all_edges) {
+			Clear => return None
+			Conflict(index) => return Some(index)
+			Unknown if SeparationGraph.proves_feasible(size, rules, all_edges) => return None
+			Unknown => {}
+		}
+		# Kahn's initial queue breaks ties by vertex number. Keep the
+		# first-source order here so the diagnostic selected among
+		# multiple positive cycles does not depend on DFS order.
+		var $rank = List.repeat(size, size)
+		var $count = 0.U64
+		for r in rules {
+			if $rank.get(r.left) == Ok(size) {
+				$rank = $rank.set(r.left, $count) ?? []
+				$count = $count + 1
+			}
+		}
+		rank = $rank
 		forward = rules.keep_if(|r| r.gap >= 0)
-		links = forward.map(|r| { from: r.left, to: r.right })
+		links = forward.map(|r| { from: rank.get(r.left) ?? crash "missing source", to: rank.get(r.right) ?? crash "missing target" })
 		outgoing = EdgeIndex.build(size, links, True)
 		var $dist = List.repeat(0.F64, size)
 		var $pred = List.repeat(rules.len(), size)
@@ -208,11 +344,7 @@ SeparationGraph :: {}.{
 	# more general signed components need longest-path relaxation.
 	conflicts : U64, List(Rule), EdgeIndex.Table, EdgeIndex.Table -> List(U64)
 	conflicts = |n, rules, outgoing, incoming| {
-		roots = SeparationGraph.components(n, rules, outgoing, incoming)
-		var $sizes = List.repeat(0.U64, n)
-		for root in roots {
-			$sizes = $sizes.set(root, ($sizes.get(root) ?? 0) + 1) ?? []
-		}
+		{ roots, sizes, local } = SeparationGraph.components(n, rules, outgoing, incoming)
 		# Out-of-range endpoints omit links between components.
 		groups = EdgeIndex.build(
 			n,
@@ -232,10 +364,9 @@ SeparationGraph :: {}.{
 			),
 			True,
 		)
-		var $local = List.repeat(n, n)
 		var $marked = List.repeat(False, rules.len())
 		for root in 0..<n {
-			size = $sizes.get(root) ?? 0
+			size = sizes.get(root) ?? 0
 			if size > 1 {
 				slots = EdgeIndex.items(groups, root)
 				var $negative = False
@@ -255,25 +386,23 @@ SeparationGraph :: {}.{
 							$marked = $marked.set(slots.last() ?? crash "empty ring", True) ?? []
 						}
 					} else {
-						# Components are disjoint. Every vertex in one of
-						# these components has an internal outgoing edge.
-						var $count = 0.U64
-						for slot in slots {
-							left = (rules.get(slot) ?? crash "missing component rule").left
-							if $local.get(left) == Ok(n) {
-								$local = $local.set(left, $count) ?? []
-								$count = $count + 1
-							}
-						}
 						var $component = List.with_capacity(slots.len())
 						for slot in slots {
 							r = rules.get(slot) ?? crash "missing component edge"
-							$component = $component.append({
+							edge = {
 								index: slot,
-								left: $local.get(r.left) ?? crash "missing local source",
-								right: $local.get(r.right) ?? crash "missing local destination",
+								left: local.get(r.left) ?? crash "missing local source",
+								right: local.get(r.right) ?? crash "missing local destination",
 								gap: r.gap,
-							})
+							}
+							# An identical consecutive rule cannot improve
+							# the first or change its diagnostic index.
+							match $component.last() {
+								Ok(prior) if prior.left == edge.left and prior.right == edge.right and prior.gap == edge.gap => {}
+								_ => {
+									$component = $component.append(edge)
+								}
+							}
 						}
 						match SeparationGraph.mixed_conflict(size, $component) {
 							Some(slot) => {
@@ -392,4 +521,59 @@ SeparationGraph :: {}.{
 		}
 		None
 	}
+}
+
+## Two cycles may share a vertex. Check the longer one exactly even
+## when opposite finite gaps swallow the sign of the middle gap.
+expect {
+	check = |gap| {
+		rules = [
+			{ index: 3, left: 0, right: 1, gap: F64.highest },
+			{ index: 5, left: 1, right: 2, gap },
+			{ index: 6, left: 2, right: 0, gap: 0 - F64.highest },
+			{ index: 8, left: 1, right: 3, gap: 2 },
+			{ index: 9, left: 3, right: 1, gap: -2 },
+		]
+		SeparationGraph.mixed_conflict(4, rules)
+	}
+	check(1e-200) == Some(6) and check(0) == None and check(-1) == None
+}
+
+## The shared paths need a consistent assignment. A rounded equality
+## cannot prove that a positive residual fits.
+expect {
+	check = |first, second, back| {
+		rules = [
+			{ index: 0, left: 1, right: 2, gap: second },
+			{ index: 1, left: 0, right: 1, gap: first },
+			{ index: 2, left: 1, right: 0, gap: 0 - first },
+			{ index: 3, left: 2, right: 0, gap: back },
+		]
+		outgoing = EdgeIndex.build(3, rules.map(|r| { from: r.left, to: r.right }), True)
+		SeparationGraph.proves_feasible(3, rules, outgoing)
+	}
+	check(2, -1, -1) and !check(2, -1, 0)
+		and !check(F64.highest, 1, 0 - F64.highest)
+		and !check(1, F64.highest, 0 - F64.highest)
+}
+
+## Repeated return rules retain their first index. When two cycles
+## conflict, source order still chooses the reported one.
+expect {
+	check = |rules| {
+		links = rules.map(|r| { from: r.left, to: r.right })
+		SeparationGraph.conflicts(3, rules, EdgeIndex.build(3, links, True), EdgeIndex.build(3, links, False))
+	}
+	check([
+		{ index: 1, left: 1, right: 2, gap: -1 },
+		{ index: 3, left: 0, right: 1, gap: 2 },
+		{ index: 4, left: 2, right: 0, gap: 0 },
+		{ index: 6, left: 2, right: 0, gap: 0 },
+	]) == [4]
+		and check([
+			{ index: 0, left: 0, right: 1, gap: -2 },
+			{ index: 1, left: 1, right: 0, gap: 3 },
+			{ index: 2, left: 0, right: 2, gap: -2 },
+			{ index: 3, left: 2, right: 0, gap: 3 },
+		]) == [1]
 }
