@@ -514,7 +514,7 @@ LayeredFlowOrder :: {}.{
 			if pnode.ports == $ports {
 				s
 			} else {
-				{ ..s, model: LayeredFlowGraph.set_node(s.model, parent, { ..pnode, ports: $ports }) }
+				LayeredFlowOrder.set_ordered_node(s, parent, { ..pnode, ports: $ports })
 			}
 		}
 	}
@@ -532,7 +532,7 @@ LayeredFlowOrder :: {}.{
 					s1 = LayeredFlowOrder.ports_by_dummy_positions(s0, best.layers, h.parent, True)
 					s2 = LayeredFlowOrder.ports_by_dummy_positions(s1, best.layers, h.parent, False)
 					pnode = LayeredFlowGraph.node(s2.model, h.parent)
-					{ ..s2, model: LayeredFlowGraph.set_node(s2.model, h.parent, { ..pnode, port_constraints: FixedOrder }) }
+					LayeredFlowOrder.set_ordered_node(s2, h.parent, { ..pnode, port_constraints: FixedOrder })
 				}
 				None => s0
 			}
@@ -944,8 +944,19 @@ LayeredFlowOrder :: {}.{
 		if sorted == node.ports {
 			s
 		} else {
-			{ ..s, model: LayeredFlowGraph.set_node(s.model, n, { ..node, ports: sorted }) }
+			LayeredFlowOrder.set_ordered_node(s, n, { ..node, ports: sorted })
 		}
+	}
+
+	# Release the model's reference before writing a changed port order.
+	set_ordered_node : State, U64, LayeredFlowGraph.Node -> State
+	set_ordered_node = |s, n, node| {
+		var $nodes = s.model.nodes
+		rest = { ..s, model: { ..s.model, nodes: [] } }
+		if n < $nodes.len() {
+			$nodes = $nodes.set(n, node) ?? []
+		}
+		{ ..rest, model: { ..rest.model, nodes: $nodes } }
 	}
 
 	# ---------------------------------------------------------------- crossings
