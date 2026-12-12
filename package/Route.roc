@@ -1812,8 +1812,6 @@ RouteInternals :: {}.{
 			d = settings.obstacle_gap + settings.edge_gap * (parallel.rank + 1).to_f64()
 			base_ap = RouteInternals.escape_point(a, edge.from, input, settings.obstacle_gap)
 			base_bp = RouteInternals.escape_point(b, edge.to, input, settings.obstacle_gap)
-			ap = { x: base_ap.x + a.outward.x * settings.edge_gap * (parallel.rank + 1).to_f64(), y: base_ap.y + a.outward.y * settings.edge_gap * (parallel.rank + 1).to_f64() }
-			bp = { x: base_bp.x + b.outward.x * settings.edge_gap * (parallel.rank + 1).to_f64(), y: base_bp.y + b.outward.y * settings.edge_gap * (parallel.rank + 1).to_f64() }
 			if a.point == b.point and a.side == b.side {
 				# Both ends must travel along the same normal. Close a rectangle
 				# outside the escape point, trying both sides of that shared stem.
@@ -1851,6 +1849,21 @@ RouteInternals :: {}.{
 				}
 				return RouteInternals.untracked(Polyline(loop_on(base_ap, $width, $width)))
 			}
+			# A free lane can lie beyond another node. Check the two
+			# extensions before routing between them, so a search cannot
+			# start inside an obstacle or on the far side of one.
+			skip = RouteInternals.skips(ctx, body)
+			extension = settings.edge_gap * (parallel.rank + 1).to_f64()
+			extend = |base, outward| {
+				tip = { x: base.x + outward.x * extension, y: base.y + outward.y * extension }
+				if RouteIndex.segment_blocked(ctx.obstacles, base, tip, skip) {
+					base
+				} else {
+					tip
+				}
+			}
+			ap = extend(base_ap, a.outward)
+			bp = extend(base_bp, b.outward)
 			node = input.graph.nodes.get(edge.from) ?? { width: 0, height: 0 }
 			center = input.positions.get(edge.from) ?? a.point
 			above = center.y - node.height / 2 - d - settings.edge_gap

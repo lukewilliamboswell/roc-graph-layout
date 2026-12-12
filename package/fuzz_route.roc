@@ -523,3 +523,31 @@ expect {
 # Keep the existing growth bounds on that same quantity.
 allocation_calls : Star.Stats -> U64
 allocation_calls = |stats| stats.allocs + stats.reallocs
+
+## fuzz regression: an outer self-loop crossed a neighbor on its
+## way to a free lane beyond it. Check every stem, including a single
+## loop whose proposed lane lies inside the neighbor's clearance box.
+expect {
+	edge = { from: 0.U64, to: 0.U64 }
+	clear = |count, neighbor_x| {
+		input = {
+			..Route.default_input,
+			graph: { nodes: List.repeat({ width: 10, height: 10 }, 2), edges: List.repeat(edge, count) },
+			positions: [{ x: 0, y: 0 }, { x: neighbor_x, y: 0 }],
+		}
+		match Route.layout(input, Route.default_settings) {
+			Ok(result) => result.layout.routes.len() == count and result.layout.routes.fold_with_index(
+				True,
+				|ok, route, i| {
+					points = route_points(route)
+					ok and points.len() >= 4 and orthogonal(route)
+						and points.all(|point| point.x <= neighbor_x - 13)
+						and terminal_escape(i, From, edge, input, result)
+						and terminal_escape(i, To, edge, input, result)
+				},
+			)
+			Err(_) => False
+		}
+	}
+	clear(1, 31) and clear(11, 60)
+}
