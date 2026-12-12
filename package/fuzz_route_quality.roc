@@ -378,7 +378,7 @@ expect {
 	})
 	points = points_of(routes.first() ?? crash "missing self-loop")
 	port = Geom.point(10, 0)
-	points.first() == Ok(port) and points.last() == Ok(port) and segments(points).any(
+	points.first() == Ok(port) and points.last() == Ok(port) and points.any(|p| p.y != 0) and segments(points).any(
 		|(a, b)| a.x.min(b.x) <= point.x and point.x <= a.x.max(b.x)
 			and a.y.min(b.y) <= point.y and point.y <= a.y.max(b.y),
 	)

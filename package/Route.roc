@@ -1741,6 +1741,17 @@ RouteInternals :: {}.{
 		).points
 	}
 
+	port_loop : Terminal, Geom.Point, Geom.Point, F64 -> List(Geom.Point)
+	port_loop = |port, stem, outer, delta| {
+		shift = |p| { x: p.x - port.outward.y * delta, y: p.y + port.outward.x * delta }
+		path = [port.point, outer, shift(outer), shift(stem), stem]
+		if stem == port.point {
+			path
+		} else {
+			path.append(port.point)
+		}
+	}
+
 	route_one : Context, U64, { from : U64, to : U64 }, { rank : U64, count : U64 }, { from : { rank : U64, count : U64 }, to : { rank : U64, count : U64 } }, Prior, Bool -> Geom.Route
 	route_one = |ctx, index, edge, parallel, endpoint_fan, prior, use_guides| {
 		input = ctx.input
@@ -1768,13 +1779,7 @@ RouteInternals :: {}.{
 				# outside the escape point, trying both sides of that shared stem.
 				loop_on = |stem, width, delta| {
 					outer = { x: stem.x + a.outward.x * width, y: stem.y + a.outward.y * width }
-					shift = |p| { x: p.x - a.outward.y * delta, y: p.y + a.outward.x * delta }
-					path = [a.point, outer, shift(outer), shift(stem), stem]
-					if stem == a.point {
-						path
-					} else {
-						path.append(a.point)
-					}
+					RouteInternals.port_loop(a, stem, outer, delta)
 				}
 				# Include the stem in the clearance check. If a neighbour blocks
 				# the full loop, try successively smaller loops at the escape.
@@ -1832,6 +1837,26 @@ RouteInternals :: {}.{
 		} else if portals.is_empty() and !waypoints.is_empty() {
 			ap = RouteInternals.escape_point(a, edge.from, input, settings.obstacle_gap)
 			bp = RouteInternals.escape_point(b, edge.to, input, settings.obstacle_gap)
+			# A turn on the port normal would otherwise retrace the entire
+			# outward leg. Use the requested point as the far corner.
+			if edge.from == edge.to and a.point == b.point and a.side == b.side {
+				match waypoints {
+					[turn] => {
+						dx = turn.x - ap.x
+						dy = turn.y - ap.y
+						if dx * a.outward.y == dy * a.outward.x and dx * a.outward.x + dy * a.outward.y > 0 {
+							width = (settings.obstacle_gap + settings.edge_gap).max(1)
+							for delta in [width, 0 - width] {
+								path = RouteInternals.port_loop(a, ap, turn, delta)
+								if RouteInternals.view_visible(ctx, { ..body, endpoints: False }, path) {
+									return Polyline(path)
+								}
+							}
+						}
+					}
+					_ => {}
+				}
+			}
 			af = RouteInternals.fan_point(ap, a, endpoint_fan.from, settings.edge_gap)
 			bf = RouteInternals.fan_point(bp, b, endpoint_fan.to, settings.edge_gap)
 			through = RouteInternals.route_through(ctx, body, af, bf, waypoints, prior)
@@ -2619,8 +2644,8 @@ RouteInternals :: {}.{
 
 ## Connect nodes whose sizes and centers you already know. The router keeps
 ## the centers in place and returns horizontal and vertical edge segments
-## in input order. Bounds include the original drawing origin, which can
-## be negative. Label anchors follow the order of the label requests.
+## in input order. Bounds use your coordinate system and may start at a
+## negative x or y. Label anchors follow the order of the label requests.
 ##
 ## Use `Automatic` to let the router choose a port, `On` to choose a side,
 ## or `Fixed` to choose a side and an offset from 0 to 1. The offset runs
