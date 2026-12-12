@@ -63,7 +63,7 @@ target = Star.suite(
 		placement_index("blocked"),
 		labels("wide", Mixed),
 	]).concat(["wide", "incoming", "reverse", "parallel"].map(port_order)).concat(
-		["ordered", "reverse", "ties", "mixed", "ports", "disjoint", "nested", "shuffled", "opposed", "alternating", "crossing"].map(lane_order),
+		["ordered", "reverse", "ties", "mixed", "ports", "disjoint", "nested", "shuffled", "opposed", "alternating", "crossing", "irregular", "interleaved", "clusters", "islands"].map(lane_order),
 	).concat(["ordered", "reverse", "ties", "equal", "mixed"].map(port_positions)).append(
 		Bench.workload({
 			name: "place and route independent copies",
@@ -265,23 +265,42 @@ lane_order = |kind| Bench.workload({
 	cases: [64.U64, 128, 256, 512, 1024, 2048],
 	setup: |n| LayeredFlowRoute.upto(n).map(
 		|i| {
+			# Repeat a permutation of the far ends in separate
+			# regions. Dependencies cannot cross between them.
+			width = match kind {
+				"clusters" => (n // 2).max(1)
+				"islands" => 32
+				_ => n
+			}
 			x = match kind {
 				"reverse" => n - 1 - i
 				"ties" => i // 2
 				"mixed" if i % 2 == 1 => i + 3 * n
-				"shuffled" | "alternating" | "crossing" => (157 * i) % n
+				"shuffled" | "alternating" | "crossing" | "irregular" | "interleaved" | "clusters" | "islands" => (157 * i) % n
 				"disjoint" => i * 20
 				_ => i
 			}
-			a = (4 * x).to_f64()
-			b = if kind == "disjoint" {
+			separate = kind == "clusters" or kind == "islands"
+			offset = if separate {
+				(x // width) * (16 * width)
+			} else {
+				0
+			}
+			a = if separate {
+				(offset + 4 * (x % width)).to_f64()
+			} else {
+				(4 * x).to_f64()
+			}
+			b = if kind == "irregular" or kind == "interleaved" or separate {
+				(offset + 8 * width + 4 * ((53 * x) % width)).to_f64()
+			} else if kind == "disjoint" {
 				a + 20
 			} else if kind == "nested" or kind == "shuffled" or kind == "opposed" or kind == "alternating" {
 				(12 * n).to_f64() - a
 			} else {
 				a + (8 * n).to_f64()
 			}
-			alternating = kind == "opposed" or kind == "alternating" or kind == "crossing"
+			alternating = kind == "opposed" or kind == "alternating" or kind == "crossing" or kind == "interleaved" or separate
 			segment = if (kind == "mixed" and i % 2 == 1) or (alternating and x % 2 == 1) {
 				{ ..LayeredFlowRoute.no_segment, incoming: [a], outgoing: [b] }
 			} else if kind == "ports" {
