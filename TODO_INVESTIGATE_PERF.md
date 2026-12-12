@@ -10,10 +10,11 @@ example, a program that repeatedly copies one large list can have a small
 live set while requesting gigabytes over a run.
 
 On Apple Silicon with Roc `nightly-2026-12-12-a6ebb0e`, roc-star 0.10.0
-and `--opt=speed`, all 296 scale cases completed with 900 measured samples.
-All 870 observations shared with `0d37ceb` matched.
-The growth suites cover 126 workloads and 630 cases. Of their
-instruction ceilings, 98 are linear, 26 are n log n and two are quadratic.
+and `--opt=speed`, all 344 scale cases completed with 1,044 measured samples.
+All 900 observations shared with the previous run matched. Each case
+also returned the same result count and allocation counters on every run.
+The growth suites cover 138 workloads and 690 cases. Of their
+instruction ceilings, 107 are linear, 29 are n log n and two are quadratic.
 The ceilings apply to the listed fixtures and ranges. They do not prove
 worst-case complexity.
 
@@ -28,61 +29,75 @@ concurrently, so prefer instructions to elapsed time for comparisons.
 
 | Workload | Size | Exponent | Reference instructions | Current instructions | Requested MB | Peak live MB |
 |---|---:|---:|---:|---:|---:|---:|
-| grouped nested star (families) | 50–800 | 1.05 | — | 224.89 | 18.11 | 4.90 |
-| grouped model order (families) | 12–192 | 1.00 | — | 308.61 | 32.51 | 8.64 |
-| grouped model order default seed (families) | 12–192 | 1.00 | — | 307.97 | 32.49 | 8.64 |
-| grouped end labels (families) | 51–801 | 1.01 | — | 99.25 | 12.96 | 3.00 |
-| grouped label control (families) | 51–801 | 1.00 | — | 87.56 | 8.19 | 2.15 |
-| project ordered rules (families) | 125–2,000 | 0.98 | — | 2.52 | 1.52 | 0.34 |
+| circular cycle_chords (families) | 1,000–16,000 | 1.00 | 60.39 | 60.80 | 12.20 | 3.46 |
+| circular star (families) | 1,000–16,000 | 1.01 | 35.52 | 36.19 | 7.19 | 1.82 |
+| circular double_star (families) | 125–2,000 | 0.97 | — | 5.73 | 0.94 | 0.23 |
+| circular parallel_hubs (families) | 125–2,000 | 0.99 | — | 4.52 | 1.12 | 0.32 |
+| circular shuffled_hubs (families) | 125–2,000 | 0.96 | — | 5.99 | 0.98 | 0.23 |
+| grouped nested star (families) | 50–800 | 1.05 | — | 224.96 | 18.11 | 4.90 |
+| grouped model order (families) | 12–192 | 1.00 | — | 308.56 | 32.51 | 8.64 |
+| grouped model order default seed (families) | 12–192 | 1.00 | — | 308.18 | 32.49 | 8.64 |
+| grouped end labels (families) | 51–801 | 1.01 | — | 99.42 | 12.96 | 3.00 |
+| grouped label control (families) | 51–801 | 1.00 | — | 87.66 | 8.19 | 2.15 |
+| project ordered rules (families) | 125–2,000 | 0.98 | — | 2.51 | 1.52 | 0.34 |
 | project reversed rules (families) | 125–2,000 | 0.98 | — | 2.56 | 1.56 | 0.37 |
 | project backward rules (families) | 125–2,000 | 0.98 | — | 2.51 | 1.52 | 0.34 |
 | project fractional rules (families) | 125–2,000 | 0.98 | — | 2.51 | 1.52 | 0.34 |
 | project inward rules (families) | 125–2,000 | 0.99 | — | 3.72 | 1.79 | 0.51 |
 | project cascade rules (families) | 125–2,000 | 0.99 | — | 3.90 | 1.79 | 0.51 |
-| constrained exact disconnected, one iteration (families) | 125–2,000 | 0.98 | — | 5.07 | 2.18 | 0.44 |
-| constrained exact edgeless, one iteration (families) | 125–2,000 | 0.95 | — | 1.95 | 1.63 | 0.33 |
+| constrained exact disconnected, one iteration (families) | 125–2,000 | 0.98 | — | 4.44 | 2.15 | 0.45 |
+| constrained exact edgeless, one iteration (families) | 125–2,000 | 0.93 | — | 1.57 | 1.63 | 0.35 |
 | constrained exact path, zero iterations (families) | 125–2,000 | 1.00 | — | 2.85 | 1.39 | 0.33 |
-| stress disconnected exact placement (families) | 125–2,000 | 0.99 | — | 3.12 | 0.86 | 0.27 |
-| stress disconnected exact layout (families) | 125–8,000 | 1.05 | — | 42.95 | 9.98 | 1.58 |
-| stress disconnected pivots layout (families) | 125–8,000 | 1.03 | — | 77.41 | 12.24 | 1.74 |
+| stress disconnected exact placement (families) | 125–2,000 | 0.98 | — | 2.48 | 0.83 | 0.26 |
+| stress disconnected exact layout (families) | 125–8,000 | 1.06 | — | 40.77 | 9.86 | 1.58 |
+| stress disconnected pivots layout (families) | 125–8,000 | 1.03 | — | 75.82 | 12.24 | 1.74 |
+| prepare exact path (families) | 125–2,000 | 0.98 | — | 0.92 | 0.47 | 0.16 |
+| prepare exact folded_path (families) | 125–2,000 | 0.98 | — | 0.92 | 0.47 | 0.16 |
+| prepare exact cycle (families) | 125–2,000 | 0.98 | — | 0.93 | 0.47 | 0.16 |
+| prepare exact star (families) | 125–2,000 | 0.97 | — | 0.85 | 0.47 | 0.16 |
+| prepare exact double_star (families) | 125–2,000 | 0.98 | — | 0.86 | 0.47 | 0.16 |
 | overlap column (families) | 125–2,000 | 0.98 | — | 0.08 | 0.00 | 0.00 |
-| constrained path, one iteration (families) | 32–256 | 1.84 | 65.90 | 13.73 | 0.54 | 0.31 |
-| constrained path, 16 pivots (families) | 125–2,000 | 0.99 | — | 19.72 | 2.75 | 0.59 |
-| compound rows (families) | 125–2,000 | 1.00 | 435.59 | 5.66 | 1.60 | 0.74 |
+| constrained path, one iteration (families) | 32–256 | 1.79 | 65.90 | 9.79 | 0.27 | 0.06 |
+| constrained path, 16 pivots (families) | 125–2,000 | 0.99 | — | 19.33 | 2.75 | 0.61 |
+| compound rows (families) | 125–2,000 | 1.00 | 435.59 | 5.65 | 1.60 | 0.74 |
 | overlap pairs (families) | 125–2,000 | 1.02 | — | 3.53 | 1.13 | 0.29 |
 | overlap column_pairs (families) | 64–1,024 | 0.93 | — | 0.38 | 0.12 | 0.04 |
 | overlap column_groups (families) | 64–1,024 | 1.01 | — | 1.27 | 0.16 | 0.04 |
-| overlap column_shuffled (families) | 64–1,024 | 1.03 | — | 3.73 | 0.61 | 0.23 |
+| overlap column_shuffled (families) | 64–1,024 | 1.03 | — | 3.72 | 0.61 | 0.23 |
 | overlap column_chain (families) | 64–1,024 | 1.01 | — | 1.29 | 0.16 | 0.04 |
 | overlap mixed_row (families) | 125–2,000 | 0.96 | — | 0.59 | 0.22 | 0.09 |
 | overlap mixed_column (families) | 125–2,000 | 0.96 | — | 0.59 | 0.21 | 0.08 |
 | metrics orthogonal (families) | 125–2,000 | 1.02 | — | 3.33 | 0.42 | 0.30 |
 | metrics orthogonal_clear (families) | 125–2,000 | 1.03 | — | 2.46 | 0.42 | 0.30 |
-| metrics diagonal_pairs (families) | 125–2,000 | 1.00 | — | 0.45 | 0.11 | 0.08 |
+| metrics diagonal_pairs (families) | 125–2,000 | 1.01 | — | 0.45 | 0.11 | 0.08 |
 | metrics diagonal_column (families) | 125–2,000 | 1.01 | — | 0.47 | 0.08 | 0.08 |
 | metrics fractional_strip (families) | 125–2,000 | 0.98 | — | 0.11 | 0.03 | 0.03 |
-| metrics disconnected stress (families) | 1,000–16,000 | 1.02 | 7.02 | 6.98 | 2.76 | 0.86 |
-| route shared_port (families) | 125–2,000 | 1.13 | 71,587.97 | 167.80 | 20.48 | 4.73 |
-| route shared port without refinement (families) | 125–2,000 | 1.05 | 13,560.41 | 71.72 | 18.68 | 4.73 |
+| metrics separation spread (families) | 125–2,000 | 1.00 | — | 0.19 | 0.00 | 0.00 |
+| metrics separation pileup (families) | 125–2,000 | 1.00 | — | 0.19 | 0.00 | 0.00 |
+| metrics separation mixed_dense (families) | 125–2,000 | 1.00 | — | 0.19 | 0.00 | 0.00 |
+| metrics separation mixed_grid (families) | 125–2,000 | 1.13 | — | 6.60 | 0.43 | 0.18 |
+| metrics disconnected stress (families) | 1,000–16,000 | 1.02 | 7.02 | 6.99 | 2.76 | 0.86 |
+| route shared_port (families) | 125–2,000 | 1.13 | 71,587.97 | 167.83 | 20.48 | 4.73 |
+| route shared port without refinement (families) | 125–2,000 | 1.06 | 13,560.41 | 72.05 | 18.68 | 4.73 |
 | layers wide (flow) | 50–800 | 0.99 | 44.37 | 15.97 | 1.55 | 0.52 |
 | labels wide (flow) | 50–800 | 1.02 | 97.86 | 7.37 | 3.20 | 0.66 |
 | layout wide (flow) | 50–800 | 0.99 | 514.75 | 84.30 | 6.96 | 1.68 |
 | place and route independent copies (flow) | 8–64 | 1.00 | 162.00 | 152.77 | 14.23 | 3.00 |
-| layout grid (layered) | 125–2,000 | 1.03 | 1,644.61 | 186.14 | 22.91 | 4.78 |
-| layout dense (layered) | 125–2,000 | 1.08 | 26,159.25 | 6,330.60 | 437.13 | 24.65 |
-| layout wide (layered) | 125–2,000 | 1.03 | 70,592.61 | 192.38 | 33.38 | 9.58 |
-| layout deep (layered) | 125–2,000 | 1.00 | 978.85 | 743.45 | 69.24 | 5.04 |
-| route dag (layered) | 125–2,000 | 1.17 | 275.15 | 269.91 | 29.02 | 2.53 |
-| route grid (layered) | 125–2,000 | 1.04 | — | 137.41 | 15.16 | 4.34 |
-| route deep (layered) | 125–2,000 | 0.95 | — | 338.07 | 25.19 | 4.35 |
-| route dense (layered) | 125–2,000 | 1.05 | — | 3,782.86 | 115.34 | 20.79 |
-| route wide (layered) | 125–2,000 | 1.04 | 70,864.90 | 143.29 | 24.11 | 9.11 |
+| layout grid (layered) | 125–2,000 | 1.03 | 1,644.61 | 185.61 | 22.91 | 4.78 |
+| layout dense (layered) | 125–2,000 | 1.08 | 26,159.25 | 6,312.34 | 437.13 | 24.65 |
+| layout wide (layered) | 125–2,000 | 1.03 | 70,592.61 | 192.07 | 33.38 | 9.58 |
+| layout deep (layered) | 125–2,000 | 1.00 | 978.85 | 742.18 | 69.24 | 5.04 |
+| route dag (layered) | 125–2,000 | 1.17 | 275.15 | 269.39 | 29.02 | 2.53 |
+| route grid (layered) | 125–2,000 | 1.04 | — | 136.97 | 15.16 | 4.34 |
+| route deep (layered) | 125–2,000 | 0.95 | — | 337.61 | 25.19 | 4.35 |
+| route dense (layered) | 125–2,000 | 1.05 | — | 3,774.26 | 115.34 | 20.79 |
+| route wide (layered) | 125–2,000 | 1.04 | 70,864.90 | 142.53 | 24.11 | 9.11 |
 | rank grid (layered) | 125–2,000 | 1.01 | 1,456.94 | 1.20 | 0.12 | 0.09 |
 | rank dag (layered) | 125–2,000 | 1.04 | 90.38 | 9.53 | 1.15 | 0.53 |
 | rank dense (layered) | 125–2,000 | 1.01 | 49.42 | 3.71 | 0.22 | 0.19 |
 | virtual chains longspan (layered) | 32–512 | 1.87 | 9.80 | 9.66 | 4.85 | 2.84 |
 | order dag (layered) | 125–2,000 | 1.17 | 94.85 | 30.17 | 1.76 | 0.31 |
-| order dense (layered) | 125–2,000 | 1.09 | 1,278.27 | 434.94 | 27.21 | 4.91 |
+| order dense (layered) | 125–2,000 | 1.09 | 1,278.27 | 434.93 | 27.21 | 4.91 |
 | transpose fan (layered) | 125–2,000 | 1.04 | — | 2.54 | 0.27 | 0.10 |
 | transpose fan_control (layered) | 125–2,000 | 1.00 | — | 1.31 | 0.03 | 0.02 |
 
@@ -304,10 +319,19 @@ Setting the opening angle to zero requests exact pairwise forces.
 
 ## Constraints and overlap
 
-Exact stress stores one distance per reachable unordered pair. A connected
-path still needs a quadratic table. For a bounded number of rows choose
-`Pivots(k)`. Nodes without a reachable pivot receive no stress pull.
-At zero iterations both modes skip the table.
+Exact stress visits every reachable pair on each iteration. Preparing
+paths, cycles and trees with at most two internal nodes needs only linear
+space. At 2,000 nodes, preparing a path fell from 278.63 million
+instructions to 914 thousand. Time fell from 16.46 ms to 69 µs,
+allocation calls from 41 to 39, requested memory from 15.7 MiB to
+455 KiB and peak live memory from 15.4 MiB to 161 KiB.
+
+The folded path interleaves the two ends in source order. It costs
+about as much as the ordered path. Adding a chord to the cycle, however,
+requires the general pair table and took 279 million instructions at
+the same size. Choose `Pivots(k)` to limit the number of rows. Nodes
+without a reachable pivot receive no stress pull. At zero iterations
+both modes skip distance preparation.
 
 Compare these one-call constrained layouts at 1,000 nodes with the same
 inputs on `e422cc6`. Each row uses one iteration unless specified. The
@@ -316,16 +340,16 @@ disconnected graph has paths of four nodes. Isolated nodes need no pairs.
 | Input | Time (µs) | Instructions (millions) | Allocation calls | Requested MB | Peak live MB |
 |---|---:|---:|---:|---:|---:|
 | Path, reference | 13,186 | 217.90 | 2,108 | 25.15 | 8.18 |
-| Path | 11,536 | 203.92 | 108 | 5.11 | 4.20 |
+| Path | 10,142 | 143.90 | 106 | 1.10 | 0.22 |
 | Disconnected, reference | 4,598 | 88.11 | 2,107 | 25.09 | 8.18 |
-| Disconnected | 174 | 2.41 | 107 | 1.07 | 0.22 |
+| Disconnected | 191 | 2.14 | 105 | 1.05 | 0.22 |
 | Isolated, reference | 4,436 | 87.04 | 2,093 | 24.91 | 8.18 |
-| Isolated | 76 | 0.94 | 86 | 0.82 | 0.16 |
+| Isolated | 64 | 0.72 | 84 | 0.80 | 0.18 |
 | Path, zero iterations, reference | 7,412 | 123.75 | 2,086 | 24.88 | 8.16 |
-| Path, zero iterations | 117 | 1.40 | 55 | 0.68 | 0.16 |
+| Path, zero iterations | 136 | 1.40 | 55 | 0.68 | 0.16 |
 
 At 250, 500 and 1,000 nodes, preparing and placing disconnected paths
-with graph stress took 0.39, 0.76 and 1.51 million instructions. This
+with graph stress took 0.31, 0.61 and 1.25 million instructions. This
 control stops before overlap removal. Compare it with a full layout
 before attributing growth to distance calculations.
 
@@ -391,9 +415,14 @@ the total bytes requested and the peak live memory.
 
 ## Circular, radial and packing controls
 
-For circular placement, compare the cycle with chords against the star.
-An adjacent swap only changes crossings between edges incident to the
-two seats. The cost can still depend on the product of their degrees.
+For circular placement, two adjacent hubs expose the cost of comparing
+every neighbor of one hub with every neighbor of the other. Indexing the
+moving hub's neighbors in cyclic order reduced the cost at 2,000 nodes
+from 27.16 to 5.61 million instructions and from 1.59 ms to 412 µs.
+That took one extra allocation and 8,008 more requested bytes. Peak
+live memory stayed at 228,023 bytes. The single-star control rose from
+4.31 to 4.37 million instructions. Compare the shuffled and parallel
+cases to check how the index handles ties and unsorted neighbors.
 
 For radial placement, compare disconnected components with a single path.
 Both use a shared queue and write ring depths directly into the result.
@@ -405,6 +434,15 @@ boxes requested 20,024, 40,024 and 80,024 in three. Recheck all three
 orders after a compiler change.
 
 ## Counting crossings and measuring stress
+
+For box clearance, compare separated boxes with a pile at one point.
+Both take a scan with no allocations when the bounds prove that no
+pairs or all pairs overlap. A grid with mixed sizes needs a sweep.
+At 2,000 boxes the grid took 6.52 million instructions and 454 µs,
+down from 100 million and 5.66 ms. Allocation calls fell from 4,002
+to 19 and requested memory from 91.6 MiB to 422 KiB. The sweep index
+raised peak live memory from 62.5 to 172 KiB. Varying sizes and
+coordinates outside the exact grid may still need pairwise comparisons.
 
 The parallel control took almost as long as the all-crossing case.
 Testing each pair dominated both. Straight edges between two columns
@@ -433,6 +471,16 @@ rounded orientation signs when testing nearly collinear segments.
 Stress now reuses traversal buffers and visits reachable nodes. The
 disconnected control shows that this removes the repeated initialization
 cost. A connected path still needs work for every pair of vertices.
+
+## Reporting costs
+
+Report generation runs outside the timed layout. With Roc 0.1.0,
+grouping 512 samples by case before computing medians cut summary
+generation from 27.03 to 1.29 ms for groups of three cases per series.
+Requested memory fell from 194 to 4.7 MiB. A single series and cases
+in reverse order showed similar gains. Comparing two files uses the
+last successful sample in each case. The same 512-case comparison fell
+from 11.62 to 3.48 ms, with peak live memory rising from 2.2 to 2.3 MiB.
 
 ## Separating host startup from a layout failure
 
