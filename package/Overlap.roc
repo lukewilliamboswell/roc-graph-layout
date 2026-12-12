@@ -108,6 +108,36 @@ Separated :: {}.{
 		var $strip = List.repeat(0.U64, points.len())
 		var $last = 0.U64
 		var $start = 0.F64
+		# Rows in a grid often repeat the first row's x coordinates.
+		# Reuse the corresponding strip IDs up to a partial final row.
+		n = points.len()
+		var $period = n
+		var $previous = 0 - F64.infinity
+		var $regular = True
+		for i in 0..<n {
+			p = points.get(i) ?? crash "grid point"
+			if $period == n and p.x < $previous {
+				$period = i
+			}
+			if i >= $period {
+				if p.x != (points.get(i - $period) ?? crash "previous row").x {
+					$regular = False
+					break
+				}
+				$strip = $strip.set(i, $strip.get(i - $period) ?? 0) ?? []
+			} else {
+				if $last == 0 or p.x - $start >= dx {
+					$start = p.x
+					$last = $last + 1
+				}
+				$strip = $strip.set(i, $last) ?? []
+			}
+			$previous = p.x
+		}
+		if $regular {
+			return { ids: $strip, count: $last }
+		}
+		$last = 0
 		for i in RouteSort.by_value(points.map(|p| p.x)) {
 			p = points.get(i) ?? crash "x order"
 			if $last == 0 or p.x - $start >= dx {
@@ -213,11 +243,16 @@ Nearby :: {}.{
 	Size : { width : F64, height : F64 }
 	Rule : { left : U64, right : U64, gap : F64 }
 
-	# For the first pass either axis can exclude a pair. Favor the
-	# longer span so a tall column can be checked by y. After moving
-	# x, even distant rows may need a vertical rule, so scan x only.
-	rules : List(Point), List(Size), F64, F64, Bool -> { rules : List(Rule), violated : Bool, column : List(U64) }
-	rules = |points, sizes, gap, tolerance, horizontal| {
+	Pass : { rules : List(Rule), violated : Bool, column : List(U64) }
+
+	# Either axis can exclude pairs on the first pass. A distant
+	# outlier can make the longer axis the more crowded one. Try
+	# the other axis when the first window scan becomes expensive.
+	# On the second pass even distant rows can need a vertical rule.
+	rules : List(Point), List(Size), F64, F64, [First, Alternate, Second] -> [Found(Pass), Projected(List(Point))]
+	rules = |points, sizes, gap, tolerance, mode| {
+		horizontal = mode != Second
+		var $visits = 0.U64
 		var $min_x = F64.highest
 		var $min_y = F64.highest
 		var $max_x = 0 - F64.highest
@@ -232,7 +267,7 @@ Nearby :: {}.{
 			$min_y = $min_y.min(p.y)
 			$max_y = $max_y.max(p.y)
 		}
-		by_y = horizontal and $max_y - $min_y > $max_x - $min_x
+		by_y = horizontal and (($max_y - $min_y > $max_x - $min_x) != (mode == Alternate))
 		axis = |p| if by_y {
 			p.y
 		} else {
@@ -246,6 +281,7 @@ Nearby :: {}.{
 		# Non-finite coordinates cannot define an order. Compare every
 		# pair in source order in that case.
 		sweep = $finite and sizes.all(|s| F64.is_finite(s.width) and F64.is_finite(s.height))
+		var $limited = sweep
 		order = if sweep and !by_y and $descending and $min_x < $max_x {
 			# On x, source indices decide ties when building rules.
 			# The column fast path still needs stable y order.
@@ -283,6 +319,23 @@ Nearby :: {}.{
 					$end = $end + 1
 				}
 			}
+			if $limited {
+				$visits = $visits + ($end - $first)
+			}
+			if $limited and $visits > 4 * points.len() {
+				if mode == First {
+					return Nearby.rules(points, sizes, gap, tolerance, Alternate)
+				}
+				# Neither a sparse first pass nor a short list of
+				# vertical rules is guaranteed. Try the two-dimensional
+				# sweep once before continuing this full scan.
+				match Sparse.project(points, sizes, gap, tolerance, horizontal) {
+					Projected(result) => return Projected(result)
+					General => {
+						$limited = False
+					}
+				}
+			}
 			for k in $first..<$end {
 				j = order.get(k) ?? crash "candidate rank"
 				t = sizes.get(j) ?? { width: 0, height: 0 }
@@ -318,7 +371,7 @@ Nearby :: {}.{
 				}
 			}
 		}
-		{
+		Found({
 			rules: $rules,
 			violated: $violated,
 			column: if sweep and by_y {
@@ -326,7 +379,7 @@ Nearby :: {}.{
 			} else {
 				[]
 			},
-		}
+		})
 	}
 
 	# For a narrow column in source order, certify that each block
@@ -339,9 +392,6 @@ Nearby :: {}.{
 		if sizes.len() != n {
 			return General
 		}
-		var $min_x = F64.highest
-		var $max_x = 0 - F64.highest
-		var $min_width = F64.highest
 		var $max_height = 0.F64
 		var $prior_y = 0 - F64.infinity
 		for i in 0..<n {
@@ -351,29 +401,29 @@ Nearby :: {}.{
 				return General
 			}
 			$prior_y = p.y
-			$min_x = $min_x.min(p.x)
-			$max_x = $max_x.max(p.x)
-			$min_width = $min_width.min(s.width)
 			$max_height = $max_height.max(s.height)
 		}
-		min_gap = ($min_width + $min_width) / 2 + gap
 		bound = ($max_height + $max_height) / 2 + gap
-		# Every pair must have a vertical constraint.
-		if $max_x - $min_x >= min_gap - tolerance or !F64.is_finite(bound) {
+		if !F64.is_finite(bound) {
 			return General
 		}
 		at = |i| points.get(i) ?? crash "column point"
-		height = |i| (sizes.get(i) ?? crash "column size").height
+		size = |i| sizes.get(i) ?? crash "column size"
+		height = |i| size(i).height
+		linked = |i, j| (at(i).x - at(j).x).abs() < (size(i).width + size(j).width) / 2 + gap - tolerance
 		step = |i, j| (height(i) + height(j)) / 2 + gap
 		var $result = List.with_capacity(n)
 		var $offsets = List.repeat(0.F64, n)
 		var $start = 0.U64
 		var $previous = 0 - F64.infinity
+		var $earlier = $previous
 		while $start < n {
 			var $end = $start + 1
 			var $sum = at($start).y
 			var $low = $sum
 			var $high = $sum
+			var $rest = F64.infinity
+			var $before = $earlier
 			var $left = $start
 			while $left < $end {
 				var $looking = True
@@ -387,6 +437,11 @@ Nearby :: {}.{
 					next = at($end).y
 					if next - value < step($left, $end) {
 						last = $end - 1
+						# The triggering pair and the pair determining
+						# the offset must both have vertical rules.
+						if !linked($left, $end) or !linked(last, $end) {
+							return General
+						}
 						delta = ($offsets.get(last) ?? 0) + step(last, $end)
 						# The last member must impose the largest shift.
 						if last > $start and ($offsets.get(last - 1) ?? 0) + bound > delta {
@@ -399,6 +454,8 @@ Nearby :: {}.{
 							return General
 						}
 						$low = $low.min(base)
+						$rest = $rest.min(next).min(base + ($offsets.get($start + 1) ?? 0))
+						$before = $before.max($high).max(base + ($offsets.get(last) ?? 0))
 						$high = $high.max(next).max(base + delta)
 						$end = $end + 1
 					} else {
@@ -413,8 +470,16 @@ Nearby :: {}.{
 			}
 			# Every intermediate position must clear the previous
 			# block, including the final forward correction.
-			if $low - $previous < bound or $low <= $previous + bound {
-				return General
+			# At a cut, the closest two centers can need less
+			# room than the tallest pair. All other pairs still
+			# have to clear the full bound.
+			if $start > 0 {
+				adjacent = step($start - 1, $start)
+				if $low - $previous < adjacent or $low <= $previous + adjacent
+					or $low - $earlier < bound or $low <= $earlier + bound
+					or $rest - $previous < bound or $rest <= $previous + bound {
+					return General
+				}
 			}
 			base = $sum / ($end - $start).to_f64()
 			var $older = 0 - F64.infinity
@@ -436,6 +501,7 @@ Nearby :: {}.{
 				$last = $y
 				$result = $result.append({ ..point, y: $y })
 			}
+			$earlier = $before.max($older).max($previous)
 			$previous = $high.max($last)
 			$start = $end
 		}
@@ -449,12 +515,17 @@ Nearby :: {}.{
 	# minus the mean offset. Apply that same span on both sides
 	# of the desired range to cover every intermediate position.
 	#
-	# For this shortcut the inputs must lie on a fixed grid. In units
+	# On a fixed grid, allow up to 64 members. In units
 	# of 1/2048 the half sizes, positions and gaps are integers under
 	# 2^34. With at most 64 members the offsets stay under 2^40 and
 	# the unit-weight sums stay under 2^47, so both are exact. The
 	# division by weight and addition of an offset can round. Leave
 	# a full input unit of slack for them and the gap comparison.
+	#
+	# Off that grid limit each group to three merges. At the same
+	# input limit the offset span is below 2^25 and unit-weight sums
+	# below 2^27. Even a rounding error of 2^-25 at every operation
+	# leaves ample room in the same 1/1024 slack.
 	on_grid : F64 -> Bool
 	on_grid = |v| {
 		units = v.abs() * 1024
@@ -463,17 +534,24 @@ Nearby :: {}.{
 
 	groups : List(Point), List(Size), List(U64), F64, F64 -> [Projected(List(Point)), General]
 	groups = |points, sizes, order, gap, tolerance| {
-		if points.len() != sizes.len() or !Nearby.on_grid(gap) {
+		if points.len() != sizes.len() or gap >= 4194304 {
 			return General
 		}
 		var $largest = 0.F64
+		var $exact = Nearby.on_grid(gap)
 		for i in order {
 			s = sizes.get(i) ?? crash "column size"
 			p = points.get(i) ?? crash "column point"
-			if s.height < 0 or !Nearby.on_grid(s.height) or !Nearby.on_grid(p.y) {
+			if s.height < 0 or s.height >= 4194304 or p.y.abs() >= 4194304 {
 				return General
 			}
+			$exact = $exact and Nearby.on_grid(s.height) and Nearby.on_grid(p.y)
 			$largest = $largest.max(s.height)
+		}
+		limit = if $exact {
+			64.U64
+		} else {
+			4
 		}
 		bound = $largest + gap
 		at = |rank| order.get(rank) ?? crash "column rank"
@@ -487,7 +565,7 @@ Nearby :: {}.{
 			while $end < order.len() and position(at($end)).y - position(at($end - 1)).y <= bound {
 				$end = $end + 1
 			}
-			if $end - $start > 64 {
+			if $end - $start > limit {
 				return General
 			}
 			radius = ($end - $start - 1).to_f64() * bound + 1.0 / 1024
@@ -589,6 +667,56 @@ Nearby :: {}.{
 		Projected($result)
 	}
 
+	# Most centers in a packed drawing can have no incident rule.
+	# Keep the active ones in source order so solver ties are unchanged.
+	solve : List(Point), List(Rule), Bool -> List(Point)
+	solve = |points, constraints, horizontal| {
+		variable = |p| {
+			position: if horizontal {
+				p.x
+			} else {
+				p.y
+			},
+			weight: 1.F64,
+		}
+		update = |p, v| if horizontal {
+			{ ..p, x: v }
+		} else {
+			{ ..p, y: v }
+		}
+		n = points.len()
+		if constraints.len() >= n // 4 {
+			solved = Solver.project(points.map(variable), constraints)
+			return points.map_with_index(|p, i| update(p, solved.get(i) ?? crash "missing projection"))
+		}
+		# All constraints name distinct centers in the drawing.
+		var $map = List.repeat(n, n)
+		for r in constraints {
+			$map = ($map.set(r.left, 0) ?? []).set(r.right, 0) ?? []
+		}
+		var $active = List.with_capacity(2 * constraints.len())
+		for i in 0..<n {
+			if ($map.get(i) ?? n) != n {
+				$map = $map.set(i, $active.len()) ?? []
+				$active = $active.append(i)
+			}
+		}
+		active = $active
+		ids = $map
+		point = |i| points.get(i) ?? crash "active center"
+		compact = |i| ids.get(i) ?? crash "missing constraint index"
+		solved = Solver.project(
+			active.map(|i| variable(point(i))),
+			constraints.map(|r| { ..r, left: compact(r.left), right: compact(r.right) }),
+		)
+		var $result = points
+		for i in 0..<active.len() {
+			id = active.get(i) ?? crash "active index"
+			$result = $result.set(id, update(point(id), solved.get(i) ?? crash "active value")) ?? []
+		}
+		$result
+	}
+
 	project_x : List(Point), List(Rule) -> List(Point)
 	project_x = |positions, x_rules| {
 		if x_rules.is_empty() {
@@ -598,21 +726,13 @@ Nearby :: {}.{
 				Projected(result) => return result
 				General => {}
 			}
-			solved = Solver.project(
-				positions.map(|p| { position: p.x, weight: 1.0 }),
-				x_rules,
-			)
-			positions.map_with_index(|p, i| { ..p, x: solved.get(i) ?? p.x })
+			Nearby.solve(positions, x_rules, True)
 		}
 	}
 
 	vertical : List(Point), List(Rule), List(U64) -> List(Point)
 	vertical = |with_x, y_rules, order| {
-		solved = Solver.project(
-			with_x.map(|p| { position: p.y, weight: 1.0 }),
-			y_rules,
-		)
-		projected = with_x.map_with_index(|p, i| { ..p, y: solved.get(i) ?? p.y })
+		projected = Nearby.solve(with_x, y_rules, False)
 		# A redundant requirement inside a rigid block can still be
 		# violated. Every rule points forward in the original y order
 		# (ties by index). Propagate bounds in that order, visiting
@@ -691,9 +811,7 @@ Nearby :: {}.{
 	}
 }
 
-## Use `remove` to separate overlapping boxes in an existing placement.
-## Pass the center and size of each box in the same order.
-# Equal boxes scattered across several rows and columns can still
+# Boxes scattered across several rows and columns can still
 # generate a vertical rule for every pair in a column. Retain nearby
 # rules only when no merge or final sweep can activate a distant one.
 Sparse :: {}.{
@@ -715,16 +833,42 @@ Sparse :: {}.{
 		$i
 	}
 
+	Size : { width : F64, height : F64 }
+	Bounds : { dx : F64, dy : F64, gap : F64, sizes : List(Size) }
+
+	# A packed drawing usually spans few columns. Bucket x directly
+	# when there is room for the strip table. A strip 9/8 of the
+	# largest separation lets every relevant pair fall in the same
+	# or adjacent strips even after rounding. The largest allowed
+	# quotient has an ulp below 1/4096, well within the 1/9 strip
+	# margin. Exact differences decide each rule.
+	buckets : List(Point), F64 -> { ids : List(U64), count : U64 }
+	buckets = |points, dx| {
+		var $low = F64.highest
+		var $high = 0 - F64.highest
+		for p in points {
+			$low = $low.min(p.x)
+			$high = $high.max(p.x)
+		}
+		span = 1.125 * dx
+		count = ($high - $low) / span
+		if count > 2 * points.len().to_f64() or count > 1e12 {
+			return Separated.partition(points, dx)
+		}
+		low = $low
+		{ ids: points.map(|p| 1 + ((p.x - low) / span).to_u64_wrap()), count: 1 + count.to_u64_wrap() }
+	}
+
 	# At each site, scan the preceding sites within reach in the
 	# three possible strips. Ties on y follow input order.
-	scan : List(Point), List(U64), F64, F64, F64, F64, Bool -> [Found(List(Rule), List(Rule)), General]
-	scan = |points, order, dx, dy, tolerance, slack, horizontal| {
+	scan : List(Point), List(U64), Bounds, F64, F64, Bool -> [Found(List(Rule), List(Rule)), General]
+	scan = |points, order, bounds, tolerance, slack, horizontal| {
 		n = points.len()
-		strips = Separated.partition(points, dx)
+		strips = Sparse.buckets(points, bounds.dx)
 		reach = if horizontal {
-			dy
+			bounds.dy
 		} else {
-			7 * dy + slack
+			7 * bounds.dy + slack
 		}
 		var $latest = List.repeat(n, strips.count + 2)
 		var $next = List.repeat(n, n)
@@ -734,6 +878,7 @@ Sparse :: {}.{
 		var $violated = False
 		for i in order {
 			p = points.get(i) ?? crash "site"
+			a = bounds.sizes.get(i) ?? crash "site size"
 			band = strips.ids.get(i) ?? crash "site strip"
 			for j in (band - 1)..<(band + 2) {
 				var $prior = $latest.get(j) ?? n
@@ -748,6 +893,9 @@ Sparse :: {}.{
 						return General
 					}
 					x = (q.x - p.x).abs()
+					b = bounds.sizes.get($prior) ?? crash "prior size"
+					dx = (a.width + b.width) / 2 + bounds.gap
+					dy = (a.height + b.height) / 2 + bounds.gap
 					if horizontal {
 						if dx - x > tolerance and dy - y > tolerance and dx - x <= dy - y {
 							if q.x < p.x or (q.x == p.x and $prior < i) {
@@ -758,7 +906,7 @@ Sparse :: {}.{
 						}
 					} else if x < dx - tolerance {
 						rule = { left: $prior, right: i, gap: dy }
-						if y <= 2 * dy + slack {
+						if y <= 2 * bounds.dy + slack {
 							$rules = $rules.append(rule)
 							$violated = $violated or y < dy - tolerance
 						} else {
@@ -778,43 +926,47 @@ Sparse :: {}.{
 		}
 	}
 
-	project : List(Point), List({ width : F64, height : F64 }), F64, F64 -> [Projected(List(Point)), General]
-	project = |points, sizes, gap, tolerance| {
+	project : List(Point), List(Size), F64, F64, Bool -> [Projected(List(Point)), General]
+	project = |points, sizes, gap, tolerance, horizontal| {
 		n = points.len()
 		if n < 16 or n != sizes.len() {
 			return General
 		}
-		s = sizes.first() ?? crash "nonempty sizes"
-		dx = (s.width + s.width) / 2 + gap
-		dy = (s.height + s.height) / 2 + gap
-		if !(dx > tolerance and dx <= 1e9 and dy >= 1 and dy <= 1e9) or !sizes.all(|box| box == s) {
-			return General
-		}
-		var $low = F64.highest
-		var $high = 0 - F64.highest
-		for p in points {
-			if !(p.y.abs() <= 1e9 and p.x.abs() <= 1e9) {
+		# The largest dimensions bound the search and possible
+		# movement. Every actual rule uses the sizes of its two boxes.
+		var $dx = 0.F64
+		var $dy = 0.F64
+		for s in sizes {
+			x = (s.width + s.width) / 2 + gap
+			y = (s.height + s.height) / 2 + gap
+			if !(x > tolerance and x <= 1e9 and y >= 1 and y <= 1e9) {
 				return General
 			}
-			$low = $low.min(p.x)
-			$high = $high.max(p.x)
+			$dx = $dx.max(x)
+			$dy = $dy.max(y)
 		}
-		if $high - $low < dx {
+		if !points.all(|p| p.y.abs() <= 1e9 and p.x.abs() <= 1e9) {
 			return General
 		}
+		dy = $dy
+		bounds = { dx: $dx, dy, gap, sizes }
 		# With at most three merges and unit weights, offsets are at
 		# most 3 * dy and weighted sums below 2^36. Reserve over 60
 		# ulps at that upper limit for rounding in the movement bounds.
 		slack = 0.001
 		order = RouteSort.by_value(points.map(|p| p.y))
-		with_x = match Sparse.scan(points, order, dx, dy, tolerance, slack, True) {
-			General => return General
-			Found(rules, _) => Nearby.project_x(points, rules)
+		with_x = if horizontal {
+			match Sparse.scan(points, order, bounds, tolerance, slack, True) {
+				General => return General
+				Found(rules, _) => Nearby.project_x(points, rules)
+			}
+		} else {
+			points
 		}
 		if !with_x.all(|p| F64.is_finite(p.x)) {
 			return General
 		}
-		(rules, outer) = match Sparse.scan(with_x, order, dx, dy, tolerance, slack, False) {
+		(rules, outer) = match Sparse.scan(with_x, order, bounds, tolerance, slack, False) {
 			General => return General
 			Found(inner, rest) => (inner, rest)
 		}
@@ -873,6 +1025,8 @@ Sparse :: {}.{
 	}
 }
 
+## Use `remove` to separate overlapping boxes in an existing placement.
+## Pass the center and size of each box in the same order.
 Overlap :: {}.{
 
 	## Move centers so the boxes clear the requested gap. The result
@@ -900,10 +1054,9 @@ Overlap :: {}.{
 	## at most O(n log n). With mixed sizes a sorted scan narrows the
 	## pairs to check. Disjoint pairs can move independently. A narrow
 	## column can often move in one pass when the input follows it
-	## from top to bottom. A grid of equal boxes with small groups of
-	## overlaps can often skip distant rows.
-	## Crowded rows or columns can still require
-	## quadratic work and additional passes.
+	## from top to bottom. A grid with small groups of overlaps can
+	## often skip distant rows. Crowded rows or columns can still
+	## require quadratic work and additional passes.
 	remove : List({ x : F64, y : F64 }), List({ width : F64, height : F64 }), F64 -> List({ x : F64, y : F64 })
 	remove = |positions, sizes, gap| {
 		safe_gap = if F64.is_finite(gap) and gap > 0 {
@@ -919,11 +1072,22 @@ Overlap :: {}.{
 		if Separated.check(positions, sizes, safe_gap) {
 			return positions
 		}
-		match Sparse.project(positions, sizes, safe_gap, tolerance) {
-			Projected(result) => return result
-			General => {}
+		# Scattered equal boxes benefit from checking both axes before
+		# either one-dimensional window accumulates many candidates.
+		if positions.len() >= 16 and positions.len() == sizes.len() {
+			s = sizes.first() ?? crash "aligned boxes"
+			first_x = (positions.first() ?? crash "nonempty drawing").x
+			if sizes.all(|box| box == s) and positions.any(|p| (p.x - first_x).abs() >= s.width + safe_gap) {
+				match Sparse.project(positions, sizes, safe_gap, tolerance, True) {
+					Projected(result) => return result
+					General => {}
+				}
+			}
 		}
-		first = Nearby.rules(positions, sizes, safe_gap, tolerance, True)
+		first = match Nearby.rules(positions, sizes, safe_gap, tolerance, First) {
+			Found(pass) => pass
+			Projected(result) => return result
+		}
 		x_rules = first.rules
 		if x_rules.is_empty() and !first.violated {
 			return positions
@@ -946,7 +1110,10 @@ Overlap :: {}.{
 				General => {}
 			}
 		}
-		second = Nearby.rules(with_x, sizes, safe_gap, tolerance, False)
+		second = match Nearby.rules(with_x, sizes, safe_gap, tolerance, Second) {
+			Found(pass) => pass
+			Projected(result) => return result
+		}
 		y_rules = second.rules
 		if !second.violated {
 			with_x
@@ -1375,7 +1542,7 @@ expect {
 expect {
 	make = |distance| [0.F64, 80].join_map(|x| [0.F64, distance].join_map(|y| List.repeat({ x, y }, 4)))
 	sizes = List.repeat({ width: 24.F64, height: 16.F64 }, 16)
-	match (Sparse.project(make(80), sizes, 0, 0.000000001), Sparse.project(make(48), sizes, 0, 0.000000001)) {
+	match (Sparse.project(make(80), sizes, 0, 0.000000001, True), Sparse.project(make(48), sizes, 0, 0.000000001, True)) {
 		(Projected(result), General) => result.map(|p| p.y) == List.repeat([-24.F64, -8, 8, 24, 56, 72, 88, 104], 2).join_map(|ys| ys)
 		_ => False
 	}
@@ -1402,4 +1569,95 @@ expect {
 			and Nearby.disjoint(points, rules.append({ left: 3, right: 4, gap: 4 }), False) == General
 		General => False
 	}
+}
+
+## Reuse the strip IDs of a repeated row, including a partial last
+## row. A single mismatch requires sorting the full set of centers.
+expect {
+	strips = |xs| Separated.partition(xs.map(|x| { x, y: 0.F64 }), 4)
+	strips([0, 3, 6, 0, 3, 6, 0]) == { ids: [1, 1, 2, 1, 1, 2, 1], count: 2 }
+		and strips([0, 3, 6, 0, 3, 6, 12]) == { ids: [1, 1, 2, 1, 1, 2, 3], count: 3 }
+}
+
+## A distant center stretches x beyond the full column height.
+## The first two boxes push the third box, then the movement stops.
+expect {
+	ids = List.repeat(0, 33).map_with_index(|_, i| i)
+	points = ids.map(|i| { x: 0.F64, y: i.to_f64() * 17 }).set(0, { x: 0, y: 4 })?.set(32, { x: 2000, y: 544 })?
+	sizes = ids.map(|i| { width: 16.F64, height: 12.F64 + (i % 2).to_f64() * 6 })
+	rules = [{ left: 0, right: 1, gap: 16 }, { left: 0, right: 2, gap: 13 }, { left: 1, right: 2, gap: 16 }]
+	expected = Nearby.vertical(points, rules, ids)
+	row = points.map(|p| { x: p.y, y: p.x })
+	rotated = sizes.map(|s| { width: s.height, height: s.width })
+	# In the row, the first move leaves the second and third
+	# centers too close on x. They separate on the vertical pass.
+	shifted = row.set(0, { x: 2.5, y: 0 })?.set(1, { x: 18.5, y: -8.5 })?.set(2, { x: 34, y: 8.5 })?
+	Overlap.remove(points, sizes, 1) == expected and Overlap.remove(row, rotated, 1) == shifted
+}
+
+## A box that sits beside the column cannot push its neighbors on y.
+expect {
+	points = [{ x: 0, y: 0 }, { x: 60, y: 4 }, { x: 0, y: 6 }]
+	sizes = List.repeat({ width: 16, height: 8 }, 3)
+	Nearby.ordered(points, sizes, 0, 1e-9) == General
+		and Overlap.remove(points, sizes, 0) == [{ x: 0, y: -1 }, { x: 60, y: 4 }, { x: 0, y: 7 }]
+}
+
+## Compare the bounded sweep to every same-column rule. Two columns
+## allow small fractional groups. Five require a wider search.
+expect {
+	ids = List.repeat(0, 26).map_with_index(|_, i| i)
+	sizes = ids.map(|i| { width: 24.F64 + (i % 2).to_f64(), height: 16.2.F64 + (i % 3).to_f64() / 4 })
+	[2.U64, 5].all(
+		|columns| {
+			points = ids.map(
+				|i| {
+					x: (i % columns).to_f64() * 64,
+					y: if i == columns {
+						8.F64
+					} else {
+						(i // columns).to_f64() * 64
+					},
+				},
+			)
+			var $rules = []
+			for i in ids {
+				for j in (i + 1)..<ids.len() {
+					if i % columns == j % columns {
+						a = sizes.get(i) ?? crash "source"
+						b = sizes.get(j) ?? crash "target"
+						$rules = $rules.append({ left: i, right: j, gap: (a.height + b.height) / 2 + 1 })
+					}
+				}
+			}
+			expected = Nearby.vertical(points, $rules, ids)
+			Sparse.project(points, sizes, 1, 1e-9, True) == Projected(expected)
+				and Overlap.remove(points, sizes, 1) == expected
+		},
+	)
+}
+
+## An overlap across a bucket boundary must keep its vertical rule.
+## When the columns are too far apart to index directly, the same
+## pair still moves by the same amount.
+expect {
+	points = List.repeat(0, 20).map_with_index(|_, i| { x: 0.F64, y: i.to_f64() * 64 })
+	near = points.set(3, { x: 8.99, y: 6 })?.set(17, { x: 9.01, y: 10 })?
+	[0.F64, -1e8].all(
+		|x| {
+			input = near.set(0, { x, y: -40 }) ?? crash "first point"
+			expected = (input.set(3, { x: 8.99, y: 5 }) ?? []).set(17, { x: 9.01, y: 11 }) ?? crash "projected pair"
+			Sparse.project(input, List.repeat({ width: 8, height: 6 }, 20), 0, 1e-9, True) == Projected(expected)
+		},
+	)
+}
+
+## Compacting a sparse projection preserves source order at tied
+## positions, including untouched negative zeros.
+expect {
+	negative = F64.from_bits(9223372036854775808)
+	points = List.repeat({ x: negative, y: 0.F64 }, 40)
+	rules = [{ left: 7.U64, right: 32.U64, gap: 2.1.F64 }, { left: 2, right: 32, gap: 3.1 }, { left: 2, right: 7, gap: 1.9 }]
+	expected = Solver.project(points.map(|p| { position: p.x, weight: 1 }), rules)
+	Nearby.solve(points, rules, True).map(|p| p.x.to_bits()) == expected.map(|x| x.to_bits())
 }
