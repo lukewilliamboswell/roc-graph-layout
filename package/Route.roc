@@ -2093,6 +2093,25 @@ RouteInternals :: {}.{
 				Err(_) => state
 			},
 		)
+		score = RouteIndex.score(others, points, excluded) ?? RouteInternals.ordered_score(points, others, excluded)
+		{
+			crossings: score.crossings,
+			shared: if settings.shared_path_penalty == 0 {
+				0
+			} else {
+				score.shared
+			},
+			bends: if settings.bend_penalty == 0 {
+				0
+			} else {
+				own.bends
+			},
+			length: own.length,
+		}
+	}
+
+	ordered_score : List(Geom.Point), RouteIndex.Segments, U64 -> RouteIndex.Score
+	ordered_score = |points, others, excluded| {
 		# Shared lengths are summed in the order of the other route, this
 		# route's segment, then the other route's segment.
 		var $crossings = 0.U64
@@ -2123,20 +2142,7 @@ RouteInternals :: {}.{
 			},
 		)
 		shared = order.fold(0.0, |sum, k| sum + (overlaps.get(k) ?? nothing).length)
-		{
-			crossings: $crossings,
-			shared: if settings.shared_path_penalty == 0 {
-				0
-			} else {
-				shared
-			},
-			bends: if settings.bend_penalty == 0 {
-				0
-			} else {
-				own.bends
-			},
-			length: own.length,
-		}
+		{ crossings: $crossings, shared }
 	}
 
 	# All shared lengths are nonnegative. A single positive contribution

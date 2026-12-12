@@ -14,7 +14,8 @@ import RouteIndex
 ## - `point_blocked` agrees with testing every kept box;
 ## - `boxes_meeting` and `segments_meeting` report each meeting box or
 ##   live segment once, and nothing else;
-## - `touching` agrees with counting over every segment of every other route.
+## - `touching` agrees with counting over every segment of every other route;
+## - crossing counts and shared lengths agree with a full scan.
 ##
 ## The input is also repeated as 1 and 8 side-by-side copies. Building both
 ## indices and asking every question of the copies may allocate at most a
@@ -145,7 +146,40 @@ check = |s| {
 			live = segments_meeting_expected(routes, extent, excluded)
 			found = RouteIndex.segments_meeting(segments, extent, excluded).map(|id| { owner: segments.owners.get(id) ?? 0, position: segments.positions.get(id) ?? 0 })
 			listed = found.len() == live.len() and live.all(|item| found.contains(item))
-			blocked and point and meeting and touch and listed
+			expected = routes.fold_with_index(
+				{ crossings: 0.U64, shared: 0.F64 },
+				|score, points, edge| if edge == excluded {
+					score
+				} else {
+					segments_of(points).fold(
+						score,
+						|total, segment| {
+							other = RouteIndex.segment_extent(segment.c, segment.d)
+							dx = extent.max_x.min(other.max_x) - extent.min_x.max(other.min_x)
+							dy = extent.max_y.min(other.max_y) - extent.min_y.max(other.min_y)
+							crosses = extent.min_x < other.max_x and other.min_x < extent.max_x and extent.min_y < other.max_y and other.min_y < extent.max_y
+							{
+								crossings: total.crossings + (
+									if crosses {
+										1
+									} else {
+										0
+									}
+								),
+								shared: total.shared + (
+									if dx >= 0 and dy >= 0 {
+										dx + dy
+									} else {
+										0
+									}
+								),
+							}
+						},
+					)
+				},
+			)
+			scored = RouteIndex.score(segments, [a, b], excluded) == Ok(expected)
+			blocked and point and meeting and touch and listed and scored
 		},
 	)
 }
@@ -255,4 +289,13 @@ expect {
 			],
 		}),
 	)
+}
+
+# The fast sum must decline cases where order can change the last bit.
+expect {
+	p = |x| { x, y: 0.F64 }
+	index = RouteIndex.set_route(RouteIndex.segments(2), 0, [p(0), p(9007199254740992)])
+	RouteIndex.score(index, [p(0), p(1.25)], 1) == Err(OrderedSum)
+		and RouteIndex.score(index, [p(0), p(9007199254740992)], 1) == Err(OrderedSum)
+		and RouteIndex.score(index, [p(0), p(3)], 1) == Ok({ crossings: 0, shared: 3 })
 }

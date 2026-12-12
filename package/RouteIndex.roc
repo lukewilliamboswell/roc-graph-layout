@@ -239,6 +239,9 @@ RouteIndex :: {}.{
 	# next skips the whole subtree, so even a full scan needs no stack.
 	Tree : {
 		outer : Bounds,
+		axis : [Horizontal, Vertical, Mixed],
+		# Sum of exact integer lengths, or -1 after deletion or for fractional lengths.
+		total : F64,
 		inner : Bounds,
 		size : U64,
 		live : U64,
@@ -278,7 +281,109 @@ RouteIndex :: {}.{
 	}
 
 	touch_box : Point, Point -> Bounds
-	touch_box = |c, d| { min_x: c.x.min(d.x) - 0.000001, min_y: c.y.min(d.y) - 0.000001, max_x: c.x.max(d.x) + 0.000001, max_y: c.y.max(d.y) + 0.000001 }
+	touch_box = |c, d| RouteIndex.margin(RouteIndex.segment_extent(c, d))
+
+	# Treat a vertical query as a horizontal one by exchanging axes.
+	along : Bounds, Bool -> Bounds
+	along = |box, horizontal| if horizontal {
+		box
+	} else {
+		{ min_x: box.min_y, max_x: box.max_y, min_y: box.min_x, max_y: box.max_x }
+	}
+
+	Score : { crossings : U64, shared : F64 }
+
+	# Sum nonnegative integer lengths while every subtotal stays in the
+	# exact range of F64. Otherwise keep the original ordered summation.
+	# The strict upper bound also rejects an overflowing sum rounded to 2^53.
+	exact_length : F64 -> F64
+	exact_length = |length| if length < 9007199254740992 and (length.floor_to_u64_try() ?? 0).to_f64() == length {
+		length
+	} else {
+		-1
+	}
+
+	score : Segments, List(Point), U64 -> Try(Score, [OrderedSum])
+	score = |index, points, excluded| {
+		var $crossings = 0.U64
+		var $shared = 0.F64
+		own = index.routes.get(excluded) ?? { first: 0, count: 0 }
+		for i in 1..<points.len().max(1) {
+			a = points.get(i - 1) ?? crash "missing start"
+			b = points.get(i) ?? crash "missing end"
+			horizontal = a.y == b.y
+			if !horizontal and a.x != b.x {
+				return Err(OrderedSum)
+			}
+			line = RouteIndex.along(RouteIndex.segment_extent(a, b), horizontal)
+			y = line.min_y
+			lo = line.min_x
+			hi = line.max_x
+			for head in index.heads {
+				var $at = head
+				while $at != RouteIndex.no_link {
+					node = index.trees.get($at) ?? crash "missing segment tree"
+					$at = node.next
+					outer = RouteIndex.along(node.outer, horizontal)
+					if node.live > 0 and outer.min_x < hi and outer.max_x > lo and outer.min_y <= y and y <= outer.max_y {
+						inner = RouteIndex.along(node.inner, horizontal)
+						if node.axis == Mixed {
+							if node.size == 1 {
+								return Err(OrderedSum)
+							}
+							$at = node.first
+						} else if (node.axis == Horizontal) == horizontal {
+							if outer.min_y != outer.max_y {
+								$at = node.first
+							} else if node.size == 1 {
+								length = RouteIndex.exact_length(hi.min(outer.max_x) - lo.max(outer.min_x))
+								if length < 0 {
+									return Err(OrderedSum)
+								}
+								$shared = $shared + length
+							} else if inner.min_x <= lo and hi <= inner.max_x {
+								# Every segment contains the query.
+								length = RouteIndex.exact_length(hi - lo)
+								if length < 0 {
+									return Err(OrderedSum)
+								}
+								$shared = $shared + node.live.to_f64() * length
+							} else if lo <= outer.min_x and outer.max_x <= hi and node.total >= 0 {
+								# The query contains every segment.
+								$shared = $shared + node.total
+							} else {
+								$at = node.first
+							}
+						} else if outer.min_y < y and y < outer.max_y {
+							if lo < outer.min_x and outer.max_x < hi and inner.min_y < y and y < inner.max_y {
+								$crossings = $crossings + node.live
+							} else if node.size > 1 {
+								$at = node.first
+							}
+						}
+					}
+				}
+			}
+			if $shared >= 9007199254740992 {
+				return Err(OrderedSum)
+			}
+			# Every excluded segment is live, and already included above.
+			for k in 0..<own.count {
+				c = index.starts.get(own.first + k) ?? a
+				d = index.ends.get(own.first + k) ?? a
+				other = RouteIndex.along(RouteIndex.segment_extent(c, d), horizontal)
+				if other.min_y == y and other.max_y == y {
+					$shared = $shared - (hi.min(other.max_x) - lo.max(other.min_x)).max(0)
+				} else if other.min_x == other.max_x and lo < other.min_x and other.min_x < hi and other.min_y < y and y < other.max_y {
+					$crossings = $crossings - 1
+				}
+			}
+		}
+		Ok({ crossings: $crossings, shared: $shared })
+	}
+
+	margin : Bounds -> Bounds
+	margin = |box| { min_x: box.min_x - 0.000001, min_y: box.min_y - 0.000001, max_x: box.max_x + 0.000001, max_y: box.max_y + 0.000001 }
 
 	# Outer bounds give the weakest hit test among descendants, inner
 	# bounds the strongest. Inner bounds may be inverted. A segment that
@@ -288,6 +393,16 @@ RouteIndex :: {}.{
 		outer: { min_x: a.outer.min_x.min(b.outer.min_x), min_y: a.outer.min_y.min(b.outer.min_y), max_x: a.outer.max_x.max(b.outer.max_x), max_y: a.outer.max_y.max(b.outer.max_y) },
 		inner: { min_x: a.inner.min_x.max(b.inner.min_x), min_y: a.inner.min_y.max(b.inner.min_y), max_x: a.inner.max_x.min(b.inner.max_x), max_y: a.inner.max_y.min(b.inner.max_y) },
 		size: a.size + b.size,
+		axis: if a.axis == b.axis {
+			a.axis
+		} else {
+			Mixed
+		},
+		total: if a.total < 0 or b.total < 0 {
+			-1
+		} else {
+			a.total + b.total
+		},
 		live: a.live + b.live,
 		parent: RouteIndex.no_link,
 		next: b.next,
@@ -309,7 +424,7 @@ RouteIndex :: {}.{
 			var $at = leaves.get(id) ?? RouteIndex.no_link
 			while $at != RouteIndex.no_link {
 				node = $trees.get($at) ?? crash "missing segment ancestor"
-				$trees = $trees.set($at, { ..node, live: node.live - 1 }) ?? []
+				$trees = $trees.set($at, { ..node, live: node.live - 1, total: -1 }) ?? []
 				$at = node.parent
 			}
 		}
@@ -327,8 +442,16 @@ RouteIndex :: {}.{
 			match $previous_point {
 				Ok(c) => {
 					id = $starts.len()
-					box = RouteIndex.touch_box(c, d)
-					$touch = $touch.append(box)
+					box = RouteIndex.segment_extent(c, d)
+					$touch = $touch.append(RouteIndex.margin(box))
+					axis = if c.y == d.y {
+						Horizontal
+					} else if c.x == d.x {
+						Vertical
+					} else {
+						Mixed
+					}
+					total = RouteIndex.exact_length((d.x - c.x).abs() + (d.y - c.y).abs())
 					$starts = $starts.append(c)
 					$ends = $ends.append(d)
 					$owners = $owners.append(edge)
@@ -337,7 +460,7 @@ RouteIndex :: {}.{
 					bucket = $position.min($heads.len() - 1)
 					$position = $position + 1
 					$leaves = $leaves.append($trees.len())
-					var $root = { outer: box, inner: box, first: id, size: 1.U64, live: 1.U64, next: $heads.get(bucket) ?? RouteIndex.no_link, parent: RouteIndex.no_link }
+					var $root = { axis, total, outer: box, inner: box, first: id, size: 1.U64, live: 1.U64, next: $heads.get(bucket) ?? RouteIndex.no_link, parent: RouteIndex.no_link }
 					while $root.next != RouteIndex.no_link {
 						right = $trees.get($root.next) ?? crash "missing segment tree"
 						if right.size != $root.size {
@@ -387,7 +510,7 @@ RouteIndex :: {}.{
 			while $at != RouteIndex.no_link {
 				node = index.trees.get($at) ?? crash "missing segment tree"
 				$at = node.next
-				if node.live > 0 and RouteIndex.overlaps(query, node.outer) {
+				if node.live > 0 and RouteIndex.overlaps(query, RouteIndex.margin(node.outer)) {
 					if node.size > 1 {
 						$at = node.first
 					} else if (index.owners.get(node.first) ?? excluded) != excluded {
@@ -412,8 +535,8 @@ RouteIndex :: {}.{
 			while $at != RouteIndex.no_link {
 				node = index.trees.get($at) ?? crash "missing segment tree"
 				$at = node.next
-				if node.live > 0 and RouteIndex.segment_hits(a, b, node.outer) {
-					if node.size == 1 or RouteIndex.segment_hits(a, b, node.inner) {
+				if node.live > 0 and RouteIndex.segment_hits(a, b, RouteIndex.margin(node.outer)) {
+					if node.size == 1 or RouteIndex.segment_hits(a, b, RouteIndex.margin(node.inner)) {
 						$hits = $hits + node.live
 					} else {
 						$at = node.first
