@@ -6,6 +6,8 @@ name: Release
 # Everything a release holds is built once, tested as those exact files, and
 # only then published. Nothing pins the package compiler: the release is built
 # and tested with the latest Roc nightly, and its notes record which one.
+# Both packages and the candidate examples must also work with the latest
+# final release of Roc, independently of the compiler running the scripts.
 on:
   workflow_dispatch:
     inputs:
@@ -27,6 +29,45 @@ concurrency:
   cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 jobs:
+  stable:
+    name: Check latest stable Roc
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      compiler: ${{ steps.select.outputs.compiler }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Resolve the latest final Roc release
+        id: select
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          gh api --hostname github.com repos/roc-lang/roc/releases/latest |
+            python3 scripts/setup_roc_release.py select
+
+      - name: Install the selected stable compiler
+        env:
+          ROC_RELEASE: ${{ steps.select.outputs.compiler }}
+        run: python3 scripts/setup_roc_release.py install
+
+      - name: Check and test both packages with stable Roc
+        env:
+          STABLE_TAG: ${{ fromJSON(steps.select.outputs.compiler).tag }}
+        run: |
+          test "$(roc version)" = "Roc compiler version $STABLE_TAG"
+          python3 scripts/admit_release_sources.py seed --source font
+          roc check package/main.roc
+          roc test package/main.roc --opt=dev
+          roc check package-mermaid/main.roc
+          roc test package-mermaid/main.roc --opt=dev
+
   build:
     # This name is a required status check in the branch ruleset.
     name: Build release
@@ -51,7 +92,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # Resolved once here, so every job of this run uses the same compiler.
+      # Resolve the nightly once for the build, archive tests and site.
       - name: Resolve the release compiler
         id: nightly
         env:
@@ -169,7 +210,9 @@ jobs:
   test-bundle:
     # This name is a required status check in the branch ruleset.
     name: Test release examples
-    needs: build
+    needs: [build, stable]
+    # Keep this required status check red if only the stable job fails.
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -209,12 +252,48 @@ jobs:
       - name: Test the examples archive, unchanged, against the bundles
         run: blueprint run test-bundle
 
+      - name: Require successful stable package checks
+        env:
+          STABLE_RESULT: ${{ needs.stable.result }}
+        run: test "$STABLE_RESULT" = success
+
+      - name: Install the same stable compiler as the package checks
+        env:
+          ROC_RELEASE: ${{ needs.stable.outputs.compiler }}
+        run: python3 scripts/setup_roc_release.py install
+
+      - name: Check and test the published modules in both bundles with stable Roc
+        env:
+          STABLE_TAG: ${{ fromJSON(needs.stable.outputs.compiler).tag }}
+        run: |
+          test "$(roc version)" = "Roc compiler version $STABLE_TAG"
+          export XDG_CACHE_HOME
+          XDG_CACHE_HOME="$(mktemp -d)"
+          python3 scripts/admit_release_sources.py seed --source font
+          packages="$XDG_CACHE_HOME/roc/packages"
+          # Unbundle layout first, so Mermaid can resolve its exact release URL.
+          for file in dist/layout-*.tar.zst dist/mermaid-*.tar.zst; do
+            archive="${file#*-}"
+            cp "$file" "$packages/$archive"
+            (
+              cd "$packages"
+              roc unbundle "$archive"
+              cd "${archive%.tar.zst}"
+              roc check main.roc
+              roc test main.roc --opt=dev
+            )
+          done
+
+      - name: Test the same release bundles and examples with stable Roc
+        run: blueprint run test-bundle
+
   # Holds the write token, checks out nothing, and runs no code from this
   # repository: it publishes the files the jobs above built and tested.
   publish:
     name: Publish GitHub release
     needs:
       - build
+      - stable
       - test-bundle
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
