@@ -66,9 +66,19 @@ target = Star.suite([
 	exact("disconnected", 1),
 	exact("edgeless", 1),
 	exact("path", 0),
+	path_rules("align_forward", False),
+	path_rules("align_reverse", False),
+	path_rules("align_hub", False),
+	path_rules("gap_first", False),
+	path_rules("gap_first_reverse", False),
+	path_rules("gap_last", False),
+	path_rules("gap_unpinned", False),
+	path_rules("align_hub", True),
+	path_rules("gap_first_reverse", True),
+	path_rules("gap_last", True),
 	Bench.workload({
 		name: "stress disconnected exact placement",
-		max_growth: NLogN,
+		max_growth: Linear,
 		cases: small,
 		setup: |n| Generators.graph("disconnected", n, 0),
 		run: |graph| match StressLayout.prepare_stress(graph, { ..StressLayout.stress_defaults, max_iterations: 1 }) {
@@ -149,16 +159,8 @@ target = Star.suite([
 	force_case("disconnected hinted", "disconnected", True, 0),
 	force_case("paired hinted", "bands", True, 0),
 	force_case("coincident hints", "star", True, 1),
-	Bench.workload({
-		name: "force star, one iteration",
-		max_growth: NLogN,
-		cases: big,
-		setup: |n| match ForceLayout.prepare_force(Generators.graph("star", n, 0), { ..ForceLayout.force_defaults, max_iterations: 1 }) {
-			Ok(prepared) => prepared
-			Err(_) => crash "the benchmark graph does not prepare"
-		},
-		run: |p| ForceLayout.place_force(p, ForceLayout.force_default_run).positions.len(),
-	}),
+	force_case("star, zero iterations", "star", False, 0),
+	force_case("star, one iteration", "star", False, 1),
 	Bench.workload({
 		name: "stress path, one iteration",
 		max_growth: Linear,
@@ -224,14 +226,10 @@ target = Star.suite([
 		max_growth: Linear,
 	}),
 	route("disjoint", small),
-	route("shared_port", small),
-	Bench.workload({
-		name: "route shared port without refinement",
-		max_growth: NLogN,
-		cases: small,
-		setup: |n| RouteCases.make("shared_port", n),
-		run: |input| routed_count(input, { ..Route.default_settings, max_sweeps: 0 }),
-	}),
+	shared_port("shared_port", Route.default_settings),
+	shared_port("shared port without refinement", { ..Route.default_settings, max_sweeps: 0 }),
+	shared_port("shared port without penalty", { ..Route.default_settings, shared_path_penalty: 0 }),
+	shared_port("shared port without gap", { ..Route.default_settings, edge_gap: 0 }),
 	route("parallel_tracks", [30, 60, 120]),
 	route("loop_ports", [30, 60, 120]),
 ])
@@ -241,7 +239,7 @@ target = Star.suite([
 grouped : Str, Str, Str, List(U64), U64 -> Target
 grouped = |name, fixture, operation, cases, seed| Bench.workload({
 	name: "grouped ${name}",
-	max_growth: if (fixture == "star" and operation == "one_call") NLogN else Linear,
+	max_growth: Linear,
 	cases,
 	setup: |n| GroupedCases.make(Generators.graph(fixture, n, seed), fixture, operation, seed),
 	run: |s| match Layered.layout_grouped(s.input, s.settings, s.args) {
@@ -297,7 +295,7 @@ prepare_exact = |shape| Bench.workload({
 disconnected_stress : Str -> Target
 disconnected_stress = |mode| Bench.workload({
 	name: "stress disconnected ${mode} layout",
-	max_growth: NLogN,
+	max_growth: Linear,
 	cases: [125, 250, 500, 1000, 2000, 4000, 8000],
 	setup: |n| Generators.graph("disconnected", n, 0),
 	run: |graph| {
@@ -333,6 +331,41 @@ exact = |shape, iterations| Bench.workload({
 	},
 })
 
+## Ordered hints satisfy the gaps before projection. Compare with a
+## seeded start to distinguish propagation from position sorting.
+path_rules : Str, Bool -> Target
+path_rules = |operation, ordered| Bench.workload({
+	name: if ordered {
+		"constrained ${operation} ordered hints"
+	} else {
+		"constrained ${operation}"
+	},
+	max_growth: Linear,
+	cases: if operation.starts_with("align_") {
+		big
+	} else {
+		small
+	},
+	setup: |n| {
+		s = Generators.path_rules(Generators.graph("path", n, 0), operation)
+		offset = if operation == "gap_last" {
+			(n - 1).to_f64()
+		} else {
+			0.F64
+		}
+		hints = if ordered {
+			Generators.indices(n).map(|i| { x: i.to_f64() - offset, y: 0.F64 })
+		} else {
+			[]
+		}
+		{ input: s.input, settings: s.settings, args: { ..Constrained.default_run, hints } }
+	},
+	run: |s| match Constrained.layout(s.input, s.settings, s.args) {
+		Ok(value) => value.layout.positions.len() + value.unsatisfied.len()
+		Err(_) => crash "invalid path rules"
+	},
+})
+
 projection : Str -> Target
 projection = |shape| Bench.workload({
 	name: if shape == "reverse" {
@@ -365,7 +398,7 @@ crossing_case = |shape| Bench.workload({
 mixed_overlap : Str -> Target
 mixed_overlap = |shape| Bench.workload({
 	name: "overlap ${shape}",
-	max_growth: if shape == "pairs" or shape == "column_shuffled" {
+	max_growth: if shape == "pairs" {
 		NLogN
 	} else {
 		Linear
@@ -443,7 +476,16 @@ route = |fixture, cases| Bench.workload({
 	cases,
 	setup: |n| RouteCases.make(fixture, n),
 	run: |input| routed_count(input, Route.default_settings),
-	max_growth: if (fixture == "shared_port") NLogN else Linear,
+	max_growth: Linear,
+})
+
+shared_port : Str, Route.Settings -> Target
+shared_port = |name, settings| Bench.workload({
+	name: "route ${name}",
+	max_growth: Linear,
+	cases: [125.U64, 250, 500, 1000, 2000, 4000, 8000],
+	setup: |n| RouteCases.make("shared_port", n),
+	run: |input| routed_count(input, settings),
 })
 
 routed_count : Route.Input, Route.Settings -> U64
@@ -472,7 +514,7 @@ circular = |fixture| Bench.workload({
 		Ok(value) => value.layout.positions.len() + value.order.len()
 		Err(_) => crash "invalid circular benchmark input"
 	},
-	max_growth: if fixture == "double_star" or fixture == "shuffled_hubs" {
+	max_growth: if fixture == "shuffled_hubs" {
 		NLogN
 	} else {
 		Linear
@@ -506,8 +548,12 @@ expect [1.U64, 2, 3, 4, 7, 8, 9].all(
 force_case : Str, Str, Bool, U64 -> Target
 force_case = |name, fixture, hinted, iterations| Bench.workload({
 	name: "force ${name}",
-	max_growth: Linear,
-	cases: small,
+	max_growth: if (fixture == "star" and !hinted and iterations > 0) NLogN else Linear,
+	cases: if fixture == "star" and !hinted {
+		[4000, 8000, 16000, 32000, 64000]
+	} else {
+		small
+	},
 	setup: |n| {
 		g = Generators.graph(fixture, n, 0)
 		hints = if hinted {

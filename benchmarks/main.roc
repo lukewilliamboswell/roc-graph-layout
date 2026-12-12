@@ -144,13 +144,13 @@ run_case! = |family, operation, source, fixture, n, seed| {
 		}
 		settings = {
 			..ForceLayout.force_defaults,
-			max_iterations: if operation == "hinted_zero" {
+			max_iterations: if operation == "hinted_zero" or operation == "place_zero" {
 				0
 			} else {
 				1
 			},
 		}
-		if operation == "place_prepared" or operation == "prepare_and_place" or hinted {
+		if operation == "place_prepared" or operation == "place_zero" or operation == "prepare_and_place" or hinted {
 			if operation == "prepare_and_place" {
 				_ = Measure.start!({})
 			}
@@ -237,6 +237,17 @@ run_case! = |family, operation, source, fixture, n, seed| {
 		}
 		Measure.finish!(observation)
 	} else if family == "constrained" {
+		if operation.starts_with("align_") or operation.starts_with("gap_") {
+			s = Generators.path_rules(graph, operation)
+			_ = Measure.start!({})
+			value = Constrained.layout(s.input, s.settings, Constrained.default_run)
+			return Measure.finish!(
+				match value {
+					Ok(placed) => placed.layout.positions.len() + placed.unsatisfied.len()
+					Err(_) => crash "invalid path rules"
+				},
+			)
+		}
 		input = { graph, constraints: [] }
 		settings = {
 			..Constrained.default_settings,
@@ -291,11 +302,18 @@ run_case! = |family, operation, source, fixture, n, seed| {
 		Measure.finish!(score.to_u64_wrap())
 	} else if family == "route" {
 		input = RouteCases.make(fixture, n)
+		settings = match operation {
+			"no_refinement" => { ..Route.default_settings, max_sweeps: 0 }
+			"no_penalty" => { ..Route.default_settings, shared_path_penalty: 0 }
+			"no_gap" => { ..Route.default_settings, edge_gap: 0 }
+			"run" => Route.default_settings
+			_ => crash "unknown routing operation"
+		}
 		_ = Measure.start!({})
-		result = Route.layout(input, Route.default_settings)
+		result = Route.layout(input, settings)
 		observation = match result {
 			Ok(value) => value.layout.routes.len() + value.layout.positions.len()
-			Err(problems) => problems.len()
+			Err(_) => crash "invalid route benchmark input"
 		}
 		Measure.finish!(observation)
 	} else {

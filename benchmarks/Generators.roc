@@ -1,3 +1,4 @@
+import layout.Constrained
 import layout.Geom
 import layout.Layered
 import layout.Tree
@@ -291,6 +292,29 @@ Generators := [].{
 			Ok(prepared) => { prepared, args: { hints, stability } }
 			Err(_) => crash "invalid hinted layout"
 		}
+	}
+
+	## Align the same path in three orders, or propagate a gap
+	## from one pinned endpoint through the whole path.
+	path_rules = |g, operation| {
+		n = g.nodes.len()
+		steps = Generators.indices(n).drop_first(1)
+		constraints = steps.map(
+			|j| match operation {
+				"align_forward" => Align({ axis: Y, nodes: [j - 1, j] })
+				"align_reverse" => Align({ axis: Y, nodes: [j, j - 1] })
+				"align_hub" => Align({ axis: Y, nodes: [j, 0] })
+				"gap_first_reverse" => Separate({ axis: X, first: n - 1 - j, second: n - j, gap: 1 })
+				"gap_first" | "gap_last" | "gap_unpinned" => Separate({ axis: X, first: j - 1, second: j, gap: 1 })
+				_ => crash "unknown path rule order"
+			},
+		)
+		pins = match operation {
+			"gap_first" | "gap_first_reverse" => [{ node: 0, x: 0, y: 0 }]
+			"gap_last" => [{ node: n - 1, x: 0, y: 0 }]
+			_ => []
+		}
+		{ input: { graph: g, constraints }, settings: { ..Constrained.default_settings, pins, max_iterations: 0 } }
 	}
 
 	## Reverse the order of the rules separately from their direction.

@@ -44,6 +44,10 @@ stress iterations, so projection has to do the work. The
 
 | Question | Cases to compare |
 | --- | --- |
+| Does rule order change the cost of alignment? | Compare `constrained-align-forward` and `constrained-align-reverse` with `constrained-align-hub`. All three align every node on the path. The hub always names node zero second. |
+| How far does one pin move a bound? | Compare `constrained-gap-first` with `constrained-gap-first-reverse`, `constrained-gap-last` and `constrained-gap-unpinned`. The gaps are identical. The first two apply them in opposite orders. |
+| How much work does one force iteration add? | `force-star-zero` and `force-star` start with the same prepared star and seed. Only the second runs the simulation. |
+| How expensive is sharing a port? | Compare `route-shared-port` with its `-no-refinement`, `-no-penalty` and `-no-gap` variants. Each changes one setting on the same set of edges. |
 | Do two adjacent hubs slow down circular layout? | Compare `circular-double-star` with `circular-shuffled-hubs` and `circular-parallel-hubs`. Hub degrees stay the same as leaf order and the number of distinct neighbors change. |
 | Does exact preparation depend on node order? | `stress-prepare-path` and `stress-prepare-folded-path` number the same path differently. Compare them with cycles, stars and double stars. These stop before the first iteration. |
 | Can exact preparation skip a graph search? | Compare `stress-prepare-clique-edges`, `stress-prepare-bipartite-edges` and `stress-prepare-parallel-cycle-edges`. Size counts input edges. The last two fixtures have the same node and edge counts, but the cycle repeats each edge. |
@@ -133,11 +137,21 @@ The `grouped model order` case repeats a three-node graph with nested
 groups and edge labels. Compare it with `grouped model order default seed`
 to see how different ordering choices affect allocation.
 
+Compare `orient dag` and `orient dag_cycles` to isolate cycle breaking.
+Rings and disjoint triangles test ties. A star with repeated edges
+exercises the index for high degrees. The scale case `prepare-dag-cycles`
+also includes ranking and the rest of preparation.
+
+Use `order dag one round` and `order dense one round` to hold the number
+of sweeps constant. The four-round cases can stop early. The path rule
+workloads with ordered hints start at a feasible drawing. Compare them
+with the seeded starts to see how much time goes to projection.
+
 Use `transpose fan` to exercise a hub that moves across an entire layer
 through adjacent swaps. In `transpose fan_control` the hub starts at the
 other end. Size counts nodes per layer for these two workloads.
 
-The first three targets support `bench`. Phase workloads build
+The first four targets support `bench`. Phase workloads build
 earlier phases in `setup`. Read `.roc-star/bench/bench.json` for case
 measurements and profiles. `--agent` compares medians with the preceding
 run in the same output directory. If hardware counters are unavailable,
