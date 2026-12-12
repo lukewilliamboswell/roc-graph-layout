@@ -1,5 +1,6 @@
 import EdgeIndex
 import NetworkSimplex
+import SlotSet
 
 ## Internal layer assignment for the layered family: cycle breaking by a
 ## greedy vertex ordering, then exact weighted ranking by network simplex.
@@ -151,36 +152,6 @@ LayeredRank :: {}.{
 		}
 	}
 
-	# Each summary bit means that a descendant word is nonempty.
-	# A change can stop at the first word that stays nonempty.
-	toggle : List(U64), { base : U64, slot : U64 } -> List(U64)
-	toggle = |words, { base, slot }| {
-		var $words = words
-		var $word = base + slot // 64
-		var $bit = slot % 64
-		while True {
-			old = $words.get($word) ?? crash "missing priority word"
-			new = old.bitwise_xor((1.U64).shl_wrap($bit.to_u8_wrap()))
-			$words = $words.set($word, new) ?? []
-			if $word == 0 or (old != 0 and new != 0) {
-				break
-			}
-			$bit = ($word - 1) % 64
-			$word = ($word - 1) // 64
-		}
-		$words
-	}
-
-	first_slot : List(U64), U64 -> U64
-	first_slot = |words, base| {
-		var $word = 0.U64
-		while $word < base {
-			bits = words.get($word) ?? crash "missing priority summary"
-			$word = 64 * $word + 1 + bits.count_trailing_zero_bits().to_u64()
-		}
-		($word - base) * 64 + (words.get($word) ?? crash "missing priority leaf").count_trailing_zero_bits().to_u64()
-	}
-
 	## Orient every edge forward along the greedy (Eades-Lin-Smyth) vertex
 	## ordering: repeatedly take the lowest-index sink to the right end, else
 	## the lowest-index source to the left end, else the lowest-index vertex
@@ -203,33 +174,26 @@ LayeredRank :: {}.{
 					}
 				}
 				order = LayeredRank.priorities({ incoming, outgoing, indeg: $indeg, outdeg: $outdeg })
-				leaves = (order.slots + 63) // 64
-				var $base = 0.U64
-				var $width = 1.U64
-				while $width < leaves {
-					$base = $base + $width
-					$width = $width * 64
-				}
-				base = $base
-				var $bits = List.repeat(0.U64, base + leaves)
+				{ base, words } = SlotSet.empty(order.slots)
+				var $bits = words
 				var $active = List.with_capacity(node_count)
 				center = |v| (outgoing.offsets.get(v + 1) ?? 0) + (incoming.offsets.get(v) ?? 0)
 				for node in 0..<node_count {
 					slot = LayeredRank.priority(order, { node, inn: $indeg.get(node) ?? 0, out: $outdeg.get(node) ?? 0, center: center(node) })
 					$active = $active.append(slot)
-					$bits = LayeredRank.toggle($bits, { base, slot })
+					$bits = SlotSet.toggle($bits, { base, slot })
 				}
 				var $position = List.repeat(node_count, node_count)
 				var $left = 0.U64
 				var $right = node_count
 				for _ in 0..<node_count {
-					slot = LayeredRank.first_slot($bits, base)
+					slot = SlotSet.first_slot($bits, base)
 					v = if slot < 2 * order.n or order.ranks.is_empty() {
 						slot % node_count
 					} else {
 						order.owners.get(slot - 2 * order.n) ?? crash "missing priority owner"
 					}
-					$bits = LayeredRank.toggle($bits, { base, slot })
+					$bits = SlotSet.toggle($bits, { base, slot })
 					if slot < node_count {
 						$right = $right - 1
 						$position = $position.set(v, $right) ?? []
@@ -247,8 +211,8 @@ LayeredRank :: {}.{
 							next = LayeredRank.priority(order, { node: w, inn: left_in, out: $outdeg.get(w) ?? 0, center: center(w) })
 							if old != next {
 								$active = $active.set(w, next) ?? []
-								$bits = LayeredRank.toggle($bits, { base, slot: old })
-								$bits = LayeredRank.toggle($bits, { base, slot: next })
+								$bits = SlotSet.toggle($bits, { base, slot: old })
+								$bits = SlotSet.toggle($bits, { base, slot: next })
 							}
 						}
 					}
@@ -262,8 +226,8 @@ LayeredRank :: {}.{
 							next = LayeredRank.priority(order, { node: u, inn: $indeg.get(u) ?? 0, out: left_out, center: center(u) })
 							if old != next {
 								$active = $active.set(u, next) ?? []
-								$bits = LayeredRank.toggle($bits, { base, slot: old })
-								$bits = LayeredRank.toggle($bits, { base, slot: next })
+								$bits = SlotSet.toggle($bits, { base, slot: old })
+								$bits = SlotSet.toggle($bits, { base, slot: next })
 							}
 						}
 					}

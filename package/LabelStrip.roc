@@ -1,3 +1,6 @@
+import RouteSort
+import SlotSet
+
 ## First-fit offsets for boxes in ascending order of their lower coordinate.
 ## Intervals on the node side are closed. Two boxes that just touch there
 ## still need separate space in the direction away from the node.
@@ -18,54 +21,29 @@ LabelStrip :: {}.{
 			}
 			return $offsets
 		}
-		equal = boxes.all(|b| b.depth == last.depth)
-		ordered = LabelStrip.ordered_ends(boxes)
-		if equal and (!ordered or boxes.len() < 16) {
-			return LabelStrip.equal_depth(boxes, gap)
-		}
-		minimum = boxes.fold(last.depth, |smallest, b| smallest.min(b.depth))
 		if boxes.len() < 16 {
 			return LabelStrip.mixed_depth(boxes, gap)
 		}
-		LabelStrip.by_gap(boxes, gap, { minimum, ordered, equal })
-	}
-
-	# If ends are out of order, group retirements by the first label
-	# that can no longer meet each box. A label retiring at step n
-	# stays live until packing finishes. Linked indices are one-based.
-	retirements : List(Span) -> { first : List(U64), next : List(U64) }
-	retirements = |boxes| {
-		n = boxes.len()
-		var $first = List.repeat(0.U64, n + 1)
-		var $next = List.with_capacity(n + 1).append(0.U64)
-		for i in 0..<n {
-			high = (boxes.get(i) ?? crash "missing label").high
-			var $lo = i + 1
-			var $hi = n
-			while $lo < $hi {
-				mid = ($lo + $hi) // 2
-				if (boxes.get(mid) ?? crash "missing later label").low <= high {
-					$lo = mid + 1
-				} else {
-					$hi = mid
-				}
-			}
-			$next = $next.append($first.get($lo) ?? 0)
-			$first = $first.set($lo, i + 1) ?? []
+		ends = LabelStrip.end_order(boxes)
+		if boxes.all(|b| b.depth == last.depth) {
+			return LabelStrip.equal_depth(boxes, gap, ends)
 		}
-		{ first: $first, next: $next }
+		minimum = boxes.fold(last.depth, |smallest, b| smallest.min(b.depth))
+		LabelStrip.by_gap(boxes, gap, { minimum, ends })
 	}
 
-	ordered_ends : List(Span) -> Bool
-	ordered_ends = |boxes| {
+	# Both sweeps consume labels in low order and retire them in
+	# high order. An empty permutation denotes input order.
+	end_order : List(Span) -> List(U64)
+	end_order = |boxes| {
 		var $prev = 0 - F64.infinity
 		for b in boxes {
 			if b.high < $prev {
-				return False
+				return RouteSort.by_value(boxes.map(|box| box.high))
 			}
 			$prev = b.high
 		}
-		True
+		[]
 	}
 
 	# Live labels form a list in offset order. Each usable gap is named
@@ -219,36 +197,35 @@ LabelStrip :: {}.{
 	# If upper coordinates follow lower coordinates, labels retire in
 	# input order. Retiring a label joins the two neighboring gaps.
 	# Only the gaps that could fit at least the shallowest label matter.
-	by_gap : List(Span), F64, { minimum : F64, ordered : Bool, equal : Bool } -> List(F64)
-	by_gap = |boxes, gap, { minimum, ordered, equal }| {
-		ends = if ordered {
-			{ first: [], next: [] }
-		} else {
-			LabelStrip.retirements(boxes)
-		}
+	by_gap : List(Span), F64, { minimum : F64, ends : List(U64) } -> List(F64)
+	by_gap = |boxes, gap, { minimum, ends }| {
+		ordered = ends.is_empty()
 		empty = { start: F64.infinity, end: 0.F64, prev: 0.U64, next: 0.U64, gap: 1.U64 }
 		var $slots = List.with_capacity(boxes.len() + 1).append(empty)
 		var $gaps = [0.U64]
-		var $oldest = 1.U64
+		var $retired = 0.U64
 		var $tree = { root: 0.U64, nodes: [] }
 		var $offsets = List.with_capacity(boxes.len())
 		for box in boxes {
-			if !ordered {
-				$oldest = ends.first.get($offsets.len()) ?? 0
-			} else if $slots.len() > 1 and (boxes.get($slots.len() - 2) ?? crash "missing preceding label").high < box.low {
+			if ordered and $slots.len() > 1 and (boxes.get($slots.len() - 2) ?? crash "missing preceding label").high < box.low {
 				# Even the last label has cleared. Reset the sentinel
 				# instead of retiring an entire group one slot at a time.
-				$oldest = $slots.len()
+				$retired = $offsets.len()
 				$slots = $slots.set(0, empty) ?? []
 				$gaps = $gaps.drop_last($gaps.len() - 1).set(0, 0) ?? []
 				$tree = { root: 0, nodes: [] }
 			}
-			while $oldest > 0 and $oldest < $slots.len() and (!ordered or (boxes.get($oldest - 1) ?? crash "missing old label").high < box.low) {
-				old = $slots.get($oldest) ?? crash "missing old slot"
+			while $retired < $offsets.len() {
+				index = ends.get($retired) ?? $retired
+				if (boxes.get(index) ?? crash "missing old label").high >= box.low {
+					break
+				}
+				oldest = index + 1
+				old = $slots.get(oldest) ?? crash "missing old slot"
 				if !$tree.nodes.is_empty() and old.gap > 0 and old.next != 0 {
 					$tree = LabelStrip.record($tree, old.end, 0, -1)
 				}
-				state = LabelStrip.close_gap({ slots: $slots, gaps: $gaps }, $oldest)
+				state = LabelStrip.close_gap({ slots: $slots, gaps: $gaps }, oldest)
 				$slots = state.slots
 				$gaps = state.gaps
 				left = $slots.get(old.prev) ?? crash "missing left neighbor"
@@ -277,19 +254,12 @@ LabelStrip :: {}.{
 						$tree = LabelStrip.record($tree, left.end, 0, -1)
 					}
 				}
-				$oldest = if ordered {
-					$oldest + 1
-				} else {
-					ends.next.get($oldest) ?? 0
-				}
+				$retired = $retired + 1
 			}
 			# Keep direct scans bounded. When retirement leaves many
 			# gaps, index the bounded ones once and update their owners
 			# as labels arrive and retire.
 			if $gaps.len() > 32 and $tree.nodes.is_empty() {
-				if equal {
-					return LabelStrip.equal_depth(boxes, gap)
-				}
 				$tree = { root: 0, nodes: List.with_capacity(2 * $gaps.len()) }
 				for index in $gaps {
 					before = $slots.get(index) ?? crash "missing gap owner"
@@ -362,41 +332,52 @@ LabelStrip :: {}.{
 		$offsets
 	}
 
-	# Each leaf records the last occupied coordinate in one lane. The
-	# minimum in a subtree tells us whether it has a free lane. Descend
-	# left first to find the same offset as a linear scan in O(log n).
-	equal_depth : List(Span), F64 -> List(F64)
-	equal_depth = |boxes, gap| {
-		var $base = 1.U64
-		while $base < boxes.len() {
-			$base = $base * 2
-		}
-		var $tree = List.repeat(0 - F64.infinity, 2 * $base)
-		var $lanes = [0.F64]
-		var $offsets = List.with_capacity(boxes.len())
+	# The first box in a lane names it. Earlier names therefore
+	# always mean shallower offsets. Retiring a box frees its lane
+	# exactly once. Reusing the lane clears the same bit.
+	equal_depth : List(Span), F64, List(U64) -> List(F64)
+	equal_depth = |boxes, gap, ends| {
+		n = boxes.len()
+		var $retired = 0.U64
+		{ base, words } = SlotSet.empty(n)
+		# Keep the first 64 slots in one word. Long narrow strips
+		# often reuse just those slots without touching the summaries.
+		var $near = 0.U64
+		var $free = words
+		var $lanes = List.with_capacity(n)
+		var $offsets = List.with_capacity(n)
+		var $end = 0.F64
 		for box in boxes {
-			var $i = 1.U64
-			while $i < $base {
-				left = 2 * $i
-				$i = if ($tree.get(left) ?? crash "missing left subtree") < box.low {
-					left
-				} else {
-					left + 1
+			i = $offsets.len()
+			while $retired < i {
+				index = ends.get($retired) ?? $retired
+				if (boxes.get(index) ?? crash "missing old label").high >= box.low {
+					break
 				}
+				slot = $lanes.get(index) ?? crash "missing retired label"
+				if slot < 64 {
+					$near = $near.bitwise_or((1.U64).shl_wrap(slot.to_u8_wrap()))
+				} else {
+					$free = SlotSet.toggle($free, { base, slot })
+				}
+				$retired = $retired + 1
 			}
-			# At most one new lane per box. Accumulate the offsets in the
-			# same order as first fit to keep fractional coordinates exact.
-			lane = $i - $base
-			if lane == $lanes.len() {
-				$lanes = $lanes.append(($lanes.last() ?? 0) + box.depth + gap)
-			}
-			$offsets = $offsets.append($lanes.get(lane) ?? crash "nonconsecutive lane")
-			$tree = $tree.set($i, box.high) ?? []
-			while $i > 1 {
-				$i = $i // 2
-				a = $tree.get(2 * $i) ?? crash "missing left child"
-				b = $tree.get(2 * $i + 1) ?? crash "missing right child"
-				$tree = $tree.set($i, a.min(b)) ?? []
+			if $near == 0 and $free.first() == Ok(0) {
+				$lanes = $lanes.append(i)
+				$offsets = $offsets.append($end)
+				$end = $end + box.depth + gap
+			} else {
+				slot = if $near != 0 {
+					name = $near.count_trailing_zero_bits().to_u64()
+					$near = $near.bitwise_and($near - 1)
+					name
+				} else {
+					name = SlotSet.first_slot($free, base)
+					$free = SlotSet.toggle($free, { base, slot: name })
+					name
+				}
+				$lanes = $lanes.append(slot)
+				$offsets = $offsets.append($offsets.get(slot) ?? crash "missing lane")
 			}
 		}
 		$offsets
@@ -473,7 +454,7 @@ expect {
 ## the earlier interval has completely cleared the next one.
 expect {
 	spans = List.repeat(0, 128).map_with_index(|_, i| { low: i.to_f64(), high: i.to_f64() + 17, depth: 0.3 })
-	LabelStrip.offsets(spans, 0.1) == LabelStrip.equal_depth(spans, 0.1)
+	LabelStrip.offsets(spans, 0.1) == LabelStrip.mixed_depth(spans, 0.1)
 }
 
 ## Interleaved retirements open more than 32 holes. Deeper labels
@@ -541,4 +522,25 @@ expect {
 	limit = 1.6.F64
 	last = LabelStrip.capacity(at, limit, gap)
 	at + last + gap <= limit and at + F64.from_bits(last.to_bits() + 1) + gap > limit
+}
+
+## Release every other lane, then reuse them across a word boundary.
+## The shallowest available lane wins even with fractional offsets.
+expect {
+	spans = List.repeat(0, 320).map_with_index(
+		|_, i| {
+			low = if i < 192 {
+				0.F64
+			} else {
+				1
+			}
+			high = if i < 192 and i % 2 == 0 {
+				0.F64
+			} else {
+				2
+			}
+			{ low, high, depth: 0.3 }
+		},
+	)
+	LabelStrip.offsets(spans, 0.1).map(|x| x.to_bits()) == LabelStrip.mixed_depth(spans, 0.1).map(|x| x.to_bits())
 }
