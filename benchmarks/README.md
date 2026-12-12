@@ -46,9 +46,10 @@ stress iterations, so projection has to do the work. The
 | --- | --- |
 | Do two adjacent hubs slow down circular layout? | Compare `circular-double-star` with `circular-shuffled-hubs` and `circular-parallel-hubs`. Hub degrees stay the same as leaf order and the number of distinct neighbors change. |
 | Does exact preparation depend on node order? | `stress-prepare-path` and `stress-prepare-folded-path` number the same path differently. Compare them with cycles, stars and double stars. These stop before the first iteration. |
+| Can exact preparation skip a graph search? | Compare `stress-prepare-clique-edges`, `stress-prepare-bipartite-edges` and `stress-prepare-parallel-cycle-edges`. Size counts input edges. The last two fixtures have the same node and edge counts, but the cycle repeats each edge. |
 | How do deep and branching trees compare? | `stress-prepare-comb` has a long spine with a leaf at each step. `stress-prepare-binary` has many short branches. `constrained-binary` also runs one exact iteration. |
 | How much work does splitting long edges add? | Compare `prepare-chain-plain` with `prepare-longspan`. The latter counts unit edges after splitting. A chain of *h* nodes and *h* extra paths between its endpoints produce *h*² − 1 unit edges from 2*h* nodes. |
-| Does counting close pairs depend on how many there are? | In `metrics-separation-spread` no boxes overlap. Every pair overlaps in `metrics-separation-pileup` and `metrics-separation-mixed-dense`. In the mixed grid, horizontal, vertical and diagonal neighbors overlap. |
+| Does counting close pairs depend on how many there are? | In `metrics-separation-spread` no boxes overlap. Every pair overlaps in `metrics-separation-pileup` and `metrics-separation-mixed-dense`. In the mixed grid, horizontal, vertical and diagonal neighbors overlap. `metrics-separation-mixed-shuffled` changes position order. |
 | Does a disconnected graph cost more to prepare or place? | `force-once` includes preparation. `force-disconnected` starts from prepared data. `force-hinted` skips packing and runs zero iterations. |
 | Do exact distances cost time for unreachable pairs? | Compare `constrained-disconnected` with `constrained-edgeless`. The `constrained-path-zero` control has one component and skips the distance table. |
 | Does clearing overlaps dominate disconnected layouts? | `stress-disconnected-exact` stops after preparation and placement. `stress-disconnected-exact-layout` includes overlap removal and routing. `stress-disconnected-pivots-layout` runs the same layout with 16 pivots. |
@@ -59,6 +60,7 @@ stress iterations, so projection has to do the work. The
 | Does overlap removal spend time on distant boxes? | Compare `overlap-mixed-row` and `overlap-mixed-column` with `overlap-pairs` and `overlap-column-pairs`. Only the last two need movement. |
 | What if moving one pair affects its neighbors? | `overlap-column-groups` places boxes in groups of four. `overlap-column-shuffled` changes only the input order. In `overlap-column-chain` each box is close to the next. |
 | Does counting crossings depend on how many occur? | Every pair of paths crosses once in `metrics-crossings-orthogonal`. Reversing the vertical legs in `metrics-crossings-orthogonal-clear` removes every crossing. |
+| Does the space between ports matter? | `metrics-crossings-mixed-spaced` multiplies the port spacing in `metrics-crossings-mixed` by 1,000 and shifts each column. The crossing counts must agree. |
 | Can the counter skip distant diagonal segments? | `metrics-crossings-diagonal-pairs` puts pairs side by side. `metrics-crossings-diagonal-column` stacks pairs in reverse order on fractional coordinates. In `metrics-crossings-fractional-strip` every pair crosses. |
 
 After timing each dense unguided sample, the harness checks that all
@@ -98,6 +100,12 @@ The Benchmarks workflow runs on Mondays at 04:23 UTC and on request
 on the default branch. It uploads the reports alongside the scale
 results. Check the job summary for unjudged limits. Rerun the growth
 command on a host with instruction counters to check those workloads.
+
+For dense routing, compare `route dense` and `route dense without
+refinement`. Both start from the same node positions. The second stops
+before the passes that improve interacting routes. For layer ordering,
+the repeated-target controls count pairs of 64-node layers. They vary
+how many destinations receive more than two edges.
 
 To investigate one workload, build its target with optimization and
 debug symbols. Coverage instrumentation

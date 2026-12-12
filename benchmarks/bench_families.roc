@@ -24,7 +24,8 @@ import RouteCases
 
 ## Measure public layouts on generated inputs. Size counts nodes for graph
 ## layouts, edges for routes and crossings, and boxes for packing.
-## The exact binary solve counts reachable pairs.
+## The exact binary solve counts reachable pairs. Dense distance
+## preparation counts edges, as doubling nodes quadruples the input.
 ##
 ##     roc build --opt=speed benchmarks/bench_families.roc --output=families-bench
 ##     ./families-bench bench --list
@@ -84,6 +85,9 @@ target = Star.suite([
 	prepare_exact("double_star"),
 	prepare_exact("binary"),
 	prepare_exact("comb"),
+	prepare_exact("clique_edges"),
+	prepare_exact("bipartite_edges"),
+	prepare_exact("parallel_cycle_edges"),
 	separated("column"),
 	separated("grid"),
 	Bench.workload({
@@ -190,7 +194,14 @@ target = Star.suite([
 		cases: big,
 		setup: |n| Generators.routes("mixed", n),
 		run: Metrics.crossings,
-		max_growth: NLogN,
+		max_growth: Linear,
+	}),
+	Bench.workload({
+		name: "metrics mixed endpoints spaced",
+		cases: big,
+		setup: |n| Generators.routes("mixed_spaced", n),
+		run: Metrics.crossings,
+		max_growth: Linear,
 	}),
 	crossing_case("orthogonal"),
 	crossing_case("orthogonal_clear"),
@@ -201,6 +212,7 @@ target = Star.suite([
 	separation("pileup"),
 	separation("mixed_dense"),
 	separation("mixed_grid"),
+	separation("mixed_shuffled"),
 	Bench.workload({
 		name: "metrics disconnected stress",
 		cases: big,
@@ -239,8 +251,28 @@ prepare_exact : Str -> Target
 prepare_exact = |shape| Bench.workload({
 	name: "prepare exact ${shape}",
 	max_growth: Linear,
-	cases: [125.U64, 250, 500, 1000, 2000, 4000, 8000, 16000, 32000, 64000, 100000],
-	setup: |n| Generators.graph(shape, n, 0),
+	measure: if shape.ends_with("_edges") {
+		Bench.input(|g| { edges: g.edges.len() })
+	} else {
+		Bench.input(|g| { nodes: g.nodes.len() })
+	},
+	cases: if shape.ends_with("_edges") {
+		[32.U64, 64, 128, 256, 512]
+	} else {
+		[125.U64, 250, 500, 1000, 2000, 4000, 8000, 16000, 32000, 64000, 100000]
+	},
+	setup: |n| {
+		# The native runner selects nodes. The scale fixtures use
+		# the edge count directly as their unit of input.
+		size = if shape == "clique_edges" {
+			n * (n - 1) // 2
+		} else if shape.ends_with("_edges") {
+			(n // 2) * (n // 2)
+		} else {
+			n
+		}
+		Generators.graph(shape, size, 0)
+	},
 	run: |graph| match StressLayout.prepare_stress(graph, { ..StressLayout.stress_defaults, max_iterations: 1 }) {
 		Ok(_) => 1
 		Err(_) => crash "invalid exact stress input"
@@ -305,12 +337,12 @@ projection = |shape| Bench.workload({
 crossing_case : Str -> Target
 crossing_case = |shape| Bench.workload({
 	name: "metrics ${shape}",
-	max_growth: if shape.starts_with("orthogonal") {
-		NLogN
+	max_growth: Linear,
+	cases: if shape.starts_with("orthogonal") {
+		[125, 250, 500, 1000, 2000, 4000, 8000, 16000]
 	} else {
-		Linear
+		small
 	},
-	cases: small,
 	setup: |n| Generators.routes(shape, n),
 	run: Metrics.crossings,
 })
@@ -335,12 +367,12 @@ mixed_overlap = |shape| Bench.workload({
 separation : Str -> Target
 separation = |shape| Bench.workload({
 	name: "metrics separation ${shape}",
-	max_growth: if shape == "mixed_grid" {
-		NLogN
+	max_growth: Linear,
+	cases: if shape == "mixed_grid" or shape == "mixed_shuffled" {
+		[125, 250, 500, 1000, 2000, 4000, 8000, 16000]
 	} else {
-		Linear
+		small
 	},
-	cases: small,
 	setup: |n| Generators.separation(shape, n),
 	run: |s| Metrics.separation_violations(s.positions, s.sizes, 0),
 })
@@ -353,6 +385,7 @@ expect {
 	# Three rows of 32 boxes. Each adjacent pair of rows adds
 	# 32 vertical contacts and 31 diagonal contacts in each direction.
 	count("mixed_grid") == 3 * 31 + 2 * (32 + 2 * 31)
+		and count("mixed_shuffled") == count("mixed_grid")
 		and count("mixed_dense") == 96 * 95 // 2
 		and count("pileup") == 96 * 95 // 2
 		and count("spread") == 0
@@ -363,6 +396,8 @@ expect Metrics.crossings(Generators.routes("diagonal_pairs", 33)) == 16
 expect Metrics.crossings(Generators.routes("diagonal_column", 33)) == 16
 
 expect Metrics.crossings(Generators.routes("fractional_strip", 32)) == 496
+
+expect Metrics.crossings(Generators.routes("mixed_spaced", 512)) == Metrics.crossings(Generators.routes("mixed", 512))
 
 expect Metrics.crossings(Generators.routes("orthogonal", 32)) == 496
 

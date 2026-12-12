@@ -37,6 +37,7 @@ target = Star.suite([
 	route("deep", doubling),
 	# Both long detours exercise the search window and its retry policy.
 	route("dense", [125, 250, 500, 1000, 1250, 1500, 2000]),
+	route("dense without refinement", doubling),
 	prepare("wide", doubling),
 	place("wide", doubling),
 	route("wide", doubling),
@@ -57,6 +58,8 @@ target = Star.suite([
 	order("wide", doubling),
 	crossings("grid", doubling),
 	crossings("dense", doubling),
+	repeated_targets(False),
+	repeated_targets(True),
 	transpose("chain", doubling),
 	transpose("wide", doubling),
 	transpose("fan", doubling),
@@ -207,14 +210,28 @@ place = |shape, cases| Bench.workload({ name: "place ${shape}", max_growth: Line
 route : Str, List(U64) -> Target
 route = |shape, cases| Bench.workload({
 	name: "route ${shape}",
-	max_growth: if (shape == "wide" or shape == "dense") Linear else NLogN,
+	max_growth: if (shape == "wide" or shape.starts_with("dense")) Linear else NLogN,
 	cases,
 	setup: |n| {
-		g = graph(shape, n)
+		g = graph(
+			if shape == "dense without refinement" {
+				"dense"
+			} else {
+				shape
+			},
+			n,
+		)
 		placed = Layered.layout_prepared(prepared(g, straight), Layered.default_run)
 		{ ..Route.default_input, graph: input(g).graph, positions: placed.layout.positions }
 	},
-	run: |i| match Route.layout(i, Route.default_settings) {
+	run: |i| match Route.layout(
+		i,
+		if shape == "dense without refinement" {
+			{ ..Route.default_settings, max_sweeps: 0 }
+		} else {
+			Route.default_settings
+		},
+	) {
 		Ok(value) => value.layout.routes.len()
 		Err(_) => crash "invalid benchmark input"
 	},
@@ -261,6 +278,44 @@ order = |shape, cases| Bench.workload({ name: "order ${shape}", max_growth: if (
 
 crossings : Str, List(U64) -> Target
 crossings = |shape, cases| Bench.workload({ name: "crossings ${shape}", max_growth: if (shape == "dense") Linear else NLogN, cases, setup: |n| stage(graph(shape, n)), run: |s| LayeredOrder.total_crossings(s.layers, s.unit_edges) })
+
+## Each pair of layers reverses the 64 destinations, then repeats
+## either one or two of them. Size counts independent layer pairs.
+repeated_targets : Bool -> Target
+repeated_targets = |two| Bench.workload({
+	name: if two {
+		"crossings two repeated targets"
+	} else {
+		"crossings one repeated target"
+	},
+	max_growth: Linear,
+	cases: [8.U64, 16, 32, 64, 128],
+	setup: |n| {
+		layers = indices(2 * n).map(|layer| indices(64).map(|k| 64 * layer + k))
+		edges = indices(n).join_map(
+			|pair| {
+				base = pair * 128
+				indices(64).join_map(
+					|k| [
+						{ from: base + k, to: base + 127 - k },
+						{
+							from: base + k,
+							to: base + 64 + (
+								if two {
+									k % 2
+								} else {
+									0
+								}
+							),
+						},
+					],
+				)
+			},
+		)
+		{ layers, edges }
+	},
+	run: |s| LayeredOrder.total_crossings(s.layers, s.edges),
+})
 
 ## One adjacent-swap pass over every layer.
 transpose : Str, List(U64) -> Target

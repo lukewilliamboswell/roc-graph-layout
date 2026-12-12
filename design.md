@@ -162,7 +162,13 @@ common ancestor to compute the number of hops. A preorder index with
 range minima gives constant-time queries in linear space. Preparing a
 tree or simple cycle takes linear time when all scaled distances fit.
 If some overflow, count the finite terms separately for convergence.
-Other components can require one stored distance per reachable pair.
+Parallel edges contribute to the distance unit. Count distinct neighbors
+when finding hop distances. In a component of size n, two nonadjacent
+nodes have only n − 2 possible neighbors between them. If their degrees
+sum to at least n − 1, they must have a common neighbor. A source whose
+degree plus the component minimum meets this bound only needs to visit
+its immediate neighbors. General components can require one stored
+distance per reachable pair.
 Each exact step visits unordered pairs once to compute both endpoint
 updates and the current error. Keep each node's sums in source order.
 Check the error again after the last update.

@@ -8,6 +8,30 @@ Generators := [].{
 
 	graph : Str, U64, U64 -> { nodes : List({ width : F64, height : F64 }), edges : List({ from : U64, to : U64 }) }
 	graph = |name, n, seed| {
+		# Size counts input edges for dense graphs. The two square
+		# cases have the same node and edge counts but different
+		# numbers of distinct neighbors.
+		if name == "clique_edges" {
+			count = (((1 + 8 * n.to_f64()).sqrt() + 1) / 2).to_u64_wrap()
+			if count * (count - 1) // 2 != n {
+				crash "clique edge count must be triangular"
+			}
+			edges = Generators.indices(count).join_map(|i| Generators.indices(i).map(|j| { from: i, to: j }))
+			return { nodes: List.repeat({ width: 24, height: 16 }, count), edges }
+		}
+		if name == "bipartite_edges" or name == "parallel_cycle_edges" {
+			half = n.to_f64().sqrt().to_u64_wrap()
+			if half * half != n or half % 2 != 0 or half == 0 {
+				crash "expected the square of a positive even number"
+			}
+			count = 2 * half
+			edges = if name == "bipartite_edges" {
+				Generators.indices(half).join_map(|i| Generators.indices(half).map(|j| { from: i, to: j + half }))
+			} else {
+				Generators.indices(count).join_map(|i| List.repeat({ from: i, to: (i + 1) % count }, half // 2))
+			}
+			return { nodes: List.repeat({ width: 24, height: 16 }, count), edges }
+		}
 		# The size of this fixture counts unit edges after splitting.
 		# A chain of h nodes contributes h-1. Each of h other nodes
 		# lies on a path between the same endpoints, adding h-1 more.
@@ -332,8 +356,16 @@ Generators := [].{
 				Geom.point(0, 0)
 			} else if name == "mixed_dense" {
 				Geom.point((i % 5).to_f64(), (i % 7).to_f64())
-			} else if name == "mixed_grid" {
-				Geom.point((i % 32).to_f64() * 10, (i // 32).to_f64() * 8)
+			} else if name == "mixed_grid" or name == "mixed_shuffled" {
+				# Fold the two ends together to break row-major order.
+				j = if name == "mixed_grid" {
+					i
+				} else if i % 2 == 0 {
+					i // 2
+				} else {
+					n - 1 - i // 2
+				}
+				Geom.point((j % 32).to_f64() * 10, (j // 32).to_f64() * 8)
 			} else {
 				crash "unknown separation fixture"
 			},
@@ -431,6 +463,8 @@ Generators := [].{
 			Line(Geom.point(0, (i + 1).to_f64()), Geom.point(n.to_f64() + 0.5, (n - i).to_f64()))
 		} else if name == "mixed" {
 			Line(Geom.point(0, (i % 37).to_f64()), Geom.point(1000, ((17 * i) % 101).to_f64()))
+		} else if name == "mixed_spaced" {
+			Line(Geom.point(0, (i % 37).to_f64() * 1000 - 20), Geom.point(1000, ((17 * i) % 101).to_f64() * 1000 + 40))
 		} else if name == "orthogonal" or name == "orthogonal_clear" {
 			k = (i + 1).to_f64()
 			end = if name == "orthogonal" {
@@ -455,4 +489,13 @@ expect {
 		Ok(result) => g.nodes.len() == 8 and g.edges.fold(0, |count, edge| count + ((result.layers.get(edge.to) ?? 0) - (result.layers.get(edge.from) ?? 0))) == 15
 		Err(_) => False
 	}
+}
+
+expect {
+	complete = Generators.graph("clique_edges", 496, 0)
+	bipartite = Generators.graph("bipartite_edges", 256, 0)
+	parallel = Generators.graph("parallel_cycle_edges", 256, 0)
+	complete.nodes.len() == 32 and complete.edges.len() == 496
+		and bipartite.nodes.len() == 32 and bipartite.edges.len() == 256
+		and parallel.nodes.len() == 32 and parallel.edges.len() == 256
 }
