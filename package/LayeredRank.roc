@@ -1194,6 +1194,74 @@ LayeredRank :: {}.{
 		Some($rank.map(|r| r.to_u64_wrap()))
 	}
 
+	# A tight spine can have leaves that rejoin it several layers
+	# later. With exactly n - 1 tight edges, a unique incoming tight
+	# edge per child makes this the only initial tree. Every spine
+	# cut contains forward edges only, even after a leaf moves.
+	# Removing a leaf's parent edge isolates that leaf. Its cut is
+	# negative exactly when the outgoing weight exceeds the incoming
+	# weight. Its sole possible exchange makes the outgoing edge
+	# tight. Equal weights keep the initial rank.
+	spine_ranks : List(U64), List({ from : U64, to : U64 }), List(F64), U64 -> [Some(List(U64)), None]
+	spine_ranks = |initial, edges, weights, top| {
+		n = initial.len()
+		m = edges.len()
+		# Leave extreme totals on the same path as general ranking.
+		if !weights.is_empty() {
+			match LayeredRank.cut_scale(n, m, weights) {
+				None => return None
+				Some(_) => {}
+			}
+		}
+		var $spine = List.repeat(n, top + 1)
+		var $incoming = List.repeat(m, n)
+		for i in 0..<m {
+			e = edges.get(i) ?? crash "spine edge"
+			if e.from != e.to {
+				low = initial.get(e.from) ?? crash "spine source"
+				high = initial.get(e.to) ?? crash "spine target"
+				if high <= low {
+					return None
+				}
+				if high == low + 1 {
+					# All tight edges crossing this layer must leave
+					# the same vertex. Other vertices here are leaves.
+					parent = $spine.get(low) ?? n
+					if (parent != n and parent != e.from) or ($incoming.get(e.to) ?? m) != m {
+						return None
+					}
+					$spine = $spine.set(low, e.from) ?? []
+					$incoming = $incoming.set(e.to, i) ?? []
+				}
+			}
+		}
+		var $ranks = initial
+		for i in 0..<m {
+			e = edges.get(i) ?? crash "loose edge"
+			low = initial.get(e.from) ?? crash "edge source"
+			high = initial.get(e.to) ?? crash "edge target"
+			if high > low + 1 {
+				# Loose edges must end on the spine or at a final
+				# vertex. Parallel shortcuts along the spine are fine.
+				if high != top and ($spine.get(high) ?? n) != e.to {
+					return None
+				}
+				if ($spine.get(low) ?? n) != e.from {
+					parent = $incoming.get(e.from) ?? m
+					if parent == m {
+						return None
+					}
+					# Consuming this slot rules out a second exit.
+					$incoming = $incoming.set(e.from, m) ?? []
+					if (weights.get(i) ?? 1) > (weights.get(parent) ?? 1) {
+						$ranks = $ranks.set(e.from, high - 1) ?? []
+					}
+				}
+			}
+		}
+		Some($ranks)
+	}
+
 	## Exact weighted ranking: every edge spans at least its minimum, and the
 	## total of weight times span is minimal. Self-loops are ignored; each
 	## weakly connected component starts at rank 0. Input should be acyclic
@@ -1207,19 +1275,31 @@ LayeredRank :: {}.{
 			# With every edge tight, all forest exchanges have zero slack.
 			# Each component already has a source at rank zero.
 			var $tight = True
+			var $tight_count = 0.U64
 			for i in 0..<edges.len() {
 				e = edges.get(i) ?? { from: 0, to: 0 }
-				if e.from != e.to and (init.get(e.to) ?? 0) != (init.get(e.from) ?? 0) + (spans.get(i) ?? 1) {
-					$tight = False
+				if e.from != e.to {
+					if (init.get(e.to) ?? 0) == (init.get(e.from) ?? 0) + (spans.get(i) ?? 1) {
+						$tight_count = $tight_count + 1
+					} else {
+						$tight = False
+					}
 				}
 			}
 			# With unit spans, reaching rank n - 1 requires a path through
 			# every node. No feasible ranking can shorten a path edge or
 			# any edge that skips ahead along it. The unit-weight simplex
 			# therefore has no improving exchange, even with parallel edges.
-			if $tight or ((init.max() ?? 0) == node_count - 1 and spans.all(|span| span == 1) and weights.all(|weight| weight == 1)) {
+			top = if ($tight) 0 else (init.max() ?? 0)
+			if $tight or (top == node_count - 1 and spans.all(|span| span == 1) and weights.all(|weight| weight == 1)) {
 				init
 			} else {
+				if top < node_count and $tight_count == node_count - 1 and spans.all(|span| span == 1) {
+					match LayeredRank.spine_ranks(init, edges, weights, top) {
+						Some(ranks) => return ranks
+						None => {}
+					}
+				}
 				var $spanning = List.with_capacity(edges.len())
 				var $spanning_weights = List.with_capacity(edges.len())
 				var $spanning_spans = List.with_capacity(edges.len())
@@ -1363,4 +1443,46 @@ expect {
 expect {
 	edges = [{ from: 0, to: 1 }, { from: 1, to: 2 }, { from: 2, to: 3 }, { from: 0, to: 4 }, { from: 4, to: 3 }, { from: 4, to: 3 }]
 	[1.0e-300.F64, 2.0e307].all(|weight| LayeredRank.rank(5, edges, List.repeat(weight, edges.len()), []) == [0, 1, 2, 3, 2])
+}
+
+## Leaves can join and leave the path at different ranks. Only the
+## first moves. The next has a heavier parent and the last is tied.
+expect {
+	chain = [{ from: 0, to: 1 }, { from: 1, to: 2 }, { from: 2, to: 3 }, { from: 3, to: 4 }, { from: 4, to: 5 }]
+	leaves = [{ from: 0, to: 6 }, { from: 6, to: 4 }, { from: 1, to: 7 }, { from: 7, to: 5 }, { from: 1, to: 8 }, { from: 8, to: 5 }]
+	edges = chain.concat(leaves)
+	weights = [1, 1, 1, 1, 1, 0.1, 0.2, 0.4, 0.3, 0.7, 0.7]
+	initial = [0.U64, 1, 2, 3, 4, 5, 1, 2, 2]
+	expected = [0.U64, 1, 2, 3, 4, 5, 3, 2, 2]
+	forest = LayeredRank.tight_forest(9, edges, [], initial.map(|r| r.to_i64_wrap()))
+	reference = NetworkSimplex.refine(9, edges, weights, [], forest.ranks, forest.tree, { effort_cap: 88, cut_tolerance: 0, order: ByIndex })
+	LayeredRank.spine_ranks(initial, edges, weights, 5) == Some(expected)
+		and LayeredRank.rank(9, edges.rev(), weights.rev(), []) == expected
+		and LayeredRank.normalize(9, edges, reference) == expected
+}
+
+## Two individually lighter exits can outweigh their parent together.
+expect {
+	edges = [{ from: 0, to: 1 }, { from: 1, to: 2 }, { from: 2, to: 3 }, { from: 3, to: 4 }, { from: 4, to: 5 }, { from: 0, to: 6 }, { from: 6, to: 4 }, { from: 6, to: 5 }]
+	weights = [1, 1, 1, 1, 1, 5, 3, 3]
+	LayeredRank.spine_ranks([0, 1, 2, 3, 4, 5, 1], edges, weights, 5) == None
+		and LayeredRank.rank(7, edges, weights, []) == [0, 1, 2, 3, 4, 5, 3]
+}
+
+## Zero weights still tie. A loop cannot affect a leaf's cut.
+## Extreme sums and tiny totals stay with the shared solver.
+expect {
+	edges = [{ from: 0, to: 1 }, { from: 1, to: 2 }, { from: 2, to: 3 }, { from: 0, to: 4 }, { from: 4, to: 3 }]
+	looped = edges.append({ from: 4, to: 4 })
+	initial = [0.U64, 1, 2, 3, 1]
+	shifted = [0.U64, 1, 2, 3, 2]
+	extreme = List.repeat(F64.highest, edges.len())
+	tiny = List.repeat(F64.from_bits(1), edges.len())
+	LayeredRank.rank(5, looped, [0, 0, 0, 0, 0, 1], []) == initial
+		and LayeredRank.rank(5, looped, [0, 0, 0, 0, 1, 1], []) == shifted
+		and LayeredRank.spine_ranks(initial, edges, extreme, 3) == None
+		and LayeredRank.rank(5, edges, extreme, []) == initial
+		and LayeredRank.rank(5, edges, [F64.highest, F64.highest, F64.highest, 0, F64.highest], []) == shifted
+		and LayeredRank.spine_ranks(initial, edges, tiny, 3) == None
+		and LayeredRank.rank(5, edges, tiny, []) == initial
 }
