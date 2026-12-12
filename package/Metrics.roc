@@ -141,6 +141,96 @@ MetricsInternals :: {}.{
 		)
 	}
 
+	# Integer endpoints can share a small range even in large drawings.
+	# Count multiplicities at each (left, right) pair if the whole table
+	# costs linear space. Sparse, irregular coordinates use the sorted sweep.
+	Endpoint : { left : F64, right : F64 }
+	strip_histogram : List(Geom.Route), Endpoint -> [Count(U64), General]
+	strip_histogram = |routes, first| {
+		var $low = first
+		var $high = first
+		for route in routes {
+			match route {
+				Line(a, b) => {
+					$low = { left: $low.left.min(a.y), right: $low.right.min(b.y) }
+					$high = { left: $high.left.max(a.y), right: $high.right.max(b.y) }
+				}
+				_ => crash "strip requires straight edges"
+			}
+		}
+		low = $low
+		high = $high
+		# Each coordinate has magnitude below 2^25. The integer ranges
+		# and their product fit in U64 even before the capacity check.
+		left = (high.left - low.left).to_u64_wrap()
+		right = (high.right - low.right).to_u64_wrap()
+		if left == 0 or right == 0 {
+			return Count(0)
+		}
+
+		# Regularly spaced ports need one slot per step, even when the
+		# physical gap is large. The common divisor can only decrease.
+		var $dx = 1.U64
+		var $dy = 1.U64
+		if (left + 1) * (right + 1) > 4 * routes.len() {
+			step = |{ stride, offset }| {
+				var $a = offset
+				var $b = stride
+				while $b > 0 {
+					rest = $a % $b
+					$a = $b
+					$b = rest
+				}
+				$a
+			}
+			$dx = left
+			$dy = right
+			for route in routes {
+				match route {
+					Line(a, b) => {
+						$dx = step({ stride: $dx, offset: (a.y - low.left).to_u64_wrap() })
+						$dy = step({ stride: $dy, offset: (b.y - low.right).to_u64_wrap() })
+					}
+					_ => crash "strip requires straight edges"
+				}
+				if (left // $dx + 1) * (right // $dy + 1) > 4 * routes.len() {
+					return General
+				}
+			}
+		}
+		rows = left // $dx + 1
+		columns = right // $dy + 1
+		var $cells = List.repeat(0.U64, rows * columns)
+		for route in routes {
+			end = match route {
+				Line(a, b) => { left: a.y, right: b.y }
+				_ => crash "strip requires straight edges"
+			}
+			row = (end.left - low.left).to_u64_wrap() // $dx
+			column = (end.right - low.right).to_u64_wrap() // $dy
+			# Subtracting the minima makes both indices zero-based.
+			i = row * columns + column
+			$cells = $cells.set(i, ($cells.get(i) ?? 0) + 1) ?? []
+		}
+		# Sweep left ends upwards and right ends downwards. Only earlier
+		# rows with a strictly higher right end cross the current lines.
+		var $seen = List.repeat(0.U64, columns)
+		var $total = 0.U64
+		for row in 0..<rows {
+			var $above = 0.U64
+			var $j = columns
+			while $j > 0 {
+				$j = $j - 1
+				count = $cells.get(row * columns + $j) ?? 0
+				earlier = $seen.get($j) ?? 0
+				$total = $total + count * $above
+				$above = $above + earlier
+				$seen = $seen.set($j, earlier + count) ?? []
+			}
+		}
+		Count($total)
+	}
+
 	# For straight edges between two columns, a crossing is an inversion
 	# in endpoint order. Use this shortcut only where the original signed
 	# area tests are exact. Each difference used in those tests has
@@ -148,8 +238,8 @@ MetricsInternals :: {}.{
 	strip_crossings : List(Geom.Route) -> [Count(U64), General]
 	strip_crossings = |routes| {
 		is_exact = |v| v.abs() < 33554432 and (v.abs().floor_to_u64_try() ?? 0).to_f64() == v.abs()
-		(x0, x1) = match routes.first() {
-			Ok(Line(a, b)) if a.x != b.x and is_exact(a.y) and is_exact(b.y) => (a.x, b.x)
+		(x0, x1, first) = match routes.first() {
+			Ok(Line(a, b)) if a.x != b.x and is_exact(a.y) and is_exact(b.y) => (a.x, b.x, { left: a.y, right: b.y })
 			_ => return General
 		}
 		# Only the common x difference enters the two products.
@@ -158,20 +248,15 @@ MetricsInternals :: {}.{
 		if span == 0 or (!is_exact(span) and !is_exact(span * 256) and !(is_exact(x0) and is_exact(x1))) {
 			return General
 		}
-		var $ends = List.with_capacity(routes.len())
 		var $ordered = True
 		var $reversed = True
-		for route in routes {
+		var $prev = first
+		for route in routes.drop_first(1) {
 			match route {
 				Line(a, b) if a.x == x0 and b.x == x1 and is_exact(a.y) and is_exact(b.y) => {
-					match $ends.last() {
-						Ok(prev) => {
-							$ordered = $ordered and a.y >= prev.left and b.y >= prev.right
-							$reversed = $reversed and a.y > prev.left and b.y < prev.right
-						}
-						Err(_) => {}
-					}
-					$ends = $ends.append({ left: a.y, right: b.y })
+					$ordered = $ordered and a.y >= $prev.left and b.y >= $prev.right
+					$reversed = $reversed and a.y > $prev.left and b.y < $prev.right
+					$prev = { left: a.y, right: b.y }
 				}
 				_ => return General
 			}
@@ -183,7 +268,16 @@ MetricsInternals :: {}.{
 		if $reversed {
 			return Count(n * (n - 1) // 2)
 		}
-		ends = $ends
+		match MetricsInternals.strip_histogram(routes, first) {
+			Count(total) => return Count(total)
+			General => {}
+		}
+		ends = routes.map(
+			|r| match r {
+				Line(a, b) => { left: a.y, right: b.y }
+				_ => crash "strip requires straight edges"
+			},
+		)
 		at = |i| ends.get(i) ?? crash "strip_crossings uses indices from RouteSort.by"
 		# Equal starts enter the sweep in increasing end order. Equal ends
 		# share a rank, so neither kind of contact adds a crossing.
@@ -243,6 +337,76 @@ MetricsInternals :: {}.{
 		$lo
 	}
 
+	# If row starts and ends both follow height order, the rows
+	# spanning a column form one contiguous interval. Intersect that
+	# interval with the heights strictly inside the vertical segment.
+	# Four cursors suffice when both vertical extents follow x order.
+	ordered_sweep : List(Segment), { horizontal : List(U64), vertical : List(U64) } -> [Count(U64), General]
+	ordered_sweep = |segments, { horizontal, vertical }| {
+		at = |i| segments.get(i) ?? crash "segment index from sweep"
+		ascending = |indices, project| {
+			first = project(at(indices.first() ?? crash "nonempty orientation"))
+			last = project(at(indices.last() ?? crash "nonempty orientation"))
+			ordered = if first.key > last.key or first.lo > last.lo or first.hi > last.hi {
+				indices.rev()
+			} else {
+				indices
+			}
+			var $prev = project(at(ordered.first() ?? crash "nonempty orientation"))
+			for i in ordered {
+				next = project(at(i))
+				if next.key < $prev.key or next.lo < $prev.lo or next.hi < $prev.hi {
+					return []
+				}
+				$prev = next
+			}
+			ordered
+		}
+		rows = ascending(horizontal, |s| { key: s.a.y, lo: s.a.x.min(s.b.x), hi: s.a.x.max(s.b.x) })
+		if rows.is_empty() {
+			return General
+		}
+		columns = ascending(vertical, |s| { key: s.a.x, lo: s.a.y.min(s.b.y), hi: s.a.y.max(s.b.y) })
+		if columns.is_empty() {
+			return General
+		}
+		row = |i| at(rows.get(i) ?? crash "row cursor within the sweep")
+		var $open = 0.U64
+		var $closed = 0.U64
+		var $below = 0.U64
+		var $through = 0.U64
+		var $total = 0.U64
+		for i in columns {
+			s = at(i)
+			while $open < rows.len() {
+				h = row($open)
+				if h.a.x.min(h.b.x) >= s.a.x {
+					break
+				}
+				$open = $open + 1
+			}
+			while $closed < $open {
+				h = row($closed)
+				if h.a.x.max(h.b.x) > s.a.x {
+					break
+				}
+				$closed = $closed + 1
+			}
+			while $below < rows.len() and row($below).a.y <= s.a.y.min(s.b.y) {
+				$below = $below + 1
+			}
+			while $through < rows.len() and row($through).a.y < s.a.y.max(s.b.y) {
+				$through = $through + 1
+			}
+			start = $below.max($closed)
+			stop = $through.min($open)
+			if start < stop {
+				$total = $total + (stop - start)
+			}
+		}
+		Count($total)
+	}
+
 	# Count horizontal/vertical pairs in a range of segments. Before
 	# querying a column, open only rows starting strictly to its left
 	# and close every row ending at or before it. Exclude ties on y too.
@@ -275,6 +439,10 @@ MetricsInternals :: {}.{
 
 		horizontal = $horizontal
 		vertical = $vertical
+		match MetricsInternals.ordered_sweep(segments, { horizontal, vertical }) {
+			Count(total) => return total
+			General => {}
+		}
 		segment_at = |i| at(horizontal.get(i) ?? crash "row order indexes horizontal segments")
 		order = RouteSort.by(horizontal.len(), |i, j| segment_at(i).a.y < segment_at(j).a.y)
 		row_at = |i| segment_at(order.get(i) ?? crash "events index sorted horizontal segments")
@@ -719,6 +887,57 @@ BoxCount :: {}.{
 		$count
 	}
 
+	# On the exact grid, a pair closer than the required gap must be
+	# in the same cell or adjacent cells. Bound both table size and
+	# comparisons so sparse or crowded inputs can use the sweep.
+	# The caller has proved mx and my are strictly positive.
+	cells : { positions : List(Point), sizes : List(Size), gap : F64, n : U64, low : Point, high : Point, mx : F64, my : F64 } -> [Count(U64), General]
+	cells = |{ positions, sizes, gap, n, low, high, mx, my }| {
+		# Work in units of 1/256. All differences and the largest
+		# required distances are exact integers at this scale.
+		width = (mx * 256).to_u64_wrap()
+		height = (my * 256).to_u64_wrap()
+		columns = ((high.x - low.x) * 256).to_u64_wrap() // width + 1
+		rows = ((high.y - low.y) * 256).to_u64_wrap() // height + 1
+		if rows > 4 * n // columns {
+			return General
+		}
+		# A head points to the newest box in its cell. Earlier boxes
+		# form a chain of decreasing indices ending at n.
+		var $heads = List.repeat(n, rows * columns)
+		var $next = List.with_capacity(n)
+		var $budget = 24 * n
+		var $count = 0.U64
+		for i in 0..<n {
+			p = positions.get(i) ?? crash "aligned prefix"
+			s = sizes.get(i) ?? crash "aligned prefix"
+			x = ((p.x - low.x) * 256).to_u64_wrap() // width
+			y = ((p.y - low.y) * 256).to_u64_wrap() // height
+			for row in (y.max(1) - 1)..<(y + 2).min(rows) {
+				for col in (x.max(1) - 1)..<(x + 2).min(columns) {
+					var $j = $heads.get(row * columns + col) ?? n
+					while $j < i {
+						if $budget == 0 {
+							return General
+						}
+						$budget = $budget - 1
+						q = positions.get($j) ?? crash "earlier center"
+						t = sizes.get($j) ?? crash "earlier size"
+						if (p.x - q.x).abs() < (s.width + t.width) / 2 + gap and (p.y - q.y).abs() < (s.height + t.height) / 2 + gap {
+							$count = $count + 1
+						}
+						$j = $next.get($j) ?? n
+					}
+				}
+			}
+			# Bounds include p, hence x < columns and y < rows.
+			cell = y * columns + x
+			$next = $next.append($heads.get(cell) ?? n)
+			$heads = $heads.set(cell, i) ?? []
+		}
+		Count($count)
+	}
+
 	sweep : List(Point), List(Size), F64, U64 -> [Count(U64), General]
 	sweep = |positions, sizes, gap, n| {
 		if !F64.is_finite(gap) {
@@ -761,6 +980,12 @@ BoxCount :: {}.{
 		}
 		if $high.x - $low.x < dx and $high.y - $low.y < dy {
 			return Count((n // 2) * (n - 1 + n % 2))
+		}
+		if $grid {
+			match BoxCount.cells({ positions, sizes, gap, n, low: $low, high: $high, mx, my }) {
+				Count(total) => return Count(total)
+				General => {}
+			}
 		}
 		same = $same
 		if !same and (!$grid or dx < 0 or dy < 0) {
@@ -845,6 +1070,8 @@ Metrics :: {}.{
 	## from 1e-120 to 1e150.
 	## Straight lines from one column to another with integer coordinates
 	## smaller than 2^25 in magnitude also take O(n log n) time at most.
+	## On those lines, counting takes linear time if each end uses a
+	## fixed set of regularly spaced ports.
 	## Other drawings use segment bounds to skip distant groups.
 	## Storage is linear. Overlapping bounds, nearly collinear routes
 	## and extreme coordinates can still require quadratic time.
@@ -919,7 +1146,9 @@ Metrics :: {}.{
 	## For finite inputs, counting takes O(n log n) time for equal sizes.
 	## This bound also holds for varying sizes when all coordinates, sizes
 	## and the gap are multiples of 1/256 with magnitudes below 2^41 and
-	## sizes and gap are nonnegative. Other inputs can take O(n²) time.
+	## sizes and gap are nonnegative. On this grid, nearby boxes are
+	## checked first when the drawing fits a small table of cells.
+	## Other inputs can take O(n²) time.
 	separation_violations : List({ x : F64, y : F64 }), List({ width : F64, height : F64 }), F64 -> U64
 	separation_violations = |positions, sizes, gap| {
 		n = positions.len().min(sizes.len())
@@ -1359,4 +1588,30 @@ expect {
 expect {
 	graph = { nodes: List.repeat({ width: 0, height: 0 }, 2), edges: [{ from: 0, to: 1 }] }
 	Metrics.stress(graph, [Geom.point(0, 0), Geom.point(1.0e200, 0)], 1) == F64.highest
+}
+
+## Each rising line crosses both falling lines. Lines sharing either
+## port add no crossing to that count.
+expect {
+	p = Geom.point
+	a = Line(p(0, -500), p(10, 20))
+	b = Line(p(0, 200), p(10, -80))
+	c = Line(p(0, -500), p(10, -80))
+	d = Line(p(0, 200), p(10, 20))
+	Metrics.crossings([a, c, b, d, b, a]) == 4 and Metrics.crossings([b, b, c, d, a, a]) == 4
+}
+
+## Slanted rows of boxes at the edge of the exact grid reach adjacent
+## cells. Only consecutive boxes violate the two-unit clearance.
+expect {
+	positions = List.repeat({}, 16).map_with_index(|_, i| Geom.point(-2199023255551 + i.to_f64(), 2199023255551 - i.to_f64()))
+	sizes = List.repeat({ width: 1.75, height: 1.75 }, 16)
+	Metrics.separation_violations(positions, sizes, 0.25) == 15 and Metrics.separation_violations(positions.rev(), sizes, 0.25) == 15
+}
+
+## Crowded cells exhaust the comparison budget. The two clusters
+## touch at their boundaries, so only pairs in the same cluster count.
+expect {
+	positions = List.repeat(Geom.point(-1, 0), 60).concat(List.repeat(Geom.point(1, 0), 60))
+	Metrics.separation_violations(positions, List.repeat({ width: 2, height: 2 }, 120), 0) == 60 * 59
 }

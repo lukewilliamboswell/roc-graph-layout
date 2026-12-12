@@ -6,6 +6,32 @@ import Metrics
 
 byte_at = |bytes, i| bytes.get(i) ?? 0
 
+# For lines joining two columns, count one crossing for each pair
+# with strictly opposite endpoint orders. Repeated ports can be far
+# apart, and the two sides need not have the same spacing.
+check_ports : List(U8) -> Bool
+check_ports = |bytes| {
+	n = 12 + (byte_at(bytes, 0) % 11).to_u64()
+	left = 1 + byte_at(bytes, 1).to_f64()
+	right = 1 + byte_at(bytes, 2).to_f64()
+	ends = List.repeat({}, n).map_with_index(
+		|_, i| {
+			a: (byte_at(bytes, i + 3) % 5).to_f64() * left - 100,
+			b: (byte_at(bytes, i + 19) % 7).to_f64() * right - 40,
+		},
+	)
+	var $expected = 0.U64
+	for p in ends {
+		for q in ends {
+			if p.a < q.a and p.b > q.b {
+				$expected = $expected + 1
+			}
+		}
+	}
+	lines = ends.map(|p| Line(Geom.point(4, p.a), Geom.point(-2, p.b)))
+	Metrics.crossings(lines) == $expected
+}
+
 # Each horizontal leg runs from x = 0 to its turn at (k, k).
 # The vertical leg there crosses exactly the other rows whose turn
 # lies strictly between k and its finish. Ties only touch or overlap.
@@ -13,10 +39,21 @@ check_fan : List(U8) -> Bool
 check_fan = |bytes| {
 	n = 9 + (byte_at(bytes, 0) % 13).to_u64()
 	transpose = byte_at(bytes, 1) % 2 == 1
+	ordered = byte_at(bytes, 1) >= 128
 	legs = List.repeat({}, n).map_with_index(
 		|_, i| {
 			b = byte_at(bytes, 2 + 2 * i)
-			{ k: 1 + (b % 24).to_f64(), finish: (byte_at(bytes, 3 + 2 * i) % 31).to_f64(), flip: b >= 128 }
+			if ordered {
+				j = if byte_at(bytes, 1) >= 192 {
+					n - i - 1
+				} else {
+					i
+				}
+				k = 1 + (j // 2).to_f64()
+				{ k, finish: k + 3, flip: b >= 128 }
+			} else {
+				{ k: 1 + (b % 24).to_f64(), finish: (byte_at(bytes, 3 + 2 * i) % 31).to_f64(), flip: b >= 128 }
+			}
 		},
 	)
 	point = |x, y| if transpose {
@@ -121,6 +158,9 @@ check_boxes = |bytes| {
 }
 
 test = |bytes| {
+	if !check_ports(bytes) {
+		crash "strip crossings disagree with strict endpoint inversions"
+	}
 	if !check_boxes(bytes) {
 		crash "separation count disagrees with the pair test"
 	}
@@ -168,6 +208,8 @@ test = |bytes| {
 
 target = Fuzz.target_with({
 	examples: [
+		Fuzz.example({ name: "spaced ports", revision: "1", make: || [0, 41, 31, 4, 4, 1, 2, 3, 1, 2, 0, 3, 0, 0, 1, 0, 0, 0, 0, 0, 3, 6, 2, 5, 3, 2, 2, 1, 1, 5, 2] }),
+		Fuzz.example({ name: "descending tied fan", revision: "1", make: || [10, 193, 0, 5, 141, 2, 9, 71, 128] }),
 		Fuzz.example({ name: "tied box boundaries", revision: "1", make: || [4, 0, 0, 0, 1, 2, 3, 4, 1, 1, 2, 2, 3, 4, 5, 0, 0, 0, 0, 2, 2, 3, 1, 1, 2, 1, 2, 0, 2, 3, 1, 0, 1, 4, 2, 0, 4, 5, 5, 4, 0] }),
 		Fuzz.example({ name: "diagonal cells", revision: "1", make: || [22, 1, 0, 1, 8, 9, 9, 0, 7, 15, 8, 6, 14, 5, 8] }),
 		Fuzz.example({ name: "crossing fan", revision: "1", make: || [0, 0, 0, 10, 1, 10, 2, 10, 3, 10, 4, 10, 5, 10, 6, 10, 7, 10, 8, 10] }),
