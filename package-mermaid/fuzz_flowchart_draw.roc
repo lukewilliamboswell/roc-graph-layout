@@ -7,6 +7,8 @@ import FlowDraw
 import FlowGeometry
 import Svg
 
+small_scene = "flowchart LR\nsubgraph S [Check]\na[Start] -->|go| b{End}\nend\nb --> a\n"
+
 ## The drawing contract on any diagram the reader accepts, with synthetic
 ## sizes and geometry: drawing is total and deterministic, every coordinate
 ## it produces is finite, and the SVG it writes is well-formed XML whatever
@@ -17,11 +19,23 @@ import Svg
 ## Those bytes choose the geometry (boxes, routes with repeated and
 ## crossing points, label positions, missing entries) and replace label
 ## text with arbitrary bytes, including markup characters, quotes and
-## control characters.
+## control characters. Inputs too short for the shortest header, `graph`,
+## select geometry for a fixed diagram. This exercises the drawing code
+## from the first mutation even when the corpus starts empty.
 test : List(U8) -> Fuzz.Outcome
 test = |bytes| {
-	split = split_at_marker(bytes)
-	match Flowchart.parse(Str.from_utf8_lossy(split.source)) {
+	split = if bytes.len() < "graph".count_utf8_bytes() {
+		{ source: small_scene.to_utf8(), extra: bytes }
+	} else {
+		split_at_marker(bytes)
+	}
+	source = match Str.from_utf8(split.source) {
+		Err(_) => return Fuzz.reject
+		Ok(text) => text
+	}
+	match Flowchart.parse(source) {
+		Err([]) => crash "Flowchart.parse rejected a diagram without a problem"
+		Err(_) if source == small_scene => crash "Flowchart.parse rejected the drawing fixture"
 		Err(_) => Fuzz.reject
 		Ok(parsed) => {
 			diagram = relabel(parsed, split.extra)
@@ -298,10 +312,25 @@ target = Fuzz.target_with({
 	show: |bytes| Str.inspect(Str.from_utf8_lossy(bytes)),
 })
 
+## The XML checker accepts an escaped ampersand and a self-closing path.
 expect well_formed("<svg a=\"1\">\n<path d=\"M0 0\"/>\n<text>a &amp; b</text>\n</svg>\n".to_utf8()) == Ok({})
+
+## A bare ampersand invalidates the drawing.
 expect well_formed("<svg><text>a & b</text></svg>".to_utf8()) != Ok({})
+
+## The closing tag must match the open element.
 expect well_formed("<svg><text>a</svg>".to_utf8()) != Ok({})
 
+## Short inputs choose synthetic geometry for a labelled cycle.
+expect {
+	_ = test([1, '<', '&', 0])
+	match Flowchart.parse(small_scene) {
+		Ok(diagram) => diagram.edges.len() == 2 and diagram.groups.len() == 1
+		Err(_) => False
+	}
+}
+
+## A link may cross the group outline.
 expect {
 	_ = test("flowchart LR\n  A[\"x\"] -->|go| B{y}\n  subgraph S\n    C(((c))) -.-x D\n  end\n  A o--o C\n".to_utf8())
 	True

@@ -2,6 +2,7 @@ app [target] { star: platform "https://github.com/lukewilliamboswell/roc-star/re
 
 import star.Fuzz
 import Graph
+import ForceLayout
 import Geom
 
 byte_at : List(U8), U64 -> U8
@@ -58,15 +59,56 @@ test = |bytes| {
 		},
 	)
 
+	gap = (byte_at(bytes, edge_base + edge_count * 2) % 64).to_f64()
 	settings = {
 		..Graph.default_force_settings,
-		node_gap: (byte_at(bytes, edge_base + edge_count * 2) % 48).to_f64(),
+		node_gap: if gap > 48 {
+			0 - gap
+		} else {
+			gap
+		},
 		max_iterations: (byte_at(bytes, edge_base + edge_count * 2 + 1) % 40).to_u64(),
 	}
+	# The generator uses finite dimensions and a single fallible setting.
+	# Count both invalid ends of an edge, even if neither names a node.
+	var $expected = []
+	for (i, node) in nodes.map_with_index(|node, i| (i, node)) {
+		if node.width < 0 {
+			$expected = $expected.append(InvalidNodeWidth(i))
+		}
+		if node.height < 0 {
+			$expected = $expected.append(InvalidNodeHeight(i))
+		}
+	}
+	for (i, edge) in edges.map_with_index(|edge, i| (i, edge)) {
+		if edge.from >= node_count {
+			$expected = $expected.append(MissingEdgeStart(i, edge.from))
+		}
+		if edge.to >= node_count {
+			$expected = $expected.append(MissingEdgeEnd(i, edge.to))
+		}
+	}
+	if settings.node_gap < 0 {
+		$expected = $expected.append(InvalidNodeGap)
+	}
 
-	match Graph.layout_force({ nodes, edges }, settings, Graph.default_force_run) {
-		Err(_) => Fuzz.keep
-		Ok(result) => {
+	input = { nodes, edges }
+	preparation = ForceLayout.prepare_force(input, settings)
+	one_call = Graph.layout_force(input, settings, Graph.default_force_run)
+	match (preparation, one_call) {
+		(Err(problems), Err(other)) => {
+			if $expected.is_empty() or problems != $expected or problems != other {
+				crash "force validation returned the wrong problems or source indices"
+			}
+			Fuzz.keep
+		}
+		(Ok(prepared), Ok(result)) => {
+			if !$expected.is_empty() {
+				crash "force accepted an invalid graph or gap"
+			}
+			if ForceLayout.run_force(prepared, Graph.default_force_run) != result {
+				crash "prepared force layout disagrees with one-call layout"
+			}
 			b = result.layout.bounds
 			finite = result.layout.positions.all(|p| F64.is_finite(p.x) and F64.is_finite(p.y))
 				and result.layout.routes.all(finite_route)
@@ -83,13 +125,25 @@ test = |bytes| {
 				crash "force layout violated totality or index alignment"
 			}
 		}
+		_ => crash "force preparation and layout disagree on validity"
 	}
 }
 
+invalid = [1, 1, 17, 19, 2, 3, 49]
+
 target = Fuzz.target_with({
-	examples: [],
+	examples: [
+		Fuzz.example({ name: "two bad dimensions, both ends and gap", revision: "1", make: || invalid }),
+		Fuzz.example({ name: "empty", revision: "1", make: || [] }),
+	],
 	name: "graph-layout-validation-totality",
 	generator: Fuzz.list(Fuzz.u8, 96),
 	test,
 	show: |input| Str.inspect(input),
 })
+
+## Report all five independent problems together in source order.
+expect {
+	_ = test(invalid)
+	True
+}
