@@ -9,6 +9,7 @@ import LayeredPlace
 import LayeredRank
 import Route
 import RouteGrid
+import RouteSort
 
 ## Benchmark workloads for the layered family: what each phase of the
 ## pipeline costs and how that cost grows, on graphs of several shapes.
@@ -39,6 +40,10 @@ target = Star.suite([
 	grid_search("nested"),
 	grid_search("tracks"),
 	grid_search("zero budget"),
+	coordinates("shuffled"),
+	coordinates("reverse"),
+	coordinates("cluster"),
+	coordinates("equal"),
 	route("grid", doubling),
 	route("deep", doubling),
 	# Both long detours exercise the search window and its retry policy.
@@ -64,8 +69,10 @@ target = Star.suite([
 	chains("longspan", small, True),
 	order("chain", doubling),
 	order("grid", doubling),
-	order("dag", doubling),
-	order("dense", doubling),
+	# The smallest DAG stops after two rounds. Keep it in the
+	# one-round control and compare full rounds at larger sizes.
+	order("dag", [250, 500, 1000, 2000, 4000, 8000, 16000]),
+	order("dense", [250, 500, 1000, 2000, 4000]),
 	one_round("dag"),
 	one_round("dense"),
 	order("wide", doubling),
@@ -319,13 +326,13 @@ one_round : Str -> Target
 one_round = |shape| Bench.workload({
 	name: "order ${shape} one round",
 	max_growth: Linear,
-	cases: [250.U64, 500, 1000, 2000, 4000],
+	cases: [125.U64, 250, 500, 1000, 2000, 4000],
 	setup: |n| stage(graph(shape, n)),
 	run: |s| LayeredOrder.order(s.layers, s.unit_edges, 1, Median).len(),
 })
 
 order : Str, List(U64) -> Target
-order = |shape, cases| Bench.workload({ name: "order ${shape}", max_growth: if (shape == "chain" or shape == "wide" or shape == "grid") Linear else NLogN, cases, setup: |n| stage(graph(shape, n)), run: |s| LayeredOrder.order(s.layers, s.unit_edges, 4, Median).len() })
+order = |shape, cases| Bench.workload({ name: "order ${shape}", max_growth: Linear, cases, setup: |n| stage(graph(shape, n)), run: |s| LayeredOrder.order(s.layers, s.unit_edges, 4, Median).len() })
 
 crossings : Str, List(U64) -> Target
 crossings = |shape, cases| Bench.workload({ name: "crossings ${shape}", max_growth: Linear, cases, setup: |n| stage(graph(shape, n)), run: |s| LayeredOrder.total_crossings(s.layers, s.unit_edges) })
@@ -456,4 +463,30 @@ grid_search = |kind| Bench.workload({
 		}
 	},
 	run: |s| RouteGrid.shortest_touching({ x: -32, y: 0 }, { x: -16, y: 0 }, s.boxes, 10, 2, s.tracks, { min_x: -64, max_x: 10000, min_y: -64, max_y: 10000 }, s.budget).len(),
+})
+
+# One outlier collapses the descending coordinates into one bucket.
+# Equal keys exercise the stable, already ordered path.
+coordinates : Str -> Target
+coordinates = |kind| Bench.workload({
+	name: "coordinates ${kind}",
+	max_growth: Linear,
+	cases: [512.U64, 1024, 2048, 4096, 8192, 16384, 32768],
+	setup: |n| List.repeat(0, n).map_with_index(
+		|_, i| {
+			if kind == "shuffled" {
+				((157 * i) % n).to_f64()
+			}
+			else if kind == "equal" {
+				0.F64
+			}
+			else if kind == "cluster" and i + 1 == n {
+				1.0e100
+			}
+			else {
+				0 - i.to_f64()
+			}
+		},
+	),
+	run: |keys| RouteSort.by_value(keys).get(keys.len() // 2) ?? 0,
 })
