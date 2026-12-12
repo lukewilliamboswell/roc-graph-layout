@@ -11,18 +11,17 @@ import Route
 
 ## Benchmark workloads for the layered family: what each phase of the
 ## pipeline costs and how that cost grows, on graphs of several shapes.
-## Not a CI target: roc-star has no release yet.
 ##
-##     roc build --debug package/bench_layered.roc --output=layered-bench
-##     ./layered-bench bench                      # every workload
-##     ./layered-bench bench 'rank grid' --agent  # one, for a coding agent
+##     roc build --opt=speed package/bench_layered.roc --output=layered-bench
+##     ./layered-bench bench
+##     ./layered-bench bench 'rank grid' --agent
 ##     ./layered-bench --list-targets
 ##
-## The size of every case is the node count of the input graph; each shape
-## fixes how many edges, layers and virtual nodes follow from it (see
-## `shape`). Phase workloads build everything the phase reads in `setup`, so
-## only the phase itself is measured; `layout` workloads measure the public
-## one-call layout with the default settings (orthogonal routing).
+## Each case specifies the node count. The virtual chain workload also
+## reports growth against the number of edges after splitting. A chain can
+## span many layers, so that count can grow quadratically in the input size.
+## Phase workloads build their inputs in `setup`. Layout workloads measure
+## the one-call API with default settings, including orthogonal routing.
 target = Star.suite([
 	layout("chain", doubling),
 	layout("tree", doubling),
@@ -55,7 +54,6 @@ target = Star.suite([
 	transpose("wide", doubling),
 	compact("dag", doubling),
 	compact("wide", doubling),
-	Bench.scenario({ name: "layout dag 1000", setup: || input(graph("dag", 1000)), run: |i| summary(Layered.layout(i, Layered.default_settings, Layered.default_run)) }),
 ])
 
 doubling : List(U64)
@@ -150,7 +148,7 @@ input = |g| { ..Layered.default_input, graph: { nodes: List.repeat({ width: 24, 
 summary : [Ok(Layered.Result), Err(List(Layered.Problem))] -> U64
 summary = |result| match result {
 	Ok(value) => value.layout.positions.len() + value.layout.routes.len() + value.layers.len()
-	Err(problems) => problems.len()
+	Err(_) => crash "invalid benchmark input"
 }
 
 straight : Layered.Settings
@@ -176,30 +174,30 @@ stage = |g| {
 
 ## The one-call public layout: every phase, orthogonal routing.
 layout : Str, List(U64) -> Target
-layout = |shape, sizes| Bench.workload({ name: "layout ${shape}", sizes, setup: |n| input(graph(shape, n)), run: |i| summary(Layered.layout(i, Layered.default_settings, Layered.default_run)) })
+layout = |shape, cases| Bench.workload({ name: "layout ${shape}", cases, setup: |n| input(graph(shape, n)), run: |i| summary(Layered.layout(i, Layered.default_settings, Layered.default_run)) })
 
 ## Validation, cycle breaking, ranking, virtual chains and layer ordering.
 prepare : Str, List(U64) -> Target
-prepare = |shape, sizes| Bench.workload({
+prepare = |shape, cases| Bench.workload({
 	name: "prepare ${shape}",
-	sizes,
+	cases,
 	setup: |n| input(graph(shape, n)),
 	run: |i| match Layered.prepare(i, straight) {
 		Ok(_) => 1
-		Err(_) => 0
+		Err(_) => crash "invalid benchmark input"
 	},
 })
 
 ## Coordinate assignment and straight routes from a prepared layering.
 place : Str, List(U64) -> Target
-place = |shape, sizes| Bench.workload({ name: "place ${shape}", sizes, setup: |n| prepared(graph(shape, n), straight), run: |p| summary(Ok(Layered.layout_prepared(p, Layered.default_run))) })
+place = |shape, cases| Bench.workload({ name: "place ${shape}", cases, setup: |n| prepared(graph(shape, n), straight), run: |p| summary(Ok(Layered.layout_prepared(p, Layered.default_run))) })
 
 ## Orthogonal edge routing alone, around the positions a straight layered
 ## layout chose.
 route : Str, List(U64) -> Target
-route = |shape, sizes| Bench.workload({
+route = |shape, cases| Bench.workload({
 	name: "route ${shape}",
-	sizes,
+	cases,
 	setup: |n| {
 		g = graph(shape, n)
 		placed = Layered.layout_prepared(prepared(g, straight), Layered.default_run)
@@ -207,17 +205,17 @@ route = |shape, sizes| Bench.workload({
 	},
 	run: |i| match Route.layout(i, Route.default_settings) {
 		Ok(value) => value.layout.routes.len()
-		Err(problems) => problems.len()
+		Err(_) => crash "invalid benchmark input"
 	},
 })
 
 orient : Str, List(U64) -> Target
-orient = |shape, sizes| Bench.workload({ name: "orient ${shape}", sizes, setup: |n| graph(shape, n), run: |g| LayeredRank.orient(g.count, g.edges).reversed.len() })
+orient = |shape, cases| Bench.workload({ name: "orient ${shape}", cases, setup: |n| graph(shape, n), run: |g| LayeredRank.orient(g.count, g.edges).reversed.len() })
 
 rank : Str, List(U64) -> Target
-rank = |shape, sizes| Bench.workload({
+rank = |shape, cases| Bench.workload({
 	name: "rank ${shape}",
-	sizes,
+	cases,
 	setup: |n| {
 		g = graph(shape, n)
 		{ count: g.count, oriented: LayeredRank.orient(g.count, g.edges).edges }
@@ -226,9 +224,10 @@ rank = |shape, sizes| Bench.workload({
 })
 
 chains : Str, List(U64) -> Target
-chains = |shape, sizes| Bench.workload({
+chains = |shape, cases| Bench.workload({
 	name: "virtual chains ${shape}",
-	sizes,
+	measure: Bench.input(|s| { nodes: s.count, unit_edges: s.unit_edges.len() }),
+	cases,
 	setup: |n| stage(graph(shape, n)),
 	run: |s| {
 		extended = LayeredOrder.insert_virtual_chains(s.ranks, s.oriented)
@@ -239,16 +238,16 @@ chains = |shape, sizes| Bench.workload({
 ## The whole crossing reduction, as `Layered` runs it: up to four rounds of
 ## median sweeps, each polished by transposition and scored.
 order : Str, List(U64) -> Target
-order = |shape, sizes| Bench.workload({ name: "order ${shape}", sizes, setup: |n| stage(graph(shape, n)), run: |s| LayeredOrder.order(s.layers, s.unit_edges, 4, Median).len() })
+order = |shape, cases| Bench.workload({ name: "order ${shape}", cases, setup: |n| stage(graph(shape, n)), run: |s| LayeredOrder.order(s.layers, s.unit_edges, 4, Median).len() })
 
 crossings : Str, List(U64) -> Target
-crossings = |shape, sizes| Bench.workload({ name: "crossings ${shape}", sizes, setup: |n| stage(graph(shape, n)), run: |s| LayeredOrder.total_crossings(s.layers, s.unit_edges) })
+crossings = |shape, cases| Bench.workload({ name: "crossings ${shape}", cases, setup: |n| stage(graph(shape, n)), run: |s| LayeredOrder.total_crossings(s.layers, s.unit_edges) })
 
 ## One adjacent-swap pass over every layer.
 transpose : Str, List(U64) -> Target
-transpose = |shape, sizes| Bench.workload({
+transpose = |shape, cases| Bench.workload({
 	name: "transpose ${shape}",
-	sizes,
+	cases,
 	setup: |n| {
 		s = stage(graph(shape, n))
 		start = LayeredOrder.flatten(s.layers, s.unit_edges)
@@ -259,9 +258,9 @@ transpose = |shape, sizes| Bench.workload({
 
 ## Horizontal compaction of the vertical alignment blocks.
 compact : Str, List(U64) -> Target
-compact = |shape, sizes| Bench.workload({
+compact = |shape, cases| Bench.workload({
 	name: "compact ${shape}",
-	sizes,
+	cases,
 	setup: |n| {
 		s = stage(graph(shape, n))
 		{ s, roots: LayeredPlace.block_roots(s.widths.len(), s.layers, s.count, s.unit_edges) }

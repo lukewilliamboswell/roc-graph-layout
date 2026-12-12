@@ -116,6 +116,29 @@ Generators := [].{
 		}
 	}
 
+	## Equal boxes, monotone extents in both directions, and interleaved runs.
+	boxes : Str, U64 -> List({ width : F64, height : F64 })
+	boxes = |name, n| {
+		if name == "equal" {
+			return List.repeat({ width: 24, height: 16 }, n)
+		}
+		Generators.indices(n).map(
+			|i| {
+				width = match name {
+					"ordered" => n - i
+					"reverse" => i + 1
+					"alternating" => if i % 2 == 0 {
+						n - i
+					} else {
+						i + 1
+					}
+					_ => crash "unknown packing fixture"
+				}
+				{ width: width.to_f64(), height: 1 }
+			},
+		)
+	}
+
 	positions : Str, U64 -> List({ x : F64, y : F64 })
 	positions = |name, n| Generators.indices(n).map(
 		|i| if name == "pileup" {

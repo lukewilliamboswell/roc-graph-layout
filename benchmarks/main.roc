@@ -22,6 +22,7 @@ import layout.Tree
 import fixtures.Embedded
 import Generators
 import GroupedBench
+import RouteCases
 
 arg_at = |args, index, fallback| args.get(index) ?? fallback
 
@@ -174,7 +175,7 @@ run_case! = |family, operation, source, fixture, n, seed| {
 		result = Overlap.remove(positions, sizes, 4)
 		Measure.finish!(result.len())
 	} else if family == "pack" {
-		boxes = List.repeat({ width: 24, height: 16 }, n)
+		boxes = Generators.boxes(fixture, n)
 		_ = Measure.start!({})
 		result = Pack.pack(boxes, Pack.default_settings)
 		Measure.finish!(result.positions.len() + result.bounds.width.to_u64_wrap())
@@ -191,31 +192,7 @@ run_case! = |family, operation, source, fixture, n, seed| {
 		}
 		Measure.finish!(observation)
 	} else if family == "route" {
-		positions = List.repeat(0, n + 1).map_with_index(
-			|_, i| if fixture == "shared_port" {
-				if i == 0 {
-					{ x: 0, y: n.to_f64() * 10 }
-				} else {
-					{ x: 240 + (i % 8).to_f64() * 36, y: i.to_f64() * 20 }
-				}
-			} else {
-				{ x: i.to_f64() * 40, y: 0 }
-			},
-		)
-		nodes = List.repeat({ width: 24, height: 16 }, n + 1)
-		edges = List.repeat(0, n).map_with_index(
-			|_, i| if fixture == "shared_port" {
-				{ from: 0, to: i + 1 }
-			} else {
-				{ from: i, to: i + 1 }
-			},
-		)
-		attachments = if fixture == "shared_port" {
-			edges.fold_with_index([], |rules, _, edge| rules.concat([{ edge, endpoint: From, attachment: Fixed({ side: Right, offset: 0.5 }) }, { edge, endpoint: To, attachment: Fixed({ side: Left, offset: 0.5 }) }]))
-		} else {
-			[]
-		}
-		input = { ..Route.default_input, graph: { nodes, edges }, positions, attachments }
+		input = RouteCases.make(fixture, n)
 		_ = Measure.start!({})
 		result = Route.layout(input, Route.default_settings)
 		observation = match result {
@@ -243,7 +220,9 @@ main! = |args| {
 	n = parse_u64(arg_at(args, 5, "1"), 1)
 	seed = parse_u64(arg_at(args, 6, "0"), 0)
 	telemetry = run_case!(family, operation, source, fixture, n, seed)
-	m = if family == "tree_tidy" or family == "tree_radial" {
+	m = if family == "route" {
+		n
+	} else if family == "tree_tidy" or family == "tree_radial" {
 		if n > 0 {
 			n - 1
 		} else {

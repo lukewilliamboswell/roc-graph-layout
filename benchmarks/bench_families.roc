@@ -5,6 +5,8 @@ app [target] {
 
 import star.Bench
 import star.Star
+import layout.Compound
+import layout.Constrained
 import layout.Graph
 import layout.Metrics
 import layout.Overlap
@@ -15,42 +17,48 @@ import layout.StressLayout
 import layout.ForceLayout
 import layout.Tree
 import Generators
+import RouteCases
 
-## roc-star workloads for the families of `cases/scale.jsonl` other than the
-## layered ones (those are in `package/bench_layered.roc`, which can reach
-## the layered phases): the same generated fixtures, through the public API,
-## at doubling sizes. Not a CI target: roc-star has no release yet.
+## Measure public layouts on generated inputs. Size counts nodes for graph
+## layouts, edges for routes and crossings, and boxes for packing.
 ##
-##     roc build --debug benchmarks/bench_families.roc --output=families-bench
-##     ./families-bench bench
+##     roc build --opt=speed benchmarks/bench_families.roc --output=families-bench
+##     ./families-bench bench --list
 ##     ./families-bench bench 'circular cycle_chords' --agent
-##
-## The size of every case is the node count (route and metrics: edges).
 target = Star.suite([
-	Bench.workload({ name: "tree tidy star", sizes: big, setup: |n| Generators.tree("star", n), run: |t| tree_size(Tree.layout(t, Tree.default_settings)) }),
-	Bench.workload({ name: "tree tidy chain", sizes: big, setup: |n| Generators.tree("chain", n), run: |t| tree_size(Tree.layout(t, Tree.default_settings)) }),
-	Bench.workload({ name: "tree radial chain", sizes: big, setup: |n| Generators.tree("chain", n), run: |t| tree_size(Tree.layout_radial(t, Tree.default_radial_settings)) }),
+	Bench.workload({ name: "tree tidy star", cases: big, setup: |n| Generators.tree("star", n), run: |t| tree_size(Tree.layout(t, Tree.default_settings)) }),
+	Bench.workload({ name: "tree tidy chain", cases: big, setup: |n| Generators.tree("chain", n), run: |t| tree_size(Tree.layout(t, Tree.default_settings)) }),
+	Bench.workload({ name: "tree radial chain", cases: big, setup: |n| Generators.tree("chain", n), run: |t| tree_size(Tree.layout_radial(t, Tree.default_radial_settings)) }),
+	circular("cycle_chords"),
+	circular("star"),
+	radial("path"),
+	radial("star"),
+	radial("disconnected"),
 	Bench.workload({
-		name: "circular cycle_chords",
-		sizes: big,
-		setup: |n| Generators.graph("cycle_chords", n, 0),
-		run: |g| match Graph.layout_circular(g, Graph.default_circular_settings) {
-			Ok(value) => value.layout.positions.len() + value.order.len()
-			Err(problems) => problems.len()
+		name: "constrained path, one iteration",
+		cases: [32.U64, 64, 128, 256],
+		setup: |n| { graph: Generators.graph("path", n, 0), constraints: [] },
+		run: |input| match Constrained.layout(input, { ..Constrained.default_settings, max_iterations: 1 }, Constrained.default_run) {
+			Ok(value) => value.layout.positions.len()
+			Err(_) => crash "invalid constrained benchmark input"
 		},
 	}),
 	Bench.workload({
-		name: "radial path",
-		sizes: big,
-		setup: |n| Generators.graph("path", n, 0),
-		run: |g| match RadialLayout.layout_radial(g, RadialLayout.radial_defaults) {
-			Ok(value) => value.layout.positions.len() + value.rings.len()
-			Err(problems) => problems.len()
+		name: "compound rows",
+		cases: small,
+		setup: |n| {
+			children = Generators.indices(n).map(|i| Node(i))
+			root = Group({ children, algorithm: Rows({ gap: 4 }), insets: Compound.uniform_insets(16), header: None, min_width: 0, min_height: 0 })
+			{ ..Compound.default_input, graph: { nodes: Generators.boxes("equal", n), edges: [] }, root }
+		},
+		run: |input| match Compound.layout(input, Compound.default_run) {
+			Ok(value) => value.layout.positions.len() + value.groups.len()
+			Err(_) => crash "invalid compound benchmark input"
 		},
 	}),
 	Bench.workload({
 		name: "force star, one iteration",
-		sizes: big,
+		cases: big,
 		setup: |n| match ForceLayout.prepare_force(Generators.graph("star", n, 0), { ..ForceLayout.force_defaults, max_iterations: 1 }) {
 			Ok(prepared) => prepared
 			Err(_) => crash "the benchmark graph does not prepare"
@@ -59,18 +67,24 @@ target = Star.suite([
 	}),
 	Bench.workload({
 		name: "stress path, one iteration",
-		sizes: big,
+		cases: big,
 		setup: |n| match StressLayout.prepare_stress(Generators.graph("path", n, 0), { ..StressLayout.stress_defaults, mode: Pivots(n.min(16)), max_iterations: 1 }) {
 			Ok(prepared) => prepared
 			Err(_) => crash "the benchmark graph does not prepare"
 		},
 		run: |p| StressLayout.place_stress(p, StressLayout.stress_default_run).positions.len(),
 	}),
-	Bench.workload({ name: "overlap pileup", sizes: small, setup: |n| { positions: Generators.positions("pileup", n), sizes: List.repeat({ width: 24, height: 16 }, n) }, run: |i| Overlap.remove(i.positions, i.sizes, 4).len() }),
-	Bench.workload({ name: "pack equal", sizes: big, setup: |n| List.repeat({ width: 24, height: 16 }, n), run: |boxes| Pack.pack(boxes, Pack.default_settings).positions.len() }),
-	Bench.workload({ name: "metrics crossings", sizes: small, setup: |n| Generators.routes("all_crossing", n), run: |routes| Metrics.crossings(routes) }),
-	route("disjoint"),
-	route("shared_port"),
+	Bench.workload({ name: "overlap pileup", cases: small, setup: |n| { positions: Generators.positions("pileup", n), sizes: List.repeat({ width: 24, height: 16 }, n) }, run: |i| Overlap.remove(i.positions, i.sizes, 4).len() }),
+	pack("equal"),
+	pack("ordered"),
+	pack("reverse"),
+	pack("alternating"),
+	Bench.workload({ name: "metrics bends", cases: big, setup: |n| Generators.routes("parallel", n), run: |routes| Metrics.bends(routes) }),
+	Bench.workload({ name: "metrics crossings", cases: small, setup: |n| Generators.routes("all_crossing", n), run: |routes| Metrics.crossings(routes) }),
+	route("disjoint", small),
+	route("shared_port", small),
+	route("parallel_tracks", [30, 60, 120]),
+	route("loop_ports", [30, 60, 120]),
 ])
 
 big : List(U64)
@@ -81,35 +95,45 @@ small = [125, 250, 500, 1000, 2000]
 
 tree_size = |result| match result {
 	Ok(value) => value.layout.positions.len() + value.depths.len()
-	Err(problems) => problems.len()
+	Err(_) => crash "invalid benchmark input"
 }
 
-## `benchmarks/main.roc`'s route fixtures: `n` edges along a row of nodes,
-## or from one node with fixed ports to a column of `n` others.
-route = |fixture| Bench.workload({
+route = |fixture, cases| Bench.workload({
 	name: "route ${fixture}",
-	sizes: small,
-	setup: |n| {
-		shared = fixture == "shared_port"
-		positions = List.repeat(0, n + 1).map_with_index(
-			|_, i| if !shared {
-				{ x: i.to_f64() * 40, y: 0 }
-			} else if i == 0 {
-				{ x: 0, y: n.to_f64() * 10 }
-			} else {
-				{ x: 240 + (i % 8).to_f64() * 36, y: i.to_f64() * 20 }
-			},
-		)
-		edges = List.repeat(0, n).map_with_index(|_, i| if (shared) { from: 0, to: i + 1 } else { from: i, to: i + 1 })
-		attachments = if shared {
-			edges.fold_with_index([], |rules, _, edge| rules.concat([{ edge, endpoint: From, attachment: Fixed({ side: Right, offset: 0.5 }) }, { edge, endpoint: To, attachment: Fixed({ side: Left, offset: 0.5 }) }]))
-		} else {
-			[]
-		}
-		{ ..Route.default_input, graph: { nodes: List.repeat({ width: 24, height: 16 }, n + 1), edges }, positions, attachments }
-	},
+	cases,
+	setup: |n| RouteCases.make(fixture, n),
 	run: |input| match Route.layout(input, Route.default_settings) {
 		Ok(value) => value.layout.routes.len()
-		Err(problems) => problems.len()
+		Err(_) => crash "invalid route benchmark input"
 	},
+})
+
+pack = |fixture| Bench.workload({
+	name: "pack ${fixture}",
+	cases: big,
+	setup: |n| Generators.boxes(fixture, n),
+	run: |boxes| Pack.pack(boxes, Pack.default_settings).positions.len(),
+	max_growth: Linear,
+})
+
+circular = |fixture| Bench.workload({
+	name: "circular ${fixture}",
+	cases: big,
+	setup: |n| Generators.graph(fixture, n, 0),
+	run: |g| match Graph.layout_circular(g, Graph.default_circular_settings) {
+		Ok(value) => value.layout.positions.len() + value.order.len()
+		Err(_) => crash "invalid circular benchmark input"
+	},
+	max_growth: Linear,
+})
+
+radial = |fixture| Bench.workload({
+	name: "radial ${fixture}",
+	cases: big,
+	setup: |n| Generators.graph(fixture, n, 0),
+	run: |g| match RadialLayout.layout_radial(g, RadialLayout.radial_defaults) {
+		Ok(value) => value.layout.positions.len() + value.rings.len()
+		Err(_) => crash "invalid radial benchmark input"
+	},
+	max_growth: Linear,
 })
