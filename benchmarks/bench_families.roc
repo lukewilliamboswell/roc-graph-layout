@@ -44,6 +44,7 @@ target = Star.suite([
 	radial("path"),
 	radial("star"),
 	radial("disconnected"),
+	radial("collision_hubs"),
 	grouped("nested star", "star", "one_call", [50, 100, 200, 400, 800], 1),
 	grouped("model order", "model_order", "one_call", [12, 24, 48, 96, 192], 1),
 	grouped("model order default seed", "model_order", "one_call", [12, 24, 48, 96, 192], 0),
@@ -186,6 +187,11 @@ target = Star.suite([
 	mixed_overlap("column_chain"),
 	mixed_overlap("mixed_row"),
 	mixed_overlap("mixed_column"),
+	mixed_overlap("row_outlier"),
+	mixed_overlap("column_outlier"),
+	mixed_overlap("row_moved"),
+	mixed_overlap("column_moved"),
+	mixed_overlap("grid_fraction"),
 	Bench.workload({ name: "overlap pileup", cases: small, setup: |n| { positions: Generators.positions("pileup", n), sizes: List.repeat({ width: 24, height: 16 }, n) }, run: |i| Overlap.remove(i.positions, i.sizes, 4).len(), max_growth: Linear }),
 	pack("equal"),
 	pack("ordered"),
@@ -411,12 +417,8 @@ crossing_case = |shape| Bench.workload({
 mixed_overlap : Str -> Target
 mixed_overlap = |shape| Bench.workload({
 	name: "overlap ${shape}",
-	max_growth: if shape == "pairs_shuffled" {
-		NLogN
-	} else {
-		Linear
-	},
-	cases: if shape.starts_with("pairs") {
+	max_growth: Linear,
+	cases: if shape.ends_with("_outlier") or shape.ends_with("_moved") or shape == "grid_fraction" or shape.starts_with("pairs") {
 		[125, 250, 500, 1000, 2000, 4000, 8000]
 	} else if shape.starts_with("column_") {
 		[64, 128, 256, 512, 1024]
@@ -536,7 +538,11 @@ circular = |fixture| Bench.workload({
 
 radial = |fixture| Bench.workload({
 	name: "radial ${fixture}",
-	cases: big,
+	cases: if fixture == "collision_hubs" {
+		[512, 1024, 2048, 4096, 8192]
+	} else {
+		big
+	},
 	setup: |n| Generators.graph(fixture, n, 0),
 	run: |g| match RadialLayout.layout_radial(g, RadialLayout.radial_defaults) {
 		Ok(value) => value.layout.positions.len() + value.rings.len()

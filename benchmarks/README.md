@@ -50,12 +50,13 @@ stress iterations, so projection has to do the work. The
 | Can removing a bend send an edge through a node? | `route-jog-blocked` checks every segment against the nearby node. Compare with `route-jog-clear`, which moves that node, and `route-jog-unguided`, which removes the guide. |
 | Does a loop turn before its neighbor? | `route-loop-blocked` places another node across the approach to a lane. `route-loop-clear` moves it farther away. The scale check verifies both ports and the clearance after it stops timing. |
 | How expensive is sharing a port? | Compare `route-shared-port` with its `-no-refinement`, `-no-penalty` and `-no-gap` variants. Each changes one setting on the same set of edges. |
-| Do two adjacent hubs slow down circular layout? | Compare `circular-double-star` with `circular-shuffled-hubs` and `circular-parallel-hubs`. Hub degrees stay the same as leaf order and the number of distinct neighbors change. |
+| Do two adjacent hubs slow down circular layout? | Compare `circular-double-star` with `circular-reverse-hubs`, `circular-shuffled-hubs` and `circular-parallel-hubs`. Hub degrees stay the same as leaf order and the number of distinct neighbors change. |
 | Does exact preparation depend on node order? | `stress-prepare-path` and `stress-prepare-folded-path` number the same path differently. Compare them with cycles, stars and double stars. These stop before the first iteration. |
 | Can exact preparation skip a graph search? | Compare `stress-prepare-clique-edges`, `stress-prepare-bipartite-edges` and `stress-prepare-parallel-cycle-edges`. Size counts input edges. The last two fixtures have the same node and edge counts, but the cycle repeats each edge. |
 | Does scoring a drawing repeat searches? | The `metrics-stress-clique-edges`, `metrics-stress-bipartite-edges` and `metrics-stress-parallel-cycle-edges` cases score the same graphs on a grid. Compare them with `metrics-stress-path`, where distant neighbors still need a search. |
 | How do deep and branching trees compare? | `stress-prepare-comb` has a long spine with a leaf at each step. `stress-prepare-binary` has many short branches. `constrained-binary` also runs one exact iteration. |
 | How much work does splitting long edges add? | Compare `prepare-chain-plain` with `prepare-longspan`. The latter counts unit edges after splitting. A chain of *h* nodes and *h* extra paths between its endpoints produce *h*² − 1 unit edges from 2*h* nodes. |
+| How does grouping handle colliding endpoint keys? | `circular-collision-hubs` and `radial-collision-hubs` put every pair in the same initial slot of a multiplicative hash table. Each graph has four nodes per edge. |
 | Does counting close pairs depend on how many there are? | In `metrics-separation-spread` no boxes overlap. Every pair overlaps in `metrics-separation-pileup` and `metrics-separation-mixed-dense`. In the mixed grid, horizontal, vertical and diagonal neighbors overlap. `metrics-separation-mixed-shuffled` changes position order. |
 | Does a disconnected graph cost more to prepare or place? | `force-once` includes preparation. `force-disconnected` starts from prepared data. `force-hinted` skips packing and runs zero iterations. |
 | Do exact distances cost time for unreachable pairs? | Compare `constrained-disconnected` with `constrained-edgeless`. The `constrained-path-zero` control has one component and skips the distance table. |
@@ -65,6 +66,8 @@ stress iterations, so projection has to do the work. The
 | Does preserving a previous drawing cost more? | Compare `hints-chain-none` with `hints-chain-reflow`. The wide cases reverse the preferred order, then add a rule that conflicts with it. |
 | Does the router depend on layer guides? | `unguided-dense` and `unguided-deep` route between the positions from a straight layout. The dense cases at 1,000 and 1,250 nodes exercise long detours. |
 | Does overlap removal spend time on distant boxes? | Compare `overlap-mixed-row` and `overlap-mixed-column` with `overlap-pairs` and `overlap-column-pairs`. Only the last two need movement. |
+| Does the order of the pairs matter? | `overlap-pairs-reverse` and `overlap-pairs-shuffled` change the input order. Use `overlap-pairs-horizontal` and `overlap-pairs-vertical` to exercise just one direction. |
+| Can one distant box distort the sweep? | Compare `overlap-row-outlier` and `overlap-column-outlier` with `overlap-row-moved` and `overlap-column-moved`. Only the first pair needs to move in the latter two. `overlap-grid-fraction` uses a fractional height. |
 | What if moving one pair affects its neighbors? | `overlap-column-groups` places boxes in groups of four. `overlap-column-shuffled` changes only the input order. In `overlap-column-chain` each box is close to the next. |
 | Does counting crossings depend on how many occur? | Every pair of paths crosses once in `metrics-crossings-orthogonal`. Reversing the vertical legs in `metrics-crossings-orthogonal-clear` removes every crossing. |
 | Does the space between ports matter? | `metrics-crossings-mixed-spaced` multiplies the port spacing in `metrics-crossings-mixed` by 1,000 and shifts each column. The crossing counts must agree. |
@@ -132,9 +135,23 @@ roc build --opt=speed --debug package/bench_layered.roc --output=layered-bench
 | [Layout families](bench_families.roc) | Public operations on generated fixtures, including nested groups, model order, end labels, tree depth, ring order, solver iterations, packing, overlap and routing |
 | [Flow layering](../package/measure_flow_layering.roc) | Fixed examples with separate preparation, control and layering measurements. Run this target with `check`. |
 
-Compare `grouped end labels` with `grouped label control` at the same
-node count to isolate the cost of labels in a complete layout. Use
-`grouped nested star` to measure edges that cross a group boundary.
+Compare `grouped end labels` and `grouped mixed labels` with
+`grouped label control` at the same node count. The mixed case alternates
+label heights. To measure packing alone, compare `label gaps blocked`
+with `label gaps clear`. The same number of labels retire in one batch,
+leaving either many small gaps or one contiguous space.
+
+Compare `placement index blocked` with `placement index dense` and
+`placement index sparse` to measure the cost of mapping port and edge
+indices into a subgraph. The blocked case clusters the keys of a
+multiplicative hash in a small part of the table.
+
+The `search` workloads hold the route fixed. Compare `search staggered`
+with `search nested` to vary how many grid lines cross each box. In
+`search tracks`, previous segments cross most vertical lines. The
+zero-budget control builds the index without expanding any states.
+
+Use `grouped nested star` to measure edges that cross a group boundary.
 The `grouped model order` case repeats a three-node graph with nested
 groups and edge labels. Compare it with `grouped model order default seed`
 to see how different ordering choices affect allocation.

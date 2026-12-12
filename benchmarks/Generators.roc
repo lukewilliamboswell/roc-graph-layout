@@ -466,6 +466,59 @@ Generators := [].{
 			)
 			sizes = ids.map(|i| { width: 24.F64, height: 14 + (i % 3).to_f64() * 2 })
 			{ positions: centers, sizes, gap: 1.F64 }
+		} else if name.ends_with("_outlier") or name.ends_with("_moved") or name == "grid_fraction" {
+			# The last point stretches one axis without moving the
+			# other boxes. In the moved case just one pair overlaps.
+			column = name.starts_with("column_")
+			ids = Generators.indices(n)
+			centers = ids.map(
+				|i| {
+					if name == "grid_fraction" {
+						Geom.point(
+							(i % 2).to_f64() * 64,
+							if i == 2 {
+								8
+							} else {
+								(i // 2).to_f64() * 64
+							},
+						)
+					} else {
+						along = if i == 0 and name.ends_with("_moved") {
+							4.F64
+						} else {
+							i.to_f64() * 17
+						}
+						across = if i + 1 == n {
+							n.to_f64() * 64
+						} else {
+							0.F64
+						}
+						if column {
+							Geom.point(across, along)
+						} else {
+							Geom.point(along, across)
+						}
+					}
+				},
+			)
+			sizes = ids.map(
+				|i| {
+					extent = 12 + (i % 2).to_f64() * 6
+					if column {
+						{ width: 16, height: extent }
+					} else {
+						{
+							width: extent,
+							height: if name == "grid_fraction" {
+								16.2
+							} else {
+								16
+							},
+						}
+					}
+				},
+			)
+			{ positions: centers, sizes, gap: 1.F64 }
 		} else if name.starts_with("pairs") or name == "column_pairs" or name == "mixed_row" or name == "mixed_column" {
 			ids = if name == "pairs_reverse" {
 				Generators.indices(n).map(|i| n - 1 - i)

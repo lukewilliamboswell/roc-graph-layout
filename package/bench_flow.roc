@@ -4,6 +4,7 @@ import star.Bench
 import star.Star
 import star.Target
 import LayeredFlow
+import LabelStrip
 import LayeredFlowImport
 import LayeredFlowInput
 import LayeredFlowLabels
@@ -48,7 +49,18 @@ target = Star.suite(
 				},
 			),
 		],
-	).append(labels("wide", Mixed)).append(
+	).concat([
+		label_gaps("blocked"),
+		label_gaps("clear"),
+		label_gaps("equal"),
+		label_gaps("varied"),
+		placement_index("dense"),
+		placement_index("reverse"),
+		placement_index("sparse"),
+		placement_index("scattered"),
+		placement_index("blocked"),
+		labels("wide", Mixed),
+	]).append(
 		Bench.workload({
 			name: "place and route independent copies",
 			cases: [8, 16, 32, 64],
@@ -121,3 +133,80 @@ labels = |kind, mode| Bench.workload({
 		result.nodes.fold(0.0, |sum, node| sum + node.margin.right + node.margin.bottom).to_u64_try() ?? 0
 	},
 })
+
+# Let every second label expire. A deeper label cannot fit in
+# any of the holes. The clear control frees one contiguous span.
+label_gaps : Str -> Target
+label_gaps = |name| Bench.workload({
+	name: "label gaps ${name}",
+	max_growth: Linear,
+	cases: [256.U64, 512, 1024, 2048, 4096, 8192, 16384, 32768],
+	setup: |n| List.repeat(0, n).map_with_index(
+		|_, i| {
+			initial = i < n // 2
+			{
+				low: if initial {
+					0.F64
+				} else {
+					1
+				},
+				high: if initial and (name == "clear" or i % 2 == 0) {
+					0.F64
+				} else {
+					2
+				},
+				depth: if initial or name == "equal" {
+					1.F64
+				} else if name == "varied" {
+					2.F64 + i.to_f64() / 8192
+				} else {
+					2
+				},
+			}
+		},
+	),
+	run: |boxes| LabelStrip.offsets(boxes, 0.5).last() ?? 0.F64,
+})
+
+# The blocked case concentrates the initial hash positions in
+# one eighth of the old table. The other cases keep the same count.
+placement_ids : Str, U64 -> List(U64)
+placement_ids = |kind, n| {
+	if kind == "blocked" {
+		var $ids = List.with_capacity(n)
+		for id in 0..<(16 * n) {
+			if id.times_wrap(11400714819323198485) % (2 * n + 1) < n // 4 {
+				$ids = $ids.append(id)
+				if $ids.len() == n {
+					break
+				}
+			}
+		}
+		return $ids
+	}
+	List.repeat(0, n).map_with_index(
+		|_, i| if kind == "dense" {
+			n + i
+		} else if kind == "reverse" {
+			n - 1 - i
+		} else if kind == "sparse" {
+			257 * i
+		} else {
+			16 * i
+		},
+	)
+}
+
+placement_index : Str -> Target
+placement_index = |name| Bench.workload({
+	name: "placement index ${name}",
+	max_growth: Linear,
+	cases: [128.U64, 256, 512, 1024, 2048, 4096, 8192, 16384],
+	setup: |n| placement_ids(name, n),
+	run: |ids| {
+		map = LayeredFlowPlace.inverse(ids)
+		ids.fold(0.U64, |sum, id| sum + LayeredFlowPlace.local_index(map, id))
+	},
+})
+
+expect [128.U64, 256, 512, 1024, 2048, 4096, 8192, 16384].all(|n| placement_ids("blocked", n).len() == n)
