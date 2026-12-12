@@ -6,6 +6,7 @@ import LayeredFlowLoops
 import LayeredFlowOrder
 import LayeredFlowPlace
 import LayeredFlowRandom
+import RouteSort
 
 ## Where layers go along the flow and how edges bend, as the input policy's layout
 ## engine routes them: each gap between layers gets as many vertical lanes
@@ -184,16 +185,22 @@ LayeredFlowRoute :: {}.{
 	no_dep : Dependency
 	no_dep = { source: 0, target: 0, weight: 0, critical: False, alive: False }
 
-	insert_sorted : List(F64), F64 -> List(F64)
-	insert_sorted = |list, value|
-		if list.contains(value) {
-			list
-		} else {
-			match list.find_first_index(|x| x > value) {
-				Ok(i) => list.take_first(i).append(value).concat(list.drop_first(i))
-				Err(_) => list.append(value)
+	## Collect ports in traversal order, then sort their positions once.
+	## Stability keeps the first representative of equal coordinates.
+	positions : List(F64) -> List(F64)
+	positions = |values| {
+		if values.len() < 2 or values.all(|x| x == (values.first() ?? 0)) {
+			return values.take_first(1)
+		}
+		var $out = List.with_capacity(values.len())
+		for i in RouteSort.by_value(values) {
+			value = values.get(i) ?? crash "missing port position"
+			if $out.is_empty() or ($out.last() ?? 0) != value {
+				$out = $out.append(value)
 			}
 		}
+		$out
+	}
 
 	with_extent : Segment -> Segment
 	with_extent = |s| {
@@ -370,7 +377,7 @@ LayeredFlowRoute :: {}.{
 		margin = critical_threshold.max(conflict_threshold)
 		active = LayeredFlowRoute.upto(segs.len()).keep_if(|i| !LayeredFlowRoute.straight(segs.get(i) ?? crash "missing lane segment"))
 		start = |i| (segs.get(i) ?? crash "missing lane segment").start
-		order = LayeredFlowGraph.sort_by(active, |a, b| if (start(a) < start(b)) -1 else if (start(a) > start(b)) 1 else 0)
+		order = RouteSort.by_value(active.map(start)).map(|k| active.get(k) ?? crash "missing active segment")
 		var $gap = { segs, deps: [], critical_threshold, conflict_threshold }
 		var $critical_count = 0
 		for k in 0..<order.len() {
@@ -425,21 +432,13 @@ LayeredFlowRoute :: {}.{
 		$out
 	}
 
-	## An ordered fan has nondecreasing starts and ends. Within each
-	## run, adjacent spans overlap and point the same way. Each overlap
-	## forces the same lane order because the outer ends are farther apart
-	## than both conflict thresholds. Nonadjacent dependencies are therefore
-	## transitive. If one endpoint ties, the opposite order still costs
-	## one extra crossing. Identical spans need the full tie-breaking pass.
-	## The runs meet across a gap with no dependency.
-	##
-	## Keep only the adjacent dependencies. This acyclic graph has the
-	## same longest paths and needs no random tie breaks.
-	fan_dependencies : List(Segment), F64, F64 -> [Some(Gap), None]
-	fan_dependencies = |segs, critical_threshold, conflict_threshold| {
+	## The common case has one port on each side and no identical
+	## spans. Emit dependencies directly when already in geometric order.
+	ordered_fan : List(Segment), F64, F64 -> [Some(Gap), None]
+	ordered_fan = |segs, critical_threshold, conflict_threshold| {
 		margin = critical_threshold.max(conflict_threshold)
 		var $previous = None
-		var $gap = { segs, deps: [], critical_threshold, conflict_threshold }
+		var $gap = { segs, deps: List.with_capacity(segs.len()), critical_threshold, conflict_threshold }
 		for i in 0..<segs.len() {
 			s = segs.get(i) ?? crash "missing fan segment"
 			if !LayeredFlowRoute.straight(s) {
@@ -453,22 +452,143 @@ LayeredFlowRoute :: {}.{
 						if s.start < prev.start or s.end < prev.end or (s.start == prev.start and s.end == prev.end) {
 							return None
 						}
-						if rising == prev.rising {
-							if s.start > prev.end {
+						if s.start > prev.end {
+							if rising == prev.rising and (s.start <= prev.end + margin or s.start - margin <= prev.end) {
 								return None
 							}
+						} else if rising == prev.rising {
 							$gap = if rising {
 								LayeredFlowRoute.add_dep($gap, prev.index, i, 1, False)
 							} else {
 								LayeredFlowRoute.add_dep($gap, i, prev.index, 1, False)
 							}
-						} else if rising or s.start <= prev.end {
+						} else {
 							return None
 						}
 					}
 				}
 				$previous = Some({ start: s.start, end: s.end, rising, index: i })
 			}
+		}
+		Some($gap)
+	}
+
+	## A fan can arrive in any port order. Order its spans by start,
+	## then end, retaining source order for equal spans. Straight segments
+	## have no dependencies.
+	fan_order : List(Segment) -> List(U64)
+	fan_order = |segs| {
+		at = |i| segs.get(i) ?? crash "missing lane segment"
+		active = LayeredFlowRoute.upto(segs.len()).keep_if(|i| !LayeredFlowRoute.straight(at(i)))
+		ordered = |ids, key| RouteSort.by_value(ids.map(key)).map(|k| ids.get(k) ?? crash "missing active segment")
+		ordered(ordered(active, |i| at(i).end), |i| at(i).start)
+	}
+
+	## A span has a group of ports at each end. Only use the fan when
+	## these groups lie farther apart than both conflict thresholds.
+	Fan : { rising : Bool, low_end : F64, high_start : F64 }
+
+	fan_ends : Segment, F64 -> [Some(Fan), None]
+	fan_ends = |s, margin| {
+		if s.incoming.is_empty() or s.outgoing.is_empty() {
+			return None
+		}
+		rising = (s.incoming.first() ?? 0) > (s.outgoing.first() ?? 0)
+		low_end = (if (rising) s.outgoing else s.incoming).last() ?? 0
+		high_start = (if (rising) s.incoming else s.outgoing).first() ?? 0
+		if low_end + margin >= high_start or high_start - margin <= low_end {
+			None
+		} else {
+			Some({ rising, low_end, high_start })
+		}
+	}
+
+	## In a run, the low and high groups both advance. When adjacent
+	## spans overlap, crossing the near ends costs at least two crossings,
+	## and crossing the far ends costs at most one (a shared port).
+	## All other dependencies point along that same chain. Between runs,
+	## disjoint spans pointing opposite ways have no conflicting ports.
+	fan_dependencies : List(Segment), F64, F64 -> [Some(Gap), None]
+	fan_dependencies = |segs, critical_threshold, conflict_threshold| {
+		match LayeredFlowRoute.ordered_fan(segs, critical_threshold, conflict_threshold) {
+			Some(gap) => return Some(gap)
+			None => {}
+		}
+		margin = critical_threshold.max(conflict_threshold)
+		order = LayeredFlowRoute.fan_order(segs)
+		index = |k| order.get(k) ?? crash "missing fan index"
+		at = |k| segs.get(index(k)) ?? crash "missing fan segment"
+		var $gap = { segs, deps: List.with_capacity(order.len()), critical_threshold, conflict_threshold }
+		var $previous = None
+		var $first = 0
+		while $first < order.len() {
+			a = at($first)
+			left = match LayeredFlowRoute.fan_ends(a, margin) {
+				None => return None
+				Some(f) => f
+			}
+			var $next = $first + 1
+			while $next < order.len() {
+				b = at($next)
+				if a.incoming != b.incoming or a.outgoing != b.outgoing {
+					break
+				}
+				$next = $next + 1
+			}
+			var $linked = False
+			if $next < order.len() {
+				b = at($next)
+				right = match LayeredFlowRoute.fan_ends(b, margin) {
+					None => return None
+					Some(f) => f
+				}
+				if b.start > a.end {
+					if left.rising == right.rising and (b.start <= a.end + margin or b.start - margin <= a.end) {
+						return None
+					}
+				} else {
+					shared_low = a.start == b.start and left.low_end == a.start and right.low_end == b.start
+					shared_high = a.end == b.end and left.high_start == a.end and right.high_start == b.end
+					if left.rising != right.rising or (left.low_end >= b.start and !shared_low) or (a.end >= right.high_start and !shared_high) {
+						return None
+					}
+					$linked = True
+				}
+			}
+			# Identical spans have reciprocal zero-weight dependencies.
+			# Cycle removal visits each tied group in input order. Sources
+			# receive increasing marks, sinks decreasing marks. It drains
+			# sinks first, so only a run's first group with a successor
+			# is a source. Isolated groups are sinks too.
+			source = if left.rising {
+				$previous == None and $linked
+			} else {
+				$previous != None and !$linked
+			}
+			for offset in 0..<($next - $first) {
+				i = index(
+					if left.rising == source {
+						$first + offset
+					} else {
+						$next - 1 - offset
+					},
+				)
+				match $previous {
+					None => {}
+					Some(prev) => {
+						$gap = if left.rising {
+							LayeredFlowRoute.add_dep($gap, prev, i, 1, False)
+						} else {
+							LayeredFlowRoute.add_dep($gap, i, prev, 1, False)
+						}
+					}
+				}
+				$previous = Some(i)
+			}
+			if !$linked {
+				$previous = None
+			}
+			$first = $next
 		}
 		Some($gap)
 	}
@@ -493,34 +613,24 @@ LayeredFlowRoute :: {}.{
 						port = LayeredFlowGraph.port(m0, q)
 						pos = LayeredFlowRoute.anchor(m0, q).y
 						$s = if port.side == East {
-							{ ..$s, ports: $s.ports.append(q), incoming: LayeredFlowRoute.insert_sorted($s.incoming, pos) }
+							{ ..$s, ports: $s.ports.append(q), incoming: $s.incoming.append(pos) }
 						} else {
-							{ ..$s, ports: $s.ports.append(q), outgoing: LayeredFlowRoute.insert_sorted($s.outgoing, pos) }
+							{ ..$s, ports: $s.ports.append(q), outgoing: $s.outgoing.append(pos) }
 						}
 						# Connected ports, depth first in edge order.
 						others = port.incoming.map(|e| LayeredFlowGraph.edge(m0, e).source).concat(port.outgoing.map(|e| LayeredFlowGraph.edge(m0, e).target))
 						$todo = $todo.concat(others.rev())
 					}
 				}
-				$segments = $segments.append(LayeredFlowRoute.with_extent($s))
+				$segments = $segments.append(LayeredFlowRoute.with_extent({ ..$s, incoming: LayeredFlowRoute.positions($s.incoming), outgoing: LayeredFlowRoute.positions($s.outgoing) }))
 			}
 		}
 		segments0 = $segments
 		min_diff = |values| {
-			sorted = LayeredFlowGraph.sort_by(values, |a, b| if (a < b) -1 else if (a > b) 1 else 0)
+			sorted = LayeredFlowRoute.positions(values)
 			var $best = 1.7976931348623157e308.F64
-			var $prev = None
-			for v in sorted {
-				match $prev {
-					Some(pv) if v != pv => {
-						$best = $best.min(v - pv)
-						$prev = Some(v)
-					}
-					Some(_) => {}
-					None => {
-						$prev = Some(v)
-					}
-				}
+			for i in 1..<sorted.len() {
+				$best = $best.min((sorted.get(i) ?? 0) - (sorted.get(i - 1) ?? 0))
 			}
 			$best
 		}
@@ -538,9 +648,10 @@ LayeredFlowRoute :: {}.{
 		}
 		(r2, to_fix) = LayeredFlowRoute.detect_cycles($gap, False, $random)
 		$random = r2
+		# Cycle detection returned indices into this fixed dependency table.
 		for k in to_fix {
 			d = $gap.deps.get(k) ?? LayeredFlowRoute.no_dep
-			$gap = { ..$gap, deps: if (d.weight == 0) $gap.deps.set(k, { ..d, alive: False }) ?? $gap.deps else $gap.deps.set(k, { ..d, source: d.target, target: d.source }) ?? $gap.deps }
+			$gap = { ..$gap, deps: if (d.weight == 0) $gap.deps.set(k, { ..d, alive: False }) ?? [] else $gap.deps.set(k, { ..d, source: d.target, target: d.source }) ?? [] }
 		}
 		gap = $gap
 		slots = LayeredFlowRoute.number(gap.segs, gap.deps.keep_if(|d| d.alive))
@@ -1323,7 +1434,7 @@ expect {
 	upper = [segment(30, 0), segment(31, 10), segment(32, 20)]
 	lower = [segment(33, 45), segment(34, 55), segment(35, 65)]
 	tied = [segment(30, 0), segment(30, 10), segment(30, 20), segment(34, 45), segment(34, 55), segment(34, 65)]
-	runs = [upper, lower, tied, [segment(0, 30), segment(10, 30), segment(20, 30)], [segment(30, 0), segment(35, 0)], upper.concat(lower), upper.append(segment(32.5, 32.5)).concat(lower), [segment(0, 10), segment(10, 20), segment(20, 30)]]
+	runs = [upper, upper.rev(), lower, lower.rev(), tied, [segment(0, 30), segment(10, 30), segment(20, 30)], [segment(30, 0), segment(35, 0)], upper.concat(lower), upper.append(segment(32.5, 32.5)).concat(lower), [segment(0, 10), segment(10, 20), segment(20, 30)]]
 	seed = LayeredFlowRandom.from_seed(1)
 	runs.all(
 		|segs| match LayeredFlowRoute.fan_dependencies(segs, 1, 4) {
@@ -1333,5 +1444,42 @@ expect {
 				LayeredFlowRoute.detect_cycles(full, True, seed) == (seed, []) and LayeredFlowRoute.detect_cycles(full, False, seed) == (seed, []) and LayeredFlowRoute.number(segs, fan.deps) == LayeredFlowRoute.number(segs, full.deps)
 			}
 		},
-	) and [upper.rev(), [segment(30, 0), segment(30, 0)], [segment(0, 20), segment(30, 10)], [segment(1, 2)]].all(|segs| LayeredFlowRoute.fan_dependencies(segs, 1, 4) == None)
+	) and [[segment(0, 20), segment(30, 10)], [segment(0, 30), segment(10, 20)], [segment(1, 2)]].all(|segs| LayeredFlowRoute.fan_dependencies(segs, 1, 4) == None)
+}
+
+## Equal spans at either end or inside a run must keep the cycle
+## pass's tie order, including when several runs arrive interleaved.
+expect {
+	segment = |incoming, outgoing| LayeredFlowRoute.with_extent({ ..LayeredFlowRoute.no_segment, incoming, outgoing })
+	a = segment([30], [0])
+	b = segment([40], [10])
+	c = segment([50], [20])
+	d = segment([60, 61], [90, 91])
+	e = segment([70, 71], [100, 101])
+	f = segment([80, 81], [110, 111])
+	mixed = [c, e, b, a, f, c, d, b, a, d, f, e]
+	seed = LayeredFlowRandom.from_seed(1)
+	runs = [[a, a], [f, f], [a, a, b, b, c, c], [f, e, f, d, e, d], mixed, mixed.rev(), mixed.append(segment([42], [42]))]
+	runs.all(
+		|segs| match LayeredFlowRoute.fan_dependencies(segs, 1, 4) {
+			None => False
+			Some(fan) => {
+				full = LayeredFlowRoute.dependencies(segs, 1, 4).gap
+				(random, removed) = LayeredFlowRoute.detect_cycles(full, False, seed)
+				kept = LayeredFlowRoute.upto(full.deps.len()).keep_if(|i| !removed.contains(i)).map(|i| full.deps.get(i) ?? LayeredFlowRoute.no_dep)
+				random == seed and fan.deps.len() < segs.len()
+					and LayeredFlowRoute.detect_cycles(full, True, seed) == (seed, [])
+					and LayeredFlowRoute.number(segs, fan.deps) == LayeredFlowRoute.number(segs, kept)
+			}
+		},
+	) and LayeredFlowRoute.fan_dependencies([a, a], 31, 4) == None
+		and LayeredFlowRoute.fan_dependencies([d, segment([60, 62], [95, 96])], 1, 4) == None
+}
+
+## Grouping ports sorts distinct coordinates while retaining the first
+## bit pattern at a tied position.
+expect {
+	zero = F64.from_bits(9223372036854775808)
+	LayeredFlowRoute.positions([]) == [] and LayeredFlowRoute.positions([2, 2, 2]) == [2]
+		and LayeredFlowRoute.positions([3, zero, 1, -1, 0, 1, 3]).map(|v| v.to_bits()) == [-1, zero, 1, 3].map(|v| v.to_bits())
 }
