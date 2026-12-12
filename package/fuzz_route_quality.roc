@@ -15,6 +15,9 @@ target = Fuzz.target_with({
 		Fuzz.example({ name: "parallel overlap", revision: "1", make: || [1, 1, 4] }),
 		Fuzz.example({ name: "coincident ports", revision: "1", make: || [2, 0, 20] }),
 		Fuzz.example({ name: "compact loop", revision: "1", make: || [2, 4, 20] }),
+		Fuzz.example({ name: "quarter-unit gap", revision: "1", make: || [2, 11, 20] }),
+		Fuzz.example({ name: "two loops at one port", revision: "1", make: || [2, 15, 20] }),
+		Fuzz.example({ name: "reverse port order", revision: "1", make: || [3, 1] }),
 	],
 	name: "graph-layout-route-quality",
 	generator: Fuzz.raw_bytes,
@@ -26,14 +29,15 @@ test : List(U8) -> Fuzz.Outcome
 test = |bytes| {
 	a = bytes.get(1) ?? 32
 	b = bytes.get(2) ?? 32
-	match (bytes.first() ?? 0) % 3 {
+	match (bytes.first() ?? 0) % 4 {
 		0 => check_corridor({
 			end_y: (a % 65).to_f64() - 32,
 			center_y: (b % 65).to_f64() - 32,
 			half_height: ((bytes.get(3) ?? 10) % 32).to_f64(),
 		})
-		1 => check_parallel(2 + (a % 4).to_u64(), b)
-		_ => check_loop(a, b.to_f64())
+		1 => check_parallel(2 + (a % 4).to_u64(), b, [])
+		2 => check_loop(a, b.to_f64())
+		_ => check_reversed_ports((1 + a % 3).to_f64() / 8)
 	}
 	Fuzz.keep
 }
@@ -129,8 +133,8 @@ check_corridor = |scene| {
 
 ## In an open channel, parallel edges can all take two turns without
 ## crossing or sharing their middle segment. Check both axes and signs.
-check_parallel : U64, U8 -> {}
-check_parallel = |count, orientation| {
+check_parallel : U64, U8, List(Route.AttachmentRule) -> {}
+check_parallel = |count, orientation, attachments| {
 	across = if orientation % 2 == 0 {
 		200
 	} else {
@@ -154,9 +158,26 @@ check_parallel = |count, orientation| {
 			edges: List.repeat({ from: 0, to: 1 }, count),
 		},
 		positions: [Geom.point(0, 0), end],
+		attachments,
 	})
 	if Metrics.crossings(routes) != 0 {
 		crash "check_parallel found an avoidable crossing in ${Str.inspect(routes)}"
+	}
+	for rule in attachments {
+		points = points_of(routes.get(rule.edge) ?? crash "check_parallel missing fixed edge")
+		match rule.attachment {
+			Fixed(port) => {
+				y = port.offset * 20 - 10
+				endpoint_ok = match rule.endpoint {
+					From => points.first() == Ok(Geom.point(10, y))
+					To => points.last() == Ok(Geom.point(190, 100 + y))
+				}
+				if !endpoint_ok {
+					crash "check_parallel moved a fixed attachment"
+				}
+			}
+			_ => crash "check_parallel expected a fixed attachment"
+		}
 	}
 	var $tracks = []
 	for route in routes {
@@ -183,6 +204,15 @@ check_parallel = |count, orientation| {
 	{}
 }
 
+check_reversed_ports : F64 -> {}
+check_reversed_ports = |upper| {
+	pair = |edge, offset| [
+		{ edge, endpoint: From, attachment: Fixed({ side: Right, offset }) },
+		{ edge, endpoint: To, attachment: Fixed({ side: Left, offset }) },
+	]
+	check_parallel(2, 0, pair(0, 1 - upper).concat(pair(1, upper)))
+}
+
 ## A loop at one fixed port must enclose area. A degenerate segment or
 ## a path that retraces itself has zero signed area on either axis.
 check_loop : U8, F64 -> {}
@@ -194,10 +224,22 @@ check_loop = |index, size| {
 		_ => (Right, Geom.point(size / 2, 0))
 	}
 	attachment = Fixed({ side, offset: 0.5 })
-	# An optional neighbour leaves sixteen units between the two
-	# clearance boxes. There is room for a shorter stem and a small loop.
-	compact = index // 4 % 2 == 1
-	distance = size / 2 + 34
+	# A neighbour leaves either eight units or a quarter unit between
+	# clearance boxes. A smaller loop can still fit in the gap.
+	scene = index // 4 % 4
+	compact = scene == 1 or scene == 2
+	count = if scene == 3 {
+		2
+	} else {
+		1
+	}
+	radius = 10 + Route.default_settings.obstacle_gap
+	room = if scene == 1 {
+		8
+	} else {
+		0.25
+	}
+	distance = size / 2 + Route.default_settings.obstacle_gap + radius + room
 	neighbour = match side {
 		Top => Geom.point(0, 0 - distance)
 		Bottom => Geom.point(0, distance)
@@ -214,32 +256,38 @@ check_loop = |index, size| {
 			} else {
 				[node]
 			},
-			edges: [{ from: 0, to: 0 }],
+			edges: List.repeat({ from: 0, to: 0 }, count),
 		},
 		positions: if compact {
 			[origin, neighbour]
 		} else {
 			[origin]
 		},
-		attachments: [
-			{ edge: 0, endpoint: From, attachment },
-			{ edge: 0, endpoint: To, attachment },
-		],
+		attachments: List.repeat({}, count).map_with_index(
+			|_, edge| [
+				{ edge, endpoint: From, attachment },
+				{ edge, endpoint: To, attachment },
+			],
+		).join(),
 	})
-	points = points_of(routes.first() ?? crash "check_loop lost its edge")
-	if points.first() != Ok(point) or points.last() != Ok(point) {
-		crash "check_loop moved a fixed port"
+	if Metrics.crossings(routes) > 0 or (count == 2 and routes.first() == routes.last()) {
+		crash "check_loop found crossing or identical loops at a single port"
 	}
-	radius = 10 + Route.default_settings.obstacle_gap
-	var $twice_area = 0.F64
-	for (a, b) in segments(points) {
-		if compact and a.x.min(b.x) < neighbour.x + radius and a.x.max(b.x) > neighbour.x - radius and a.y.min(b.y) < neighbour.y + radius and a.y.max(b.y) > neighbour.y - radius {
-			crash "check_loop crossed the neighbour's clearance boundary in ${Str.inspect(points)}"
+	for route in routes {
+		points = points_of(route)
+		if points.first() != Ok(point) or points.last() != Ok(point) {
+			crash "check_loop moved a fixed port"
 		}
-		$twice_area = $twice_area + a.x * b.y - b.x * a.y
-	}
-	if $twice_area == 0 {
-		crash "check_loop found a collapsed loop in ${Str.inspect(points)}"
+		var $twice_area = 0.F64
+		for (a, b) in segments(points) {
+			if compact and a.x.min(b.x) < neighbour.x + radius and a.x.max(b.x) > neighbour.x - radius and a.y.min(b.y) < neighbour.y + radius and a.y.max(b.y) > neighbour.y - radius {
+				crash "check_loop crossed the neighbour's clearance boundary in ${Str.inspect(points)}"
+			}
+			$twice_area = $twice_area + a.x * b.y - b.x * a.y
+		}
+		if $twice_area == 0 {
+			crash "check_loop found a collapsed loop in ${Str.inspect(points)}"
+		}
 	}
 	{}
 }
@@ -260,7 +308,7 @@ expect {
 expect {
 	for orientation in 0..<8 {
 		for count in 2..<6 {
-			check_parallel(count, orientation.to_u8_wrap())
+			check_parallel(count, orientation.to_u8_wrap(), [])
 		}
 	}
 	True
@@ -283,4 +331,55 @@ expect {
 		check_loop(side.to_u8_wrap(), 20)
 	}
 	True
+}
+
+## fuzz regression: edge order reversed the fixed port order and caused
+## two avoidable crossings.
+expect {
+	check_reversed_ports(0.25)
+	True
+}
+
+## fuzz regression: shrinking a loop a fixed number of times still cut
+## into an obstacle across a quarter-unit gap.
+expect {
+	for side in 8..<12 {
+		check_loop(side.to_u8_wrap(), 20)
+	}
+	True
+}
+
+## fuzz regression: two loops sharing the same port crossed each other
+## outside their common stem.
+expect {
+	for side in 12..<16 {
+		check_loop(side.to_u8_wrap(), 20)
+	}
+	True
+}
+
+## fuzz regression: self-loops ignored exact waypoints. A loop at the
+## right port must reach the requested point before it returns.
+expect {
+	point = Geom.point(70, 0)
+	attachment = Fixed({ side: Right, offset: 0.5 })
+	routes = routes_for({
+		..Route.default_input,
+		graph: {
+			nodes: [{ width: 20, height: 20 }],
+			edges: [{ from: 0, to: 0 }],
+		},
+		positions: [Geom.point(0, 0)],
+		attachments: [
+			{ edge: 0, endpoint: From, attachment },
+			{ edge: 0, endpoint: To, attachment },
+		],
+		waypoints: [{ edge: 0, points: [point] }],
+	})
+	points = points_of(routes.first() ?? crash "missing self-loop")
+	port = Geom.point(10, 0)
+	points.first() == Ok(port) and points.last() == Ok(port) and segments(points).any(
+		|(a, b)| a.x.min(b.x) <= point.x and point.x <= a.x.max(b.x)
+			and a.y.min(b.y) <= point.y and point.y <= a.y.max(b.y),
+	)
 }
