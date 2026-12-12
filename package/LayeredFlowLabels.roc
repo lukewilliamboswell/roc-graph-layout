@@ -1,4 +1,5 @@
 import LabelStrip
+import RouteSort
 import Geom
 import LayeredFlowGraph
 import LayeredFlowPlace
@@ -159,56 +160,47 @@ LayeredFlowLabels :: {}.{
 	## follow the side in ascending order.
 	sort : List(Key) -> List(Key)
 	sort = |keys| {
+		first = keys.first() ?? return keys
 		var $ordered = True
 		var $reverse = True
-		var $previous = 0 - F64.infinity
-		for entry in keys {
+		var $ties = False
+		var $previous = first.key
+		for i in 1..<keys.len() {
+			entry = keys.get(i) ?? crash "missing label key"
 			$ordered = $ordered and entry.key >= $previous
-			$reverse = $reverse and ($previous == 0 - F64.infinity or entry.key < $previous)
+			$reverse = $reverse and entry.key <= $previous
+			if !$ordered and !$reverse {
+				break
+			}
+			$ties = $ties or entry.key == $previous
 			$previous = entry.key
 		}
 		if $ordered {
 			return keys
 		}
 		if $reverse {
-			return keys.rev()
-		}
-		var $source = keys
-		var $target = List.repeat({ key: 0, index: 0 }, keys.len())
-		var $width = 1
-		while $width < keys.len() {
-			var $start = 0
-			while $start < keys.len() {
-				middle = ($start + $width).min(keys.len())
-				end = (middle + $width).min(keys.len())
-				var $a = $start
-				var $b = middle
-				for out in $start..<end {
-					left = $source.get($a) ?? { key: 0, index: 0 }
-					right = $source.get($b) ?? { key: 0, index: 0 }
-					use_left = $a < middle and ($b >= end or left.key <= right.key)
-					$target = $target.set(
-						out,
-						if use_left {
-							left
-						} else {
-							right
-						},
-					) ?? []
-					if use_left {
-						$a = $a + 1
-					} else {
-						$b = $b + 1
-					}
-				}
-				$start = end
+			if !$ties {
+				return keys.rev()
 			}
-			buffer = $source
-			$source = $target
-			$target = buffer
-			$width = $width * 2
+			# Reverse runs without reversing ties within each run.
+			var $sorted = List.with_capacity(keys.len())
+			var $end = keys.len()
+			while $end > 0 {
+				var $start = $end - 1
+				last = keys.get($start) ?? crash "missing descending key"
+				while $start > 0 and (keys.get($start - 1) ?? crash "missing earlier key").key == last.key {
+					$start = $start - 1
+				}
+				for i in $start..<$end {
+					$sorted = $sorted.append(keys.get(i) ?? crash "missing tied key")
+				}
+				$end = $start
+			}
+			return $sorted
 		}
-		$source
+		# Coordinate sorting preserves the order of ties, including
+		# both signs of zero. Carry the cell index through unchanged.
+		RouteSort.by_value(keys.map(|entry| entry.key)).map(|i| keys.get(i) ?? crash "missing label key")
 	}
 
 	## Pack each side independently, then put the cells back in port order.
@@ -324,4 +316,20 @@ expect {
 	keys = [{ key: 3.F64, index: 0.U64 }, { key: 2, index: 1 }, { key: 2, index: 2 }, { key: 1, index: 3 }]
 	LayeredFlowLabels.sort(keys).map(|k| k.index) == [3, 1, 2, 0]
 		and LayeredFlowLabels.sort(keys.drop_first(2)).map(|k| k.index) == [3, 2]
+}
+
+## A distant coordinate sends a descending group with ties through
+## the clustered-coordinate path. Each tied pair retains port order.
+expect {
+	keys = List.repeat(0, 512).map_with_index(
+		|_, i| { key: ((511 - i) // 2).to_f64(), index: i },
+	).append({ key: 1e30, index: 512 })
+	order = LayeredFlowLabels.sort(keys)
+	order.map_with_index(
+		|entry, i| if i == 512 {
+			entry.index == i
+		} else {
+			entry.index == 510 - 2 * (i // 2) + i % 2
+		},
+	).all(|ordered| ordered)
 }

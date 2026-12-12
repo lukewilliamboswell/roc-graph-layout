@@ -544,3 +544,11 @@ expect {
 	)
 	LabelStrip.offsets(spans, 0.1).map(|x| x.to_bits()) == LabelStrip.mixed_depth(spans, 0.1).map(|x| x.to_bits())
 }
+
+## A positive depth can disappear when added to a large offset.
+## The last label still starts beyond the second one, even though
+## adding its depth to the second label's start rounds back there.
+expect {
+	spans = [1e30.F64, 1e30, 1].map(|depth| { low: 0, high: 1, depth })
+	LabelStrip.offsets(spans, 0.5) == [0, 1e30, 2e30]
+}
