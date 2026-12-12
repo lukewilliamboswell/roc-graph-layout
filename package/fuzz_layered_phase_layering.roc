@@ -54,20 +54,8 @@ check = |_, _, m| {
 	Ok({})
 }
 
-within : Input, Input, U64, U64 -> Bool
-# TODO: https://github.com/roc-lang/roc/issues/13214
-# Restore LayeredFlowFuzz.within_bound(small, large) after the upstream fix.
-# The original limit is 8 * small + 8192; this target alone temporarily uses
-# 13 * small + 8192 for the DEV allocation regression. It also applies when
-# this target is built with LLVM; other targets keep their original limits.
-# Before reverting, run all three retained examples and the 200-input seed-1
-# campaign with the original bound, then compare native geometry/scale controls.
-within = |_, _, small, large| large <= 13 * small + 8192
-
-## Cost: `LayeredFlowFuzz.copies` copies of the statements must not cost
-## more than 13 times the allocations of `LayeredFlowFuzz.base_copies`
-## copies plus 8192 calls (temporarily, while roc-lang/roc#13214 is open).
-## The phase must still free everything it allocates.
+## Four times as many copies must stay within the shared growth bound.
+## The phase must free everything it allocates.
 test! : List(U8) => Fuzz.Outcome
 test! = |bytes| {
 	outcome = test(bytes)
@@ -85,7 +73,7 @@ test! = |bytes| {
 					{}
 				},
 			)
-			if !within(small_input, large_input, allocation_calls(small_cost.stats), allocation_calls(large_cost.stats)) {
+			if !LayeredFlowFuzz.within_bound(allocation_calls(small_cost.stats), allocation_calls(large_cost.stats)) {
 				crash "layering: ${LayeredFlowFuzz.copies.to_str()} copies took ${allocation_calls(large_cost.stats).to_str()} allocations, against ${allocation_calls(small_cost.stats).to_str()} for ${LayeredFlowFuzz.base_copies.to_str()}"
 			}
 		}
@@ -128,27 +116,24 @@ expect {
 	True
 }
 
-# The previous counter included both allocation and reallocation calls.
-# Keep the existing growth bounds on that same quantity.
+# Both allocations and reallocations count toward the shared growth bound.
 allocation_calls : Star.Stats -> U64
 allocation_calls = |stats| stats.allocs + stats.reallocs
 
 ## fuzz regression: dense virtual layers keep source-index alignment and
-## deterministic geometry; the named example also enforces the allocation bound.
+## deterministic geometry. The named example also checks allocation growth.
 expect match test([10, 10, 3, 8]) {
 	Keep => True
 	Reject => False
 }
 
-## fuzz regression: mixed real/virtual cyclic layers stay deterministic;
-## the named example retains the unresolved compiler allocation-growth case.
+## fuzz regression: mixed real and virtual cyclic layers stay deterministic.
 expect match test([43, 10, 10]) {
 	Keep => True
 	Reject => False
 }
 
-## fuzz regression: the 12x trial still exceeded its cost allowance for mixed
-## cyclic layers. Retain geometry/determinism checks and the named cost seed.
+## fuzz regression: dense cyclic layers preserve source-index alignment.
 expect match test([254, 197, 254, 10]) {
 	Keep => True
 	Reject => False
