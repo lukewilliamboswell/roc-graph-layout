@@ -28,12 +28,18 @@ LayeredFlow :: {}.{
 			g = $order.get($i) ?? 0
 			$i = $i + 1
 			graph = LayeredFlowGraph.graph(m, g)
-			for n in graph.nodes.concat(graph.layers.fold([], |acc, l| acc.concat(l))) {
-				node = LayeredFlowGraph.node(m, n)
-				for inside in [node.nested, node.inner] {
-					if inside < $seen.len() and !($seen.get(inside) ?? True) {
-						$seen = $seen.set(inside, True) ?? []
-						$order = $order.append(inside)
+			# Visit unlayered nodes first, then each layer in order.
+			for list in 0..<(graph.layers.len() + 1) {
+				nodes = if (list == 0) graph.nodes else graph.layers.get(list - 1) ?? []
+				for n in nodes {
+					node = LayeredFlowGraph.node(m, n)
+					if node.nested < $seen.len() and !($seen.get(node.nested) ?? True) {
+						$seen = $seen.set(node.nested, True) ?? []
+						$order = $order.append(node.nested)
+					}
+					if node.inner < $seen.len() and !($seen.get(node.inner) ?? True) {
+						$seen = $seen.set(node.inner, True) ?? []
+						$order = $order.append(node.inner)
 					}
 				}
 			}
@@ -181,7 +187,8 @@ LayeredFlow :: {}.{
 				po = $origins.get(parent.graph) ?? { x: 0, y: 0 }
 				{ x: po.x + parent.x, y: po.y + parent.y }
 			}
-			$origins = $origins.set(g, { x: base.x + graph.offset_x + graph.padding.left, y: base.y + graph.offset_y + graph.padding.top }) ?? $origins
+			# bottom_up visits only graph indices.
+			$origins = $origins.set(g, { x: base.x + graph.offset_x + graph.padding.left, y: base.y + graph.offset_y + graph.padding.top }) ?? []
 		}
 		$origins
 	}

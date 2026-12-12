@@ -344,16 +344,30 @@ LayeredFlowPlace :: {}.{
 
 	neighbours : Model, U64, List(U64), Bool -> List({ node : U64, edge : U64 })
 	neighbours = |m, n, index, left| {
-		layer = LayeredFlowGraph.node(m, n).layer
-		edges = if (left) LayeredFlowGraph.incoming(m, n) else LayeredFlowGraph.outgoing(m, n)
-		pairs = edges.keep_if(
-			|e| {
+		node = LayeredFlowGraph.node(m, n)
+		var $pairs = []
+		var $ordered = True
+		var $last = 0
+		# Visit in port order so ties retain their original order. A
+		# self-loop always has both ends in the same layer.
+		for p in node.ports {
+			port = LayeredFlowGraph.port(m, p)
+			edges = if (left) port.incoming else port.outgoing
+			for e in edges {
 				other = if (left) LayeredFlowGraph.source_node(m, e) else LayeredFlowGraph.target_node(m, e)
-				!LayeredFlowGraph.is_self_loop(m, e) and LayeredFlowGraph.node(m, other).layer != layer
-			},
-		).map(|e| { node: if (left) LayeredFlowGraph.source_node(m, e) else LayeredFlowGraph.target_node(m, e), edge: e })
+				if LayeredFlowGraph.node(m, other).layer != node.layer {
+					position = index.get(other) ?? 0
+					$ordered = $ordered and position >= $last
+					$last = position
+					$pairs = $pairs.append({ node: other, edge: e })
+				}
+			}
+		}
+		if $ordered {
+			return $pairs
+		}
 		LayeredFlowGraph.sort_by(
-			pairs,
+			$pairs,
 			|a, b| {
 				ia = index.get(a.node) ?? 0
 				ib = index.get(b.node) ?? 0
@@ -575,29 +589,38 @@ LayeredFlowPlace :: {}.{
 		bal : Layout,
 
 		## Class graph: per sink node, outgoing (target, separation) and indegree.
+		class_of : List(U64),
 		classes : List({ node : U64, out : List({ target : U64, sep : F64 }), indegree : U64, shift : [None, Some(F64)] }),
 		finished : List(Bool),
 		queue : List({ free : U64, is_root : Bool }),
 	}
 
 	class_index : Compaction, U64 -> (Compaction, U64)
-	class_index = |c, sink|
-		match c.classes.find_first_index(|x| x.node == sink) {
-			Ok(i) => (c, i)
-			Err(_) => ({ ..c, classes: c.classes.append({ node: sink, out: [], indegree: 0, shift: None }) }, c.classes.len())
+	class_index = |c, sink| {
+		existing = c.class_of.get(sink) ?? LayeredFlowGraph.nil
+		if existing != LayeredFlowGraph.nil {
+			(c, existing)
+		} else {
+			# Sinks are node indices. Allocate this inverse map only
+			# when the first constraint crosses two classes.
+			indices = if (c.class_of.is_empty()) List.repeat(LayeredFlowGraph.nil, c.finished.len()) else c.class_of
+			i = c.classes.len()
+			({ ..c, class_of: indices.set(sink, i) ?? [], classes: c.classes.append({ node: sink, out: [], indegree: 0, shift: None }) }, i)
 		}
+	}
 
 	horizontal_compaction : Model, U64, Info, Layout -> Layout
 	horizontal_compaction = |m, g, ni, bal0| {
 		size = m.nodes.len()
 		inf = if (bal0.down) F64.infinity else 0 - F64.infinity
 		layers = if (bal0.right) ni.layers else ni.layers.rev()
-		var $c = { bal: bal0, classes: [], finished: List.repeat(False, size), queue: [] }
+		spacing = LayeredFlowGraph.graph(m, g).spacing
+		var $c = { bal: bal0, class_of: [], classes: [], finished: List.repeat(False, size), queue: [] }
 		for layer in layers {
 			nodes = if (bal0.down) layer else layer.rev()
 			for v in nodes {
 				if ($c.bal.root.get(v) ?? v) == v {
-					$c = LayeredFlowPlace.place_block(m, g, ni, $c, v)
+					$c = LayeredFlowPlace.place_block({ model: m, spacing, info: ni, root: v }, $c)
 				}
 			}
 		}
@@ -657,12 +680,11 @@ LayeredFlowPlace :: {}.{
 		LayeredFlowPlace.post_process(m, ni, { ..$c, bal: $bal })
 	}
 
-	place_block : Model, U64, Info, Compaction, U64 -> Compaction
-	place_block = |m, g, ni, c0, root| {
+	place_block : { model : Model, spacing : LayeredFlowGraph.Spacing, info : Info, root : U64 }, Compaction -> Compaction
+	place_block = |{ model: m, spacing: spacing_of, info: ni, root }, c0| {
 		if c0.bal.placed.get(root) ?? True {
 			return c0
 		}
-		spacing_of = LayeredFlowGraph.graph(m, g).spacing
 		down = c0.bal.down
 		initial_threshold = if down {
 			0 - F64.infinity
@@ -753,9 +775,11 @@ LayeredFlowPlace :: {}.{
 						(c2, si) = LayeredFlowPlace.class_index($c, bal.sink.get($root) ?? $root)
 						(c3, ti) = LayeredFlowPlace.class_index(c2, bal.sink.get(neighbor_root) ?? neighbor_root)
 						source_cls = c3.classes.get(si) ?? { node: 0, out: [], indegree: 0, shift: None }
-						c4 = { ..c3, classes: c3.classes.set(si, { ..source_cls, out: source_cls.out.append({ target: ti, sep: required }) }) ?? c3.classes }
-						target_cls = c4.classes.get(ti) ?? source_cls
-						$c = { ..c4, classes: c4.classes.set(ti, { ..target_cls, indegree: target_cls.indegree + 1 }) ?? c4.classes }
+						# Release the stored reference before extending this class's edge list.
+						cleared = c3.classes.set(si, { ..source_cls, out: [] }) ?? []
+						c4 = { ..c3, classes: cleared.set(si, { ..source_cls, out: source_cls.out.append({ target: ti, sep: required }) }) ?? [] }
+						target_cls = c4.classes.get(ti) ?? crash "missing target class"
+						$c = { ..c4, classes: c4.classes.set(ti, { ..target_cls, indegree: target_cls.indegree + 1 }) ?? [] }
 					}
 				} else {
 					(c1, t) = LayeredFlowPlace.threshold(m, $c, $thresh, $root, $current)
@@ -801,30 +825,30 @@ LayeredFlowPlace :: {}.{
 	## Pick the edge a block end straightens: returns (has edges, edge).
 	pick_edge : Model, Compaction, U64, Bool -> { has_edges : Bool, edge : U64 }
 	pick_edge = |m, c, free, is_root| {
-		edges = if is_root {
-			if (c.bal.right) LayeredFlowGraph.incoming(m, free) else LayeredFlowGraph.outgoing(m, free)
-		} else if !c.bal.right {
-			LayeredFlowGraph.incoming(m, free)
-		} else {
-			LayeredFlowGraph.outgoing(m, free)
-		}
 		free_root = c.bal.root.get(free) ?? free
+		if c.bal.su.get(free_root) ?? False {
+			return { has_edges: False, edge: LayeredFlowPlace.nil }
+		}
+		incoming = is_root == c.bal.right
 		only_dummies = c.bal.od.get(free_root) ?? True
+		node = LayeredFlowGraph.node(m, free)
 		var $has = False
-		var $found = LayeredFlowPlace.nil
-		for e in edges {
-			if $found == LayeredFlowPlace.nil {
-				in_layer = LayeredFlowGraph.node(m, LayeredFlowGraph.source_node(m, e)).layer == LayeredFlowGraph.node(m, LayeredFlowGraph.target_node(m, e)).layer
-				if (only_dummies or !in_layer) and !(c.bal.su.get(free_root) ?? False) {
+		# The adjacency lists already give the endpoint on this side.
+		# Stop at the first usable edge, preserving port and edge order.
+		for p in node.ports {
+			port = LayeredFlowGraph.port(m, p)
+			edges = if (incoming) port.incoming else port.outgoing
+			for e in edges {
+				other = if (incoming) LayeredFlowGraph.source_node(m, e) else LayeredFlowGraph.target_node(m, e)
+				if only_dummies or LayeredFlowGraph.node(m, other).layer != node.layer {
 					$has = True
-					other = if (LayeredFlowGraph.source_node(m, e) == free) LayeredFlowGraph.target_node(m, e) else LayeredFlowGraph.source_node(m, e)
 					if c.finished.get(c.bal.root.get(other) ?? other) ?? False {
-						$found = e
+						return { has_edges: True, edge: e }
 					}
 				}
 			}
 		}
-		{ has_edges: $has or $found != LayeredFlowPlace.nil, edge: $found }
+		{ has_edges: $has, edge: LayeredFlowPlace.nil }
 	}
 
 	bound : Model, Compaction, U64, Bool -> (Compaction, F64)
@@ -873,15 +897,10 @@ LayeredFlowPlace :: {}.{
 			$head = $head + 1
 			pick = LayeredFlowPlace.pick_edge(m, $c, pp.free, pp.is_root)
 			if pick.edge != LayeredFlowPlace.nil {
-				free_root = $c.bal.root.get(pp.free) ?? pp.free
-				only_dummies = $c.bal.od.get(free_root) ?? True
-				in_layer = LayeredFlowGraph.node(m, LayeredFlowGraph.source_node(m, pick.edge)).layer == LayeredFlowGraph.node(m, LayeredFlowGraph.target_node(m, pick.edge)).layer
-				if only_dummies or !in_layer {
-					(bal, moved) = LayeredFlowPlace.straighten(m, ni, $c.bal, pp.free, pick.edge)
-					$c = { ..$c, bal }
-					if !moved {
-						$stack = $stack.append({ free: pp.free, edge: pick.edge })
-					}
+				(bal, moved) = LayeredFlowPlace.straighten(m, ni, $c.bal, pp.free, pick.edge)
+				$c = { ..$c, bal }
+				if !moved {
+					$stack = $stack.append({ free: pp.free, edge: pick.edge })
 				}
 			}
 		}
@@ -1335,4 +1354,24 @@ expect {
 			local.model.nodes.len() == m.nodes.len()
 				and LayeredFlowPlace.brandes_koepf(input, 0) == LayeredFlowPlace.place_graph(input, 0)
 	}
+}
+
+## Equal destinations keep port order in both sorted and unsorted inputs.
+## Neither a loop nor another edge in the source layer is a neighbour.
+expect {
+	source = { ..LayeredFlowGraph.blank_node, layer: 0, ports: [0, 1] }
+	target = { ..LayeredFlowGraph.blank_node, layer: 1 }
+	port = |n| { ..LayeredFlowGraph.blank_port, node: n }
+	edge = |p, q| { ..LayeredFlowGraph.blank_edge, source: p, target: q }
+	model = {
+		graphs: [LayeredFlowGraph.blank_graph],
+		nodes: [source, target, target, { ..LayeredFlowGraph.blank_node, layer: 0 }],
+		ports: [{ ..port(0), outgoing: [3, 2, 1] }, { ..port(0), outgoing: [0, 4] }, port(1), port(2), port(3)],
+		edges: [edge(1, 3), edge(0, 2), edge(0, 4), edge(0, 0), edge(1, 2)],
+		loops: [],
+	}
+	a = { node: 1, edge: 1 }
+	b = { node: 2, edge: 0 }
+	c = { node: 1, edge: 4 }
+	LayeredFlowPlace.neighbours(model, 0, [0, 0, 0, 1], False) == [a, b, c] and LayeredFlowPlace.neighbours(model, 0, [0, 1, 0, 1], False) == [b, a, c]
 }

@@ -139,6 +139,7 @@ LayeredFlowOrder :: {}.{
 		var $graphs = [root]
 		var $i = 0
 		var $sweep_on = []
+		var $paths = []
 		while $i < $graphs.len() {
 			g = $graphs.get($i) ?? 0
 			$i = $i + 1
@@ -148,10 +149,16 @@ LayeredFlowOrder :: {}.{
 			$s = LayeredFlowOrder.note($s, "rand 1 ${if (relative) "1" else "0"}")
 			children = order.fold([], |acc, layer| acc.concat(layer.keep_if(|n| LayeredFlowGraph.node($s.model, n).nested != LayeredFlowOrder.nil).map(|n| LayeredFlowGraph.node($s.model, n).nested)))
 			parent = if (g == root) LayeredFlowOrder.nil else LayeredFlowGraph.graph($s.model, g).parent
+			(independent, paths) = if g == root {
+				(True, $paths)
+			} else {
+				LayeredFlowOrder.bottom_up({ model: $s.model, graph: g, order }, $paths)
+			}
+			$paths = paths
 			holder_value = {
 				graph: g,
 				parent,
-				bottom_up: g == root or LayeredFlowOrder.bottom_up($s.model, g, order),
+				bottom_up: independent,
 				children,
 				external_ports: LayeredFlowGraph.graph($s.model, g).external_ports,
 				distributor: if (relative) NodeRelative else LayerTotal,
@@ -173,10 +180,10 @@ LayeredFlowOrder :: {}.{
 				}
 			}
 			if holder_value.bottom_up {
-				$sweep_on = [g].concat($sweep_on)
+				$sweep_on = $sweep_on.append(g)
 			}
 		}
-		for g in $sweep_on {
+		for g in $sweep_on.rev() {
 			h = LayeredFlowOrder.holder($s, g)
 			if !h.order.is_empty() {
 				$s = LayeredFlowOrder.compare_randomized($s, g)
@@ -211,29 +218,35 @@ LayeredFlowOrder :: {}.{
 		if (k < s.holders.len()) { ..s, holders: s.holders.set(k, h) ?? [] } else s
 	}
 
+	Paths : { graph : U64, edges : I64, hier : I64, random : I64 }
+
 	## Whether a subgraph is ordered on its own before its parent (the engine's
 	## "bottom up" decision) rather than swept into from the parent.
-	bottom_up : Model, U64, List(List(U64)) -> Bool
-	bottom_up = |m, g, order| {
+	bottom_up : { model : Model, graph : U64, order : List(List(U64)) }, List(Paths) -> (Bool, List(Paths))
+	bottom_up = |{ model: m, graph: g, order }, paths| {
 		parent = LayeredFlowGraph.graph(m, g).parent
 		if parent == LayeredFlowOrder.nil {
-			True
+			(True, paths)
 		} else {
 			pnode = LayeredFlowGraph.node(m, parent)
 			east = pnode.ports.count_if(|p| LayeredFlowGraph.port(m, p).side == East)
 			west = pnode.ports.count_if(|p| LayeredFlowGraph.port(m, p).side == West)
 			if pnode.port_constraints == FixedOrder or pnode.port_constraints == FixedPos or (east < 2 and west < 2) {
-				True
+				(True, paths)
 			} else {
 				# Paths from nodes the engine would place at random versus paths from
 				# the subgraph's border.
-				var $info = []
-				get = |table, n|
-					match table.find_first(|x| x.node == n) {
-						Ok(x) => x
-						Err(_) => { node: n, edges: 0, hier: 0, random: 0 }
-					}
-				put = |table, x| table.drop_if(|y| y.node == x.node).append(x)
+				# Reuse a single node-indexed table across subgraphs. A graph
+				# stamp makes stale entries read as zero without clearing the
+				# entire model for every subgraph.
+				zero = { graph: g, edges: 0, hier: 0, random: 0 }
+				var $info = if paths.is_empty() {
+					List.repeat(zero, m.nodes.len())
+				} else paths
+				get = |table, n| {
+					entry = table.get(n) ?? zero
+					if (entry.graph == g) entry else zero
+				}
 				var $to_random = 0.I64
 				var $to_hier = 0
 				has_connected = |n, side| LayeredFlowGraph.ports_on(m, n, side).any(|p| LayeredFlowGraph.degree(LayeredFlowGraph.port(m, p)) > 0)
@@ -255,23 +268,27 @@ LayeredFlowOrder :: {}.{
 						} else if !has_connected(n, East) {
 							$to_random = $to_random + $cur.edges
 						}
-						$info = put($info, $cur)
+						# Layer nodes are indices in the fixed model.
+						$info = $info.set(n, $cur) ?? []
 						for e in LayeredFlowGraph.outgoing(m, n) {
 							$to_random = $to_random + $cur.random
 							$to_hier = $to_hier + $cur.hier
 							t = LayeredFlowGraph.target_node(m, e)
-							ti = get($info, t)
-							$info = put($info, { ..ti, hier: ti.hier + $cur.hier, random: ti.random + $cur.random, edges: ti.edges + $cur.edges + 1 })
+							if t < $info.len() {
+								ti = get($info, t)
+								$info = $info.set(t, { ..ti, hier: ti.hier + $cur.hier, random: ti.random + $cur.random, edges: ti.edges + $cur.edges + 1 }) ?? []
+							}
 						}
 					}
 				}
 				all = $to_random + $to_hier
-				if all == 0 {
+				decision = if all == 0 {
 					True
 				} else {
 					normalized = ($to_random.to_f64() - $to_hier.to_f64()) / all.to_f64()
 					normalized >= 0.1.F64
 				}
+				(decision, $info)
 			}
 		}
 	}
@@ -1192,4 +1209,23 @@ expect {
 	before = test_ids(r.setup, r.model)
 	after = test_ids(r.setup, LayeredFlowOrder.minimize(r.model, True))
 	before.len() == after.len() and List.map2(before, after, |x, y| x.len() == y.len() and x.all(|n| y.contains(n))).all(|ok| ok)
+}
+
+## A previous subgraph's path counts cannot influence the next decision,
+## even when a destination has two incoming edges from the same port.
+expect {
+	parent = { ..LayeredFlowGraph.blank_node, ports: [0, 1] }
+	source = { ..LayeredFlowGraph.blank_node, graph: 1, ports: [2] }
+	target = { ..LayeredFlowGraph.blank_node, graph: 1, ports: [3] }
+	east = { ..LayeredFlowGraph.blank_port, side: East, node: 0 }
+	model = {
+		graphs: [LayeredFlowGraph.blank_graph, { ..LayeredFlowGraph.blank_graph, parent: 0 }],
+		nodes: [parent, source, target],
+		ports: [east, east, { ..east, node: 1, outgoing: [0, 1] }, { ..LayeredFlowGraph.blank_port, side: West, node: 2, incoming: [0, 1] }],
+		edges: List.repeat({ ..LayeredFlowGraph.blank_edge, source: 2, target: 3 }, 2),
+		loops: [],
+	}
+	stale = List.repeat({ graph: 0, edges: 9, hier: 10, random: 0 }, 3)
+	(decision, counts) = LayeredFlowOrder.bottom_up({ model, graph: 1, order: [[1], [2]] }, stale)
+	decision and counts.get(2) == Ok({ graph: 1, edges: 2, hier: 0, random: 2 })
 }
