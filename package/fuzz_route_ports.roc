@@ -161,12 +161,24 @@ test! = |bytes| {
 }
 
 target = Fuzz.target_with!({
-	examples: [],
+	examples: [
+		Fuzz.example({ name: "sorted-shared-port", revision: "1", make: || [93] }),
+	],
 	name: "graph-layout-route-ports",
 	generator: Fuzz.raw_bytes,
 	test!,
 	show: |bytes| Str.inspect({ ends: ends(bytes, 1), pairs: pairs(bytes, 1) }),
 })
+
+## fuzz regression: eight consecutive groups of 29 sorted ends need no merge.
+expect {
+	[1.U64, 8].all(
+		|copies| {
+			items = ends([93], copies)
+			ranked(items) == reference_ranks(items)
+		},
+	)
+}
 
 expect {
 	List.repeat(0, 96).map_with_index(|_, i| i).all(

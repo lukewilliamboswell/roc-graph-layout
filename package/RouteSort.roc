@@ -1,6 +1,5 @@
 ## Internal deterministic sorting for the router. A bottom-up merge sort
-## whose cost is `n log n` for every input order, including sorted,
-## reverse-sorted and equal-key inputs.
+## with a linear check for ordered input and an `n log n` worst case.
 RouteSort :: {}.{
 
 	## The positions `0..<count` ordered by `less`; positions that neither
@@ -13,6 +12,18 @@ RouteSort :: {}.{
 		# Prepare short stable runs in place, moving only inversions.
 		run = 8.U64
 		var $start = 0
+		if count > run {
+			# Skip complete ordered runs. An inversion between two runs
+			# is handled by the merge, even if both runs are ordered.
+			var $next = 1.U64
+			while $next < count and !less($next, $next - 1) {
+				$next = $next + 1
+			}
+			if $next == count {
+				return $a
+			}
+			$start = $next / run * run
+		}
 		while $start < count {
 			stop = ($start + run).min(count)
 			for i in ($start + 1)..<stop {
@@ -38,8 +49,10 @@ RouteSort :: {}.{
 				mid = ($lo + $width).min(count)
 				hi = ($lo + 2 * $width).min(count)
 				if mid == hi or !less($a.get(mid) ?? 0, $a.get(mid - 1) ?? 0) {
-					for k in $lo..<hi {
-						$b = $b.set(k, $a.get(k) ?? 0) ?? []
+					var $copy = $lo
+					while $copy < hi {
+						$b = $b.set($copy, $a.get($copy) ?? 0) ?? []
+						$copy = $copy + 1
 					}
 				} else {
 					var $i = $lo
@@ -83,6 +96,8 @@ expect RouteSort.by_value([3, 1, 2, 1]) == [1, 3, 2, 0]
 expect RouteSort.by_value([]) == []
 
 expect RouteSort.by(5, |a, b| a > b) == [4, 3, 2, 1, 0]
+
+expect RouteSort.by_value([0, 1, 2, 3, 4, 5, 6, 7, 3, 8]) == [0, 1, 2, 3, 8, 4, 5, 6, 7, 9]
 
 ## Equal keys stay in input order across several runs and a short tail.
 expect {
