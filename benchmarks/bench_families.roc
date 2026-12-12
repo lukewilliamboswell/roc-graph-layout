@@ -124,6 +124,10 @@ target = Star.suite([
 		},
 		run: |p| StressLayout.place_stress(p, StressLayout.stress_default_run).positions.len(),
 	}),
+	mixed_overlap("pairs"),
+	mixed_overlap("column_pairs"),
+	mixed_overlap("mixed_row"),
+	mixed_overlap("mixed_column"),
 	Bench.workload({ name: "overlap pileup", cases: small, setup: |n| { positions: Generators.positions("pileup", n), sizes: List.repeat({ width: 24, height: 16 }, n) }, run: |i| Overlap.remove(i.positions, i.sizes, 4).len(), max_growth: Linear }),
 	pack("equal"),
 	pack("ordered"),
@@ -144,6 +148,8 @@ target = Star.suite([
 		run: Metrics.crossings,
 		max_growth: NLogN,
 	}),
+	orthogonal("orthogonal"),
+	orthogonal("orthogonal_clear"),
 	Bench.workload({
 		name: "metrics disconnected stress",
 		cases: big,
@@ -189,6 +195,36 @@ projection = |reversed| Bench.workload({
 		_ => crash "invalid rule projection"
 	},
 })
+
+orthogonal : Str -> Target
+orthogonal = |shape| Bench.workload({
+	name: "metrics ${shape}",
+	max_growth: NLogN,
+	cases: small,
+	setup: |n| Generators.routes(shape, n),
+	run: Metrics.crossings,
+})
+
+mixed_overlap : Str -> Target
+mixed_overlap = |shape| Bench.workload({
+	name: "overlap ${shape}",
+	max_growth: if shape == "pairs" or shape == "column_pairs" {
+		NLogN
+	} else {
+		Linear
+	},
+	cases: if shape == "column_pairs" {
+		[64, 128, 256, 512, 1024]
+	} else {
+		small
+	},
+	setup: |n| Generators.overlap(shape, n),
+	run: |s| Overlap.remove(s.positions, s.sizes, s.gap).len(),
+})
+
+expect Metrics.crossings(Generators.routes("orthogonal", 32)) == 496
+
+expect Metrics.crossings(Generators.routes("orthogonal_clear", 32)) == 0
 
 separated : Str -> Target
 separated = |shape| Bench.workload({

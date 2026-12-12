@@ -239,12 +239,61 @@ Generators := [].{
 		},
 	)
 
+	## Alternate box sizes so the largest extent alone cannot prove
+	## clearance. Each close pair resolves on one of the two axes.
+	overlap = |name, n| {
+		if name == "pairs" or name == "column_pairs" or name == "mixed_row" or name == "mixed_column" {
+			ids = Generators.indices(n)
+			centers = ids.map(
+				|i| if name == "pairs" {
+					Geom.point(
+						(i / 2).to_f64() * 64 + (i % 2).to_f64() * 6,
+						if i % 2 == 0 {
+							0
+						} else if i % 4 == 1 {
+							1
+						} else {
+							10
+						},
+					)
+				} else if name == "column_pairs" {
+					Geom.point(0, (i / 2).to_f64() * 64 + (i % 2).to_f64() * 10)
+				} else if name == "mixed_row" {
+					Geom.point(i.to_f64() * 17, 0)
+				} else {
+					Geom.point(0, i.to_f64() * 17)
+				},
+			)
+			sizes = ids.map(
+				|i| {
+					extent = 12 + (i % 2).to_f64() * 6
+					if name == "mixed_column" {
+						{ width: 16, height: extent }
+					} else {
+						{ width: extent, height: 16 }
+					}
+				},
+			)
+			{ positions: centers, sizes, gap: 1.F64 }
+		} else {
+			{ positions: Generators.positions(name, n), sizes: List.repeat({ width: 24, height: 16 }, n), gap: 4.F64 }
+		}
+	}
+
 	routes : Str, U64 -> List(Geom.Route)
 	routes = |name, n| Generators.indices(n).map(
 		|i| if name == "all_crossing" {
 			Line(Geom.point(0, i.to_f64()), Geom.point(1000, (n - i).to_f64()))
 		} else if name == "mixed" {
 			Line(Geom.point(0, (i % 37).to_f64()), Geom.point(1000, ((17 * i) % 101).to_f64()))
+		} else if name == "orthogonal" or name == "orthogonal_clear" {
+			k = (i + 1).to_f64()
+			end = if name == "orthogonal" {
+				(n + 1).to_f64()
+			} else {
+				0
+			}
+			Polyline([Geom.point(0, k), Geom.point(k, k), Geom.point(k, end)])
 		} else {
 			Line(Geom.point(0, i.to_f64() * 2), Geom.point(1000, i.to_f64() * 2))
 		},

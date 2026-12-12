@@ -45,7 +45,16 @@ stress iterations, so projection has to do the work. The
 | Does a disconnected graph cost more to prepare or place? | `force-once` includes preparation. `force-disconnected` starts from prepared data. `force-hinted` skips packing and runs zero iterations. |
 | Which input rules make preparation expensive? | Compare `prepare-chain-plain` with `prepare-chain-pins`, `prepare-chain-boundaries`, `prepare-chain-attachments` and `prepare-chain-nonranking`. |
 | Does preserving a previous drawing cost more? | Compare `hints-chain-none` with `hints-chain-reflow`. The wide cases reverse the preferred order, then add a rule that conflicts with it. |
-| Does the router depend on layer guides? | `unguided-dense` and `unguided-deep` route between the positions from a straight layout. The 1,000-node dense case exercises a long detour. |
+| Does the router depend on layer guides? | `unguided-dense` and `unguided-deep` route between the positions from a straight layout. The dense cases at 1,000 and 1,250 nodes exercise long detours. |
+| Does overlap removal spend time on distant boxes? | Compare `overlap-mixed-row` and `overlap-mixed-column` with `overlap-pairs` and `overlap-column-pairs`. Only the last two need movement. |
+| Does counting crossings depend on how many occur? | Every pair of paths crosses once in `metrics-crossings-orthogonal`. Reversing the vertical legs in `metrics-crossings-orthogonal-clear` removes every crossing. |
+
+After timing each dense unguided sample, the harness checks that all
+routes use horizontal and vertical segments and leave eight units of
+space around unrelated nodes. It also checks the total bends and
+crossings against the reference drawing for that size. If a check fails,
+inspect the reported edge or totals and run the
+[routing quality tests](../TODO_INVESTIGATE_PERF.md#routing-quality-and-cost).
 
 Compare at least three increasing sizes and include a control that isolates
 the suspected phase. Track edges and intermediate points alongside the

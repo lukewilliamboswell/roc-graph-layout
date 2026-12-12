@@ -70,7 +70,13 @@ run_case! = |family, operation, source, fixture, n, seed| {
 			route_input = { ..Route.default_input, graph, positions: placed }
 			_ = Measure.start!({})
 			match Route.layout(route_input, Route.default_settings) {
-				Ok(result) => Measure.finish!(result.layout.routes.len())
+				Ok(result) => {
+					measured = Measure.finish!(result.layout.routes.len())
+					if fixture == "dense" and source == "generated" {
+						RouteCases.check_dense(route_input, result.layout.routes)
+					}
+					measured
+				}
 				Err(_) => crash "invalid unguided route input"
 			}
 		} else if operation.starts_with("hints_") {
@@ -222,10 +228,9 @@ run_case! = |family, operation, source, fixture, n, seed| {
 		}
 		Measure.finish!(observation)
 	} else if family == "overlap" {
-		positions = Generators.positions(fixture, n)
-		sizes = List.repeat({ width: 24, height: 16 }, n)
+		input = Generators.overlap(fixture, n)
 		_ = Measure.start!({})
-		result = Overlap.remove(positions, sizes, 4)
+		result = Overlap.remove(input.positions, input.sizes, input.gap)
 		Measure.finish!(result.len())
 	} else if family == "pack" {
 		boxes = Generators.boxes(fixture, n)

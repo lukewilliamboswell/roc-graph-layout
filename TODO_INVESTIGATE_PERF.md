@@ -10,9 +10,9 @@ example, a program that repeatedly copies one large list can have a small
 live set while requesting gigabytes over a run.
 
 On Apple Silicon with Roc `nightly-2026-12-12-a6ebb0e`, roc-star 0.10.0
-and `--opt=speed`, all 203 scale cases completed, including 621 measured
-samples. The growth suites cover 104 workloads and 512 cases. Of their
-instruction ceilings, 82 are linear, 20 are n log n and two are quadratic.
+and `--opt=speed`, all 230 scale cases completed, including 702 measured
+samples. The growth suites cover 110 workloads and 546 cases. Of their
+instruction ceilings, 85 are linear, 23 are n log n and two are quadratic.
 The ceilings apply to the listed fixtures and ranges. They do not prove
 worst-case complexity.
 
@@ -27,44 +27,50 @@ concurrently, so prefer instructions to elapsed time for comparisons.
 
 | Workload | Size | Exponent | Reference instructions | Current instructions | Requested MB | Peak live MB |
 |---|---:|---:|---:|---:|---:|---:|
-| grouped nested star (families) | 50–800 | 1.05 | — | 225.03 | 18.11 | 4.90 |
-| grouped model order (families) | 12–192 | 1.00 | — | 308.53 | 32.51 | 8.64 |
-| grouped model order default seed (families) | 12–192 | 1.00 | — | 308.40 | 32.49 | 8.64 |
-| grouped end labels (families) | 51–801 | 1.01 | — | 99.46 | 12.96 | 3.00 |
+| grouped nested star (families) | 50–800 | 1.05 | — | 224.83 | 18.11 | 4.90 |
+| grouped model order (families) | 12–192 | 1.00 | — | 308.51 | 32.51 | 8.64 |
+| grouped model order default seed (families) | 12–192 | 1.00 | — | 307.79 | 32.49 | 8.64 |
+| grouped end labels (families) | 51–801 | 1.01 | — | 99.24 | 12.96 | 3.00 |
 | grouped label control (families) | 51–801 | 1.00 | — | 87.57 | 8.19 | 2.15 |
-| project ordered rules (families) | 125–2,000 | 0.97 | — | 3.56 | 2.01 | 0.45 |
+| project ordered rules (families) | 125–2,000 | 0.97 | — | 3.57 | 2.01 | 0.45 |
 | project reversed rules (families) | 125–2,000 | 0.98 | — | 3.62 | 2.05 | 0.50 |
-| constrained path, one iteration (families) | 32–256 | 1.82 | 65.90 | 14.75 | 1.86 | 0.57 |
-| constrained path, 16 pivots (families) | 125–2,000 | 0.99 | — | 18.22 | 2.82 | 0.59 |
-| compound rows (families) | 125–2,000 | 1.00 | 435.59 | 5.66 | 1.60 | 0.74 |
-| metrics disconnected stress (families) | 1,000–16,000 | 1.02 | 7.02 | 6.98 | 2.76 | 0.86 |
-| route shared_port (families) | 125–2,000 | 1.13 | 71,587.97 | 167.69 | 20.48 | 4.73 |
-| route shared port without refinement (families) | 125–2,000 | 1.06 | 13,560.41 | 71.79 | 18.68 | 4.73 |
+| constrained path, one iteration (families) | 32–256 | 1.83 | 65.90 | 14.74 | 1.86 | 0.57 |
+| constrained path, 16 pivots (families) | 125–2,000 | 0.99 | — | 18.23 | 2.82 | 0.59 |
+| compound rows (families) | 125–2,000 | 1.00 | 435.59 | 5.65 | 1.60 | 0.74 |
+| overlap pairs (families) | 125–2,000 | 1.03 | — | 3.07 | 0.96 | 0.21 |
+| overlap column_pairs (families) | 64–1,024 | 0.93 | — | 0.38 | 0.12 | 0.04 |
+| overlap mixed_row (families) | 125–2,000 | 0.96 | — | 0.60 | 0.22 | 0.09 |
+| overlap mixed_column (families) | 125–2,000 | 0.96 | — | 0.59 | 0.21 | 0.08 |
+| metrics orthogonal (families) | 125–2,000 | 1.02 | — | 3.30 | 0.42 | 0.30 |
+| metrics orthogonal_clear (families) | 125–2,000 | 1.03 | — | 2.46 | 0.42 | 0.30 |
+| metrics disconnected stress (families) | 1,000–16,000 | 1.02 | 7.02 | 6.97 | 2.76 | 0.86 |
+| route shared_port (families) | 125–2,000 | 1.13 | 71,587.97 | 167.82 | 20.48 | 4.73 |
+| route shared port without refinement (families) | 125–2,000 | 1.06 | 13,560.41 | 72.12 | 18.68 | 4.73 |
 | layers wide (flow) | 50–800 | 0.99 | 44.37 | 15.97 | 1.55 | 0.52 |
-| labels wide (flow) | 50–800 | 1.02 | 97.86 | 7.38 | 3.20 | 0.66 |
+| labels wide (flow) | 50–800 | 1.02 | 97.86 | 7.37 | 3.20 | 0.66 |
 | layout wide (flow) | 50–800 | 0.99 | 514.75 | 84.30 | 6.96 | 1.68 |
-| place and route independent copies (flow) | 8–64 | 1.00 | 162.00 | 152.85 | 14.23 | 3.00 |
-| layout grid (layered) | 125–2,000 | 1.03 | 1,644.61 | 185.62 | 22.91 | 4.78 |
-| layout dense (layered) | 125–2,000 | 1.08 | 26,159.25 | 6,319.04 | 437.13 | 24.65 |
-| layout wide (layered) | 125–2,000 | 1.03 | 70,592.61 | 192.36 | 33.38 | 9.58 |
-| layout deep (layered) | 125–2,000 | 1.00 | 978.85 | 742.41 | 69.24 | 5.04 |
-| route dag (layered) | 125–2,000 | 1.16 | 275.15 | 268.87 | 29.02 | 2.53 |
-| route grid (layered) | 125–2,000 | 1.04 | — | 136.93 | 15.16 | 4.34 |
-| route deep (layered) | 125–2,000 | 0.95 | — | 337.22 | 25.19 | 4.35 |
-| route dense (layered) | 125–500 | 1.06 | — | 892.17 | 28.69 | 5.18 |
-| route wide (layered) | 125–2,000 | 1.04 | 70,864.90 | 142.31 | 24.11 | 9.11 |
+| place and route independent copies (flow) | 8–64 | 1.00 | 162.00 | 152.77 | 14.23 | 3.00 |
+| layout grid (layered) | 125–2,000 | 1.03 | 1,644.61 | 185.66 | 22.91 | 4.78 |
+| layout dense (layered) | 125–2,000 | 1.08 | 26,159.25 | 6,310.95 | 437.13 | 24.65 |
+| layout wide (layered) | 125–2,000 | 1.03 | 70,592.61 | 192.03 | 33.38 | 9.58 |
+| layout deep (layered) | 125–2,000 | 1.00 | 978.85 | 742.15 | 69.24 | 5.04 |
+| route dag (layered) | 125–2,000 | 1.17 | 275.15 | 269.47 | 29.02 | 2.53 |
+| route grid (layered) | 125–2,000 | 1.04 | — | 137.01 | 15.16 | 4.34 |
+| route deep (layered) | 125–2,000 | 0.95 | — | 337.73 | 25.19 | 4.35 |
+| route dense (layered) | 125–2,000 | 1.05 | — | 3,774.56 | 115.34 | 20.79 |
+| route wide (layered) | 125–2,000 | 1.04 | 70,864.90 | 142.61 | 24.11 | 9.11 |
 | rank grid (layered) | 125–2,000 | 1.01 | 1,456.94 | 1.20 | 0.12 | 0.09 |
 | rank dag (layered) | 125–2,000 | 1.04 | 90.38 | 9.53 | 1.15 | 0.53 |
 | rank dense (layered) | 125–2,000 | 1.01 | 49.42 | 3.71 | 0.22 | 0.19 |
-| virtual chains longspan (layered) | 32–512 | 1.87 | 9.80 | 9.66 | 4.85 | 2.84 |
+| virtual chains longspan (layered) | 32–512 | 1.87 | 9.80 | 9.65 | 4.85 | 2.84 |
 | order dag (layered) | 125–2,000 | 1.17 | 94.85 | 30.17 | 1.76 | 0.31 |
 | order dense (layered) | 125–2,000 | 1.09 | 1,278.27 | 434.93 | 27.21 | 4.91 |
 | transpose fan (layered) | 125–2,000 | 1.04 | — | 2.54 | 0.27 | 0.10 |
 | transpose fan_control (layered) | 125–2,000 | 1.00 | — | 1.31 | 0.03 | 0.02 |
 
 Sizes count nodes in the layered suite and nodes per layer for the two
-transpose fixtures. The family suite counts edges for routing and nodes
-otherwise. Coordinated flows count edges or repeated copies.
+transpose fixtures. In the family suite, routing and crossing counts use edges.
+Overlap removal uses boxes. Coordinated flows count edges or repeated copies.
 Use the workload name before the parentheses to select it in the
 corresponding benchmark executable.
 
@@ -141,20 +147,36 @@ At 64 groups the previous optimized build took 19 µs and 375,773
 instructions. Reversing the ends within each group still took about
 1.28 million instructions in both builds.
 
-The `route dense` growth check covers 125 to 500 nodes. The native
-`unguided-dense` series also covers 1,000. At that size a long detour
-can exhaust the search budget. The first pass skips distant grid points
-whose cost cannot beat the current limit. If the search needs one, it
-restarts without that limit. On the same fixture this cut peak memory
-from about 501 MiB to 83 MiB. The increase from 500 to 1,000 nodes
-shows why the growth fit for smaller graphs cannot predict this cost.
+The `route dense` and `unguided-dense` checks include a 1,000-node
+drawing where one long connection dominates the cost. Its first path
+clears the boxes. Each of four improvement passes used to visit another
+80,000 states before proposing an elbow through node 959. Keeping the
+clear route when a local search fails reduced the cost from 77.25 to
+3.28 billion instructions. Capping the extra search margin from leg
+length at 1,024 units reduced it to 1.91 billion. The first route can
+still search the whole drawing if necessary. Compare with 1,250 nodes,
+where the initial search also had a long detour.
+
+All 77 reference drawings, including thirteen dense sizes, retained the same
+point coordinates in source order. The scale check measures the router
+first, then checks clearances, bends and crossings. At 1,000 nodes its
+limits are 15,926 bends and 59,708 proper crossings across 7,964 edges.
+The search windows are a heuristic. Other drawings can choose different
+paths or require a wider search.
+
+The scale harness measured the following medians. At 1,000 nodes the
+same harness at `59c6ed5` took 5,847 ms, requested 726.08 MB and peaked
+at 86.55 MB. All 621 observations shared with that run matched.
 
 | Unguided nodes | Time (ms) | Allocation calls | Requested MB | Peak live MB |
 |---|---:|---:|---:|---:|
-| 125 | 82 | 32,016 | 6.78 | 0.96 |
-| 250 | 179 | 66,914 | 17.42 | 2.35 |
-| 500 | 364 | 136,751 | 28.69 | 4.65 |
-| 1,000 | 5,847 | 277,495 | 726.08 | 86.55 |
+| 125 | 89.28 | 32,016 | 6.78 | 0.96 |
+| 250 | 194.21 | 66,914 | 17.42 | 2.35 |
+| 500 | 398.34 | 136,751 | 28.69 | 4.65 |
+| 1,000 | 882.96 | 276,633 | 60.09 | 9.63 |
+| 1,250 | 932.62 | 348,268 | 74.41 | 10.56 |
+| 1,500 | 1123.25 | 417,519 | 89.57 | 14.63 |
+| 2,000 | 1502.48 | 557,564 | 115.34 | 18.85 |
 
 The parallel-track fixture puts three edges between each pair of nodes.
 At 30, 60 and 120 edges the original routes crossed 20, 40 and 80 times.
@@ -165,7 +187,7 @@ bytes from 745,449 to 589,417. Peak live bytes rose from 127,792 to
 requested bytes. The same-port loop control now has four turns per edge.
 Its previous zero bends came from collapsed loops.
 
-The scale cases count routes. Use the [routing quality tests](package/fuzz_route_quality.roc)
+Use the [routing quality tests](package/fuzz_route_quality.roc)
 to check the drawing itself. Run the fixed regressions first, then vary
 the gaps, port order and obstacles with coverage instrumentation.
 
@@ -290,9 +312,17 @@ still revisit members. Cyclic rules may need repeated relaxation.
 
 Ordered grids and columns of separated boxes at the same sizes needed
 zero allocations. A shuffled placement can use a sorted sweep to prove
-separation. When the largest box dimensions cannot certify clearance,
-general overlap removal can still examine every pair. Equal boxes piled
-at one center have a separate linear projection when rounding permits.
+separation. If the largest dimensions cannot certify clearance, compare
+the mixed row and column with pairs that need movement. The first pass
+looks along the longer axis. Each box searches far enough to find
+neighbors up to its own size. The larger of two boxes owns the comparison.
+
+At 2,000 mixed-height boxes in one column the scan cut peak live memory
+from 115 MiB to 78 KiB. Isolated pairs in a column can move independently
+when their projected ranges stay apart. At 1,024 boxes that control fell
+from 248 million instructions to 386 thousand. Closely interacting columns
+can still need quadratic storage for constraints. Equal boxes piled at one
+center have a separate linear projection when rounding permits.
 
 ## Circular, radial and packing controls
 
@@ -316,8 +346,16 @@ Testing each pair dominated both. Straight edges between two columns
 with small integer coordinates now use endpoint order. Ordered or strictly
 reversed inputs take a linear scan. Mixed endpoints take O(n log n).
 At 1,000 edges the counts stayed at 499,500 for reversed endpoints,
-239,950 for mixed endpoints and zero for parallel edges. General segments
-still need pairwise tests.
+239,950 for mixed endpoints and zero for parallel edges.
+
+For orthogonal routes, sweep across vertical segments and count active
+horizontal segments strictly between their ends. Subtract each route's
+self-crossings. The `metrics orthogonal` fan has 499,500 crossings at
+1,000 routes. Reversing the direction of its vertical legs removes every
+crossing. The sweep reduced the fan from 78.66 to 1.58 million instructions
+and the clear control from 70.67 to 1.17 million. Peak live memory rose
+from 145,888 to 152,080 bytes on the fan. General diagonals and extreme
+coordinates retain pairwise tests to preserve floating-point behavior.
 
 Stress now reuses traversal buffers and visits reachable nodes. The
 disconnected control shows that this removes the repeated initialization
