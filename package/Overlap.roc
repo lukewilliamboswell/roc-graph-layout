@@ -1,5 +1,100 @@
 import Solver
 
+## All boxes share a center and size. The solver visits tied pairs by
+## left index then right index. It merges a prefix of the input with
+## one singleton at a time. After a failed comparison the remaining
+## singletons are identical, so none can merge until the next left index.
+## Check that even the last member of the prefix forces the next merge.
+## If rounding breaks that invariant, use the general projection.
+Pileup :: {}.{
+	Point : { x : F64, y : F64 }
+
+	project : List(Point), List({ width : F64, height : F64 }), F64, F64 -> [Some(List(Point)), None]
+	project = |positions, sizes, gap, tolerance| {
+		if positions.len() < 2 {
+			return Some(positions)
+		}
+		if positions.len() != sizes.len() {
+			return None
+		}
+		center = positions.first() ?? crash "nonempty pileup"
+		size = sizes.first() ?? crash "aligned pileup sizes"
+		if !positions.all(|p| p.x.to_bits() == center.x.to_bits() and p.y.to_bits() == center.y.to_bits()) or !sizes.all(|box| box == size) {
+			return None
+		}
+		dx = (size.width + size.width) / 2 + gap
+		dy = (size.height + size.height) / 2 + gap
+		if !F64.is_finite(dx) or !F64.is_finite(dy) or !F64.is_finite(center.x) or !F64.is_finite(center.y) {
+			return None
+		}
+		if dx <= tolerance or dy <= tolerance {
+			return Some(positions)
+		}
+		horizontal = dx <= dy
+		step = if horizontal {
+			dx
+		} else {
+			dy
+		}
+		desired = if horizontal {
+			center.x
+		} else {
+			center.y
+		}
+
+		# Every earlier member constrains the new singleton. The largest
+		# offset belongs to the last one. Repeat Solver.merge_blocks' exact
+		# additions and subtractions rather than multiplying by the index.
+		var $sum = desired
+		var $offset = 0.0
+		var $weight = 1.0
+		for _ in 1..<positions.len() {
+			if desired - ($sum / $weight + $offset) >= step {
+				return None
+			}
+			$offset = $offset + step
+			$sum = $sum + desired - $offset
+			$weight = $weight + 1
+			if !F64.is_finite($sum) or !F64.is_finite($offset) {
+				return None
+			}
+		}
+		reference = $sum / $weight
+		$offset = 0
+		var $previous = reference
+		var $result = List.with_capacity(positions.len())
+		for i in 0..<positions.len() {
+			value = reference + $offset
+			if !F64.is_finite(value) {
+				return None
+			}
+			if horizontal {
+				# The vertical pass is empty only when every adjacent pair
+				# clears the horizontal threshold after rounding.
+				if i > 0 and value - $previous < step - tolerance {
+					return None
+				}
+				$result = $result.append({ ..center, x: value })
+				$previous = value
+			} else {
+				# The last swept y is the largest prior lower bound.
+				y = if i == 0 {
+					value
+				} else {
+					value.max($previous + step)
+				}
+				if !F64.is_finite(y) {
+					return None
+				}
+				$result = $result.append({ ..center, y })
+				$previous = y
+			}
+			$offset = $offset + step
+		}
+		Some($result)
+	}
+}
+
 ## Placement-independent overlap removal: move node centers as little as
 ## possible so no two node boxes overlap, keeping the shape of the placement
 ## intact.
@@ -36,8 +131,9 @@ Overlap :: {}.{
 	##
 	## Deterministic: pairs are scanned in index order and identical input
 	## produces identical output, bit for bit — already-separated input is
-	## returned exactly unchanged. The pair scans are quadratic in the node
-	## count, which suits the placement sizes this pass serves.
+	## returned exactly unchanged. Equal boxes stacked at one point can
+	## usually separate in linear time. The general case scans all pairs
+	## and can take additional passes to satisfy the constraints.
 	remove : List({ x : F64, y : F64 }), List({ width : F64, height : F64 }), F64 -> List({ x : F64, y : F64 })
 	remove = |positions, sizes, gap| {
 		safe_gap = if F64.is_finite(gap) and gap > 0 {
@@ -46,6 +142,10 @@ Overlap :: {}.{
 			0.0
 		}
 		tolerance = 0.000000001
+		match Pileup.project(positions, sizes, safe_gap, tolerance) {
+			Some(result) => return result
+			None => {}
+		}
 		size_at = |i| sizes.get(i) ?? { width: 0.0, height: 0.0 }
 		need_between = |i, j| {
 			size_a = size_at(i)
@@ -445,4 +545,42 @@ expect {
 		),
 	)
 		and Overlap.remove(result, sizes, 7) == result
+}
+
+## The dense solver is the bit-level reference, including repeated
+## fractional additions, ties on x and the final vertical sweep.
+expect {
+	var $same = True
+	for n in [2.U64, 3, 8, 17] {
+		for step in [0.1.F64, 2.125, 4] {
+			desired = -3.73
+			points = List.repeat({ x: desired, y: desired }, n)
+			var $rules = []
+			for i in 0..<n {
+				for j in (i + 1)..<n {
+					$rules = $rules.append({ left: i, right: j, gap: step })
+				}
+			}
+			projected = Solver.project(List.repeat({ position: desired, weight: 1 }, n), $rules)
+			xs = Overlap.remove(points, List.repeat({ width: step, height: step }, n), -1)
+			ys = Overlap.remove(points, List.repeat({ width: step + 1, height: step }, n), F64.infinity)
+			var $swept = []
+			for i in 0..<n {
+				value = projected.get(i) ?? crash "missing projection"
+				y = $swept.fold(value, |best, prev| best.max(prev + step))
+				$swept = $swept.append(y)
+				x_point = xs.get(i) ?? crash "missing x"
+				y_point = ys.get(i) ?? crash "missing y"
+				$same = $same and x_point.x.to_bits() == value.to_bits() and y_point.y.to_bits() == y.to_bits()
+					and x_point.y == desired and y_point.x == desired
+			}
+		}
+	}
+	$same
+}
+
+expect {
+	points = List.repeat({ x: 1.25, y: -2.75 }, 6)
+	Overlap.remove(points, List.repeat({ width: 0, height: 8 }, 6), 0) == points
+		and Overlap.remove(points, List.repeat({ width: 8, height: 1e-9 }, 6), F64.nan) == points
 }
