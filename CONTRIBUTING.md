@@ -23,6 +23,7 @@ in numeric components. For a breaking change, increase the minor version
 before 1.0 or the major version afterward. Review *both* packages. The
 automated API comparison covers only the layout package.
 
+Adapt the [release template](docs/releases/template.adoc) to Markdown.
 Write `docs/releases/<version>.md` with the heading
 `# roc-graph-layout <version>`. Use `{package-url}` for the layout bundle
 and `{mermaid-url}` for Mermaid. The release script fills in both URLs.

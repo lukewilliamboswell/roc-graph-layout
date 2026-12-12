@@ -22,7 +22,7 @@ blueprint run bench -- compare benchmarks/results/before benchmarks/results/afte
 Each case in [the scale list](cases/scale.jsonl) runs in a fresh process
 per sample. Measurement excludes fixture creation and reporting. Inspect
 `samples.jsonl` for failures and timeouts. A failed sample can skip later
-sizes in its series. `compare` uses the last successful sample of each
+sizes in its series. The command fails if any sample fails. `compare` uses the last successful sample of each
 shared case, so review the median results in `summary.csv` or `summary.md`
 as well.
 
@@ -47,7 +47,14 @@ build inputs.
 ## roc-star workloads
 
 The targets use the published [roc-star 0.10.0 platform](https://github.com/lukewilliamboswell/roc-star/releases/tag/0.10.0).
-Run `blueprint run star` for a smoke check. For measurements, build the
+Run `blueprint run star` for a smoke check. Use `blueprint run star -- growth`
+to measure all three suites at their declared sizes. It runs each case
+three to five times with a 120-second timeout and saves a `bench.json`
+per suite in `.roc-star/growth/`. The command checks the growth limits
+declared by the workloads. Run the manual Benchmarks workflow on the
+default branch to upload these reports alongside the scale results.
+
+To investigate one workload, build the
 workload with optimization and debug symbols. Coverage instrumentation
 changes comparison costs, so omit `--fuzz`.
 

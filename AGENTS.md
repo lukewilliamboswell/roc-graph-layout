@@ -128,12 +128,10 @@ stack use can change the observed cost. Preserve these rules in hot paths:
   carry lazy offsets when possible. Do not map or concatenate the complete
   remaining depth at every ancestor; a chain must not materialize
   `1 + 2 + ... + n` intermediate entries.
-- Know the cost of builtins on the current nightly. In particular, the
-  `List.sort_with` chooses the first item as its quicksort pivot and allocates
-  both partitions, so sorted, reverse-sorted, and equal-key inputs can be
-  quadratic. Before sorting a hot list, consider whether its producer already
-  guarantees order, add a linear monotonic fast path when appropriate, or use
-  a deterministic index/table algorithm with a justified bound.
+- Check builtin costs on the current nightly. Measure `List.sort_with` on
+  sorted, reverse-sorted, and equal keys before relying on its complexity.
+  Skip sorting when the producer guarantees order. Use a monotonic fast
+  path or a deterministic index sort when the measurements justify it.
 - Build reusable structural indices once per phase. Maintain inverse maps or
   incident-edge tables across candidate evaluations, compute local deltas, and
   avoid rebuilding global positions or rescanning every edge for a local

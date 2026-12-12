@@ -1,7 +1,7 @@
 #!/usr/bin/env roc-stable
 app [main!] {
 	cli: platform "https://github.com/roc-lang/basic-cli/releases/download/0.28.1/7brgwR8YUqfeGrkdfF1V4GPPN7DnP7ftqub9KcrTEZtr.tar.zst",
-	roc: "nightly-2026-11-18-a520eed",
+	roc: "0.1.0",
 }
 
 import cli.Cmd
@@ -88,7 +88,7 @@ execute! = |tier, output| {
 				$case_rows = $case_rows.append(with_meta(row, meta))
 			}
 			$rows = $rows.concat($case_rows)
-			if $case_rows.any(|row| status(row) == "timeout" or status(row) == "error") {
+			if $case_rows.any(|row| status(row) != "ok") {
 				$stopped = $stopped.append(case.series)
 			}
 			Stdout.line!("${case.id}: ${Str.join_with($case_rows.map(status), ", ")}")?
@@ -110,6 +110,8 @@ execute! = |tier, output| {
 			Ok({}) => {}
 			Err(SmokeFailed(problem)) => return Script.fail!(problem)
 		}
+	} else if rows.any(|row| status(row) != "ok") {
+		return Script.fail!("incomplete scale run, see ${output}/samples.jsonl")
 	}
 	Ok({})
 }

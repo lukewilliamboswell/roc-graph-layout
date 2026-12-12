@@ -12,7 +12,7 @@
 # examples, the site and the benchmarks are built with whatever `roc` is on
 # PATH, which is meant to be the latest nightly, so nothing here provides a
 # bare `roc`.
-app [config] { pf: platform "https://github.com/lukewilliamboswell/roc-blueprint/releases/download/0.12.0/GSb71LxYHqLohZz8jMfawWEwQcyev9ZdVC26sfsDwfq8.tar.zst" }
+app [config] { pf: platform "https://github.com/lukewilliamboswell/roc-blueprint/releases/download/0.15.0/5giAmGTfXJEHeG1gewGLv1fCGsF8cWowLJLkk7qij9di.tar.zst" }
 
 import pf.Config
 import pf.Recipes
@@ -25,11 +25,12 @@ config = [
 		"dev",
 		[
 			Programs([
-				Fetch("roc-stable", Recipes.roc_nightly("nightly-2026-11-18-a520eed")),
+				Fetch("roc-stable", Recipes.roc_release("0.1.0")),
 				# Builds the benchmark platform's host library.
 				Fetch("zig", zig),
 				# The shared documentation renderer: the guides as a site and a PDF.
-				Fetch("roc-docs", Recipes.file("https://github.com/lukewilliamboswell/roc-automation/releases/download/tools-0.12.0/roc-docs-{system}")),
+				Fetch("roc-docs", Recipes.file("https://github.com/lukewilliamboswell/roc-automation/releases/download/tools-0.14.0/roc-docs-{system}")),
+				Fetch("roc-policy", Recipes.file("https://github.com/lukewilliamboswell/roc-automation/releases/download/tools-0.14.0/roc-policy-{system}")),
 			]),
 			# Every bundle the scripts depend on, including dependencies of
 			# dependencies: `roc-stable deps scripts/check.roc` lists them.
@@ -37,16 +38,18 @@ config = [
 				"https://github.com/roc-lang/basic-cli/releases/download/0.28.1/7brgwR8YUqfeGrkdfF1V4GPPN7DnP7ftqub9KcrTEZtr.tar.zst",
 			]),
 			# Programs the scripts start, beside the package compiler `roc`.
-			Expect(["chmod", "curl", "gh", "git", "python3", "roc", "shasum", "tar", "test", "touch", "uname", "unzip", "zip", "zstd"]),
+			Expect(["chmod", "curl", "gh", "git", "node", "python3", "roc", "shasum", "tar", "test", "touch", "uname", "unzip", "zip", "zstd"]),
 		],
 	),
 	# The node editor's browser tests, beside the dev tools: Node.js installs
 	# Playwright and its Chromium from examples/node_editor/package-lock.json.
-	Environment("browser", [Extend("dev"), Expect(["node", "npm", "npx"])]),
+	Environment("browser", [Extend("dev"), Expect(["npm", "npx"])]),
 	Shell("default", [Use("dev")]),
 	# Everything CI checks: compiler pins, scripts, package tests, fuzz
 	# targets, examples, benchmark smoke, release artifacts and the site.
 	Task("check", [Use("dev"), Run(["scripts/check.roc"])]),
+	Task("policy", [Use("dev"), Run(["scripts/check.roc", "policy"])]),
+	Task("star", [Use("dev"), Run(["scripts/star.roc"])]),
 	# Run the examples and compare them with tests/examples.json. Pass
 	# `-- --update` to record their current output instead.
 	Task("examples", [Use("dev"), Run(["scripts/examples.roc"])]),
@@ -82,4 +85,24 @@ zig = |system| {
 	}
 	top = "zig-${arch}-${os}-0.16.0"
 	Archive("https://ziglang.org/download/0.16.0/${top}.tar.xz", TarXz, "${top}/zig")
+}
+
+# Pin every native target to the same release, including new suites.
+repository_policy = {
+	schema_version: 2,
+	roots: ["package", "package-mermaid", "benchmarks", "docs", "scripts", "README.md", "CONTRIBUTING.md"],
+	exclude: ["benchmarks/platform/runtime-licenses/**", "benchmarks/platform/.zig-cache/**", "benchmarks/platform/zig-out/**", "benchmarks/results/**", "benchmarks/.cache/**"],
+	test_roots: ["package", "package-mermaid"],
+	rules: [
+		{ id: "targets/star", kind: Dependency, include: ["package/fuzz_*.roc", "package-mermaid/fuzz_*.roc", "package/bench_*.roc", "benchmarks/bench_*.roc", "package/measure_*.roc"], name: "star", value: "https://github.com/lukewilliamboswell/roc-star/releases/download/0.10.0/HvZo5etN2kJru2755g1baLos2sRtLGWk4YAsX8k6Lokp.tar.zst" },
+	],
+}
+
+prose_policy = {
+	schema_version: 2,
+	roots: repository_policy.roots,
+	exclude: repository_policy.exclude,
+	rules: [
+		{ id: "docs/spelling", kind: Spelling, channels: [Comments, Prose] },
+	],
 }

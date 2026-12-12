@@ -67,48 +67,11 @@ class Source:
         return f"https://api.github.com/repos/{self.repository}/releases/assets/{self.asset_id}"
 
     @property
-    def published_asset_name(self):
-        return ("roc-blueprint-core-" if self.key == "core" else "") + self.archive_name
-
-    @property
     def canonical_url(self):
-        return f"https://github.com/{self.repository}/releases/download/{self.tag}/{self.published_asset_name}"
+        return f"https://github.com/{self.repository}/releases/download/{self.tag}/{self.archive_name}"
 
 
 _APPROVED = (
-    Source(
-        'core', 'lukewilliamboswell/roc-blueprint', '0.12.0', 725946981,
-        '3mh7nRh7hHcVamEwYFCtd7aMUEoP3cdpAk9gLsZMV17m', 132723,
-        'b367d5d91a32c002d09d5309a28ae82c0e978a6cd59ed4eb249e395700a01910',
-        531968, '48c76e46db21fe1562fc07e4fc16e457f18f9111dc982dca3bc18bbee9ee7cb9',
-        (
-            ('main.roc', 313, '017d20c102592c9c502aa46cf3e6e78eb86249cb9f44757eea5f80e2190190c6'),
-            ('Activation.roc', 6080, '8c7b68df85f5e0607db71ef653e02efd351e6a6a194e1d96e40fa8e4e53ee117'),
-            ('BuildModel.roc', 13239, '03e540330810e54e05f879b8d1af647209983a3b4e2dd2ef57f20e089272bf41'),
-            ('CycloneDx.roc', 19960, '334b7ef4d3881142ed1e4c5edd7c4edd3588a0c6a7fae7dc07c8d0023d671ce4'),
-            ('JsonData.roc', 17611, 'a1a4cacbb774184ba3573b5fb03519094ede649c0c3704cbbc24d81f269dd656'),
-            ('Layout.roc', 2510, '2788742ec5aa05b875c1a717a0362fc03fee4be56a7acc5bc8e4f33cba49cdf3'),
-            ('Lock.roc', 31027, '6e6b2f0f93dfb8e88b1f73eaaf442748b980cedd63f008196c03b107ae7cd8b1'),
-            ('LockSnapshot.roc', 18687, '08e948136d70d70d2c0ea61378ff4cbbd6300d7dea84b08a414d1e06b05d61d6'),
-            ('Lookup.roc', 2391, '876a2cc466ab609ead5849cd65ad3c18f741ab5b643d3be597be5e2dde6749ed'),
-            ('Manifest.roc', 9690, '6ab1e0189ce7962c9a0216b29154a33de9af258170edc53eddd035fe2ad962d2'),
-            ('Project.roc', 94022, '363b876e8be8d8da43574ae89af53c63940a36ce8d2847212a1cf7165f760a5f'),
-            ('Provider.roc', 5774, '4e6af75588f5854c2373a6693ccb5929bd90040068263d4df45475c751578c6c'),
-            ('Realise.roc', 60253, 'ae47de85c20ad12366420e99eb5c40b74565607ab11512f4c56463f6a5df8c7d'),
-            ('Request.roc', 175, '64c38f6c49e3f993b88c3a736365005624584dc1d2692486b11a21799d7fdb91'),
-            ('Sbom.roc', 111185, '13c2f51b8703324e61b38cb8b7aaba205cb54d9d223e1026011936f0728fb123'),
-            ('SbomLicenses.roc', 14878, 'ccb1aadbd6d955564c400a0c0ef94e8fc8f6e65781eb172f4cd1182afd6a3975'),
-            ('Sexpr.roc', 14985, '73946181e9e2f2e500d359796476d37805a32cebdd4dea99989e61e052cc6515'),
-            ('Sidecar.roc', 6882, '5cd13d8a3553005472dda9a001e48a92d0b53a51c7e8fc19140ef12d28b26e44'),
-            ('Spdx2.roc', 21038, '0a991a66ef13de35c1487fc9dda9443d4b2e9e788539350fa62c2b6f307161d0'),
-            ('Spdx3.roc', 23586, 'a19d011f3f710c75f1050dbbaac203f257fb2f7cc12caa46cee0ce3bf893c3cf'),
-            ('Spec.roc', 17235, '4e09cce6645824d4aaee778515c71fcfd9f78ab838d4952018fac4db0c373373'),
-            ('Steps.roc', 5449, 'b62dbe60212d6f4edcac103e6b03d441696e811f85167bb41472df1f4e44adec'),
-            ('Tree.roc', 3715, 'b56e382a481480325f537e1ff6c086379cd063a986d5be1a368c709bd58536ad'),
-            ('Value.roc', 6169, 'a5bb19f95c3ee2af7e598e9b831cce3960de6083ee4d1c21d556087d4ac0df02'),
-            ('lock-snapshot-v2.schema.json', 5004, '11c7f5497d0d2cf55a6cfd66288d969ecf61603e18f94d864c16b89ca9587246'),
-        ),
-    ),
     Source(
         'font', 'lukewilliamboswell/roc-font', '0.1.2', 765552269,
         '3JcFLxX7P572R7BwYN1rNMm8kZh6HQnrVQL1oXetMmMX', 3500272,
@@ -556,11 +519,6 @@ def prepare(source, directory):
         return destination
     # --disable must be first: neither curlrc nor netrc nor auth environment is
     # consulted. Both the URL and byte bounds come only from fixed descriptors.
-    # TODO: https://github.com/lukewilliamboswell/roc-automation/issues/152
-    # Restore API transport after hosted cold admissions of these fixed assets
-    # stop returning HTTP 403 (observed for Core and font). Canonical release
-    # URLs serve the same exact approved bytes. Keep every bound/hash/inventory
-    # and trusted-unbundler check; corruption still fails without a fallback.
     url = source.canonical_url
     command = ["curl", "--disable", "--no-netrc", "--fail", "--silent", "--show-error",
                "--location", "--proto", "=https", "--proto-redir", "=https", "--max-redirs", "3",
@@ -771,7 +729,7 @@ def seed(source, raw_directory=None, explicit_cache_root=None):
         atomic_insert(tree, destination)
     return {"source": source.key, "asset_id": source.asset_id, "sha256": source.sha256,
             "repository": source.repository, "tag": source.tag, "canonical_url": source.canonical_url,
-            "published_asset_name": source.published_asset_name,
+            "published_asset_name": source.archive_name,
             "size": source.size, "content_hash": source.content_hash, "tar_bytes": source.tar_size,
             **inventory, "compiler": compiler, "package_directory": str(destination),
             "sidecar_created": False, "authorization": source.role,
@@ -794,7 +752,7 @@ def main(argv=None):
         receipts = [{"source": name, "archive": str(prepare(SOURCES[name], raw_directory)),
                      "sha256": SOURCES[name].sha256, "size": SOURCES[name].size,
                      "asset_id": SOURCES[name].asset_id, "canonical_url": SOURCES[name].canonical_url,
-                     "published_asset_name": SOURCES[name].published_asset_name} for name in args.source]
+                     "published_asset_name": SOURCES[name].archive_name} for name in args.source]
     elif raw_directory is None:
         # Share only raw bytes within this invocation. Each source admission
         # still rehashes and freshly unbundles into its own private cache stage.

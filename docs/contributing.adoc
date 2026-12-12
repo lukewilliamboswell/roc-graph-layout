@@ -48,7 +48,28 @@ the changed drawings. If the changes are intentional, run
 `blueprint run examples -- --update` and review the recorded differences
 before committing.
 
+== Check routing quality
+
+Run `roc test package/fuzz_route_quality.roc --opt=dev` for small drawings
+with known solutions. The tests check whether routes cross, share a track,
+cut through a box or collapse a loop. They also check the port order and
+waypoints. Add a drawing with a feasible alternative when a route looks
+wrong. Test both orientations and reverse the edge order.
+
+The example checks also limit bends and crossings in selected complete
+drawings. Inspect those counts before accepting a changed SVG. A lower
+bend count can hide a loop that has folded back on itself.
+
+Run the *Routing quality* workflow on the default branch to search for
+five minutes per target. The six jobs cover layout, quality, ports,
+lanes, spatial queries and path search. Download the affected job’s
+evidence artifact for the original input and compiler version.
+
 == Reproduce a fuzz finding
+
+`blueprint run star` runs the named examples and a short seeded campaign
+in a fresh directory for each target. Use `blueprint run star -- full` for
+200 attempts per fuzz target with seed 1 and a ten-minute limit each.
 
 Use a roc-star build with coverage instrumentation to search for inputs
 on a supported host. For example, this command tests geometry for up to
@@ -57,6 +78,7 @@ on a supported host. For example, this command tests geometry for up to
 [source,sh]
 ----
 roc build --fuzz package/fuzz_geom.roc --output=fuzz_geom
+mkdir -p .roc-star/corpus/geom
 ./fuzz_geom run .roc-star/corpus/geom --time=60
 ----
 

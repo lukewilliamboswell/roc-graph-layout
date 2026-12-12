@@ -39,16 +39,10 @@ jobs:
           persist-credentials: false
 
       - name: Install the latest Roc nightly
-        uses: lukewilliamboswell/roc-automation/actions/setup-roc-nightly@dd30a5dd576973b6e224db70d96e3e12c96bcc95
-
-      # TODO: https://github.com/lukewilliamboswell/roc-automation/issues/152
-      # Remove this pre-admission and restore the original setup order after
-      # setup-blueprint reliably admits the fixed Core source on cold runners.
-      - name: Admit verified Blueprint Core before setup
-        run: python3 scripts/admit_release_sources.py seed --source core
+        uses: lukewilliamboswell/roc-automation/actions/setup-roc-nightly@c554614bc0fe370558c10845ba94e9ef355fe11e
 
       - name: Install blueprint
-        uses: lukewilliamboswell/roc-automation/actions/setup-blueprint@dd30a5dd576973b6e224db70d96e3e12c96bcc95
+        uses: lukewilliamboswell/roc-automation/actions/setup-blueprint@c554614bc0fe370558c10845ba94e9ef355fe11e
         with:
           cache: 'true'
           cache-workload: dev
@@ -84,16 +78,10 @@ jobs:
           persist-credentials: false
 
       - name: Install the latest Roc nightly
-        uses: lukewilliamboswell/roc-automation/actions/setup-roc-nightly@dd30a5dd576973b6e224db70d96e3e12c96bcc95
-
-      # TODO: https://github.com/lukewilliamboswell/roc-automation/issues/152
-      # Remove this pre-admission and restore the original setup order after
-      # setup-blueprint reliably admits the fixed Core source on cold runners.
-      - name: Admit verified Blueprint Core before setup
-        run: python3 scripts/admit_release_sources.py seed --source core
+        uses: lukewilliamboswell/roc-automation/actions/setup-roc-nightly@c554614bc0fe370558c10845ba94e9ef355fe11e
 
       - name: Install blueprint
-        uses: lukewilliamboswell/roc-automation/actions/setup-blueprint@dd30a5dd576973b6e224db70d96e3e12c96bcc95
+        uses: lukewilliamboswell/roc-automation/actions/setup-blueprint@c554614bc0fe370558c10845ba94e9ef355fe11e
         with:
           cache: 'true'
           cache-workload: dev
@@ -116,7 +104,7 @@ jobs:
           persist-credentials: false
 
       - name: Install the latest Roc nightly
-        uses: lukewilliamboswell/roc-automation/actions/setup-roc-nightly@dd30a5dd576973b6e224db70d96e3e12c96bcc95
+        uses: lukewilliamboswell/roc-automation/actions/setup-roc-nightly@c554614bc0fe370558c10845ba94e9ef355fe11e
 
       - name: Admit the fixed dependencies for the native oracle
         run: python3 scripts/admit_release_sources.py seed --source font --source basic-cli --source legacy-http
