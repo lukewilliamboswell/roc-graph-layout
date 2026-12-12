@@ -26,11 +26,25 @@ Pileup :: {}.{
 			Projected(result) => Projected(result)
 			Horizontal(partial) => Horizontal(partial)
 			Clear => Projected(positions)
+			Mixed => {
+				if sizes.len() < 16 {
+					return General
+				}
+				match Pileup.repeated(center, positions, sizes, gap, tolerance, True) {
+					Projected(ps) => {
+						match Pileup.repeated(center, ps, sizes, gap, tolerance, False) {
+							Projected(result) => Projected(result)
+							General => Horizontal(ps)
+						}
+					}
+					General => General
+				}
+			}
 			General => General
 		}
 	}
 
-	spread : Point, List(Size), F64, F64 -> [Projected(List(Point)), Clear, Horizontal(List(Point)), General]
+	spread : Point, List(Size), F64, F64 -> [Projected(List(Point)), Clear, Horizontal(List(Point)), Mixed, General]
 	spread = |center, sizes, gap, tolerance| {
 		if !F64.is_finite(center.x) or !F64.is_finite(center.y) {
 			return General
@@ -68,8 +82,11 @@ Pileup :: {}.{
 		horizontal = dx <= min_y or sizes.all(|s| s.width <= s.height)
 		guard = dx.max(dy) / 140737488355328
 		vertical = dy < min_x or (!horizontal and sizes.all(|s| s.width > s.height + guard))
-		if min_x <= tolerance or min_y <= tolerance or (!horizontal and !vertical) {
+		if min_x <= tolerance or min_y <= tolerance {
 			return General
+		}
+		if !horizontal and !vertical {
+			return Mixed
 		}
 		bound = if horizontal {
 			dx
@@ -310,6 +327,333 @@ Pileup :: {}.{
 		Projected($result)
 	}
 
+	# At a common center, equal boxes have the same rule and gap
+	# to any given box. Keep a queue in source order for each size.
+	# After x moves we also group by x for the vertical rules.
+	# Limit the number of kinds so that processing each kind for
+	# every box still takes linear time. Each queue ends at n,
+	# which also marks boxes with no possible vertical rule.
+	Queues : { ids : List(U64), heads : List(U64), next : List(U64), matrix : List(F64), exact : Bool }
+	build_queues : Point, List(Point), List(Size), F64, F64, Bool -> [Ready(Queues), General]
+	build_queues = |center, points, sizes, gap, tolerance, horizontal| {
+		n = points.len()
+		# When moved boxes are already separated in input order,
+		# only those near the original center can have vertical rules.
+		var $moving = 0.F64
+		var $stationary = 0.F64
+		if !horizontal {
+			for i in 0..<n {
+				w = (sizes.get(i) ?? crash "pile size").width
+				if (points.get(i) ?? crash "pile point").x == center.x {
+					$stationary = $stationary.max(w)
+				} else {
+					$moving = $moving.max(w)
+				}
+			}
+		}
+		var $kinds = []
+		var $heads = []
+		var $next = List.repeat(n, n)
+		var $ids = List.repeat(n, n)
+		var $prior = F64.infinity
+		for k in 0..<n {
+			i = n - 1 - k
+			p = points.get(i) ?? crash "pile point"
+			s = sizes.get(i) ?? crash "pile size"
+			if !horizontal and p.x != center.x {
+				if $prior - p.x < ($moving + $moving) / 2 + gap - tolerance {
+					return General
+				}
+				$prior = p.x
+			}
+			if horizontal or p.x == center.x or (p.x - center.x).abs() < (s.width + $stationary) / 2 + gap - tolerance {
+				key = { x: p.x, width: s.width, height: s.height }
+				var $kind = 0.U64
+				while $kind < $kinds.len() and $kinds.get($kind) != Ok(key) {
+					$kind = $kind + 1
+				}
+				if $kind == $kinds.len() {
+					if $kind == 8 {
+						return General
+					}
+					$kinds = $kinds.append(key)
+					$heads = $heads.append(i)
+				} else {
+					$next = $next.set(i, $heads.get($kind) ?? crash "kind head") ?? []
+					$heads = $heads.set($kind, i) ?? []
+				}
+				$ids = $ids.set(i, $kind) ?? []
+			}
+		}
+		count = $kinds.len()
+		kinds = $kinds
+		none = 0 - F64.infinity
+		# Every pair in a mixed pile needs more than the tolerance
+		# along both axes before projection. Negative infinity means
+		# there is no constraint between these two kinds on this axis.
+		var $matrix = List.with_capacity(count * count)
+		var $exact = True
+		for a in kinds {
+			for b in kinds {
+				dx = (a.width + b.width) / 2 + gap
+				dy = (a.height + b.height) / 2 + gap
+				step = if horizontal {
+					if dx <= dy {
+						dx
+					} else {
+						none
+					}
+				} else if (a.x - b.x).abs() < dx - tolerance {
+					dy
+				} else {
+					none
+				}
+				if step != none {
+					# Use the same 2^-16 grid and conservative 2^49
+					# path bound as Solver.project for exact rebasing.
+					scaled = step * 65536
+					$exact = $exact and scaled <= 562949953421312.F64 / n.to_f64() and scaled.to_i64_wrap().to_f64() == scaled
+				}
+				$matrix = $matrix.append(step)
+			}
+		}
+		Ready({ ids: $ids, heads: $heads, next: $next, matrix: $matrix, exact: $exact })
+	}
+
+	# The block can absorb a singleton on its left. Check the
+	# remaining row in order up to the last merged member. Going
+	# past an unmerged neighbor first would form a second block.
+	# The largest shift uses all rules into the block, even ones
+	# the solver has yet to visit.
+	left_shift : Queues, List(F64), U64, U64, F64, F64, F64 -> [Shift(F64), General]
+	left_shift = |queues, offsets, i, stop, base, bias, desired| {
+		n = offsets.len()
+		count = queues.heads.len()
+		a = queues.ids.get(i) ?? crash "left kind"
+		var $shift = 0 - F64.infinity
+		var $joined = False
+		for j in (i + 1)..<stop {
+			b = queues.ids.get(j) ?? crash "right kind"
+			if b != n {
+				step = queues.matrix.get(a * count + b) ?? crash "kind pair"
+				if step != 0 - F64.infinity {
+					offset = offsets.get(j) ?? crash "pile offset"
+					if offset == 0 - F64.infinity {
+						if !$joined {
+							return General
+						}
+					} else {
+						if base + (bias + offset) - desired < step {
+							$joined = True
+						}
+						$shift = $shift.max(step - (bias + offset))
+					}
+				}
+			}
+		}
+		if $joined and F64.is_finite($shift) {
+			Shift($shift)
+		} else {
+			General
+		}
+	}
+
+	# Every non-isolated member must join one block during the
+	# first sweep. Heads follow the current source index. Each
+	# row tracks the first unmerged target of one kind instead.
+	Block : { offsets : List(F64), base : F64, bias : F64 }
+	merge : Queues, F64 -> [Merged(Block), Clear, General]
+	merge = |queues, desired| {
+		{ ids, next, matrix, .. } = queues
+		n = ids.len()
+		count = queues.heads.len()
+		var $heads = queues.heads
+		none = 0 - F64.infinity
+		step = |a, b| matrix.get(a * count + b) ?? crash "kind pair"
+		kind = |i| ids.get(i) ?? crash "pile kind"
+		firsts = $heads
+		var $rows = $heads.map(|head| { head, scanned: 0.U64, widest: none })
+		var $offsets = List.repeat(none, n)
+		var $weight = 0.F64
+		var $sum = 0.F64
+		var $bias = 0.F64
+		var $stop = 0.U64
+		var $budget = 16 * n
+		for i in 0..<n {
+			a = kind(i)
+			if a != n {
+				$heads = $heads.set(a, next.get(i) ?? n) ?? []
+				if $offsets.get(i) == Ok(none) {
+					# A new row may start at an isolated box. Otherwise
+					# it must join the current block before growing it.
+					var $first = n
+					for b in 0..<count {
+						if step(a, b) != none {
+							$first = $first.min($heads.get(b) ?? n)
+						}
+					}
+					if $first == n {
+						for b in 0..<count {
+							if step(a, b) != none and (firsts.get(b) ?? n) < i {
+								return General
+							}
+						}
+					} else {
+						if $weight == 0 {
+							$sum = desired
+							$weight = 1
+						} else {
+							if $stop <= i or $stop - i > $budget {
+								return General
+							}
+							$budget = $budget - ($stop - i)
+							shift = match Pileup.left_shift(queues, $offsets, i, $stop, $sum / $weight, $bias, desired) {
+								Shift(d) => d
+								General => return General
+							}
+							$sum = desired + $sum - shift * $weight
+							if queues.exact {
+								$bias = $bias + shift
+							} else {
+								# With rounded gaps, reproduce every addition in
+								# solver order. Clear the cached maxima and
+								# charge for recomputing them on the next merge.
+								work = $stop * (count + 1)
+								if work > $budget {
+									return General
+								}
+								$budget = $budget - work
+								for j in 0..<$stop {
+									$offsets = $offsets.set(j, ($offsets.get(j) ?? none) + shift) ?? []
+								}
+								for b in 0..<count {
+									row = $rows.get(b) ?? crash "target row"
+									$rows = $rows.set(b, { ..row, scanned: 0, widest: none }) ?? []
+								}
+							}
+							$weight = $weight + 1
+						}
+						$offsets = $offsets.set(i, 0 - $bias) ?? []
+						$rows = $rows.set(a, { ..($rows.get(a) ?? crash "row"), head: next.get(i) ?? n }) ?? []
+						for b in 0..<count {
+							row = $rows.get(b) ?? crash "row"
+							if i < row.scanned and step(a, b) != none {
+								$rows = $rows.set(b, { ..row, widest: row.widest.max(step(a, b) - $bias) }) ?? []
+							}
+						}
+					}
+				}
+				if $offsets.get(i) != Ok(none) {
+					# A failed comparison rules out the whole kind
+					# until the next merge. If a skipped target would
+					# now win, defer to the full solver.
+					var $cursor = i
+					# Each merge advances the cursor to a later target.
+					for _ in i..<n {
+						position = $sum / $weight + ($bias + ($offsets.get(i) ?? none))
+						var $target = n
+						for b in 0..<count {
+							front = ($rows.get(b) ?? crash "row").head
+							if front < n and desired - position < step(a, b) {
+								if front <= $cursor {
+									return General
+								}
+								$target = $target.min(front)
+							}
+						}
+						if $target == n {
+							break
+						}
+						j = $target
+						b = kind(j)
+						row = $rows.get(b) ?? crash "target"
+						# Each kind advances its own maximum through the
+						# merged offsets preceding its target. A box can
+						# join behind another kind's scan, so also update
+						# any maxima already past this index.
+						var $widest = row.widest
+						for k in row.scanned..<j {
+							if kind(k) != n and step(kind(k), b) != none {
+								$widest = $widest.max(($offsets.get(k) ?? none) + step(kind(k), b))
+							}
+						}
+						if !F64.is_finite($widest) {
+							return General
+						}
+						$rows = $rows.set(b, { head: next.get(j) ?? n, scanned: j, widest: $widest }) ?? []
+						$offsets = $offsets.set(j, $widest) ?? []
+						$sum = $sum + desired - ($bias + $widest)
+						$weight = $weight + 1
+						for c in 0..<count {
+							r = $rows.get(c) ?? crash "row"
+							if j < r.scanned and step(b, c) != none {
+								$rows = $rows.set(c, { ..r, widest: r.widest.max($widest + step(b, c)) }) ?? []
+							}
+						}
+						$stop = $stop.max(j + 1)
+						$cursor = j
+					}
+				}
+			}
+		}
+		if $weight == 0 {
+			Clear
+		} else {
+			Merged({ offsets: $offsets, base: $sum / $weight, bias: $bias })
+		}
+	}
+
+	repeated : Point, List(Point), List(Size), F64, F64, Bool -> [Projected(List(Point)), General]
+	repeated = |center, points, sizes, gap, tolerance, horizontal| {
+		queues = match Pileup.build_queues(center, points, sizes, gap, tolerance, horizontal) {
+			Ready(q) => q
+			General => return General
+		}
+		desired = if horizontal {
+			center.x
+		} else {
+			center.y
+		}
+		block = match Pileup.merge(queues, desired) {
+			Merged(b) => b
+			Clear => return Projected(points)
+			General => return General
+		}
+		n = points.len()
+		count = queues.heads.len()
+		none = 0 - F64.infinity
+		var $result = List.with_capacity(n)
+		# The final y sweep propagates identical lower bounds
+		# to all later members of a kind. Keep just the greatest.
+		var $corrections = List.repeat(none, count)
+		for i in 0..<n {
+			p = points.get(i) ?? crash "pile point"
+			offset = block.offsets.get(i) ?? none
+			if offset == none {
+				$result = $result.append(p)
+			} else {
+				value = block.base + (block.bias + offset)
+				if !F64.is_finite(value) {
+					return General
+				}
+				if horizontal {
+					$result = $result.append({ ..p, x: value })
+				} else {
+					a = queues.ids.get(i) ?? crash "source kind"
+					y = value.max($corrections.get(a) ?? none)
+					if !F64.is_finite(y) {
+						return General
+					}
+					for b in 0..<count {
+						$corrections = $corrections.set(b, ($corrections.get(b) ?? none).max(y + (queues.matrix.get(a * count + b) ?? crash "kind pair"))) ?? []
+					}
+					$result = $result.append({ ..p, y })
+				}
+			}
+		}
+		Projected($result)
+	}
+
 	# Only try independent piles after both one-dimensional scans
 	# become crowded. Stable x order keeps each pile in source order.
 	# Distinct piles must have no horizontal rules initially and no
@@ -354,7 +698,7 @@ Pileup :: {}.{
 				match Pileup.spread(center, members, gap, tolerance) {
 					# A tiny vertical gap can still be enforced if
 					# another pile triggers the vertical pass.
-					Clear | General | Horizontal(_) => return General
+					Mixed | Clear | General | Horizontal(_) => return General
 					Projected(group) => {
 						if (group.first() ?? crash "first pile member").x - $prior < bound {
 							return General
@@ -1348,6 +1692,9 @@ Overlap :: {}.{
 	##
 	## Boxes at one point can usually separate in linear time when
 	## they share a shorter side, such as labels of the same height.
+	## For a few repeating sizes, each axis can often skip most
+	## pairs even when some boxes move horizontally and others
+	## move vertically.
 	## When the largest dimensions still leave enough room for every
 	## pair, ordered rows take linear time and other arrangements take
 	## at most O(n log n). With mixed sizes a sorted scan narrows the
@@ -1795,6 +2142,70 @@ expect {
 				and bits(Overlap.remove(points, square, 0.1)) == bits(Nearby.finish(expected_x, square, 0.1, 1e-9))
 		},
 	)
+}
+
+## Mixed sizes can put a box on the left of a growing block.
+## Compare both passes with every pair, including ties and a
+## fractional gap where shifting a block can round each offset.
+expect {
+	n = 48.U64
+	ids = List.repeat(0, n).map_with_index(|_, i| i)
+	points = List.repeat({ x: -3.73.F64, y: 1.6.F64 }, n)
+	bits = |ps| ps.map(|p| { x: p.x.to_bits(), y: p.y.to_bits() })
+	[True, False].all(
+		|dense| {
+			sizes = ids.map(
+				|i| if dense {
+					{ width: 12.F64 + (i % 7).to_f64(), height: 18.F64 - (i % 7).to_f64() }
+				} else if i % 2 == 0 {
+					{ width: 12, height: 18 }
+				} else {
+					{ width: 24, height: 12 }
+				},
+			)
+			[1.F64, 0.1].all(
+				|gap| {
+					size = |i| sizes.get(i) ?? crash "size"
+					dx = |i, j| (size(i).width + size(j).width) / 2 + gap
+					dy = |i, j| (size(i).height + size(j).height) / 2 + gap
+					var $xs = []
+					for i in ids {
+						for j in (i + 1)..<n {
+							if dx(i, j) <= dy(i, j) {
+								$xs = $xs.append({ left: i, right: j, gap: dx(i, j) })
+							}
+						}
+					}
+					with_x = Nearby.project_x(points, $xs)
+					x = |i| (with_x.get(i) ?? crash "center").x
+					var $ys = []
+					for i in ids {
+						for j in (i + 1)..<n {
+							if (x(i) - x(j)).abs() < dx(i, j) - 1e-9 {
+								$ys = $ys.append({ left: i, right: j, gap: dy(i, j) })
+							}
+						}
+					}
+					expected = Nearby.vertical(with_x, $ys, ids)
+					fast = match Pileup.project(points, sizes, gap, 1e-9) {
+						Horizontal(partial) => dense and bits(partial) == bits(with_x)
+						Projected(result) => bits(result) == bits(expected)
+						General => False
+					}
+					fast and bits(Overlap.remove(points, sizes, gap)) == bits(expected)
+				},
+			)
+		},
+	)
+}
+
+## The first pair to merge can leave an independent pair that
+## merges before reaching the growing block. Use ordinary projection.
+expect {
+	heights = [6.F64, 3, 6, 3, 0, 2, 4, 3, 3, 6, 6, 2, 3, 2, 4, 1]
+	sizes = heights.map(|h| { width: 12 + h, height: 18 - h })
+	points = List.repeat({ x: 0, y: 0 }, sizes.len())
+	Pileup.project(points, sizes, 1, 1e-9) == General
 }
 
 ## A singleton outside the growing block can begin a second block.
