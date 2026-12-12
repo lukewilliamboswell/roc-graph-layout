@@ -1,5 +1,6 @@
 import LayeredBalance
 import CompoundRouting
+import EdgeIndex
 import Geom
 import LayeredGroup
 import LayeredGrouped
@@ -278,18 +279,18 @@ LayeredInternals :: {}.{
 		Down | Up | Right | Left => rules
 	}
 
-	precedences_hold = |layers, precedences| precedences.all(
-		|rule| layers.all(
-			|layer| {
-				before = layer.find_first_index(|node| node == rule.before)
-				after = layer.find_first_index(|node| node == rule.after)
-				match (before, after) {
-					(Ok(a), Ok(b)) => a < b
-					_ => True
-				}
-			},
-		),
-	)
+	precedences_hold = |layers, precedences| {
+		if precedences.is_empty() {
+			return True
+		}
+		# Every real and virtual node occurs exactly once.
+		count = layers.fold(0, |total, layer| total + layer.len())
+		at = LayeredPlace.positions(count, layers)
+		precedences.all(
+			|rule| at.layer_of.get(rule.before) != at.layer_of.get(rule.after)
+				or (at.pos.get(rule.before) ?? 0) < (at.pos.get(rule.after) ?? 0),
+		)
+	}
 
 	## Whether `to` is reachable from `from` in the precedence graph. The
 	## node-sized bound is sufficient for a simple path and makes malformed
@@ -330,48 +331,34 @@ LayeredInternals :: {}.{
 	## in the same order whenever they share a layer. Repeated stable adjacent
 	## swaps compute the deterministic closure; crossings are optimized only
 	## inside the remaining unconstrained choices.
-	attachment_precedences = |graph, attachments| graph.nodes.fold_with_index(
-		[],
-		|all, _node, node| {
-			ordered = attachments.keep_if(
-				|rule| match graph.edges.get(rule.edge) {
-					Ok(edge) => match rule.endpoint {
-						From => edge.from == node
-						To => edge.to == node
-					}
-					Err(_) => False
-				},
-			)
-			if ordered.len() < 2 {
-				all
-			} else {
-				LayeredInternals.indices_up_to(ordered.len() - 1).fold(
-					all,
-					|acc, i| {
-						a = ordered.get(i) ?? { edge: 0, endpoint: From, attachment: Automatic }
-						b = ordered.get(i + 1) ?? a
-						ea = graph.edges.get(a.edge) ?? { from: 0, to: 0 }
-						eb = graph.edges.get(b.edge) ?? { from: 0, to: 0 }
-						before = if ea.from == node {
-							ea.to
-						} else {
-							ea.from
-						}
-						after = if eb.from == node {
-							eb.to
-						} else {
-							eb.from
-						}
-						if before == after {
-							acc
-						} else {
-							acc.append({ before, after })
-						}
-					},
-				)
+	attachment_precedences = |graph, attachments| {
+		if attachments.len() < 2 {
+			return []
+		}
+		# Orient each validated attachment from the node that owns it,
+		# then group by node while retaining declaration order.
+		ends = attachments.map(
+			|rule| {
+				edge = graph.edges.get(rule.edge) ?? crash "validated attachment"
+				if rule.endpoint == From {
+					edge
+				} else { from: edge.to, to: edge.from }
+			},
+		)
+		by_node = EdgeIndex.build(graph.nodes.len(), ends, True)
+		var $rules = []
+		for n in 0..<graph.nodes.len() {
+			var $previous = graph.nodes.len()
+			for i in EdgeIndex.items(by_node, n) {
+				next = (ends.get(i) ?? crash "attachment index").to
+				if $previous != graph.nodes.len() and $previous != next {
+					$rules = $rules.append({ before: $previous, after: next })
+				}
+				$previous = next
 			}
-		},
-	)
+		}
+		$rules
+	}
 
 	## Moves nodes within each layer until every precedence rule whose two
 	## nodes share that layer holds: repeated passes over the rules in order,
@@ -384,9 +371,12 @@ LayeredInternals :: {}.{
 		} else {
 			size = layers.fold(0, |acc, layer| layer.fold(acc, |inner, v| inner.max(v + 1)))
 			layer_of = layers.fold_with_index(List.repeat(layers.len(), size), |table, layer, i| layer.fold(table, |acc, v| acc.set(v, i) ?? []))
+			# Only rules whose two nodes share a layer constrain that layer.
+			pairs = precedences.map(|rule| { from: layer_of.get(rule.before) ?? layers.len(), to: layer_of.get(rule.after) ?? layers.len() })
+			by_layer = EdgeIndex.build(layers.len(), pairs, True)
 			layers.map_with_index(
 				|layer, i| {
-					relevant = precedences.keep_if(|rule| (layer_of.get(rule.before) ?? layers.len()) == i and (layer_of.get(rule.after) ?? layers.len()) == i)
+					relevant = EdgeIndex.items(by_layer, i).keep_if(|j| (pairs.get(j) ?? crash "precedence index").to == i).map(|j| precedences.get(j) ?? crash "precedence index")
 					if relevant.is_empty() {
 						layer
 					} else {
@@ -948,20 +938,34 @@ LayeredInternals :: {}.{
 		Left | Right => { ..point, y: value }
 	}
 
-	apply_pins = |positions, ranks, pins, direction| positions.map_with_index(
-		|position, node| {
-			rank = ranks.get(node) ?? 0
-			flow_pin = pins.find_first(|pin| (ranks.get(pin.node) ?? 0) == rank)
-			flowed = match flow_pin {
-				Ok(pin) => LayeredInternals.with_flow(position, LayeredInternals.flow_coordinate(pin, direction), direction)
-				Err(_) => position
+	apply_pins = |positions, ranks, pins, direction| {
+		if pins.is_empty() {
+			return positions
+		}
+		# Preserve the first pin's flow coordinate on each layer, including
+		# the sign of zero. Ranks are bounded by the prepared layer count.
+		var $flows = List.repeat(None, (ranks.max() ?? 0) + 1)
+		for pin in pins {
+			rank = ranks.get(pin.node) ?? crash "validated pin"
+			if ($flows.get(rank) ?? None) == None {
+				$flows = $flows.set(rank, Some(LayeredInternals.flow_coordinate(pin, direction))) ?? []
 			}
-			match pins.find_first(|pin| pin.node == node) {
-				Ok(pin) => LayeredInternals.with_cross(flowed, LayeredInternals.cross_coordinate(pin, direction), direction)
-				Err(_) => flowed
-			}
-		},
-	)
+		}
+		flows = $flows
+		flowed = positions.map_with_index(
+			|position, node| match flows.get(ranks.get(node) ?? 0) ?? None {
+				Some(value) => LayeredInternals.with_flow(position, value, direction)
+				None => position
+			},
+		)
+		pins.fold(
+			flowed,
+			|placed, pin| {
+				point = placed.get(pin.node) ?? crash "validated pin"
+				placed.set(pin.node, LayeredInternals.with_cross(point, LayeredInternals.cross_coordinate(pin, direction), direction)) ?? []
+			},
+		)
+	}
 
 	valid_hint_for = |hints, node| hints.rev().find_first(|hint| hint.node == node and F64.is_finite(hint.x) and F64.is_finite(hint.y))
 
@@ -1058,61 +1062,64 @@ LayeredInternals :: {}.{
 		)
 	}
 
-	pin_geometry_conflict = |ranks, layers, nodes, pins, direction, node_gap, layer_gap| {
-		pins.fold_with_index(
-			False,
-			|conflict, pin, i| pins.take_first(i).fold(
-				conflict,
-				|found, other| {
-					pin_rank = ranks.get(pin.node) ?? 0
-					other_rank = ranks.get(other.node) ?? 0
-					if pin_rank == other_rank {
-						flow_conflict = LayeredInternals.flow_coordinate(pin, direction) != LayeredInternals.flow_coordinate(other, direction)
-						layer = layers.find_first(|item| item.contains(pin.node)) ?? []
-						pin_before = (layer.find_first_index(|node| node == pin.node) ?? 0) < (layer.find_first_index(|node| node == other.node) ?? 0)
-						first = if pin_before {
-							pin
-						} else {
-							other
+	pin_geometry_conflict = |layers, nodes, pins, direction, node_gap, layer_gap| {
+		if pins.len() < 2 {
+			return False
+		}
+		# Every accepted pin names a different node. The real layers are
+		# in flow order and each layer is in cross-axis order.
+		by_node = pins.fold(List.repeat(None, nodes.len()), |table, pin| table.set(pin.node, Some(pin)) ?? [])
+		var $last_flow = None
+		for layer in layers {
+			var $previous = []
+			var $widest = 0.F64
+			for node in layer {
+				match by_node.get(node) ?? None {
+					None => {}
+					Some(pin) => {
+						flow = LayeredInternals.flow_coordinate(pin, direction)
+						match $last_flow {
+							Some(last) if $previous.is_empty() => {
+								delta = match direction {
+									Down | Right => flow - last
+									Up | Left => last - flow
+								}
+								if delta < layer_gap {
+									return True
+								}
+							}
+							Some(last) if last != flow => return True
+							_ => {}
 						}
-						second = if pin_before {
-							other
-						} else {
-							pin
+						$last_flow = Some(flow)
+						item = nodes.get(node) ?? crash "real layer node"
+						width = match direction {
+							Down | Up => item.width
+							Left | Right => item.height
 						}
-						first_node = nodes.get(first.node) ?? { width: 0, height: 0 }
-						second_node = nodes.get(second.node) ?? { width: 0, height: 0 }
-						first_size = match direction {
-							Down | Up => first_node.width
-							Left | Right => first_node.height
+						cross = LayeredInternals.cross_coordinate(pin, direction)
+						# Check the nearest pin first. Earlier pins are at least as
+						# far away. Stop once even the widest would fit, retaining
+						# the exact pairwise comparison for mixed sizes.
+						var $i = $previous.len()
+						while $i > 0 {
+							$i = $i - 1
+							other = $previous.get($i) ?? crash "earlier pin"
+							gap = cross - other.cross
+							if gap < other.width / 2 + width / 2 + node_gap {
+								return True
+							}
+							if gap >= $widest / 2 + width / 2 + node_gap {
+								break
+							}
 						}
-						second_size = match direction {
-							Down | Up => second_node.width
-							Left | Right => second_node.height
-						}
-						cross_gap = LayeredInternals.cross_coordinate(second, direction) - LayeredInternals.cross_coordinate(first, direction)
-						found or flow_conflict or cross_gap < first_size / 2 + second_size / 2 + node_gap
-					} else {
-						first = if pin_rank < other_rank {
-							pin
-						} else {
-							other
-						}
-						second = if pin_rank < other_rank {
-							other
-						} else {
-							pin
-						}
-						delta = LayeredInternals.flow_coordinate(second, direction) - LayeredInternals.flow_coordinate(first, direction)
-						actual = match direction {
-							Down | Right => delta
-							Up | Left => 0 - delta
-						}
-						found or actual < layer_gap
+						$widest = $widest.max(width)
+						$previous = $previous.append({ cross, width })
 					}
-				},
-			),
-		)
+				}
+			}
+		}
+		False
 	}
 
 	move_waypoints = |routes, old_positions, new_positions, edges, direction| routes.map_with_index(
@@ -1604,6 +1611,24 @@ LayeredInternals :: {}.{
 		},
 	)
 
+	# Keep invalid references out of the table. A valid reference whose
+	# payload is invalid still counts as the first occurrence.
+	duplicates : U64, List(U64) -> List(Bool)
+	duplicates = |count, indices| {
+		if indices.is_empty() {
+			return []
+		}
+		var $seen = List.repeat(False, count)
+		var $duplicates = List.with_capacity(indices.len())
+		for index in indices {
+			$duplicates = $duplicates.append($seen.get(index) ?? False)
+			if index < count {
+				$seen = $seen.set(index, True) ?? []
+			}
+		}
+		$duplicates
+	}
+
 	validation_problems = |spec, config| {
 		node_problems = spec.graph.nodes.fold_with_index(
 			[],
@@ -1648,6 +1673,19 @@ LayeredInternals :: {}.{
 		if !F64.is_finite(config.layer_gap) or config.layer_gap < 0 {
 			gap_problems.append(InvalidLayerGap)
 		} else {
+			edge_count = spec.graph.edges.len()
+			duplicate_ends = LayeredInternals.duplicates(
+				2 * edge_count,
+				spec.attachments.map(
+					|rule| if rule.edge >= edge_count {
+						2 * edge_count
+					} else if rule.endpoint == From {
+						rule.edge
+					} else {
+						edge_count + rule.edge
+					},
+				),
+			)
 			metadata = spec.attachments.fold_with_index(
 				gap_problems,
 				|acc, rule, i| if rule.edge >= spec.graph.edges.len() {
@@ -1657,7 +1695,7 @@ LayeredInternals :: {}.{
 						Fixed(payload) => F64.is_finite(payload.offset) and payload.offset >= 0 and payload.offset <= 1
 						_ => True
 					}
-					duplicate = spec.attachments.take_first(i).count_if(|other| other.edge == rule.edge and other.endpoint == rule.endpoint) > 0
+					duplicate = duplicate_ends.get(i) ?? False
 					if !valid {
 						acc.append(InvalidAttachmentOffset(i))
 					} else if duplicate {
@@ -1679,23 +1717,25 @@ LayeredInternals :: {}.{
 					acc
 				},
 			)
+			duplicate_nodes = LayeredInternals.duplicates(spec.graph.nodes.len(), spec.boundaries.map(|rule| rule.node))
 			boundaries = spec.boundaries.fold_with_index(
 				labels,
 				|acc, rule, i| if rule.node >= spec.graph.nodes.len() {
 					acc.append(InvalidBoundaryNode(i))
-				} else if spec.boundaries.take_first(i).count_if(|other| other.node == rule.node) > 0 {
+				} else if duplicate_nodes.get(i) ?? False {
 					acc.append(DuplicateBoundary(i))
 				} else {
 					acc
 				},
 			)
+			duplicate_pins = LayeredInternals.duplicates(spec.graph.nodes.len(), config.pins.map(|pin| pin.node))
 			pin_problems = config.pins.fold_with_index(
 				boundaries,
 				|acc, pin, i| if pin.node >= spec.graph.nodes.len() {
 					acc.append(MissingPinNode(i, pin.node))
 				} else if !F64.is_finite(pin.x) or !F64.is_finite(pin.y) {
 					acc.append(InvalidPin(i))
-				} else if config.pins.take_first(i).any(|other| other.node == pin.node) {
+				} else if duplicate_pins.get(i) ?? False {
 					acc.append(DuplicatePin(i))
 				} else {
 					acc
@@ -1742,11 +1782,17 @@ LayeredInternals :: {}.{
 					acc
 				},
 			)
+			duplicate_edges = LayeredInternals.duplicates(edge_count, spec.non_ranking_edges)
+			non_ranking_flags = if spec.non_ranking_edges.is_empty() {
+				[]
+			} else {
+				LayeredInternals.membership_flags(edge_count, spec.non_ranking_edges)
+			}
 			non_ranking = spec.non_ranking_edges.fold_with_index(
 				order_rules,
 				|acc, edge, i| if edge >= spec.graph.edges.len() {
 					acc.append(MissingNonRankingEdge(i, edge))
-				} else if spec.non_ranking_edges.take_first(i).contains(edge) {
+				} else if duplicate_edges.get(i) ?? False {
 					acc.append(DuplicateNonRankingEdge(i))
 				} else {
 					acc
@@ -1758,7 +1804,7 @@ LayeredInternals :: {}.{
 					acc.append(MissingEdgeWeightEdge(item.edge))
 				} else if !F64.is_finite(item.weight) or item.weight < 0 {
 					acc.append(InvalidEdgeWeight(item.edge))
-				} else if spec.non_ranking_edges.contains(item.edge) {
+				} else if non_ranking_flags.get(item.edge) ?? False {
 					acc.append(NonRankingEdgeWeight(index, item.edge))
 				} else {
 					acc
@@ -1770,7 +1816,7 @@ LayeredInternals :: {}.{
 						acc.append(MissingMinimumSpanEdge(item.edge))
 					} else if item.span < 1 {
 						acc.append(InvalidMinimumSpan(item.edge))
-					} else if spec.non_ranking_edges.contains(item.edge) {
+					} else if non_ranking_flags.get(item.edge) ?? False {
 						acc.append(NonRankingMinimumSpan(index, item.edge))
 					} else {
 						acc
@@ -1940,8 +1986,8 @@ Prepared := {
 					edge
 				},
 			)
-			weights = spec.edge_weights.fold(List.repeat(1, spec.graph.edges.len()), |acc, item| acc.set(item.edge, item.weight) ?? acc)
-			base_spans = spec.min_spans.fold(List.repeat(1, spec.graph.edges.len()), |acc, item| acc.set(item.edge, item.span) ?? acc)
+			weights = spec.edge_weights.fold(List.repeat(1, spec.graph.edges.len()), |acc, item| acc.set(item.edge, item.weight) ?? [])
+			base_spans = spec.min_spans.fold(List.repeat(1, spec.graph.edges.len()), |acc, item| acc.set(item.edge, item.span) ?? [])
 			spans = spec.edge_labels.fold(
 				base_spans,
 				|acc, label| match label.placement {
@@ -1996,7 +2042,7 @@ Prepared := {
 						pins: config.pins,
 					}
 					real_layers = candidate.ordered_layers.map(|layer| layer.keep_if(|node| node < candidate.nodes.len())).keep_if(|layer| !layer.is_empty())
-					if LayeredInternals.pin_geometry_conflict(candidate.real_ranks, real_layers, candidate.nodes, candidate.pins, candidate.direction, candidate.node_gap, candidate.layer_gap) {
+					if LayeredInternals.pin_geometry_conflict(real_layers, candidate.nodes, candidate.pins, candidate.direction, candidate.node_gap, candidate.layer_gap) {
 						Err([ConflictingPins])
 					} else {
 						Ok(candidate)
@@ -2223,8 +2269,8 @@ ExactPrepared := {
 					edge
 				},
 			)
-			weights = spec.edge_weights.fold(List.repeat(1, spec.graph.edges.len()), |acc, item| acc.set(item.edge, item.weight) ?? acc)
-			base_spans = spec.min_spans.fold(List.repeat(1, spec.graph.edges.len()), |acc, item| acc.set(item.edge, item.span) ?? acc)
+			weights = spec.edge_weights.fold(List.repeat(1, spec.graph.edges.len()), |acc, item| acc.set(item.edge, item.weight) ?? [])
+			base_spans = spec.min_spans.fold(List.repeat(1, spec.graph.edges.len()), |acc, item| acc.set(item.edge, item.span) ?? [])
 			spans = spec.edge_labels.fold(
 				base_spans,
 				|acc, label| match label.placement {
@@ -2292,7 +2338,7 @@ ExactPrepared := {
 						pins: config.pins,
 					}
 					real_layers = candidate.ordered_layers.map(|layer| layer.keep_if(|node| node < candidate.nodes.len())).keep_if(|layer| !layer.is_empty())
-					if LayeredInternals.pin_geometry_conflict(candidate.real_ranks, real_layers, candidate.nodes, candidate.pins, candidate.direction, candidate.node_gap, candidate.layer_gap) {
+					if LayeredInternals.pin_geometry_conflict(real_layers, candidate.nodes, candidate.pins, candidate.direction, candidate.node_gap, candidate.layer_gap) {
 						Err([ConflictingPins])
 					} else {
 						Ok(candidate)
@@ -3670,4 +3716,54 @@ expect {
 		Ok(result) => result.layout.positions == [] and result.layer_points == [] and result.layout.bounds == Geom.empty_bounds
 		Err(_) => False
 	}
+}
+
+## A malformed payload still claims its valid attachment endpoint.
+## Invalid references never shadow a valid endpoint or node.
+expect {
+	input = {
+		..Layered.default_input,
+		graph: { nodes: List.repeat({ width: 4, height: 4 }, 2), edges: [{ from: 0, to: 1 }] },
+		attachments: [
+			{ edge: U64.highest, endpoint: From, attachment: Automatic },
+			{ edge: 0, endpoint: From, attachment: Fixed({ side: Bottom, offset: 2 }) },
+			{ edge: 0, endpoint: To, attachment: Automatic },
+			{ edge: 0, endpoint: From, attachment: Automatic },
+		],
+		boundaries: [{ node: 0, outline: Ellipse }, { node: 2, outline: Rectangle }, { node: 0, outline: Rectangle }],
+		non_ranking_edges: [0, 1, 0],
+		edge_weights: [{ edge: 0, weight: 0 }],
+		min_spans: [{ edge: 0, span: 1 }],
+	}
+	match Layered.prepare(input, Layered.default_settings) {
+		Ok(_) => False
+		Err(problems) => problems == [
+			InvalidAttachmentEdge(0),
+			InvalidAttachmentOffset(1),
+			DuplicateAttachment(3),
+			InvalidBoundaryNode(1),
+			DuplicateBoundary(2),
+			MissingNonRankingEdge(1, 1),
+			DuplicateNonRankingEdge(2),
+			NonRankingEdgeWeight(0, 0),
+			NonRankingMinimumSpan(0, 0),
+		]
+	}
+}
+
+## Attachments can alternate ends and owners. Group rules by owner
+## index, keep declaration order within each group and skip repeats.
+expect {
+	graph = { nodes: List.repeat({ width: 1, height: 1 }, 4), edges: [{ from: 1, to: 3 }, { from: 1, to: 0 }, { from: 2, to: 3 }, { from: 2, to: 1 }, { from: 1, to: 2 }] }
+	rules = [(2, To), (3, To), (0, To), (4, From), (1, From)].map(|(edge, endpoint)| { edge, endpoint, attachment: Automatic })
+	LayeredInternals.attachment_precedences(graph, rules) == [{ before: 2, after: 0 }, { before: 2, after: 1 }]
+}
+
+## Check pins in layer order even when supplied in reverse order.
+## A gap exactly at the configured minimum is enough.
+expect {
+	nodes = [{ width: 1, height: 12 }, { width: 2, height: 4 }, { width: 3, height: 6 }, { width: 4, height: 8 }]
+	pins = [{ node: 3, x: 50, y: 0 }, { node: 2, x: 60, y: 14 }, { node: 0, x: 60, y: 4 }]
+	conflict = |ps| LayeredInternals.pin_geometry_conflict([[0, 1, 2], [3]], nodes, ps, Left, 1, 10)
+	!conflict(pins) and conflict(pins.append({ node: 1, x: 60, y: 10 })) and conflict([{ node: 3, x: 51, y: 0 }].concat(pins.drop_first(1)))
 }
