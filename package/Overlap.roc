@@ -10,7 +10,7 @@ Pileup :: {}.{
 	Point : { x : F64, y : F64 }
 	Size : { width : F64, height : F64 }
 
-	project : List(Point), List(Size), F64, F64 -> [Projected(List(Point)), General]
+	project : List(Point), List(Size), F64, F64 -> [Projected(List(Point)), Horizontal(List(Point)), General]
 	project = |positions, sizes, gap, tolerance| {
 		if positions.len() < 2 {
 			return Projected(positions)
@@ -24,12 +24,13 @@ Pileup :: {}.{
 		}
 		match Pileup.spread(center, sizes, gap, tolerance) {
 			Projected(result) => Projected(result)
+			Horizontal(partial) => Horizontal(partial)
 			Clear => Projected(positions)
 			General => General
 		}
 	}
 
-	spread : Point, List(Size), F64, F64 -> [Projected(List(Point)), Clear, General]
+	spread : Point, List(Size), F64, F64 -> [Projected(List(Point)), Clear, Horizontal(List(Point)), General]
 	spread = |center, sizes, gap, tolerance| {
 		if !F64.is_finite(center.x) or !F64.is_finite(center.y) {
 			return General
@@ -59,8 +60,14 @@ Pileup :: {}.{
 		# Bound each pair with the same operations as the full scan.
 		min_x = ($min_x + $min_x) / 2 + gap
 		min_y = ($min_y + $min_y) / 2 + gap
-		horizontal = dx <= min_y
-		vertical = dy < min_x
+		# Width <= height for each individual box also proves
+		# the weak inequality for every summed pair by monotonicity.
+		# The reverse test must be strict even after rounding both
+		# additions. Each rounding error after halving is at most
+		# 2^-52 times the largest step, so allow 32 such errors.
+		horizontal = dx <= min_y or sizes.all(|s| s.width <= s.height)
+		guard = dx.max(dy) / 140737488355328
+		vertical = dy < min_x or (!horizontal and sizes.all(|s| s.width > s.height + guard))
 		if min_x <= tolerance or min_y <= tolerance or (!horizontal and !vertical) {
 			return General
 		}
@@ -94,7 +101,10 @@ Pileup :: {}.{
 		var $weight = 1.F64
 		for i in 1..<sizes.len() {
 			distance = step(i)
-			if length(i) > length(i - 1) or desired - ($sum / $weight + $offset) >= distance {
+			if length(i) > length(i - 1) {
+				return Pileup.unordered(center, sizes, gap, bound, horizontal)
+			}
+			if desired - ($sum / $weight + $offset) >= distance {
 				return General
 			}
 			next = $offset + distance
@@ -147,6 +157,159 @@ Pileup :: {}.{
 		Projected($result)
 	}
 
+	# A larger box can join before one nearer the start. Track
+	# unmerged singletons and each merged member's offset instead
+	# of storing a separation rule for every pair. As long as every
+	# row starts in the same block, no other block can form.
+	unordered : Point, List(Size), F64, F64, Bool -> [Projected(List(Point)), Horizontal(List(Point)), General]
+	unordered = |center, sizes, gap, bound, horizontal| {
+		n = sizes.len()
+		length = |i| {
+			s = sizes.get(i) ?? crash "pile size"
+			if horizontal {
+				s.width
+			} else {
+				s.height
+			}
+		}
+		desired = if horizontal {
+			center.x
+		} else {
+			center.y
+		}
+		step = |i, j| (length(i) + length(j)) / 2 + gap
+		# Store maximum remaining lengths by suffix. Within a row
+		# a failed comparison with this bound skips all later boxes.
+		var $tail = List.repeat(0.F64, n)
+		var $max = 0.F64
+		var $ascending = True
+		for k in 0..<n {
+			i = n - 1 - k
+			$max = $max.max(length(i))
+			$tail = $tail.set(i, $max) ?? []
+			if i > 0 and length(i - 1) > length(i) {
+				$ascending = False
+			}
+		}
+
+		# Negative offsets mark unmerged boxes. The first member
+		# always has zero offset. All required gaps are positive.
+		var $offsets = List.repeat(-1.F64, n).set(0, 0.F64) ?? []
+		var $start = 1.U64
+		var $sum = desired
+		var $weight = 1.F64
+		# Cap repeated visits when many early merges leave holes
+		# in the input order. Binary search skips a run of misses
+		# when the lengths increase.
+		var $budget = 32 * n
+		var $largest = 0.F64
+		var $active = List.repeat(0.U64, n)
+		var $count = 1.U64
+		for i in 0..<n {
+			if $start == n {
+				break
+			}
+			if i >= $start {
+				return General
+			}
+			offset = $offsets.get(i) ?? crash "merged box"
+			var $j = $start
+			while $j < n {
+				if $budget == 0 {
+					return General
+				}
+				$budget = $budget - 1
+				space = desired - ($sum / $weight + offset)
+				if space >= (length(i) + ($tail.get($j) ?? crash "missing suffix")) / 2 + gap {
+					break
+				}
+				if $ascending and space >= step(i, $j) {
+					# The last length attains the suffix bound, so a
+					# failing gap exists before n.
+					var $low = $j + 1
+					var $high = n
+					while $low < $high {
+						mid = ($low + $high) // 2
+						if space >= step(i, mid) {
+							$low = mid + 1
+						} else {
+							$high = mid
+						}
+					}
+					$j = $low
+				}
+				if ($offsets.get($j) ?? crash "missing candidate") < 0 and space < step(i, $j) {
+					# Every singleton follows the merged prefix. Its
+					# largest offset is a lower bound on all future
+					# shifts. Discard members that cannot win even
+					# with the largest possible pair gap.
+					if $count > $budget {
+						return General
+					}
+					$budget = $budget - $count
+					var $delta = $largest.max(offset + step(i, $j))
+					var $kept = 0.U64
+					for index in 0..<$count {
+						k = $active.get(index) ?? crash "active member"
+						prior = $offsets.get(k) ?? crash "merged offset"
+						if prior + bound > $largest {
+							if k < $j {
+								$delta = $delta.max(prior + step(k, $j))
+							}
+							if $kept != index {
+								$active = $active.set($kept, k) ?? []
+							}
+							$kept = $kept + 1
+						}
+					}
+					$active = $active.set($kept, $j) ?? []
+					$count = $kept + 1
+					$offsets = $offsets.set($j, $delta) ?? []
+					$sum = $sum + desired - $delta
+					if !F64.is_finite($sum) {
+						return General
+					}
+					$weight = $weight + 1
+					while $start < n and ($offsets.get($start) ?? -1) >= 0 {
+						$largest = $largest.max($offsets.get($start) ?? 0)
+						$start = $start + 1
+					}
+				}
+				$j = $j + 1
+			}
+		}
+		if $start < n {
+			return General
+		}
+		base = $sum / $weight
+		if horizontal {
+			# A later box can have joined out of order, leaving
+			# vertical work even after every x merge.
+			if !F64.is_finite(base + $largest) {
+				return General
+			}
+			return Horizontal($offsets.map(|offset| { ..center, x: base + offset }))
+		}
+		var $previous = 0 - F64.infinity
+		var $earlier = $previous
+		var $result = List.with_capacity(n)
+		for i in 0..<n {
+			value = base + ($offsets.get(i) ?? 0)
+			y = if i > 0 {
+				value.max($previous + step(i - 1, i))
+			} else {
+				value
+			}
+			if !F64.is_finite(y) or y < $earlier + bound {
+				return General
+			}
+			$result = $result.append({ ..center, y })
+			$earlier = $previous
+			$previous = y
+		}
+		Projected($result)
+	}
+
 	# Only try independent piles after both one-dimensional scans
 	# become crowded. Stable x order keeps each pile in source order.
 	# Distinct piles must have no horizontal rules initially and no
@@ -191,7 +354,7 @@ Pileup :: {}.{
 				match Pileup.spread(center, members, gap, tolerance) {
 					# A tiny vertical gap can still be enforced if
 					# another pile triggers the vertical pass.
-					Clear | General => return General
+					Clear | General | Horizontal(_) => return General
 					Projected(group) => {
 						if (group.first() ?? crash "first pile member").x - $prior < bound {
 							return General
@@ -869,6 +1032,23 @@ Nearby :: {}.{
 		$swept
 	}
 
+	finish : List(Point), List(Size), F64, F64 -> List(Point)
+	finish = |with_x, sizes, safe_gap, tolerance| {
+		second = match Nearby.rules(with_x, sizes, safe_gap, tolerance, Second) {
+			Found(pass) => pass
+			Projected(result) => return result
+		}
+		y_rules = second.rules
+		if !second.violated {
+			with_x
+		} else {
+			match Nearby.disjoint(with_x, y_rules, False) {
+				Projected(result) => result
+				General => Nearby.vertical(with_x, y_rules, RouteSort.by_value(with_x.map(|p| p.y)))
+			}
+		}
+	}
+
 	# A narrow column can have quadratically many vertical rules.
 	# After moving x, try independent pairs. Bound all y values
 	# before and after the merge and final sweep. Strict separation
@@ -1186,6 +1366,7 @@ Overlap :: {}.{
 		tolerance = 0.000000001
 		match Pileup.project(positions, sizes, safe_gap, tolerance) {
 			Projected(result) => return result
+			Horizontal(partial) => return Nearby.finish(partial, sizes, safe_gap, tolerance)
 			General => {}
 		}
 		if Separated.check(positions, sizes, safe_gap) {
@@ -1229,19 +1410,7 @@ Overlap :: {}.{
 				General => {}
 			}
 		}
-		second = match Nearby.rules(with_x, sizes, safe_gap, tolerance, Second) {
-			Found(pass) => pass
-			Projected(result) => return result
-		}
-		y_rules = second.rules
-		if !second.violated {
-			with_x
-		} else {
-			match Nearby.disjoint(with_x, y_rules, False) {
-				Projected(result) => result
-				General => Nearby.vertical(with_x, y_rules, RouteSort.by_value(with_x.map(|p| p.y)))
-			}
-		}
+		Nearby.finish(with_x, sizes, safe_gap, tolerance)
 	}
 }
 
@@ -1589,13 +1758,53 @@ expect {
 }
 
 ## Initially separate piles can touch after the first projection.
-## Larger later gaps can also activate a nonadjacent merge first.
 expect {
 	points = List.repeat([{ x: 0, y: 1 }, { x: 12, y: 1 }], 8).join()
 	sizes = List.repeat({ width: 4, height: 5 }, points.len())
-	increasing = [{ width: 2, height: 6 }, { width: 3, height: 6 }, { width: 4, height: 6 }]
 	Pileup.groups(points, sizes, 0, 1e-9) == General
-		and Pileup.spread({ x: 0, y: 0 }, increasing, 0, 1e-9) == General
+}
+
+## A large later box can join first. Compare the result bit for bit
+## with projection of every rule, including the final vertical sweep
+## after horizontal merges. Equal sides break ties horizontally.
+expect {
+	n = 37.U64
+	ids = List.repeat(0, n).map_with_index(|_, i| i)
+	points = List.repeat({ x: -3.73.F64, y: -3.73.F64 }, n)
+	bits = |ps| ps.map(|p| { x: p.x.to_bits(), y: p.y.to_bits() })
+	[True, False].all(
+		|increasing| {
+			size = |i| if increasing {
+				12 + i.to_f64() / 37
+			} else {
+				12 + (i % 7).to_f64()
+			}
+			var $rules = []
+			for i in ids {
+				for j in (i + 1)..<n {
+					$rules = $rules.append({ left: i, right: j, gap: (size(i) + size(j)) / 2 + 0.1 })
+				}
+			}
+			wide = ids.map(|i| { width: size(i) + 1, height: size(i) })
+			square = ids.map(|i| { width: size(i), height: size(i) })
+			expected_y = Nearby.vertical(points, $rules, ids)
+			expected_x = Nearby.project_x(points, $rules)
+			Pileup.project(points, wide, 0.1, 1e-9) == Projected(expected_y)
+				and Pileup.project(points, square, 0.1, 1e-9) == Horizontal(expected_x)
+				and bits(Overlap.remove(points, wide, 0.1)) == bits(expected_y)
+				and bits(Overlap.remove(points, square, 0.1)) == bits(Nearby.finish(expected_x, square, 0.1, 1e-9))
+		},
+	)
+}
+
+## A singleton outside the growing block can begin a second block.
+## Near ties can round to equality, which selects the horizontal axis.
+expect {
+	points = List.repeat({ x: 0, y: 0 }, 8)
+	sizes = List.repeat({ width: 1.0e6, height: 12.F64 }, 7).append({ width: 1.0e6, height: 100000 })
+	ties = [{ width: 10.F64, height: 9.999999999999998 }, { width: 11, height: 10.999999999999998 }]
+	Pileup.project(points, sizes, 1, 1e-9) == General
+		and Pileup.project(points.take_first(2), ties, 1e10, 1e-9) == General
 }
 
 ## Shuffled rows, touching edges and equal keys use the strip sweep.
