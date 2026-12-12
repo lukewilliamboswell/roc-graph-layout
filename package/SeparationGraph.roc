@@ -127,6 +127,81 @@ SeparationGraph :: {}.{
 		False
 	}
 
+	# Sweep nonnegative gaps in dependency order before checking returns.
+	# Number just this component's vertices so independent problems don't
+	# each allocate tables for the whole graph.
+	mixed_conflict : U64, List(Rule) -> [None, Some(U64)]
+	mixed_conflict = |size, rules| {
+		forward = rules.keep_if(|r| r.gap >= 0)
+		links = forward.map(|r| { from: r.left, to: r.right })
+		outgoing = EdgeIndex.build(size, links, True)
+		var $dist = List.repeat(0.F64, size)
+		var $pred = List.repeat(rules.len(), size)
+		# Indices refer to the same list throughout the relaxation.
+		ordered = match EdgeIndex.topological_order(size, links, outgoing) {
+			Err(Cyclic) => rules
+			Ok(order) => {
+				var $rows = List.with_capacity(rules.len())
+				for node in order {
+					for slot in EdgeIndex.items(outgoing, node) {
+						$rows = $rows.append(forward.get(slot) ?? crash "missing forward rule")
+					}
+				}
+				for r in rules {
+					if r.gap < 0 {
+						$rows = $rows.append(r)
+					}
+				}
+				$rows
+			}
+		}
+		for _ in 0..<size {
+			var $changed = size
+			for slot in 0..<ordered.len() {
+				r = ordered.get(slot) ?? crash "missing signed rule"
+				value = ($dist.get(r.left) ?? 0) + r.gap
+				if value > ($dist.get(r.right) ?? 0) {
+					$dist = $dist.set(r.right, value) ?? []
+					$pred = $pred.set(r.right, slot) ?? []
+					$changed = r.right
+				}
+			}
+			if $changed == size {
+				break
+			}
+			# A last improvement can be downstream from a cycle. Following
+			# size predecessors enters the cycle or reaches an open path.
+			# An exact positive sum is a proof even in the first sweep.
+			var $node = $changed
+			for _ in 0..<size {
+				prev = $pred.get($node) ?? ordered.len()
+				if prev == ordered.len() {
+					break
+				}
+				$node = (ordered.get(prev) ?? crash "missing predecessor rule").left
+			}
+			if $pred.get($node) != Ok(ordered.len()) {
+				entry = $node
+				var $last = 0.U64
+				var $cycle = []
+				for _ in 0..<size {
+					prev = $pred.get($node) ?? crash "missing cycle"
+					r = ordered.get(prev) ?? crash "missing cycle rule"
+					$cycle = $cycle.append(prev)
+					$last = $last.max(r.index)
+					$node = r.left
+					if $node == entry {
+						break
+					}
+				}
+				if SeparationGraph.positive_ring(ordered, $cycle) {
+					return Some($last)
+				}
+			}
+		}
+		None
+	}
+
 	# Every edge internal to a strongly connected component has a return
 	# path. With nonnegative gaps any positive edge there proves a conflict.
 	# For a single ring, one exact sum also handles negative gaps. Only
@@ -157,8 +232,7 @@ SeparationGraph :: {}.{
 			),
 			True,
 		)
-		var $dist = List.repeat(0.F64, n)
-		var $pred = List.repeat(rules.len(), n)
+		var $local = List.repeat(n, n)
 		var $marked = List.repeat(False, rules.len())
 		for root in 0..<n {
 			size = $sizes.get(root) ?? 0
@@ -181,40 +255,31 @@ SeparationGraph :: {}.{
 							$marked = $marked.set(slots.last() ?? crash "empty ring", True) ?? []
 						}
 					} else {
-						# A last improvement can be downstream from a cycle.
-						# Following size predecessors enters the cycle itself.
-						for round in 0..<size {
-							var $changed = n
-							for slot in slots {
-								r = rules.get(slot) ?? crash "missing signed rule"
-								value = ($dist.get(r.left) ?? 0) + r.gap
-								if value > ($dist.get(r.right) ?? 0) {
-									$dist = $dist.set(r.right, value) ?? []
-									$pred = $pred.set(r.right, slot) ?? []
-									$changed = r.right
-								}
+						# Components are disjoint. Every vertex in one of
+						# these components has an internal outgoing edge.
+						var $count = 0.U64
+						for slot in slots {
+							left = (rules.get(slot) ?? crash "missing component rule").left
+							if $local.get(left) == Ok(n) {
+								$local = $local.set(left, $count) ?? []
+								$count = $count + 1
 							}
-							if $changed == n {
-								break
+						}
+						var $component = List.with_capacity(slots.len())
+						for slot in slots {
+							r = rules.get(slot) ?? crash "missing component edge"
+							$component = $component.append({
+								index: slot,
+								left: $local.get(r.left) ?? crash "missing local source",
+								right: $local.get(r.right) ?? crash "missing local destination",
+								gap: r.gap,
+							})
+						}
+						match SeparationGraph.mixed_conflict(size, $component) {
+							Some(slot) => {
+								$marked = $marked.set(slot, True) ?? []
 							}
-							if round + 1 == size {
-								var $node = $changed
-								for _ in 0..<size {
-									prev = $pred.get($node) ?? crash "missing predecessor"
-									$node = (rules.get(prev) ?? crash "missing predecessor rule").left
-								}
-								entry = $node
-								var $last = 0.U64
-								for _ in 0..<size {
-									prev = $pred.get($node) ?? crash "missing cycle"
-									$last = $last.max(prev)
-									$node = (rules.get(prev) ?? crash "missing cycle rule").left
-									if $node == entry {
-										break
-									}
-								}
-								$marked = $marked.set($last, True) ?? []
-							}
+							None => {}
 						}
 					}
 				}

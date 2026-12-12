@@ -1762,3 +1762,18 @@ expect {
 	}
 	check(1e-200) == [UnsatisfiableSeparation(2)] and check(0) == [] and check(-1) == []
 }
+
+## Returning over a chain with a small amount of slack is feasible.
+## Two return rules to the start can still expose a positive cycle.
+expect {
+	chain = [
+		Separate({ axis: X, first: 2, second: 3, gap: 1 }),
+		Separate({ axis: X, first: 1, second: 2, gap: 1 }),
+		Separate({ axis: X, first: 0, second: 1, gap: 1 }),
+		Separate({ axis: X, first: 2, second: 1, gap: -2 }),
+		Separate({ axis: X, first: 3, second: 0, gap: -3 }),
+	]
+	tighter = chain.append(Separate({ axis: X, first: 3, second: 0, gap: -2 }))
+	ConstrainedInternals.axis_analysis(chain, [], 4, X).problems == []
+		and ConstrainedInternals.axis_analysis(tighter, [], 4, X).problems == [UnsatisfiableSeparation(5)]
+}
