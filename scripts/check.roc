@@ -26,6 +26,19 @@ import src/Script
 ## the benchmarks and what a release would publish are checked with the `roc`
 ## on PATH, which is meant to be the latest nightly.
 main! = |args| {
+	# A failed child can carry its entire output and nested callback
+	# errors. The command has already printed its diagnostics. Keep
+	# the status at the CLI boundary without deriving a printer for
+	# every possible platform error.
+	match run!(args) {
+		Ok(_) => Ok({})
+		Err(ScriptFailed) => Err(ScriptFailed)
+		Err(BadExitStatus(output)) => Script.fail!("check command failed with ${Str.inspect(output.status)}")
+		Err(_) => Script.fail!("could not finish the current check")
+	}
+}
+
+run! = |args| {
 	if args.map(OsStr.display) == ["policy"] {
 		return check_policy!()
 	}
@@ -45,7 +58,8 @@ main! = |args| {
 	check_benchmarks!()?
 	match check_node_editor!(roc) {
 		Ok(_) => {}
-		Err(err) => return Script.fail!(Str.inspect(err))
+		Err(BadExitStatus(output)) => return Script.fail!("node editor check failed with ${Str.inspect(output.status)}")
+		Err(_) => return Script.fail!("node editor smoke check failed")
 	}
 	check_mermaid_package!(roc)?
 	Script.command("scripts/star.roc").run!(["mermaid"])?
