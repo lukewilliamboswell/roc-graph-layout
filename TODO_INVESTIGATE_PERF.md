@@ -194,9 +194,12 @@ concurrently, so prefer instructions to elapsed time for comparisons.
 | components star (paths) | 1,000–16,000 | 1.02 | — | 0.78 | 0.26 | 0.26 |
 | components mixed (paths) | 1,000–16,000 | 1.02 | — | 1.13 | 0.26 | 0.26 |
 
-Sizes count nodes in the layered suite and nodes per layer for the two
-transpose fixtures. In the family suite, routing and crossing counts use edges.
-Overlap removal uses boxes. Coordinated flows count edges or repeated copies.
+Most layered workloads count nodes. The transpose fixtures count nodes
+per layer, `coordinates` counts sort keys and `search` counts obstacle
+boxes. In `search tracks` there are as many prior segments as boxes.
+In the family suite, routing and crossing counts use edges. Overlap
+removal uses boxes. Coordinated flows count edges or repeated copies,
+except that `label gaps` counts labels and `placement index` counts IDs.
 The rows marked per expanded edge and per reachable pair use those
 counts as the size. The repeated-target rows count pairs of layers.
 All preparation and scoring rows ending in `_edges` count input edges.

@@ -109,7 +109,7 @@ check_mermaid_package! = |roc| {
 	Script.section!("Mermaid package")?
 	Script.command("node").run!(["--test", "tools/mermaid-oracle/boundaries.test.mjs"])?
 	roc.run!(["fmt", "--check", "package-mermaid", "tools/mermaid-oracle"])?
-	roc.run!(["check", "package-mermaid/main.roc"])?
+	check_mermaid_entry!(roc)?
 	roc.run!(["test", "package-mermaid/main.roc", "--opt=dev"])?
 	# Fuzz targets hold their contracts; the generated Oracle modules hold what
 	# Mermaid did with each recorded case.
@@ -272,4 +272,15 @@ check_site! = |roc| {
 			Script.pass!("documentation archive is reproducible and restores")
 		},
 	)
+}
+
+check_mermaid_entry! = |roc| {
+	# Report the status here. Passing the whole failed command through the
+	# check runner can crash roc-stable while printing the error.
+	match roc.run!(["check", "package-mermaid/main.roc"]) {
+		Ok(_) => {}
+		Err(BadExitStatus(output)) => return Script.fail!("Mermaid package check failed with ${Str.inspect(output.status)}")
+		Err(err) => return Err(err)
+	}
+	Ok({})
 }
