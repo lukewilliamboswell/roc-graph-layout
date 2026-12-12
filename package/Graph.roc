@@ -718,9 +718,9 @@ Graph := [].{
 	]
 	layout_force = |input, settings, run_args| ForceLayout.layout_force(input, settings, run_args)
 
-	## Stress settings that produce a readable distance-faithful drawing in
-	## common cases; see the `StressLayout` module for what each dial
-	## changes.
+	## The default `Exact` mode uses distances between every pair of nodes
+	## in each connected component. For large components, use `Pivots(k)`
+	## to measure distances from at most `k` representative nodes.
 	default_stress_settings : {
 		node_gap : F64,
 		mode : [Exact, Pivots(U64)],

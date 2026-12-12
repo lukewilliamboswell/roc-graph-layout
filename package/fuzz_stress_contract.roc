@@ -25,8 +25,16 @@ test = |bytes| {
 			to: byte_at(bytes, edge_base + i * 2 + 1).to_u64() % node_count,
 		},
 	)
-	chain = List.repeat(0, node_count - 1).map_with_index(|_, i| { from: i, to: i + 1 })
-	edges = chain.concat(random_edges)
+	# Alternate between one connected path, interleaved even and odd
+	# components, and arbitrary graphs that may have isolated nodes.
+	edges = match byte_at(bytes, 0) / 96 {
+		0 => List.repeat(0, node_count - 1).map_with_index(|_, i| { from: i, to: i + 1 }).concat(random_edges)
+		1 => {
+			chains = List.repeat(0, node_count.max(2) - 2).map_with_index(|_, i| { from: i, to: i + 2 })
+			chains.concat(random_edges.keep_if(|edge| edge.from % 2 == edge.to % 2))
+		}
+		_ => random_edges
+	}
 	args_base = edge_base + edge_count * 2
 	pin = {
 		node: byte_at(bytes, args_base).to_u64() % node_count,
@@ -95,7 +103,10 @@ test = |bytes| {
 }
 
 target = Fuzz.target_with({
-	examples: [],
+	examples: [
+		Fuzz.example({ name: "interleaved components", revision: "1", make: || [132, 0] }),
+		Fuzz.example({ name: "isolated nodes", revision: "1", make: || [202, 0] }),
+	],
 	name: "graph-layout-stress-contract",
 	generator: Fuzz.list(Fuzz.u8, 96),
 	test,

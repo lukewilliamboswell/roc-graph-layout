@@ -824,9 +824,12 @@ ConstrainedPrepared := {
 			} else {
 				nodes = input.graph.nodes
 				edges = input.graph.edges
-				adj = Paths.adjacency(node_count, edges)
 				unit = StressKernel.unit_length_of(nodes, edges, settings.node_gap)
-				distances = StressKernel.build_distances(adj, unit, settings.mode)
+				distances = if settings.max_iterations == 0 {
+					AllPairs(StressKernel.empty_table)
+				} else {
+					StressKernel.build_distances(Paths.adjacency(node_count, edges), unit, settings.mode)
+				}
 
 				pin_at = settings.pins.fold(
 					List.repeat(Free, node_count),
@@ -991,12 +994,12 @@ Constrained := [].{
 	## `max_iterations`. Pinned nodes keep exactly the given position; a
 	## node pinned twice keeps the last pin in the list.
 	##
-	## Use the default `Exact` to consider every reachable pair of nodes.
-	## For a large graph choose `Pivots(k)` with a positive count to store
-	## distances to at most `k` representative nodes. This reduces distance
-	## storage from quadratic to linear for fixed `k`. A component with no
-	## representative receives no distance-based pull. Both modes apply all
-	## constraints and pins.
+	## The default `Exact` stores one distance per pair of nodes within each
+	## connected component. For a large component, choose `Pivots(k)` with a
+	## positive count to store distances to at most `k` representative nodes.
+	## A component with no representative receives no distance-based pull.
+	## Setting `max_iterations` to zero skips the distance table and still
+	## applies the constraints and pins.
 	Settings : {
 		mode : [Exact, Pivots(U64)],
 		node_gap : F64,

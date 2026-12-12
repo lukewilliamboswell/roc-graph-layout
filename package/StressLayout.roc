@@ -311,8 +311,9 @@ StressPrepared := {
 
 	## `node_gap` sets the per-hop unit distance: the mean over edges of the
 	## endpoint diagonals' average plus the gap (the gap alone if edgeless).
-	## `mode` picks the distance table: `Exact` all-pairs (a few thousand
-	## nodes at most), or `Pivots(k)` with k farthest-point-sampled pivots;
+	## `Exact` stores a distance for every pair within each connected
+	## component. For a large component, `Pivots(k)` limits the table
+	## to distances from at most `k` representative nodes.
 	## `Pivots(0)` is a problem. Iteration stops when the relative stress
 	## change of a step drops below `tolerance`, when the stress itself
 	## becomes negligible (a mean squared relative pair error below
@@ -367,7 +368,14 @@ StressPrepared := {
 			comps = Paths.components(adj)
 			unit = StressKernel.unit_length_of(spec.nodes, spec.edges, settings.node_gap)
 
-			distances = StressKernel.build_distances(adj, unit, settings.mode)
+			distances = if settings.max_iterations == 0 {
+				AllPairs(StressKernel.empty_table)
+			} else {
+				match settings.mode {
+					Exact => AllPairs(StressKernel.exact_table(adj, unit, comps))
+					Pivots(_) => StressKernel.build_distances(adj, unit, settings.mode)
+				}
+			}
 
 			pin_at = settings.pins.fold(
 				List.repeat(Free, node_count),
@@ -524,8 +532,11 @@ StressPrepared := {
 		}
 }
 
-## Cross-module face: importers reach the stress layout only through this
-## module's namesake nominal, so the public wiring uses these delegations.
+## Place nodes so their distances reflect how many edges separate them.
+## The default `Exact` mode accounts for every pair within each connected
+## component. For large components, use `Pivots(k)` to measure from at most
+## `k` representative nodes. A component without a representative receives
+## no distance-based pull. A zero iteration limit skips the distance table.
 StressLayout := [].{
 	stress_defaults : StressPrepared.Settings
 	stress_defaults = StressPrepared.defaults

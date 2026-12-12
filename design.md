@@ -154,8 +154,9 @@ individual positions. A full set of finite hints can supply the start.
 
 `Graph.layout_stress` reduces weighted error between drawn distances and
 scaled graph distances. The simultaneous update reads the same previous
-positions for every node. Exact mode stores all pair distances and can
-be expensive even for a sparse graph. Pivot mode stores rows from selected
+positions for every node. Exact mode stores each reachable pair once.
+One large connected component can be expensive even in a sparse graph.
+Pivot mode stores rows from selected
 nodes and adjusts their weights to represent nearby nodes. Reuse the
 distance tables across runs with different seeds.
 
@@ -163,9 +164,11 @@ distance tables across runs with different seeds.
 
 `Constrained.layout` alternates stress reduction with projection onto the
 rules. Reuse the distance tables and updates from graph stress. The default
-`Exact` stores all pairs. With `Pivots(k)`, distance preparation takes
+`Exact` stores distances within each component. With `Pivots(k)`, distance preparation takes
 O(k(n + m)) time and the distance terms take O(kn) per step. These bounds
-exclude rule analysis and projection. Solve separations, alignment, containment and pins together on each
+exclude rule analysis and projection. With a zero iteration limit, skip
+distance preparation and project the initial positions. Solve separations,
+alignment, containment and pins together on each
 axis. Solving each kind in sequence can undo an earlier correction.
 Disconnected components may share rules, so packing them independently
 could invalidate a result. Report conflicts found during preparation
@@ -217,7 +220,8 @@ behavior in built binaries as well as module tests.
 
 These budgets guide implementation and review. Check each on native
 optimized builds before claiming it holds. Let n count nodes, m edges,
-k pivots, C generated separation constraints and c component boxes.
+k pivots, C generated separation constraints, c component boxes and
+P unordered pairs of nodes that can reach each other.
 
 | Phase | Cost target |
 | --- | --- |
@@ -225,7 +229,7 @@ k pivots, C generated separation constraints and c component boxes.
 | Tree placement and radial projection | O(n) |
 | Layered ranking, ordering and coordinates | Near-linear per sweep in the expanded graph, with capped sweeps |
 | Force iteration | O((n + m) log n) |
-| Stress iteration | O(nk) with k pivots, O(n²) with exact distances |
+| Stress iteration | O(nk) with k pivots, O(n + P) with exact distances |
 | Overlap removal | O((n + C) log n) |
 | Component packing | O(c log c) |
 | Orthogonal routing | Per edge, shortest path over its visibility structure |
