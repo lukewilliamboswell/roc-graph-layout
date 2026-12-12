@@ -1756,7 +1756,7 @@ RouteInternals :: {}.{
 			[]
 		}
 		body = { from: edge.from, to: edge.to, endpoints: True, leg: Whole }
-		if edge.from == edge.to {
+		if edge.from == edge.to and waypoints.is_empty() {
 			# A rectangular exterior loop; bound ports still determine its first and last point.
 			d = settings.obstacle_gap + settings.edge_gap * (parallel.rank + 1).to_f64()
 			base_ap = RouteInternals.escape_point(a, edge.from, input, settings.obstacle_gap)
@@ -1780,17 +1780,25 @@ RouteInternals :: {}.{
 				# the full loop, try successively smaller loops at the escape.
 				view = { ..body, endpoints: False }
 				var $width = d.max(1)
-				for attempt in 0..<5 {
+				# Alternate sides and nest further loops around the earlier
+				# ones. The larger loop turns back closer to the attachment.
+				extension = settings.edge_gap / (parallel.rank + 1).to_f64()
+				for attempt in 0..<16 {
 					stem = if attempt == 0 {
-						ap
+						{ x: base_ap.x + a.outward.x * extension, y: base_ap.y + a.outward.y * extension }
 					} else {
 						base_ap
 					}
-					first = loop_on(stem, $width, $width)
+					delta = if parallel.rank % 2 == 0 {
+						$width
+					} else {
+						0 - $width
+					}
+					first = loop_on(stem, $width, delta)
 					if RouteInternals.view_visible(ctx, view, first) {
 						return Polyline(first)
 					}
-					second = loop_on(stem, $width, 0 - $width)
+					second = loop_on(stem, $width, 0 - delta)
 					if RouteInternals.view_visible(ctx, view, second) {
 						return Polyline(second)
 					}
@@ -2430,11 +2438,54 @@ RouteInternals :: {}.{
 		$span
 	}
 
+	# Flexible ports to the same neighbour follow input order. With fixed
+	# ports, use the actual order at the lower-indexed node instead. Both
+	# directions of a bundle must agree on which end determines that order.
+	track_ranks : Context, List(Route.AttachmentRule) -> List({ rank : U64, count : U64 })
+	track_ranks = |ctx, rules| {
+		edges = ctx.input.graph.edges
+		has_fixed = rules.any(
+			|rule| match rule.attachment {
+				Fixed(_) => True
+				_ => False
+			},
+		)
+		ranks = EdgeRoutes.parallel_ranks(edges)
+		if !has_fixed or !ranks.any(|r| r.count > 1) {
+			return ranks
+		}
+		keys = edges.map_with_index(
+			|edge, i| {
+				low = edge.from.min(edge.to)
+				high = edge.from.max(edge.to)
+				ports = if low == edge.from {
+					ctx.from_terminals
+				} else {
+					ctx.to_terminals
+				}
+				t = ports.get(i) ?? crash "track_ranks needs one terminal per edge"
+				along = if low == high {
+					0
+				} else {
+					RouteInternals.coordinate_on(t.point, t.side)
+				}
+				{ low, high, along }
+			},
+		)
+		key = |i| keys.get(i) ?? crash "track_ranks received an invalid edge index"
+		RoutePorts.ranks(
+			keys.len(),
+			|i, j| (key(i)).low < (key(j)).low or ((key(i)).low == (key(j)).low and (key(i)).high < (key(j)).high),
+			|i, j| (key(i)).low == (key(j)).low and (key(i)).high == (key(j)).high,
+			|i, j| (key(i)).along < (key(j)).along or ((key(i)).along == (key(j)).along and i < j),
+		)
+	}
+
 	compute : Route.Input, Route.Settings -> Route.Result
 	compute = |original, settings| {
 		ctx = RouteInternals.prepare(original, settings)
 		input = ctx.input
-		ranks = EdgeRoutes.parallel_ranks(input.graph.edges)
+		ranks = RouteInternals.track_ranks(ctx, original.attachments)
 		fan_table = RouteInternals.endpoint_fan_table(input, { from: ctx.from_terminals, to: ctx.to_terminals })
 		initial = RouteInternals.initial_routes(ctx, ranks, fan_table)
 		refined = RouteInternals.refine_routes(ctx, ranks, fan_table, initial.routes, initial.segments)
@@ -2566,54 +2617,35 @@ RouteInternals :: {}.{
 	}
 }
 
-## Placement-independent routing for an already positioned, sized graph.
-## `layout` produces deterministic axis-aligned polylines, honors sparse
-## attachment rules, separates parallel edges into stable tracks, gives
-## self-loops exterior paths, and returns one anchor for every sparse edge
-## label in label input order. Every label anchor lies on its final edge path;
-## labels may be centered on an edge or placed near either end, so relationship
-## names, roles, and multiplicities remain visually attached without putting
-## text or styling into the geometry API. Group
-## attachments are exact boundary crossings: routes approach and leave them
-## perpendicularly instead of following the group outline.
+## Connect nodes whose sizes and centers you already know. The router keeps
+## the centers in place and returns horizontal and vertical edge segments
+## in input order. Bounds include the original drawing origin, which can
+## be negative. Label anchors follow the order of the label requests.
 ##
-## Sparse waypoint rules are exact: a routed edge passes through every listed
-## point in order. Sparse guide rules are preferences supplied by placement;
-## the router discards a guided candidate when it would lose clearance,
-## reverse, self-intersect, or approach a node from the wrong direction. The
-## router never moves or normalizes caller geometry; `bounds.x` and `bounds.y`
-## report the actual drawing origin.
+## Use `Automatic` to let the router choose a port, `On` to choose a side,
+## or `Fixed` to choose a side and an offset from 0 to 1. The offset runs
+## left to right on horizontal sides and top to bottom on vertical sides.
+## An elliptical node uses its ellipse for attachment and its bounding
+## rectangle for clearance.
 ##
-## Nodes use their rectangular size as their boundary by default. A sparse
-## boundary rule makes attachment points follow an ellipse inside the same
-## sized box; routing still treats that box as the node's obstacle.
-## Every ordinary route first travels outward from its selected attachment to
-## the node's inflated routing boundary before it may turn. Edges sharing an
-## exact attachment share that short terminal throat and then receive stable
-## lanes. Refinement never moves these terminal corridors, so a route cannot
-## return beneath an incident node after leaving its port. Exact waypoints
-## remain obligations and can intentionally describe otherwise infeasible
-## geometry; overlapping endpoint boxes may likewise leave no clear route.
+## The router spreads flexible ports along each side. Facing ports can
+## share a coordinate for a straight connection. Where space permits,
+## parallel edges turn in separate lanes. A loop that starts and ends
+## at the same port shares its short exit segment on the return trip.
 ##
-## Every edge that enters or leaves a group receives one perpendicular portal
-## on that boundary. Sparse group attachments override those automatic portals.
-## `Automatic` lets the router choose a side and a distinct position, `On`
-## fixes only the side, and `Fixed` chooses an exact normalized offset.
-## Flexible ports sharing a node side are ordered from their opposite ends and
-## spread evenly along the side; an edge alone on two facing sides that
-## overlap is attached at one shared coordinate, so it can be drawn straight.
-## Flexible group portals sharing a side are ordered the same way and
-## separated by `edge_gap`; when a short side cannot fit that gap, spacing
-## compresses uniformly while preserving order. Nested portals are crossed in ancestry
-## order and every resulting route is kept clear of obstacles.
+## Use waypoints for positions the route must visit in order. Use guides
+## for preferred positions the router may discard to avoid obstacles,
+## reversals or self-intersections. A route entering or leaving a group
+## passes through a port on its boundary. A group attachment selects
+## that port. The router reduces the gap between ports on a short side.
 ##
-## A shared-end rule gives two or more edges one intentional junction at a
-## node they have in common and selects the shared trunk's node attachment.
-## Member edges must not repeat an attachment rule at that common end. Their
-## index-aligned edge routes stop at the
-## junction; `shared_routes` contains the single trunk to draw from the
-## junction to the common node. This represents UML generalization and other
-## converging relationships without drawing coincident independent edges.
+## Clearance is a goal. Overlapping boxes, fixed ports, mandatory waypoints
+## or the search limit can leave a route that touches or crosses an obstacle.
+## The router still returns geometry when it cannot find a clear path.
+##
+## Use a shared end to join several edges at one junction. Each member's
+## route stops there. Draw the common section once using `shared_routes`.
+## Specify the common port on the shared end and omit it from the members.
 Route :: {}.{
 	Side : [Top, Right, Bottom, Left]
 	Endpoint : [From, To]
