@@ -100,7 +100,9 @@ test = |bytes|
 	}
 
 target = Fuzz.target_with!({
-	examples: [],
+	examples: [
+		Fuzz.example({ name: "crossing between two pairs of neighbors", revision: "1", make: || [7, 4, 0, 0, 6, 2, 4, 0, 4, 2, 6] }),
+	],
 	name: "graph-layout-flow-ordering",
 	generator: Fuzz.raw_bytes,
 	test!,

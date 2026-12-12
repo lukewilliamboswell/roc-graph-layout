@@ -93,7 +93,9 @@ test = |bytes|
 	}
 
 target = Fuzz.target_with!({
-	examples: [],
+	examples: [
+		Fuzz.example({ name: "parallel edges across nested groups", revision: "1", make: || [3, 3, 2, 0, 1, 0, 1, 3, 2] }),
+	],
 	name: "graph-layout-flow-import",
 	generator: Fuzz.raw_bytes,
 	test!,

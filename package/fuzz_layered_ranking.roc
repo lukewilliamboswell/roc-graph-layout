@@ -71,7 +71,10 @@ test = |bytes| {
 }
 
 target = Fuzz.target_with({
-	examples: [],
+	examples: [
+		Fuzz.example({ name: "fractional weights on parallel edges", revision: "1", make: || [6, 8, 0, 5, 0, 10, 1, 2, 2, 1, 4, 3] }),
+		Fuzz.example({ name: "reverse edges with no cut index budget", revision: "1", make: || [5, 7, 0, 1, 1, 3, 2, 4, 0, 3, 2, 2] }),
+	],
 	name: "graph-layout-layered-ranking",
 	generator: Fuzz.list(Fuzz.u8, 128),
 	test,

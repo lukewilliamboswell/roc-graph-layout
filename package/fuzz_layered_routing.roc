@@ -100,7 +100,9 @@ test = |bytes| {
 }
 
 target = Fuzz.target_with({
-	examples: [],
+	examples: [
+		Fuzz.example({ name: "cycle with parallel shortcuts and a loop", revision: "1", make: || [4, 24, 12, 20, 18, 0, 0, 0, 0, 0, 0, 16, 10, 12, 14, 0, 0, 0, 0, 0, 0, 7, 0, 1, 1, 2, 2, 3, 3, 0, 0, 3, 0, 3, 1, 1] }),
+	],
 	name: "graph-layout-layered-routing",
 	generator: Fuzz.list(Fuzz.u8, 64),
 	test,

@@ -175,7 +175,10 @@ LayeredInternalsForFuzz :: {}.{
 }
 
 target = Fuzz.target_with({
-	examples: [],
+	examples: [
+		Fuzz.example({ name: "ordered pair on the first layer", revision: "1", make: || [2, 20, 12, 24, 8] }),
+		Fuzz.example({ name: "three layers with a straight shortcut", revision: "1", make: || [3, 16, 8, 24, 12, 20, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 1, 0, 0, 1] }),
+	],
 	name: "graph-layout-layered-contract",
 	generator: Fuzz.list(Fuzz.u8, 64),
 	test,

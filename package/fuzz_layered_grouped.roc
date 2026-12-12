@@ -92,7 +92,10 @@ expect {
 }
 
 target = Fuzz.target_with({
-	examples: [],
+	examples: [
+		Fuzz.example({ name: "edges enter and leave nested groups", revision: "1", make: || [4, 4, 16, 20, 18, 14, 0, 0, 0, 0, 0, 12, 14, 10, 8, 0, 0, 0, 0, 0, 3, 2, 4, 5, 3, 0, 1, 1, 3] }),
+		Fuzz.example({ name: "parallel loops in a separate child flow", revision: "1", make: || List.repeat(255, 64) }),
+	],
 	name: "graph-layout-layered-grouped",
 	generator: Fuzz.list(Fuzz.u8, 64),
 	test,

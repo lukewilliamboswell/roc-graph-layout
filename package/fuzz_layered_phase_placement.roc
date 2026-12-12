@@ -100,7 +100,9 @@ test = |bytes|
 	}
 
 target = Fuzz.target_with!({
-	examples: [],
+	examples: [
+		Fuzz.example({ name: "unequal branches of a sideways diamond", revision: "1", make: || [7, 4, 3, 0, 2, 16, 20, 10, 14, 20, 22, 16, 12, 24, 8, 12, 4, 28, 8, 16, 10, 6] }),
+	],
 	name: "graph-layout-flow-placement",
 	generator: Fuzz.raw_bytes,
 	test!,

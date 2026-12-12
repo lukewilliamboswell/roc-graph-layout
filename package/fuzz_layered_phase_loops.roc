@@ -110,7 +110,9 @@ test = |bytes|
 	}
 
 target = Fuzz.target_with!({
-	examples: [],
+	examples: [
+		Fuzz.example({ name: "two loops on a nested node", revision: "1", make: || [1, 3, 0, 0, 1, 13, 17, 1, 16] }),
+	],
 	name: "graph-layout-flow-loops",
 	generator: Fuzz.raw_bytes,
 	test!,
