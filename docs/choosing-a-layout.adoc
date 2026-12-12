@@ -49,9 +49,10 @@ children.
 
 Keep the seed fixed to compare changes in force or stress layouts.
 `max_iterations` limits the work and `convergence` reports whether the
-layout settled. The default stress mode stores distances for all pairs.
-For large graphs, `Pivots(k)` approximates them using distances from
-`k` selected nodes.
+layout settled. The default stress mode, `Exact`, considers every pair
+of nodes in each connected component. Doubling the size of one large
+component roughly quadruples the number of pairs per iteration.
+Use `Pivots(k)` to measure distances from at most `k` selected nodes.
 
 == Domain rules and nested groups
 

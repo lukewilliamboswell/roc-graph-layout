@@ -234,6 +234,9 @@ target = Star.suite([
 	route("loop_ports", [30, 60, 120]),
 	route("loop_blocked", [125, 250, 500, 1000]),
 	route("loop_clear", [125, 250, 500, 1000]),
+	route("jog_blocked", [32, 64, 128, 256]),
+	route("jog_clear", [32, 64, 128, 256]),
+	route("jog_unguided", [32, 64, 128, 256]),
 ])
 
 ## Measure the public grouped API, including import and export. The phase

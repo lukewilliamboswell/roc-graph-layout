@@ -6,6 +6,29 @@ import layout.Route
 RouteCases := [].{
 	make : Str, U64 -> Route.Input
 	make = |fixture, n| {
+		if fixture.starts_with("jog_") {
+			ids = List.repeat(0, n).map_with_index(|_, i| i)
+			nodes = List.repeat({ width: 0, height: 7 }, 3 * n)
+			edges = ids.map(|i| { from: 3 * i + 2, to: 3 * i })
+			row = if fixture == "jog_clear" {
+				-35.F64
+			} else {
+				53.F64
+			}
+			positions = ids.join_map(
+				|i| {
+					x = i.to_f64() * 120
+					[Geom.point(x, 53), Geom.point(x + 16, row), Geom.point(x + 16, 90)]
+				},
+			)
+			guides = if fixture == "jog_unguided" {
+				[]
+			} else {
+				ids.map(|edge| { edge, points: [Geom.point(edge.to_f64() * 120 - 30, 0)] })
+			}
+			ends = ids.join_map(|edge| [{ edge, endpoint: From, attachment: On(Right) }, { edge, endpoint: To, attachment: On(Right) }])
+			return { ..Route.default_input, graph: { nodes, edges }, positions, guides, attachments: ends }
+		}
 		if fixture == "loop_blocked" or fixture == "loop_clear" {
 			distance = if fixture == "loop_blocked" {
 				31.F64
@@ -90,6 +113,31 @@ RouteCases := [].{
 			[]
 		}
 		{ ..Route.default_input, graph: { nodes, edges }, positions, attachments }
+	}
+
+	## Removing a bend must leave both terminal segments clear. Check
+	## the whole polyline against the third node in its own drawing.
+	check_jogs : Route.Input, List(Geom.Route) -> {}
+	check_jogs = |input, routes| {
+		gap = Route.default_settings.obstacle_gap
+		if routes.len() != input.graph.edges.len() {
+			crash "missing guided route"
+		}
+		for i in 0..<routes.len() {
+			points = match routes.get(i) {
+				Ok(Polyline(ps)) if ps.len() >= 2 => ps
+				_ => crash "missing path around neighbor"
+			}
+			center = input.positions.get(3 * i + 1) ?? crash "missing neighbor"
+			for j in 1..<points.len() {
+				a = points.get(j - 1) ?? crash "missing segment start"
+				b = points.get(j) ?? crash "missing segment end"
+				if a.x.min(b.x) < center.x + gap and a.x.max(b.x) > center.x - gap and a.y.min(b.y) < center.y + 3.5 + gap and a.y.max(b.y) > center.y - 3.5 - gap {
+					crash "simplified path entered the neighboring box"
+				}
+			}
+		}
+		{}
 	}
 
 	## Every loop should turn before the neighboring box. Its first
@@ -212,6 +260,17 @@ expect {
 		match Route.layout(input, Route.default_settings) {
 			Ok(value) => RouteCases.check_loops(input, value.layout.routes)
 			Err(_) => crash "invalid loop fixture"
+		}
+	}
+	True
+}
+
+expect {
+	for name in ["jog_blocked", "jog_clear", "jog_unguided"] {
+		input = RouteCases.make(name, 3)
+		match Route.layout(input, Route.default_settings) {
+			Ok(value) => RouteCases.check_jogs(input, value.layout.routes)
+			Err(_) => crash "invalid guide fixture"
 		}
 	}
 	True

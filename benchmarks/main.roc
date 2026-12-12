@@ -315,6 +315,8 @@ run_case! = |family, operation, source, fixture, n, seed| {
 				measured = Measure.finish!(value.layout.routes.len() + value.layout.positions.len())
 				if fixture == "loop_blocked" or fixture == "loop_clear" {
 					RouteCases.check_loops(input, value.layout.routes)
+				} else if fixture.starts_with("jog_") {
+					RouteCases.check_jogs(input, value.layout.routes)
 				}
 				measured
 			}
