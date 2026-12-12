@@ -22,9 +22,14 @@ blueprint run bench -- compare benchmarks/results/before benchmarks/results/afte
 Each case in [the scale list](cases/scale.jsonl) runs in a fresh process
 per sample. Measurement excludes fixture creation and reporting. Inspect
 `samples.jsonl` for failures and timeouts. A failed sample can skip later
-sizes in its series. The command fails if any sample fails. `compare` uses the last successful sample of each
-shared case, so review the median results in `summary.csv` or `summary.md`
-as well.
+sizes in its series. The command fails if any sample fails.
+
+For grouped layouts, `scale` also fails if a larger case requests more
+than twice as many bytes per node as the smallest case in its series.
+This check uses medians and skips the zero-work controls. It catches
+repeated table copies even when instruction growth stays within budget.
+`compare` uses the last successful sample of each shared case, so review
+the medians in `summary.csv` or `summary.md` as well.
 
 Use paired fixtures to distinguish phases. For example, compare
 `grouped-labels` against `grouped-control` to see what endpoint labels
@@ -82,7 +87,8 @@ Compare `grouped end labels` with `grouped label control` at the same
 node count to isolate the cost of labels in a complete layout. Use
 `grouped nested star` to measure edges that cross a group boundary.
 The `grouped model order` case repeats a three-node graph with nested
-groups and edge labels.
+groups and edge labels. Compare it with `grouped model order default seed`
+to see how different ordering choices affect allocation.
 
 The first three targets support `bench`. Phase workloads build
 earlier phases in `setup`. Read `.roc-star/bench/bench.json` for case

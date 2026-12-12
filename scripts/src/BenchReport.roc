@@ -11,12 +11,12 @@ BenchReport := [].{
 	## Only rows whose status is `ok` are summarised. Within a series, each
 	## case after the smallest reports how much its median time grew over the
 	## next smaller case, and the exponent that growth implies.
-	summarize : List(BenchJson.Value) -> Try({ csv : Str, markdown : Str }, [InvalidSamples(Str)])
+	summarize : List(BenchJson.Value) -> Try({ csv : Str, markdown : Str, allocation_failures : List(Str) }, [InvalidSamples(Str)])
 	summarize = |rows| {
 		ok = rows.keep_if(is_ok)
 		ids = unique(ok.keep_oks(|row| BenchJson.text(row, "case_id")))
 		base = ids.map_try(|id| summary_of(id, ok.keep_if(|row| BenchJson.text(row, "case_id") == Ok(id))))?
-		summaries = with_growth(base)
+		{ summaries, allocation_failures } = with_growth(base)
 		header = ["case_id", "family", "operation", "fixture", "n", "m", "samples", "median_ns", "min_ns", "median_peak_extra_bytes", "median_bytes_requested", "growth_ratio", "empirical_exponent"]
 		csv = Str.join_with(
 			[BenchFormat.csv_record(header)].concat(
@@ -39,7 +39,7 @@ BenchReport := [].{
 				|s| "| ${s.case_id} | ${s.n_text} | ${BenchFormat.fixed(s.median_ns.to_f64() / 1000000.0, 3)} | ${BenchFormat.fixed(s.median_peak.to_f64() / 1048576.0, 3)} | ${s.growth} | ${s.exponent} |",
 			),
 		)
-		Ok({ csv, markdown: "${Str.join_with(lines, "\n")}\n" })
+		Ok({ csv, allocation_failures, markdown: "${Str.join_with(lines, "\n")}\n" })
 	}
 
 	## Why the smoke tier failed, if it did: a case without samples, a sample
@@ -140,15 +140,28 @@ summary_of = |id, group| {
 }
 
 # Within each series, ordered by n, each case gets its growth over the one before.
-with_growth : List(Summary) -> List(Summary)
+with_growth : List(Summary) -> { summaries : List(Summary), allocation_failures : List(Str) }
 with_growth = |summaries| {
 	var $result = summaries
+	var $failures = []
 	indexed = summaries.map_with_index(|s, index| (index, s))
 	for series in unique_values(summaries.map(|s| s.series)) {
 		ordered = List.sort_with(
 			indexed.keep_if(|(_, s)| s.series == series),
 			|(i, a), (j, b)| if (a.n < b.n) Before else if (a.n > b.n) After else if (i < j) Before else if (i > j) After else Same,
 		)
+		# Copying a whole table at each update can pass the instruction
+		# limit at these sizes. Check median bytes per node separately.
+		match ordered.first() {
+			Ok((_, start)) if start.family == "layered_grouped" and start.operation != "zero" and start.n > 0 => {
+				for (_, sample) in ordered {
+					if sample.n > start.n and sample.median_requested.to_f64() * start.n.to_f64() > 2.0 * start.median_requested.to_f64() * sample.n.to_f64() {
+						$failures = $failures.append("${sample.case_id} requested more than twice the bytes per node of ${start.case_id}")
+					}
+				}
+			}
+			_ => {}
+		}
 		for (index, (_, a)) in ordered.map_with_index(|entry, at| (at, entry)) {
 			match ordered.get(index + 1) {
 				Ok((target, b)) => {
@@ -161,7 +174,7 @@ with_growth = |summaries| {
 			}
 		}
 	}
-	$result
+	{ summaries: $result, allocation_failures: $failures }
 }
 
 # What Python's `str` prints for a JSON value read into Python.
@@ -220,6 +233,7 @@ expect {
 	rows = [row("b", "s", "200", "4000"), row("a", "s", "100", "1000"), row("a", "s", "100", "3000"), Obj([("case_id", Text("c")), ("status", Text("timeout"))])]
 	BenchReport.summarize(rows)
 		== Ok({
+			allocation_failures: [],
 			csv: "case_id,family,operation,fixture,n,m,samples,median_ns,min_ns,median_peak_extra_bytes,median_bytes_requested,growth_ratio,empirical_exponent\r\na,tree_tidy,one_call,star,100,0,2,2000,1000,1048576,10,,\r\nb,tree_tidy,one_call,star,200,0,1,4000,4000,1048576,10,2.000,1.000\r\n",
 			markdown: "# Benchmark summary\n\n| Case | n | median ms | peak extra MiB | growth | exponent |\n|---|---:|---:|---:|---:|---:|\n| a | 100 | 0.002 | 1.000 |  |  |\n| b | 200 | 0.004 | 1.000 | 2.000 | 1.000 |\n",
 		})
@@ -237,4 +251,15 @@ expect {
 	baseline = "{\"case_id\": \"a\", \"status\": \"ok\", \"elapsed_ns\": 100, \"bytes_requested\": 0, \"os\": \"linux\"}\n{\"case_id\": \"b\", \"status\": \"ok\", \"elapsed_ns\": 100, \"bytes_requested\": 10, \"os\": \"linux\"}\n"
 	candidate = "{\"case_id\": \"b\", \"status\": \"ok\", \"elapsed_ns\": 150, \"bytes_requested\": 5, \"os\": \"linux\"}\n{\"case_id\": \"a\", \"status\": \"ok\", \"elapsed_ns\": 90, \"bytes_requested\": 0, \"os\": \"darwin\"}\n"
 	BenchReport.compare(baseline, candidate) == Ok(["a: incompatible environments", "b: time +50.0%, requested -50.0%"])
+}
+
+expect {
+	grouped = |id, n, bytes| BenchJson.set(BenchJson.set(row(id, "nested", n, "1"), "family", Text("layered_grouped")), "bytes_requested", Num(bytes))
+	small = grouped("small", "24", "10")
+	limit = grouped("large", "96", "80")
+	over = grouped("large", "96", "81")
+	match (BenchReport.summarize([over, small, limit, limit]), BenchReport.summarize([over, small, limit, over])) {
+		(Ok(a), Ok(b)) => a.allocation_failures.is_empty() and b.allocation_failures == ["large requested more than twice the bytes per node of small"]
+		_ => False
+	}
 }

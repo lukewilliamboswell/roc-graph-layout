@@ -112,6 +112,8 @@ execute! = |tier, output| {
 		}
 	} else if rows.any(|row| status(row) != "ok") {
 		return Script.fail!("incomplete scale run, see ${output}/samples.jsonl")
+	} else if !summary.allocation_failures.is_empty() {
+		return Script.fail!(Str.join_with(summary.allocation_failures, "\n"))
 	}
 	Ok({})
 }
