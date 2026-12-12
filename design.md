@@ -120,7 +120,12 @@ and routes edges. These phases optimize different parts of the drawing.
    A bit index tracks the active choices. Only neighbors of the removed
    node need an update.
 2. Assign integer layers to reduce weighted edge span subject to the rank
-   constraints. Non-ranking edges still need routes.
+   constraints. Apply layer rules to those ranks. If a single pass in
+   declaration order satisfies every rule and edge, keep the result.
+   Otherwise group nodes required to share a layer, including all first
+   nodes and all last nodes. Propagate minimum spans between groups in
+   dependency order. A cycle of positive spans means the rules conflict.
+   Non-ranking edges still need routes.
 3. Insert intermediate points on long edges so neighboring layers can be
    compared directly. A centered edge label can widen a point into a
    reserved box.
@@ -257,6 +262,7 @@ P unordered pairs of nodes that can reach each other.
 | --- | --- |
 | Validation and adjacency construction | O(n + m), plus algorithm-specific preparation |
 | Tree placement and radial projection | O(n) |
+| Applying layer rules to initial ranks | O(n + m + number of rules) |
 | Layered ranking, ordering and coordinates | Near-linear per sweep in the expanded graph, with capped sweeps |
 | Force iteration | O((n + m) log n) |
 | Stress iteration | O(nk) with k pivots, O(n + P) with exact distances |

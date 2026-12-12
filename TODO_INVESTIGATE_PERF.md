@@ -430,6 +430,18 @@ The larger cases ran four.
 
 ## Preparation and position hints
 
+Compare the `layer rules` workloads on an edgeless graph. Reversing a
+chain of minimum spans used to force a complete scan and copy of the
+ranks for each additional layer. A single pass still handles rules that
+arrive in dependency order. For other orders, group equal layers and
+visit each dependency once. At 2,000 nodes against `d5d7d42`, the
+reversed chain fell from 125.69 to 1.79 million instructions and from
+7.08 ms to 163 µs. Allocation calls fell from 2,010 to 23 and requests
+from 30.8 MiB to 485 KiB. Peak live memory rose from 125 to 156 KiB.
+The forward chain took 1.03 million instructions, up from 1.02 million,
+with the same 12 allocations. Checking the minimum and maximum once for
+all first and last rules cut 13.20 million instructions to 557 thousand.
+
 Use the `prepare chain` cases to isolate validation of one rule at a
 time. At 2,000 nodes, attaching both ends of every edge requested
 385 MB when duplicate checks scanned earlier declarations. Indexing

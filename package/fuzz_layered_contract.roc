@@ -7,8 +7,65 @@ import Route
 byte_at : List(U8), U64 -> U8
 byte_at = |bytes, index| bytes.get(index) ?? 0
 
+# Each graph edge joins consecutive nodes, so the unconstrained
+# ranks are the shortest feasible extension of all-zero ranks.
+# Expand every extreme rule explicitly on these tiny graphs. A
+# change after n - 1 synchronous passes proves a positive cycle.
+check_rules : List(U8) -> {}
+check_rules = |bytes| {
+	n = 2 + (byte_at(bytes, 0) % 6).to_u64()
+	ids = List.repeat({}, n).map_with_index(|_, i| i)
+	edges = ids.drop_last(1).keep_if(|i| byte_at(bytes, i + 1) % 2 == 1).map(|i| { from: i, to: i + 1 })
+	rules = List.repeat({}, (bytes.len() - bytes.len().min(7)) // 3).map_with_index(
+		|_, i| {
+			kind = byte_at(bytes, 7 + 3 * i)
+			first = byte_at(bytes, 8 + 3 * i).to_u64() % n
+			second = byte_at(bytes, 9 + 3 * i).to_u64() % n
+			match kind % 5 {
+				0 => FirstLayer(first)
+				1 => LastLayer(first)
+				2 => SameLayer({ first, second })
+				_ => BeforeLayer({ first, second, minimum_span: 1 + kind.to_u64() % 3 })
+			}
+		},
+	)
+	links = edges.map(|e| { from: e.from, to: e.to, gap: 1.U64 }).concat(
+		rules.join_map(
+			|rule| match rule {
+				FirstLayer(node) => ids.map(|i| { from: node, to: i, gap: 0 })
+				LastLayer(node) => ids.map(|i| { from: i, to: node, gap: 0 })
+				SameLayer(p) => [{ from: p.first, to: p.second, gap: 0 }, { from: p.second, to: p.first, gap: 0 }]
+				BeforeLayer(p) => [{ from: p.first, to: p.second, gap: p.minimum_span }]
+			},
+		),
+	)
+	var $levels = List.repeat(0.U64, n)
+	var $changed = False
+	for _ in ids {
+		previous = $levels
+		$levels = previous.map_with_index(
+			|base, i| links.fold(
+				base,
+				|value, link| if link.to == i {
+					value.max((previous.get(link.from) ?? 0) + link.gap)
+				} else {
+					value
+				},
+			),
+		)
+		$changed = $levels != previous
+	}
+	input = { ..Layered.default_input, graph: { nodes: List.repeat({ width: 10, height: 6 }, n), edges }, layer_constraints: rules }
+	match Layered.layout(input, { ..Layered.default_settings, routing: Straight }, Layered.default_run) {
+		Err([ConflictingLayerConstraints]) if $changed => {}
+		Ok(result) if !$changed and result.layers == $levels => {}
+		_ => crash "layer constraints disagree with repeated relaxation"
+	}
+}
+
 test : List(U8) -> Fuzz.Outcome
 test = |bytes| {
+	check_rules(bytes)
 	node_count = (byte_at(bytes, 0) % 8).to_u64()
 	nodes = List.repeat({}, node_count).map_with_index(
 		|_, index| {
@@ -176,6 +233,8 @@ LayeredInternalsForFuzz :: {}.{
 
 target = Fuzz.target_with({
 	examples: [
+		Fuzz.example({ name: "reverse layer rules with both extremes", revision: "1", make: || [2, 0, 0, 0, 0, 0, 0, 1, 3, 0, 4, 2, 3, 2, 1, 2, 3, 0, 1, 0, 0, 0] }),
+		Fuzz.example({ name: "cycle through equal layers", revision: "1", make: || [1, 1, 0, 0, 0, 0, 0, 2, 1, 2, 3, 2, 0] }),
 		Fuzz.example({ name: "ordered pair on the first layer", revision: "1", make: || [2, 20, 12, 24, 8] }),
 		Fuzz.example({ name: "three layers with a straight shortcut", revision: "1", make: || [3, 16, 8, 24, 12, 20, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 1, 0, 0, 1] }),
 	],

@@ -296,6 +296,31 @@ Generators := [].{
 		base = { ..Layered.default_input, graph: g }
 		straight = { ..Layered.default_settings, routing: Straight }
 		match operation {
+			"prepare_forward" | "prepare_reverse" | "prepare_same" | "prepare_extremes" => {
+				n = g.nodes.len()
+				# Empty graphs have no endpoints. Leave one fewer
+				# link than nodes in each chain of rules.
+				links = Generators.indices(n - n.min(1))
+				layer_constraints = match operation {
+					"prepare_extremes" => Generators.indices(n).map(
+						|i| if i % 2 == 0 {
+							FirstLayer(i)
+						} else {
+							LastLayer(i)
+						},
+					)
+					"prepare_same" => links.map(|i| SameLayer({ first: i, second: i + 1 }))
+					_ => {
+						rules = links.map(|i| BeforeLayer({ first: i, second: i + 1, minimum_span: 1 }))
+						if operation == "prepare_forward" {
+							rules
+						} else {
+							rules.rev()
+						}
+					}
+				}
+				{ input: { ..base, layer_constraints }, settings: straight }
+			}
 			"prepare_plain" => { input: base, settings: straight }
 			"prepare_tenths" | "prepare_mixed_tenths" => {
 				edge_weights = ids.map(

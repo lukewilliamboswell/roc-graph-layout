@@ -7,6 +7,7 @@ import LayeredGrouped
 import LayeredOrder
 import LayeredPlace
 import LayeredRank
+import Paths
 import PrefixCounts
 import Route
 import Solver
@@ -193,79 +194,164 @@ LayeredInternals :: {}.{
 		}
 	}
 
-	## Applies caller-facing layer relationships as bounded lower-bound
-	## relaxations. Graph edges and `BeforeLayer` rules establish flow; same,
-	## first, and last rules add zero-span relationships. Passes repeat until
-	## one changes nothing, at most `(node_count + rules + 1) * (node_count + 1)`
-	## times. The caller-facing validation below rejects a result that cannot
-	## satisfy every rule.
-	constrain_ranks = |node_count, edges, min_spans, initial, constraints| {
-		cap = (node_count + constraints.len() + 1) * (node_count + 1)
-		var $ranks = initial
-		var $pass = 0
-		var $changed = True
-		while $changed and $pass < cap {
-			previous = $ranks
-			with_edges = edges.fold_with_index(
-				previous,
-				|acc, edge, i| if edge.from == edge.to {
-					acc
-				} else {
-					wanted = (acc.get(edge.from) ?? 0) + (min_spans.get(i) ?? 1)
-					if wanted > (acc.get(edge.to) ?? 0) {
-						acc.set(edge.to, wanted) ?? []
-					} else {
-						acc
+	## In declaration order a single pass often suffices. Each raise
+	## is forced in every solution, so a feasible result is already
+	## the least extension. Check both original edges and all rules.
+	ordered_ranks = |initial, edges, min_spans, constraints| {
+		var $candidate = initial
+		for rule in constraints {
+			match rule {
+				BeforeLayer(item) => {
+					base = $candidate.get(item.first) ?? 0
+					wanted = base.plus_wrap(item.minimum_span)
+					if wanted < base {
+						return None
 					}
-				},
-			)
-			$ranks = constraints.fold(
-				with_edges,
-				|acc, rule| match rule {
-					SameLayer(pair) => {
-						value = (acc.get(pair.first) ?? 0).max(acc.get(pair.second) ?? 0)
-						(acc.set(pair.first, value) ?? []).set(pair.second, value) ?? []
+					if wanted > ($candidate.get(item.second) ?? 0) {
+						$candidate = $candidate.set(item.second, wanted) ?? []
 					}
-					BeforeLayer(item) => {
-						wanted = (acc.get(item.first) ?? 0) + item.minimum_span
-						if wanted > (acc.get(item.second) ?? 0) {
-							acc.set(item.second, wanted) ?? []
-						} else {
-							acc
-						}
-					}
-					FirstLayer(node) => {
-						base = acc.get(node) ?? 0
-						acc.map(|rank| rank.max(base))
-					}
-					LastLayer(node) => {
-						last = acc.fold(0, |highest, rank| highest.max(rank))
-						if last > (acc.get(node) ?? 0) {
-							acc.set(node, last) ?? []
-						} else {
-							acc
-						}
-					}
-				},
-			)
-			$changed = $ranks != previous
-			$pass = $pass + 1
+				}
+				_ => {}
+			}
 		}
-		raw = $ranks
-		lowest = raw.fold(raw.first() ?? 0, |acc, rank| acc.min(rank))
-		raw.map(|rank| rank - lowest)
+		ranks = $candidate
+		lowest = ranks.min() ?? 0
+		highest = ranks.max() ?? 0
+		at = |node| ranks.get(node) ?? crash "missing layer rank"
+		fits = |a, b, gap| at(b) >= at(a) and at(b) - at(a) >= gap
+		for rule in constraints {
+			holds = match rule {
+				SameLayer(pair) => at(pair.first) == at(pair.second)
+				BeforeLayer(item) => fits(item.first, item.second, item.minimum_span)
+				FirstLayer(node) => at(node) == lowest
+				LastLayer(node) => at(node) == highest
+			}
+			if !holds {
+				return None
+			}
+		}
+		for i in 0..<edges.len() {
+			e = edges.get(i) ?? crash "missing ranked edge"
+			if e.from != e.to and !fits(e.from, e.to, min_spans.get(i) ?? 1) {
+				return None
+			}
+		}
+		Some(
+			if lowest == 0 {
+				ranks
+			} else {
+				ranks.map(|rank| rank - lowest)
+			},
+		)
 	}
 
-	layer_constraints_hold = |ranks, constraints| constraints.all(
-		|rule| match rule {
-			SameLayer(pair) => (ranks.get(pair.first) ?? 0) == (ranks.get(pair.second) ?? 0)
-			BeforeLayer(item) => (ranks.get(item.second) ?? 0) >= (ranks.get(item.first) ?? 0) + item.minimum_span
-			FirstLayer(node) => (ranks.get(node) ?? 0) == (ranks.fold(ranks.first() ?? 0, |acc, rank| acc.min(rank)))
-			LastLayer(node) => (ranks.get(node) ?? 0) == (ranks.fold(0, |acc, rank| acc.max(rank)))
-		},
-	)
-
-	ranking_holds = |ranks, edges, min_spans| edges.fold_with_index(True, |valid, edge, i| valid and (edge.from == edge.to or (ranks.get(edge.to) ?? 0) >= (ranks.get(edge.from) ?? 0) + (min_spans.get(i) ?? 1)))
+	## Same-layer rules join nodes into groups. Two extra nodes collect
+	## all first and all last nodes, even when the rules interleave.
+	## Every remaining link has a positive span, so a cycle is impossible
+	## to satisfy. In topological order each group needs only one visit.
+	constrain_ranks = |node_count, edges, min_spans, initial, constraints| {
+		if constraints.is_empty() {
+			return Some(initial)
+		}
+		match LayeredInternals.ordered_ranks(initial, edges, min_spans, constraints) {
+			Some(ready) => return Some(ready)
+			None => {}
+		}
+		var $equalities = []
+		for rule in constraints {
+			match rule {
+				SameLayer(pair) => {
+					$equalities = $equalities.append({ from: pair.first, to: pair.second })
+				}
+				FirstLayer(node) => {
+					$equalities = $equalities.append({ from: node_count, to: node })
+				}
+				LastLayer(node) => {
+					$equalities = $equalities.append({ from: node_count + 1, to: node })
+				}
+				BeforeLayer(_) => {}
+			}
+		}
+		groups = Paths.components(Paths.adjacency(node_count + 2, $equalities))
+		group = |node| groups.labels.get(node) ?? crash "missing layer group"
+		first = group(node_count)
+		last = group(node_count + 1)
+		var $links = List.with_capacity(edges.len() + constraints.len())
+		var $spans = List.with_capacity(edges.len() + constraints.len())
+		for i in 0..<edges.len() {
+			edge = edges.get(i) ?? crash "missing ranked edge"
+			if edge.from != edge.to {
+				$links = $links.append({ from: group(edge.from), to: group(edge.to) })
+				$spans = $spans.append(min_spans.get(i) ?? 1)
+			}
+		}
+		for rule in constraints {
+			match rule {
+				BeforeLayer(item) => {
+					$links = $links.append({ from: group(item.first), to: group(item.second) })
+					$spans = $spans.append(item.minimum_span)
+				}
+				_ => {}
+			}
+		}
+		links = $links
+		spans = $spans
+		# No positive link can end at a first node, start at a last
+		# node or stay within a group. Sharing both extremes forces
+		# the entire drawing onto one layer.
+		if first == last {
+			return if links.is_empty() {
+				Some(List.repeat(0.U64, node_count))
+			} else {
+				None
+			}
+		}
+		if links.any(|e| e.from == e.to or e.to == first or e.from == last) {
+			return None
+		}
+		outgoing = EdgeIndex.build(groups.count, links, True)
+		order = match EdgeIndex.topological_order(groups.count, links, outgoing) {
+			Err(Cyclic) => return None
+			Ok(sorted) => sorted
+		}
+		# Preserve the least feasible extension of the original ranks.
+		# First groups have no predecessors. Last groups have no
+		# successors, so they can take the final maximum in one step.
+		var $ranks = List.repeat(0.U64, groups.count)
+		for i in 0..<node_count {
+			key = group(i)
+			base = initial.get(i) ?? crash "missing base rank"
+			$ranks = $ranks.set(key, base.max($ranks.get(key) ?? 0)) ?? []
+		}
+		floor_rank = $ranks.get(first) ?? 0
+		var $highest = floor_rank
+		for key in order {
+			rank = floor_rank.max($ranks.get(key) ?? 0)
+			$highest = $highest.max(rank)
+			$ranks = $ranks.set(key, rank) ?? []
+			for i in EdgeIndex.items(outgoing, key) {
+				edge = links.get(i) ?? crash "missing layer link"
+				span = spans.get(i) ?? crash "missing layer span"
+				wanted = rank.plus_wrap(span)
+				if wanted < rank {
+					return None
+				}
+				if wanted > ($ranks.get(edge.to) ?? 0) {
+					$ranks = $ranks.set(edge.to, wanted) ?? []
+				}
+			}
+		}
+		ranks = $ranks.set(last, $highest) ?? []
+		raw = initial.map_with_index(|_, i| ranks.get(group(i)) ?? crash "missing group rank")
+		lowest = raw.min() ?? 0
+		Some(
+			if lowest == 0 {
+				raw
+			} else {
+				raw.map(|rank| rank - lowest)
+			},
+		)
+	}
 
 	explicit_precedences = |rules| rules.map(|rule| { before: rule.before, after: rule.after })
 
@@ -2231,55 +2317,54 @@ Prepared := {
 			active_weights = active_indices.map(|i| weights.get(i) ?? 1)
 			active_spans = active_indices.map(|i| spans.get(i) ?? 1)
 			base_ranks = LayeredInternals.rank_nodes_spec(spec.graph.nodes.len(), active_oriented.edges, active_weights, active_spans)
-			real_ranks = LayeredInternals.constrain_ranks(spec.graph.nodes.len(), active_oriented.edges, active_spans, base_ranks, spec.layer_constraints)
-			if !LayeredInternals.layer_constraints_hold(real_ranks, spec.layer_constraints) or !LayeredInternals.ranking_holds(real_ranks, active_oriented.edges, active_spans) {
-				Err([ConflictingLayerConstraints])
-			} else {
-				extended = LayeredInternals.insert_virtual_chains(real_ranks, oriented_edges)
-				ordered_layers = LayeredInternals.order_layers_by(LayeredInternals.group_by_rank(extended.ranks), extended.unit_edges, config.max_sweeps, config.ordering)
-				precedences = LayeredInternals.canonical_precedences(LayeredInternals.attachment_precedences(spec.graph, spec.attachments).concat(LayeredInternals.explicit_precedences(spec.order_constraints)), config.direction)
-				order_problems = spec.order_constraints.fold_with_index(
-					[],
-					|acc, rule, i| if (real_ranks.get(rule.before) ?? 0) != (real_ranks.get(rule.after) ?? 0) {
-						acc.append(OrderConstraintAcrossLayers(i))
-					} else {
-						acc
-					},
-				)
-				legal_layers = LayeredInternals.enforce_precedences(ordered_layers, precedences)
-				if !order_problems.is_empty() {
-					Err(order_problems)
-				} else if !LayeredInternals.precedences_hold(legal_layers, precedences) {
-					Err([ConflictingOrderConstraints])
+			real_ranks = match LayeredInternals.constrain_ranks(spec.graph.nodes.len(), active_oriented.edges, active_spans, base_ranks, spec.layer_constraints) {
+				Some(values) => values
+				None => return Err([ConflictingLayerConstraints])
+			}
+			extended = LayeredInternals.insert_virtual_chains(real_ranks, oriented_edges)
+			ordered_layers = LayeredInternals.order_layers_by(LayeredInternals.group_by_rank(extended.ranks), extended.unit_edges, config.max_sweeps, config.ordering)
+			precedences = LayeredInternals.canonical_precedences(LayeredInternals.attachment_precedences(spec.graph, spec.attachments).concat(LayeredInternals.explicit_precedences(spec.order_constraints)), config.direction)
+			order_problems = spec.order_constraints.fold_with_index(
+				[],
+				|acc, rule, i| if (real_ranks.get(rule.before) ?? 0) != (real_ranks.get(rule.after) ?? 0) {
+					acc.append(OrderConstraintAcrossLayers(i))
 				} else {
-					candidate = {
-						nodes: spec.graph.nodes,
-						edges: spec.graph.edges,
-						reversed: active_reversed,
-						reversed_flags: active_flags,
-						real_ranks,
-						extended_ranks: extended.ranks,
-						chains: extended.chains,
-						unit_edges: extended.unit_edges,
-						ordered_layers,
-						precedences,
-						direction: config.direction,
-						max_sweeps: config.max_sweeps,
-						ordering: config.ordering,
-						node_gap: config.node_gap,
-						layer_gap: config.layer_gap,
-						routing: config.routing,
-						attachments: spec.attachments,
-						boundaries: spec.boundaries,
-						edge_labels: spec.edge_labels,
-						pins: config.pins,
-					}
-					real_layers = candidate.ordered_layers.map(|layer| layer.keep_if(|node| node < candidate.nodes.len())).keep_if(|layer| !layer.is_empty())
-					if LayeredInternals.pin_geometry_conflict(real_layers, candidate.nodes, candidate.pins, candidate.direction, candidate.node_gap, candidate.layer_gap) {
-						Err([ConflictingPins])
-					} else {
-						Ok(candidate)
-					}
+					acc
+				},
+			)
+			legal_layers = LayeredInternals.enforce_precedences(ordered_layers, precedences)
+			if !order_problems.is_empty() {
+				Err(order_problems)
+			} else if !LayeredInternals.precedences_hold(legal_layers, precedences) {
+				Err([ConflictingOrderConstraints])
+			} else {
+				candidate = {
+					nodes: spec.graph.nodes,
+					edges: spec.graph.edges,
+					reversed: active_reversed,
+					reversed_flags: active_flags,
+					real_ranks,
+					extended_ranks: extended.ranks,
+					chains: extended.chains,
+					unit_edges: extended.unit_edges,
+					ordered_layers,
+					precedences,
+					direction: config.direction,
+					max_sweeps: config.max_sweeps,
+					ordering: config.ordering,
+					node_gap: config.node_gap,
+					layer_gap: config.layer_gap,
+					routing: config.routing,
+					attachments: spec.attachments,
+					boundaries: spec.boundaries,
+					edge_labels: spec.edge_labels,
+					pins: config.pins,
+				}
+				real_layers = candidate.ordered_layers.map(|layer| layer.keep_if(|node| node < candidate.nodes.len())).keep_if(|layer| !layer.is_empty())
+				if LayeredInternals.pin_geometry_conflict(real_layers, candidate.nodes, candidate.pins, candidate.direction, candidate.node_gap, candidate.layer_gap) {
+					Err([ConflictingPins])
+				} else {
+					Ok(candidate)
 				}
 			}
 		}
@@ -2518,68 +2603,67 @@ ExactPrepared := {
 			active_weights = active_indices.map(|i| weights.get(i) ?? 1)
 			active_spans = active_indices.map(|i| spans.get(i) ?? 1)
 			base_ranks = LayeredInternals.rank_nodes_spec(spec.graph.nodes.len(), active_oriented.edges, active_weights, active_spans)
-			real_ranks = LayeredInternals.constrain_ranks(spec.graph.nodes.len(), active_oriented.edges, active_spans, base_ranks, spec.layer_constraints)
-			if !LayeredInternals.layer_constraints_hold(real_ranks, spec.layer_constraints) or !LayeredInternals.ranking_holds(real_ranks, active_oriented.edges, active_spans) {
-				Err([ConflictingLayerConstraints])
-			} else {
-				extended = LayeredInternals.insert_virtual_chains(real_ranks, oriented_edges)
-				precedences = LayeredInternals.canonical_precedences(LayeredInternals.attachment_precedences(spec.graph, spec.attachments).concat(LayeredInternals.explicit_precedences(spec.order_constraints)), config.direction)
-				order_problems = spec.order_constraints.fold_with_index(
-					[],
-					|acc, rule, i| if (real_ranks.get(rule.before) ?? 0) != (real_ranks.get(rule.after) ?? 0) {
-						acc.append(OrderConstraintAcrossLayers(i))
-					} else {
-						acc
-					},
-				)
-				legal_layers = LayeredInternals.enforce_precedences(LayeredInternals.group_by_rank(extended.ranks), precedences)
-				if !order_problems.is_empty() {
-					Err(order_problems)
-				} else if !LayeredInternals.precedences_hold(legal_layers, precedences) {
-					Err([ConflictingOrderConstraints])
+			real_ranks = match LayeredInternals.constrain_ranks(spec.graph.nodes.len(), active_oriented.edges, active_spans, base_ranks, spec.layer_constraints) {
+				Some(values) => values
+				None => return Err([ConflictingLayerConstraints])
+			}
+			extended = LayeredInternals.insert_virtual_chains(real_ranks, oriented_edges)
+			precedences = LayeredInternals.canonical_precedences(LayeredInternals.attachment_precedences(spec.graph, spec.attachments).concat(LayeredInternals.explicit_precedences(spec.order_constraints)), config.direction)
+			order_problems = spec.order_constraints.fold_with_index(
+				[],
+				|acc, rule, i| if (real_ranks.get(rule.before) ?? 0) != (real_ranks.get(rule.after) ?? 0) {
+					acc.append(OrderConstraintAcrossLayers(i))
 				} else {
-					constrained_layers = legal_layers
-					searched = LayeredInternals.exact_order_layers(constrained_layers, extended.unit_edges, config.effort_cap)
-					exact_legal = LayeredInternals.enforce_precedences(searched.layers, precedences)
-					sweep_legal = LayeredInternals.enforce_precedences(LayeredInternals.order_layers(constrained_layers, extended.unit_edges, 4), precedences)
-					exact_cost = LayeredInternals.total_crossings(extended.ranks.len(), exact_legal, extended.unit_edges)
-					sweep_cost = LayeredInternals.total_crossings(extended.ranks.len(), sweep_legal, extended.unit_edges)
-					chosen = if exact_cost <= sweep_cost {
-						exact_legal
-					} else {
-						sweep_legal
-					}
+					acc
+				},
+			)
+			legal_layers = LayeredInternals.enforce_precedences(LayeredInternals.group_by_rank(extended.ranks), precedences)
+			if !order_problems.is_empty() {
+				Err(order_problems)
+			} else if !LayeredInternals.precedences_hold(legal_layers, precedences) {
+				Err([ConflictingOrderConstraints])
+			} else {
+				constrained_layers = legal_layers
+				searched = LayeredInternals.exact_order_layers(constrained_layers, extended.unit_edges, config.effort_cap)
+				exact_legal = LayeredInternals.enforce_precedences(searched.layers, precedences)
+				sweep_legal = LayeredInternals.enforce_precedences(LayeredInternals.order_layers(constrained_layers, extended.unit_edges, 4), precedences)
+				exact_cost = LayeredInternals.total_crossings(extended.ranks.len(), exact_legal, extended.unit_edges)
+				sweep_cost = LayeredInternals.total_crossings(extended.ranks.len(), sweep_legal, extended.unit_edges)
+				chosen = if exact_cost <= sweep_cost {
+					exact_legal
+				} else {
+					sweep_legal
+				}
 
-					candidate = {
-						nodes: spec.graph.nodes,
-						edges: spec.graph.edges,
-						reversed: active_reversed,
-						reversed_flags: active_flags,
-						real_ranks,
-						extended_ranks: extended.ranks,
-						chains: extended.chains,
-						unit_edges: extended.unit_edges,
-						ordered_layers: chosen,
-						precedences,
-						direction: config.direction,
-						# The current exhaustive search enumerates unconstrained permutations;
-						# post-enforcement is deterministic but cannot certify constrained
-						# optimality until the search enumerates linear extensions directly.
-						proven_optimal: searched.proven_optimal and precedences.is_empty(),
-						node_gap: config.node_gap,
-						layer_gap: config.layer_gap,
-						routing: config.routing,
-						attachments: spec.attachments,
-						boundaries: spec.boundaries,
-						edge_labels: spec.edge_labels,
-						pins: config.pins,
-					}
-					real_layers = candidate.ordered_layers.map(|layer| layer.keep_if(|node| node < candidate.nodes.len())).keep_if(|layer| !layer.is_empty())
-					if LayeredInternals.pin_geometry_conflict(real_layers, candidate.nodes, candidate.pins, candidate.direction, candidate.node_gap, candidate.layer_gap) {
-						Err([ConflictingPins])
-					} else {
-						Ok(candidate)
-					}
+				candidate = {
+					nodes: spec.graph.nodes,
+					edges: spec.graph.edges,
+					reversed: active_reversed,
+					reversed_flags: active_flags,
+					real_ranks,
+					extended_ranks: extended.ranks,
+					chains: extended.chains,
+					unit_edges: extended.unit_edges,
+					ordered_layers: chosen,
+					precedences,
+					direction: config.direction,
+					# The current exhaustive search enumerates unconstrained permutations;
+					# post-enforcement is deterministic but cannot certify constrained
+					# optimality until the search enumerates linear extensions directly.
+					proven_optimal: searched.proven_optimal and precedences.is_empty(),
+					node_gap: config.node_gap,
+					layer_gap: config.layer_gap,
+					routing: config.routing,
+					attachments: spec.attachments,
+					boundaries: spec.boundaries,
+					edge_labels: spec.edge_labels,
+					pins: config.pins,
+				}
+				real_layers = candidate.ordered_layers.map(|layer| layer.keep_if(|node| node < candidate.nodes.len())).keep_if(|layer| !layer.is_empty())
+				if LayeredInternals.pin_geometry_conflict(real_layers, candidate.nodes, candidate.pins, candidate.direction, candidate.node_gap, candidate.layer_gap) {
+					Err([ConflictingPins])
+				} else {
+					Ok(candidate)
 				}
 			}
 		}
@@ -3411,6 +3495,54 @@ expect {
 		},
 	}
 	Layered.layout(input, Layered.default_settings, Layered.default_run) == Layered.layout(input, Layered.default_settings, Layered.default_run)
+}
+
+## Both ordering modes must keep equal nodes together while propagating
+## spans through a mixture of graph edges and reverse-ordered rules.
+expect {
+	input = {
+		..Layered.default_input,
+		graph: { nodes: List.repeat({ width: 10, height: 6 }, 6), edges: [{ from: 1, to: 2 }, { from: 3, to: 3 }] },
+		layer_constraints: [
+			LastLayer(5),
+			BeforeLayer({ first: 3, second: 4, minimum_span: 2 }),
+			SameLayer({ first: 2, second: 3 }),
+			BeforeLayer({ first: 0, second: 1, minimum_span: 3 }),
+			FirstLayer(0),
+			LastLayer(4),
+		],
+	}
+	match (Layered.layout(input, Layered.default_settings, Layered.default_run), Layered.layout_exact(input, Layered.default_exact_settings)) {
+		(Ok(a), Ok(b)) => a.layers == [0, 3, 4, 4, 6, 6] and b.layers == a.layers
+		_ => False
+	}
+}
+
+## Reject contradictions even when the positive link only becomes
+## a loop after several equalities have joined its endpoints.
+expect {
+	graph = { nodes: List.repeat({ width: 10, height: 6 }, 3), edges: [{ from: 0, to: 1 }] }
+	[
+		[FirstLayer(1)],
+		[LastLayer(0)],
+		[SameLayer({ first: 0, second: 2 }), SameLayer({ first: 2, second: 1 })],
+		[BeforeLayer({ first: 1, second: 2, minimum_span: 1 }), BeforeLayer({ first: 2, second: 0, minimum_span: 1 })],
+		[FirstLayer(2), LastLayer(2)],
+	].all(
+		|layer_constraints| {
+			input = { ..Layered.default_input, graph, layer_constraints }
+			match (Layered.prepare(input, Layered.default_settings), Layered.prepare_exact(input, Layered.default_exact_settings)) {
+				(Err([ConflictingLayerConstraints]), Err([ConflictingLayerConstraints])) => True
+				_ => False
+			}
+		},
+	)
+}
+
+expect {
+	LayeredInternals.constrain_ranks(3, [], [], [0.U64, 2, 4], [LastLayer(1), FirstLayer(1)]) == Some([0, 0, 0])
+		and LayeredInternals.constrain_ranks(3, [], [], [0.U64, 2, 4], [FirstLayer(1)]) == Some([0, 0, 2])
+		and LayeredInternals.constrain_ranks(3, [], [], [0.U64, 2, 4], [LastLayer(0)]) == Some([2, 0, 2])
 }
 
 ## Caller constraints use flow-relative language and remain hard through the

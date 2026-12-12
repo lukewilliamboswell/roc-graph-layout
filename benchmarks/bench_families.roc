@@ -70,6 +70,11 @@ target = Star.suite([
 	layout_hints("wide", "diamond"),
 	layout_hints("wide", "shuffled_chains"),
 	layout_hints("wide", "shuffled_tree"),
+	layer_rules("plain"),
+	layer_rules("forward"),
+	layer_rules("reverse"),
+	layer_rules("same"),
+	layer_rules("extremes"),
 	metadata("plain"),
 	metadata("pins"),
 	metadata("boundaries"),
@@ -704,6 +709,19 @@ force_hints = |fixture, operation| Bench.workload({
 	run: |s| {
 		result = ForceLayout.place_force(s.prepared, { ..ForceLayout.force_default_run, hints: s.hints })
 		result.positions.len() + result.convergence.iterations
+	},
+})
+
+## An edgeless graph isolates layer relationships from edge ranking.
+layer_rules : Str -> Target
+layer_rules = |name| Bench.workload({
+	name: "layer rules ${name}",
+	max_growth: Linear,
+	cases: small.concat([4000, 8000]),
+	setup: |n| Generators.preparation(Generators.graph("edgeless", n, 0), "prepare_${name}"),
+	run: |s| match Layered.prepare(s.input, s.settings) {
+		Ok(_) => 1
+		Err(_) => crash "valid layer relationships rejected"
 	},
 })
 
