@@ -6,22 +6,41 @@ import LayeredRank
 ## unit edges, and ordering each layer by scored sweeps.
 ##
 ## Ordering works on one flat, layer-major node list with a node-indexed
-## position table and edge-index adjacency, so a sweep costs time
-## proportional to the edges it reads, and a crossing count costs
-## `e log e` per layer pair. Every choice reproduces the reference
-## definitions in `Layered` exactly, including their tie-breaking.
+## position table and edge-index adjacency. Median sweeps group nodes
+## by doubled neighbor positions. Sorting each node's neighbors and
+## counting crossings can take O(e log e) per layer pair. Equal keys
+## keep their input order.
 LayeredOrder :: {}.{
 
 	## `[0, 1, .., n - 1]`.
 	indices : U64 -> List(U64)
 	indices = |n| List.repeat(0, n).map_with_index(|_, i| i)
 
-	## A stable merge sort of `items`: `before(a, b)` says `a` must precede
-	## `b`; items that are not strictly ordered keep their input order.
+	## Stable sort of `items`. The predicate `before(a, b)` says `a`
+	## must precede `b`. Ties keep their input order.
 	sort_by : List(U64), (U64, U64 -> Bool) -> List(U64)
 	sort_by = |items, before| {
 		n = items.len()
+		if n < 2 {
+			return items
+		}
 		var $sorted = items
+		# Most layers and neighbor lists are short. Shift strictly
+		# larger items only, keeping equal keys in input order.
+		if n <= 8 {
+			for i in 1..<n {
+				v = $sorted.get(i) ?? 0
+				var $j = i
+				while $j > 0 and before(v, $sorted.get($j - 1) ?? 0) {
+					$sorted = $sorted.set($j, $sorted.get($j - 1) ?? 0) ?? []
+					$j = $j - 1
+				}
+				if $j != i {
+					$sorted = $sorted.set($j, v) ?? []
+				}
+			}
+			return $sorted
+		}
 		var $width = 1
 		while $width < n {
 			$sorted = LayeredOrder.merge_pass($sorted, $width, before)
@@ -31,9 +50,7 @@ LayeredOrder :: {}.{
 	}
 
 	## One bottom-up merge pass: every pair of adjacent sorted runs of
-	## `width` items becomes one sorted run, left run first on ties. Each
-	## pass builds a fresh list rather than swapping two buffers, which the
-	## 2026-10-23 nightly leaked one allocation for.
+	## `width` items becomes one sorted run, left run first on ties.
 	merge_pass : List(U64), U64, (U64, U64 -> Bool) -> List(U64)
 	merge_pass = |src, width, before| {
 		n = src.len()
@@ -72,8 +89,7 @@ LayeredOrder :: {}.{
 		if ascending {
 			values
 		} else {
-			order_value = LayeredOrder.sort_by(LayeredOrder.indices(values.len()), |a, b| (values.get(a) ?? 0) < (values.get(b) ?? 0))
-			order_value.map(|i| values.get(i) ?? 0)
+			LayeredOrder.sort_by(values, |a, b| a < b)
 		}
 	}
 
@@ -167,7 +183,7 @@ LayeredOrder :: {}.{
 		biggest = layers.fold(0, |acc, layer| layer.fold(acc, |inner, v| inner.max(v + 1)))
 		size = edges.fold(biggest, |acc, e| acc.max(e.from + 1).max(e.to + 1))
 		none = layers.len()
-		var $flat = []
+		var $flat = List.with_capacity(layers.fold(0, |n, layer| n + layer.len()))
 		var $starts = List.with_capacity(layers.len() + 1)
 		var $layer_of = List.repeat(none, size)
 		var $pos = List.repeat(0, size)
@@ -208,28 +224,32 @@ LayeredOrder :: {}.{
 		start = shape.starts.get(i) ?? 0
 		end = shape.starts.get(i + 1) ?? start
 		lower_count = (shape.starts.get(i + 2) ?? 0) - end
+		if end - start < 2 or lower_count < 2 {
+			return 0
+		}
 		# Fenwick tree over lower positions of edges already seen from
 		# strictly earlier upper positions.
 		var $tree = PrefixCounts.create(lower_count)
 		var $seen = 0
 		var $total = 0
-		var $ends = []
 		for k in start..<end {
 			u = current.flat.get(k) ?? 0
-			$ends = []
-			for e in LayeredRank.edges_of(outgoing, u) {
+			adjacent = LayeredRank.edges_of(outgoing, u)
+			# Query every edge of this source before adding any of them.
+			# Reuse the adjacency slice so no list of targets is needed.
+			for e in adjacent {
 				to = (edges.get(e) ?? { from: 0, to: 0 }).to
 				if (shape.layer_of.get(to) ?? 0) == i + 1 {
-					$ends = $ends.append(current.pos.get(to) ?? 0)
+					b = current.pos.get(to) ?? 0
+					$total = $total + $seen - PrefixCounts.before($tree, b + 1).to_u64_wrap()
 				}
 			}
-			for b in $ends {
-				at_most = PrefixCounts.before($tree, b + 1).to_u64_wrap()
-				$total = $total + $seen - at_most
-			}
-			for b in $ends {
-				$tree = PrefixCounts.add($tree, b, 1)
-				$seen = $seen + 1
+			for e in adjacent {
+				to = (edges.get(e) ?? { from: 0, to: 0 }).to
+				if (shape.layer_of.get(to) ?? 0) == i + 1 {
+					$tree = PrefixCounts.add($tree, current.pos.get(to) ?? 0, 1)
+					$seen = $seen + 1
+				}
 			}
 		}
 		$total
@@ -279,7 +299,33 @@ LayeredOrder :: {}.{
 		{ flat: $flat, pos: $pos }
 	}
 
-	## One median sweep. `Down` reorders every layer but the first by the
+	## Median keys are integers or half-integers, bounded by the
+	## width of this layer or its neighbor. Assign a bucket to each
+	## doubled key. Filling buckets in input order preserves ties.
+	median_order : List(F64) -> List(U64)
+	median_order = |keys| {
+		buckets = keys.map(|key| (key * 2).floor_to_u64_try() ?? crash "finite median index")
+		var $next = List.repeat(0, (buckets.max() ?? 0) + 1)
+		for b in buckets {
+			$next = $next.set(b, ($next.get(b) ?? 0) + 1) ?? []
+		}
+		var $start = 0
+		for b in 0..<$next.len() {
+			count = $next.get(b) ?? 0
+			$next = $next.set(b, $start) ?? []
+			$start = $start + count
+		}
+		var $moved = List.repeat(0, keys.len())
+		for i in 0..<buckets.len() {
+			b = buckets.get(i) ?? 0
+			at = $next.get(b) ?? 0
+			$moved = $moved.set(at, i) ?? []
+			$next = $next.set(b, at + 1) ?? []
+		}
+		$moved
+	}
+
+	## One ordering sweep. `Down` reorders every layer but the first by the
 	## median position of its neighbors in the layer above, `Up` every layer
 	## but the last by the layer below. A node without neighbors keeps its
 	## position as its key; equal keys keep their current order.
@@ -291,64 +337,51 @@ LayeredOrder :: {}.{
 	sweep : Shape, Order, LayeredRank.Adjacency, LayeredRank.Adjacency, List({ from : U64, to : U64 }), [Down, Up], [Median, Average] -> Order
 	sweep = |shape, initial, outgoing, incoming, edges, direction, method| {
 		layer_count = shape.starts.len() - 1
+		if layer_count < 2 {
+			return initial
+		}
 		var $flat = initial.flat
 		var $pos = initial.pos
-		for step in 0..<layer_count {
-			i = match direction {
-				Down => step
-				Up => layer_count - 1 - step
-			}
-			neighbor = match direction {
-				Down => if i == 0 {
-					Err({})
-				} else {
-					Ok(i - 1)
-				}
-				Up => if i + 1 >= layer_count {
-					Err({})
-				} else {
-					Ok(i + 1)
-				}
-			}
-			match neighbor {
-				Err({}) => {}
-				Ok(j) => {
-					largest = LayeredOrder.copy_layer(shape, $flat, j).fold(0, |acc, v| acc.max(v))
-					layer = LayeredOrder.copy_layer(shape, $flat, i)
-					var $keys = List.with_capacity(layer.len())
-					var $values = []
-					for p in 0..<layer.len() {
-						v = layer.get(p) ?? 0
-						adjacent = match direction {
-							Down => LayeredRank.edges_of(incoming, v)
-							Up => LayeredRank.edges_of(outgoing, v)
-						}
-						$values = []
-						for e in adjacent {
-							edge = edges.get(e) ?? { from: 0, to: 0 }
-							u = match direction {
-								Down => edge.from
-								Up => edge.to
-							}
-							if (shape.layer_of.get(u) ?? 0) == j {
-								$values = $values.append($pos.get(u) ?? 0)
-							} else if method == Median and u <= largest {
-								$values = $values.append(0)
-							}
-						}
-						key = if $values.is_empty() {
-							p.to_f64()
-						} else {
-							match method {
-								Median => LayeredOrder.median($values)
-								Average => $values.fold(0.F64, |sum, at| sum + at.to_f64()) / $values.len().to_f64()
-							}
-						}
-						$keys = $keys.append(key)
+		adjacency = if (direction == Down) incoming else outgoing
+		for step in 1..<layer_count {
+			i = if (direction == Down) step else (layer_count - 1 - step)
+			j = if (direction == Down) (i - 1) else (i + 1)
+			start = shape.starts.get(i) ?? 0
+			end = shape.starts.get(i + 1) ?? start
+			if end - start >= 2 {
+				var $largest = 0
+				if method == Median {
+					for k in (shape.starts.get(j) ?? 0)..<(shape.starts.get(j + 1) ?? 0) {
+						$largest = $largest.max($flat.get(k) ?? 0)
 					}
+				}
+				var $keys = List.with_capacity(end - start)
+				var $ordered = True
+				var $last = 0.F64
+				for k in start..<end {
+					v = $flat.get(k) ?? 0
+					neighbors = LayeredOrder.positions_in(shape, $pos, adjacency, edges, v, j, direction == Down, if (method == Median) Some($largest) else None)
+					key = match neighbors {
+						One(f) => f.to_f64()
+						Many([]) => (k - start).to_f64()
+						Many([a, b]) => (a.to_f64() + b.to_f64()) / 2
+						Many(values) => match method {
+							Median => LayeredOrder.median(values)
+							Average => values.fold(0.F64, |sum, at| sum + at.to_f64()) / values.len().to_f64()
+						}
+					}
+					$ordered = $ordered and $last <= key
+					$last = key
+					$keys = $keys.append(key)
+				}
+				if !$ordered {
 					keys = $keys
-					moved = LayeredOrder.sort_by(LayeredOrder.indices(layer.len()), |a, b| (keys.get(a) ?? 0) < (keys.get(b) ?? 0))
-					written = LayeredOrder.write_layer(shape, $flat, $pos, i, moved.map(|p| layer.get(p) ?? 0))
+					moved = if method == Median and keys.len() > 8 {
+						LayeredOrder.median_order(keys)
+					} else {
+						LayeredOrder.sort_by(LayeredOrder.indices(keys.len()), |a, b| (keys.get(a) ?? 0) < (keys.get(b) ?? 0))
+					}
+					written = LayeredOrder.write_layer(shape, $flat, $pos, i, moved.map(|p| $flat.get(start + p) ?? 0))
 					$flat = written.flat
 					$pos = written.pos
 				}
@@ -366,22 +399,98 @@ LayeredOrder :: {}.{
 		LayeredOrder.unflatten(start.shape, LayeredOrder.sweep(start.shape, start.order, outgoing, incoming, edges, direction, Median).flat)
 	}
 
-	## Neighbor positions of `v` in layer `j`, sorted.
-	positions_in : Shape, List(U64), LayeredRank.Adjacency, List({ from : U64, to : U64 }), U64, U64, Bool -> List(U64)
-	positions_in = |shape, pos, adjacency, edges, v, j, use_from| {
+	## A virtual node has only one neighbor on each side. Keep that
+	## position inline and allocate a list only for a second neighbor.
+	Positions : [One(U64), Many(List(U64))]
+	positions_in : Shape, List(U64), LayeredRank.Adjacency, List({ from : U64, to : U64 }), U64, U64, Bool, [Some(U64), None] -> Positions
+	positions_in = |shape, pos, adjacency, edges, v, j, use_from, median_limit| {
+		adjacent = LayeredRank.edges_of(adjacency, v)
+		var $first = None
 		var $values = []
-		for e in LayeredRank.edges_of(adjacency, v) {
+		for e in adjacent {
 			edge = edges.get(e) ?? { from: 0, to: 0 }
-			u = if use_from {
-				edge.from
-			} else {
-				edge.to
-			}
-			if (shape.layer_of.get(u) ?? 0) == j {
-				$values = $values.append(pos.get(u) ?? 0)
+			u = if (use_from) edge.from else edge.to
+			adjacent_layer = (shape.layer_of.get(u) ?? 0) == j
+			if adjacent_layer or match median_limit {
+				None => False
+				Some(limit) => u <= limit
+			} {
+				at = if (adjacent_layer) (pos.get(u) ?? 0) else 0
+				match $first {
+					None => {
+						$first = Some(at)
+					}
+					Some(f) => {
+						if $values.is_empty() {
+							$values = List.with_capacity(adjacent.len()).append(f)
+						}
+						$values = $values.append(at)
+					}
+				}
 			}
 		}
-		LayeredOrder.sort_values($values)
+		match $first {
+			Some(f) if $values.is_empty() => One(f)
+			_ => Many($values)
+		}
+	}
+
+	sorted_neighbors : Positions -> Positions
+	sorted_neighbors = |positions| match positions {
+		One(_) => positions
+		Many(values) => Many(LayeredOrder.sort_values(values))
+	}
+
+	changes : Positions, Positions -> { before : U64, after : U64 }
+	changes = |a, b| match (a, b) {
+		(One(x), One(y)) => { before: if (x > y) 1 else 0, after: if (x < y) 1 else 0 }
+		(One(x), Many(ys)) => LayeredOrder.count_around(ys, x)
+		(Many(xs), One(y)) => {
+			pairs = LayeredOrder.count_around(xs, y)
+			{ before: pairs.after, after: pairs.before }
+		}
+		(Many(xs), Many(ys)) => LayeredOrder.pair_order(xs, ys)
+	}
+
+	## Count entries strictly below and above a position. A hub may
+	## move through an entire layer. Search its sorted neighbors
+	## instead of scanning them again for every adjacent comparison.
+	count_around : List(U64), U64 -> { before : U64, after : U64 }
+	count_around = |sorted, key| {
+		count = sorted.len()
+		if count <= 8 {
+			var $below = 0
+			var $above = 0
+			for item in sorted {
+				if item < key {
+					$below = $below + 1
+				} else if item > key {
+					$above = $above + 1
+				}
+			}
+			return { before: $below, after: $above }
+		}
+		var $low = 0
+		var $high = count
+		while $low < $high {
+			mid = ($low + $high) // 2
+			if (sorted.get(mid) ?? 0) < key {
+				$low = mid + 1
+			} else {
+				$high = mid
+			}
+		}
+		below = $low
+		$high = count
+		while $low < $high {
+			mid = ($low + $high) // 2
+			if (sorted.get(mid) ?? 0) <= key {
+				$low = mid + 1
+			} else {
+				$high = mid
+			}
+		}
+		{ before: below, after: count - $low }
 	}
 
 	## Pairs `(a, b)` from two sorted lists with `a > b` (`before`) and with
@@ -393,6 +502,16 @@ LayeredOrder :: {}.{
 		var $before = 0
 		var $after = 0
 		count = vs.len()
+		# Each right node is new, while repeated swaps can keep
+		# the same left node. Charge the work to the right list.
+		if us.len() > 4 * count {
+			for b in vs {
+				pairs = LayeredOrder.count_around(us, b)
+				$before = $before + pairs.after
+				$after = $after + pairs.before
+			}
+			return { before: $before, after: $after }
+		}
 		for a in us {
 			while $less < count and (vs.get($less) ?? 0) < a {
 				$less = $less + 1
@@ -407,45 +526,39 @@ LayeredOrder :: {}.{
 	}
 
 	## One adjacent-swap pass over every layer, top to bottom: a swap is kept
-	## only when it strictly reduces crossings with both neighboring layers.
+	## only when it reduces total crossings across the two adjacent gaps.
 	transpose : Shape, Order, LayeredRank.Adjacency, LayeredRank.Adjacency, List({ from : U64, to : U64 }) -> Order
 	transpose = |shape, initial, outgoing, incoming, edges| {
 		layer_count = shape.starts.len() - 1
 		var $flat = initial.flat
 		var $pos = initial.pos
 		for i in 0..<layer_count {
-			layer = LayeredOrder.copy_layer(shape, $flat, i)
-			if layer.len() >= 2 {
-				pos = $pos
-				ups = layer.map(
-					|v| if i == 0 {
-						[]
+			start = shape.starts.get(i) ?? 0
+			end = shape.starts.get(i + 1) ?? start
+			if end - start >= 2 {
+				# After each comparison only the right node participates
+				# again. Its neighbor positions stay valid until we leave
+				# this layer, since they belong to the adjacent layers.
+				neighbors = |v, pos| {
+					up: if (i == 0) Many([]) else LayeredOrder.sorted_neighbors(LayeredOrder.positions_in(shape, pos, incoming, edges, v, i - 1, True, None)),
+					down: if (i + 1 >= layer_count) Many([]) else LayeredOrder.sorted_neighbors(LayeredOrder.positions_in(shape, pos, outgoing, edges, v, i + 1, False, None)),
+				}
+				var $left = neighbors($flat.get(start) ?? 0, $pos)
+				for k in (start + 1)..<end {
+					b = $flat.get(k) ?? 0
+					right = neighbors(b, $pos)
+					above = LayeredOrder.changes($left.up, right.up)
+					below = LayeredOrder.changes($left.down, right.down)
+					if above.after + below.after < above.before + below.before {
+						# k and k - 1 are in this layer. The position
+						# table covers every node in the flattened order.
+						a = $flat.get(k - 1) ?? 0
+						$flat = ($flat.set(k - 1, b) ?? []).set(k, a) ?? []
+						$pos = ($pos.set(a, k - start) ?? []).set(b, k - start - 1) ?? []
 					} else {
-						LayeredOrder.positions_in(shape, pos, incoming, edges, v, i - 1, True)
-					},
-				)
-				downs = layer.map(
-					|v| if i + 1 >= layer_count {
-						[]
-					} else {
-						LayeredOrder.positions_in(shape, pos, outgoing, edges, v, i + 1, False)
-					},
-				)
-				# Work on initial positions so the neighbor lists stay addressable.
-				var $cur = LayeredOrder.indices(layer.len())
-				for p in 0..<(layer.len() - 1) {
-					a = $cur.get(p) ?? 0
-					b = $cur.get(p + 1) ?? 0
-					incoming_pairs = LayeredOrder.pair_order(ups.get(a) ?? [], ups.get(b) ?? [])
-					outgoing_pairs = LayeredOrder.pair_order(downs.get(a) ?? [], downs.get(b) ?? [])
-					if incoming_pairs.after + outgoing_pairs.after < incoming_pairs.before + outgoing_pairs.before {
-						$cur = ($cur.set(p, b) ?? []).set(p + 1, a) ?? []
+						$left = right
 					}
 				}
-				moved = $cur.map(|p| layer.get(p) ?? 0)
-				written = LayeredOrder.write_layer(shape, $flat, pos, i, moved)
-				$flat = written.flat
-				$pos = written.pos
 			}
 		}
 		{ flat: $flat, pos: $pos }
@@ -460,11 +573,17 @@ LayeredOrder :: {}.{
 	## `rounds`.
 	order : List(List(U64)), List({ from : U64, to : U64 }), U64, [Median, Average] -> List(List(U64))
 	order = |layers, edges, rounds, method| {
+		if rounds == 0 or layers.len() < 2 or edges.len() < 2 {
+			return layers
+		}
 		start = LayeredOrder.flatten(layers, edges)
 		shape = start.shape
 		outgoing = LayeredRank.adjacency(shape.size, edges, True)
-		incoming = LayeredRank.adjacency(shape.size, edges, False)
 		var $best_score = LayeredOrder.total_flat(shape, start.order, outgoing, edges)
+		if $best_score == 0 {
+			return layers
+		}
+		incoming = LayeredRank.adjacency(shape.size, edges, False)
 		var $best = start.order.flat
 		var $current = start.order
 		var $stalled = False
@@ -516,3 +635,29 @@ expect LayeredOrder.pair_order([1, 3], [0, 2, 3]) == { before: 3, after: 2 }
 ## at positions 0 and 2 (mean 1), node 3's at position 1 (mean 1), so equal
 ## keys keep their order; node 5 (mean 2) goes last.
 expect LayeredOrder.order([[0, 1, 2], [5, 4, 3]], [{ from: 0, to: 4 }, { from: 2, to: 4 }, { from: 1, to: 3 }, { from: 2, to: 5 }], 4, Average) == [[0, 1, 2], [4, 3, 5]]
+
+## Doubled median buckets keep equal keys in their original order.
+expect LayeredOrder.median_order([2, 0.5, 2, 3, 1, 0.5, 3, 0, 2]) == [7, 1, 5, 4, 0, 2, 8, 3, 6]
+
+## A repeated endpoint contributes no crossing in either direction.
+expect {
+	xs = [0.U64, 0, 1, 2, 3, 3, 3, 4, 4, 6, 9]
+	LayeredOrder.changes(Many(xs), One(3)) == { before: 4, after: 4 }
+		and LayeredOrder.changes(One(0), Many(xs)) == { before: 0, after: 9 }
+		and LayeredOrder.changes(Many(xs), One(9)) == { before: 0, after: 10 }
+		and LayeredOrder.pair_order(xs, [0, 4]) == { before: 11, after: 7 }
+}
+
+## A hub can move through the entire upper layer in a single pass.
+## Keep the neighbor order and inverse positions aligned after every swap.
+expect {
+	upper = LayeredOrder.indices(16)
+	lower = upper.map(|v| v + 16)
+	edges = upper.map(|v| { from: v, to: 16 }).concat(lower.drop_first(1).map(|v| { from: 0, to: v }))
+	initial = LayeredOrder.flatten([upper, lower], edges)
+	outgoing = LayeredRank.adjacency(32, edges, True)
+	incoming = LayeredRank.adjacency(32, edges, False)
+	moved = LayeredOrder.transpose(initial.shape, initial.order, outgoing, incoming, edges)
+	expected = LayeredOrder.flatten([upper.drop_first(1).append(0), lower], edges)
+	moved == expected.order
+}
