@@ -176,46 +176,229 @@ Separated :: {}.{
 	}
 }
 
-## Placement-independent overlap removal: move node centers as little as
-## possible so no two node boxes overlap, keeping the shape of the placement
-## intact.
+# Both passes use the exact pairwise gaps. To find candidates, scan
+# outward from each center to the distance it needs from a box of
+# its own size. The larger box on that axis covers the pair's full
+# required distance. Comparing differences avoids rounding a box edge
+# towards its center at large coordinates.
+Nearby :: {}.{
+	Point : { x : F64, y : F64 }
+	Size : { width : F64, height : F64 }
+	Rule : { left : U64, right : U64, gap : F64 }
+
+	# For the first pass either axis can exclude a pair. Favor the
+	# longer span so a tall column can be checked by y. After moving
+	# x, even distant rows may need a vertical rule, so scan x only.
+	rules : List(Point), List(Size), F64, F64, Bool -> { rules : List(Rule), violated : Bool, column : List(U64) }
+	rules = |points, sizes, gap, tolerance, horizontal| {
+		var $min_x = F64.highest
+		var $min_y = F64.highest
+		var $max_x = 0 - F64.highest
+		var $max_y = 0 - F64.highest
+		var $finite = True
+		for p in points {
+			$finite = $finite and F64.is_finite(p.x) and F64.is_finite(p.y)
+			$min_x = $min_x.min(p.x)
+			$max_x = $max_x.max(p.x)
+			$min_y = $min_y.min(p.y)
+			$max_y = $max_y.max(p.y)
+		}
+		by_y = horizontal and $max_y - $min_y > $max_x - $min_x
+		axis = |p| if by_y {
+			p.y
+		} else {
+			p.x
+		}
+		extent = |s| if by_y {
+			s.height
+		} else {
+			s.width
+		}
+		# Non-finite coordinates cannot define an order. Compare every
+		# pair in source order in that case.
+		sweep = $finite and sizes.all(|s| F64.is_finite(s.width) and F64.is_finite(s.height))
+		order = if sweep {
+			RouteSort.by_value(points.map(axis))
+		} else {
+			List.repeat(0, points.len()).map_with_index(|_, i| i)
+		}
+		var $rules = []
+		var $violated = False
+		for rank in 0..<order.len() {
+			i = order.get(rank) ?? crash "center rank"
+			a = points.get(i) ?? crash "center index"
+			s = sizes.get(i) ?? { width: 0, height: 0 }
+			size = extent(s)
+			reach = (size + size) / 2 + gap
+			center = axis(a)
+			var $first = rank
+			var $end = order.len()
+			if sweep {
+				while $first > 0 {
+					p = points.get(order.get($first - 1) ?? order.len()) ?? crash "preceding center"
+					if center - axis(p) >= reach {
+						break
+					}
+					$first = $first - 1
+				}
+				$end = rank + 1
+				while $end < order.len() {
+					p = points.get(order.get($end) ?? order.len()) ?? crash "following center"
+					if axis(p) - center >= reach {
+						break
+					}
+					$end = $end + 1
+				}
+			}
+			for k in $first..<$end {
+				j = order.get(k) ?? crash "candidate rank"
+				t = sizes.get(j) ?? { width: 0, height: 0 }
+				other = extent(t)
+				# The larger box owns the comparison. Equal sizes use
+				# source order. Solver.project sorts the resulting rules.
+				if i != j and (!sweep or size > other or (size == other and i < j)) {
+					b = points.get(j) ?? crash "candidate index"
+					dx = (s.width + t.width) / 2 + gap
+					dy = (s.height + t.height) / 2 + gap
+					x = (b.x - a.x).abs()
+					y = (b.y - a.y).abs()
+					if horizontal {
+						if dx - x > tolerance and dy - y > tolerance and dx - x <= dy - y {
+							if a.x < b.x or (a.x == b.x and i < j) {
+								$rules = $rules.append({ left: i, right: j, gap: dx })
+							} else {
+								$rules = $rules.append({ left: j, right: i, gap: dx })
+							}
+						}
+					} else if x < dx - tolerance {
+						if a.y < b.y or (a.y == b.y and i < j) {
+							$rules = $rules.append({ left: i, right: j, gap: dy })
+						} else {
+							$rules = $rules.append({ left: j, right: i, gap: dy })
+						}
+					}
+					# Projection compares gaps exactly. Invoke it on y only
+					# when a pair violates its gap beyond the tolerance.
+					if x < dx - tolerance and y < dy - tolerance {
+						$violated = True
+					}
+				}
+			}
+		}
+		{
+			rules: $rules,
+			violated: $violated,
+			column: if sweep and by_y {
+				order
+			} else {
+				[]
+			},
+		}
+	}
+
+	# A narrow column can have quadratically many vertical rules.
+	# After moving x, try independent pairs. Bound all y values
+	# before and after the merge and final sweep. Strict separation
+	# of consecutive bounds proves that every omitted rule is inert.
+	isolated : List(Point), List(Size), List(U64), F64, F64 -> [Projected(List(Point)), General]
+	isolated = |points, sizes, order, gap, tolerance| {
+		height = sizes.fold(0.F64, |largest, s| largest.max(s.height))
+		bound = (height + height) / 2 + gap
+		if !F64.is_finite(bound) {
+			return General
+		}
+		var $result = points
+		var $violated = False
+		var $prior = 0 - F64.infinity
+		var $rank = 0.U64
+		while $rank < order.len() {
+			i = order.get($rank) ?? crash "first in column"
+			a = points.get(i) ?? crash "first point"
+			$rank = $rank + 1
+			var $low = a.y
+			var $high = a.y
+			if $rank < order.len() {
+				j = order.get($rank) ?? crash "second in column"
+				b = points.get(j) ?? crash "second point"
+				if b.y - a.y <= bound {
+					$rank = $rank + 1
+					$high = b.y
+					s = sizes.get(i) ?? { width: 0, height: 0 }
+					t = sizes.get(j) ?? { width: 0, height: 0 }
+					if (b.x - a.x).abs() < (s.width + t.width) / 2 + gap - tolerance {
+						dy = (s.height + t.height) / 2 + gap
+						$violated = $violated or b.y - a.y < dy - tolerance
+						# Match Solver.project's unit-weight singleton merge,
+						# including the additions of the two member offsets.
+						merge = b.y - a.y < dy
+						base = (a.y + b.y - dy) / 2
+						left = if merge {
+							base + 0.F64
+						} else {
+							a.y
+						}
+						right = if merge {
+							base + dy
+						} else {
+							b.y
+						}
+						last = right.max(left + dy)
+						if !F64.is_finite(left) or !F64.is_finite(right) or !F64.is_finite(last) {
+							return General
+						}
+						$low = $low.min(left).min(right).min(last)
+						$high = $high.max(left).max(right).max(last)
+						$result = $result.set(i, { ..a, y: left }) ?? []
+						$result = $result.set(j, { ..b, y: last }) ?? []
+					}
+				}
+			}
+			# Check both forms. Projection compares a difference and
+			# the final sweep adds a gap, with different rounding.
+			if $low - $prior < bound or $low <= $prior + bound {
+				return General
+			}
+			$prior = $high
+		}
+		Projected(
+			if $violated {
+				$result
+			} else {
+				points
+			},
+		)
+	}
+}
+
+## Use `remove` to separate overlapping boxes in an existing placement.
+## Pass the center and size of each box in the same order.
 Overlap :: {}.{
 
-	## Minimally move node centers so no two boxes overlap and every pair
-	## clears the given gap, preserving each pair's relative order on the
-	## axis that separates them. Positions and sizes are index-aligned and
-	## the result follows input order; a position without a matching size is
-	## treated as a zero-size point, which only counts as overlapping when
-	## it sits strictly inside another gap-expanded box, so waypoints on a
-	## box edge stay put. A non-finite or negative gap behaves as 0 — this
-	## pass has no build step, so it stays total instead of validating.
+	## Move centers so the boxes clear the requested gap. The result
+	## follows input order. A missing size means a zero-size point, so
+	## a waypoint on the edge of a box expanded by the gap stays put.
+	## A negative or non-finite gap means zero.
 	##
-	## Two projection passes give a guaranteed-clean result in bounded work:
+	## The two passes preserve relative order along the axis that
+	## separates each pair. When coordinates tie, the smaller index
+	## comes first.
 	##
-	## 1. Every pair overlapping on both axes whose horizontal resolving
-	##    movement is no larger than its vertical one gets a horizontal
-	##    separation requirement (the node with the smaller x stays left;
-	##    coordinate ties keep the smaller index left), and one per-axis
-	##    projection satisfies all of them exactly with the least total
-	##    movement.
-	## 2. Every pair still too close horizontally — whether or not it
-	##    currently overlaps — gets a vertical separation requirement (the
-	##    node with the smaller y stays above, ties by index), and a second
-	##    projection satisfies those exactly. Requirements that already hold
-	##    move nothing.
+	## 1. For each overlapping pair, compare how far the boxes must
+	##    move to separate horizontally or vertically. Separate them
+	##    horizontally if that needs less movement or the amounts tie.
+	## 2. Separate every pair still too close horizontally by moving
+	##    centers vertically. A pair that starts far enough apart can
+	##    still move when another box pushes against it.
 	##
-	## After the second pass every pair is either clear horizontally (the
-	## vertical pass never changes x) or was given a vertical requirement
-	## the projection satisfied — so no overlapping pair can remain, dense
-	## pileups included. Overlaps of at most 1e-9 units count as resolved so
-	## floating-point round-off never generates work.
+	## An overlap of at most `1e-9` units counts as resolved. If all
+	## boxes already clear the gap, their centers stay unchanged.
 	##
-	## Identical input produces identical output, bit for bit. Centers
-	## that already clear the gap stay unchanged. Equal boxes at one point can
-	## usually separate in linear time. When the largest box dimensions
-	## still leave enough space for every pair, ordered rows take linear
-	## time and other arrangements take at most O(n log n). The general
-	## case scans all pairs and may need additional projection passes.
+	## Equal boxes at one point can usually separate in linear time.
+	## When the largest dimensions still leave enough room for every
+	## pair, ordered rows take linear time and other arrangements take
+	## at most O(n log n). With mixed sizes a sorted scan narrows the
+	## pairs to check. Crowded rows or columns can still require
+	## quadratic work and additional passes.
 	remove : List({ x : F64, y : F64 }), List({ width : F64, height : F64 }), F64 -> List({ x : F64, y : F64 })
 	remove = |positions, sizes, gap| {
 		safe_gap = if F64.is_finite(gap) and gap > 0 {
@@ -231,40 +414,11 @@ Overlap :: {}.{
 		if Separated.check(positions, sizes, safe_gap) {
 			return positions
 		}
-		size_at = |i| sizes.get(i) ?? { width: 0.0, height: 0.0 }
-		need_between = |i, j| {
-			size_a = size_at(i)
-			size_b = size_at(j)
-			{
-				x: (size_a.width + size_b.width) / 2 + safe_gap,
-				y: (size_a.height + size_b.height) / 2 + safe_gap,
-			}
+		first = Nearby.rules(positions, sizes, safe_gap, tolerance, True)
+		x_rules = first.rules
+		if x_rules.is_empty() and !first.violated {
+			return positions
 		}
-
-		# Pass 1: horizontal requirements for pairs overlapping on both axes
-		# where x needs the smaller movement (ties go to x).
-		x_rules = positions.fold_with_index(
-			[],
-			|outer, a, i| positions.fold_with_index(
-				outer,
-				|acc, b, j| if j <= i {
-					acc
-				} else {
-					need = need_between(i, j)
-					overlap_x = need.x - (b.x - a.x).abs()
-					overlap_y = need.y - (b.y - a.y).abs()
-					if overlap_x > tolerance and overlap_y > tolerance and overlap_x <= overlap_y {
-						if a.x < b.x or (a.x == b.x and i < j) {
-							acc.append({ left: i, right: j, gap: need.x })
-						} else {
-							acc.append({ left: j, right: i, gap: need.x })
-						}
-					} else {
-						acc
-					}
-				},
-			),
-		)
 		with_x = if x_rules.is_empty() {
 			positions
 		} else {
@@ -275,40 +429,15 @@ Overlap :: {}.{
 			positions.map_with_index(|p, i| { ..p, x: solved.get(i) ?? p.x })
 		}
 
-		# Pass 2: vertical requirements for every pair still too close
-		# horizontally — already-satisfied ones move nothing, so clean
-		# placements pass through bit-exact.
-		y_rules = with_x.fold_with_index(
-			[],
-			|outer, a, i| with_x.fold_with_index(
-				outer,
-				|acc, b, j| if j <= i {
-					acc
-				} else {
-					need = need_between(i, j)
-					if (b.x - a.x).abs() < need.x - tolerance {
-						if a.y < b.y or (a.y == b.y and i < j) {
-							acc.append({ left: i, right: j, gap: need.y })
-						} else {
-							acc.append({ left: j, right: i, gap: need.y })
-						}
-					} else {
-						acc
-					}
-				},
-			),
-		)
-		# A requirement that already holds within the tolerance must move
-		# nothing; the projection compares gaps exactly, so hand it work only
-		# when some requirement is actually violated.
-		y_violated = y_rules.any(
-			|rule| {
-				left = with_x.get(rule.left) ?? { x: 0, y: 0 }
-				right = with_x.get(rule.right) ?? { x: 0, y: 0 }
-				right.y - left.y < rule.gap - tolerance
-			},
-		)
-		if !y_violated {
+		if !first.column.is_empty() {
+			match Nearby.isolated(with_x, sizes, first.column, safe_gap, tolerance) {
+				Projected(result) => return result
+				General => {}
+			}
+		}
+		second = Nearby.rules(with_x, sizes, safe_gap, tolerance, False)
+		y_rules = second.rules
+		if !second.violated {
 			with_x
 		} else {
 			solved = Solver.project(
@@ -663,4 +792,54 @@ expect {
 	points = [{ x: 8, y: 1 }, { x: -2, y: 1 }, { x: -4, y: 1 }]
 	sizes = [{ width: 10, height: 1 }, { width: 2, height: 1 }, { width: 2, height: 1 }]
 	!Separated.check(points, sizes, 0) and Overlap.remove(points, sizes, 0) == points
+}
+
+## The wider box must find a narrow neighbor outside that neighbor's
+## own search radius on either side. The other pair moves vertically.
+expect {
+	points = [{ x: 14, y: 0 }, { x: 80, y: 8 }, { x: 0, y: 0 }, { x: 80, y: 0 }, { x: 146, y: 0 }, { x: 160, y: 0 }]
+	sizes = [{ width: 4, height: 20 }, { width: 10, height: 10 }, { width: 28, height: 20 }, { width: 10, height: 10 }, { width: 4, height: 20 }, { width: 28, height: 20 }]
+	Overlap.remove(points, sizes, 0) == [{ x: 15, y: 0 }, { x: 80, y: 9 }, { x: -1, y: 0 }, { x: 80, y: -1 }, { x: 145, y: 0 }, { x: 161, y: 0 }]
+}
+
+## In a column of well separated pairs, the full set of rules gives
+## the same bits as independent merges, including the final sweep.
+expect {
+	ys = [0.13.F64, 0.16, 1.2, 1.2, 2.8, 2.94]
+	points = ys.map(|y| { x: 0, y })
+	sizes = List.repeat({ width: 1, height: 0.1 }, ys.len())
+	gap = 0.025
+	var $rules = []
+	for i in 0..<ys.len() {
+		for j in (i + 1)..<ys.len() {
+			$rules = $rules.append({ left: i, right: j, gap: 0.1 + gap })
+		}
+	}
+	solved = Solver.project(ys.map(|y| { position: y, weight: 1 }), $rules)
+	var $swept = []
+	for value in solved {
+		$swept = $swept.append($swept.fold(value, |y, above| y.max(above + (0.1 + gap))))
+	}
+	bits = |ps| ps.map(|p| p.y.to_bits())
+	expected = $swept.map(|y| y.to_bits())
+
+	# The tied centers still separate in input order when reversed.
+	bits(Overlap.remove(points, sizes, gap)) == expected
+		and bits(Overlap.remove(points.rev(), sizes, gap)) == expected.rev().swap(2, 3)?
+}
+
+## The first pair's movement would collide with the next box. Its
+## projection cannot be accepted independently.
+expect {
+	points = [{ x: 0, y: 0 }, { x: 0, y: 4 }, { x: 0, y: 14 }]
+	sizes = List.repeat({ width: 20, height: 10 }, 3)
+	Overlap.remove(points, sizes, 0) == [{ x: 0, y: -4 }, { x: 0, y: 6 }, { x: 0, y: 16 }]
+}
+
+## After the first pair moves apart horizontally, its vertical rule
+## disappears. The other pair resolves vertically in the same column.
+expect {
+	points = [{ x: 0, y: 0 }, { x: 6, y: 1 }, { x: 0, y: 64 }, { x: 6, y: 74 }]
+	sizes = List.repeat([{ width: 12, height: 16 }, { width: 18, height: 16 }], 2).join_map(|pair| pair)
+	Overlap.remove(points, sizes, 1) == [{ x: -5, y: 0 }, { x: 11, y: 1 }, { x: 0, y: 60.5 }, { x: 6, y: 77.5 }]
 }
