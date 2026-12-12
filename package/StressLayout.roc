@@ -96,30 +96,6 @@ StressInternals :: {}.{
 			|acc, c| acc.set(c, (acc.get(c) ?? 0) + 1) ?? [],
 		)
 
-	## Bounded majorization descent: apply updates until convergence or
-	## until the fuel — the iteration cap — runs out (not converged).
-	## Convergence is either stop condition: the relative stress change of
-	## a step falls below tolerance (the descent has flattened), or the
-	## stress drops below `floor` — tolerance times the summed term count,
-	## i.e. a mean squared relative pair error below tolerance — which
-	## catches exactly-embeddable graphs whose stress decays toward zero
-	## with a near-constant relative change that would otherwise stall the
-	## first test. `done` counts the updates actually applied.
-	descend : List({ x : F64, y : F64 }), StressKernel.Distances, List(StressKernel.PinSlot), F64, F64, F64, U64, U64 -> { positions : List({ x : F64, y : F64 }), iterations : U64, converged : Bool }
-	descend = |positions, distances, pin_at, tolerance, floor, prev_stress, done, fuel|
-		if fuel == 0 {
-			{ positions, iterations: done, converged: False }
-		} else {
-			next = StressKernel.update_step(positions, distances, pin_at)
-			stress = StressKernel.stress_of(next, distances)
-			relative = (prev_stress - stress).abs() / prev_stress.max(1e-12)
-			if stress < floor or relative < tolerance {
-				{ positions: next, iterations: done + 1, converged: True }
-			} else {
-				StressInternals.descend(next, distances, pin_at, tolerance, floor, stress, done + 1, fuel - 1)
-			}
-		}
-
 	## Seeded initial scatter: two unit doubles per node in index order,
 	## scaled by the unit length times the square root of the node's
 	## component size, so each component starts spread near its final scale.
@@ -312,9 +288,9 @@ StressPrepared := {
 	## `node_gap` sets the per-hop unit distance: the mean over edges of the
 	## endpoint diagonals' average plus the gap (the gap alone if edgeless).
 	## `Exact` visits every pair in each connected component per iteration.
-	## Preparing a path, cycle, star or two stars joined at their centers
-	## takes linear time and space. Other components can need a distance
-	## table with one entry per pair. For a large component, `Pivots(k)`
+	## Trees and simple cycles need only linear storage for distances.
+	## Other components can need a distance table with one entry per
+	## pair. For a large component, `Pivots(k)`
 	## limits the table to distances from at most `k` representative nodes.
 	## `Pivots(0)` is a problem. Iteration stops when the relative stress
 	## change of a step drops below `tolerance`, when the stress itself
@@ -431,9 +407,8 @@ StressPrepared := {
 				},
 		)
 
-		initial_stress = StressKernel.stress_of(start, prepared.distances)
 		floor = prepared.tolerance * prepared.stress_terms
-		solved = StressInternals.descend(start, prepared.distances, prepared.pin_at, prepared.tolerance, floor, initial_stress, 0, prepared.max_iterations)
+		solved = StressKernel.solve(start, prepared.distances, prepared.pin_at, prepared.tolerance, floor, prepared.max_iterations, |points| points)
 		# Full finite hints carry the caller's component arrangement — a
 		# previous drawing already placed its components — so packing is
 		# skipped and the hinted placement is preserved (with zero

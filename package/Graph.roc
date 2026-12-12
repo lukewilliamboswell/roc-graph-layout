@@ -813,8 +813,10 @@ Graph := [].{
 	layout_force = |input, settings, run_args| ForceLayout.layout_force(input, settings, run_args)
 
 	## The default `Exact` mode uses distances between every pair of nodes
-	## in each connected component. For large components, use `Pivots(k)`
-	## to measure distances from at most `k` representative nodes.
+	## in each connected component. Trees and simple cycles need linear
+	## space for these distances. Other components can need one entry per
+	## pair. To reduce work on large components, use `Pivots(k)` to measure
+	## distances from at most `k` representative nodes.
 	default_stress_settings : {
 		node_gap : F64,
 		mode : [Exact, Pivots(U64)],

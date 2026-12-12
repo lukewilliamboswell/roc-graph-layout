@@ -157,10 +157,15 @@ individual positions. A full set of finite hints can supply the start.
 scaled graph distances. The simultaneous update reads the same previous
 positions for every node. In exact mode a node's position along a path
 or cycle determines its distance to any other node in that component.
-In trees with one or two internal nodes, record which center each leaf
-touches. Both representations take linear time and space to prepare.
-For other components, store one distance per reachable unordered pair.
-Each exact iteration still visits every reachable pair.
+For other trees, use the depth of each endpoint and their lowest
+common ancestor to compute the number of hops. A preorder index with
+range minima gives constant-time queries in linear space. Preparing a
+tree or simple cycle takes linear time when all scaled distances fit.
+If some overflow, count the finite terms separately for convergence.
+Other components can require one stored distance per reachable pair.
+Each exact step visits unordered pairs once to compute both endpoint
+updates and the current error. Keep each node's sums in source order.
+Check the error again after the last update.
 
 Pivot mode stores rows from selected nodes and adjusts their weights to
 represent nearby nodes. Reuse the distance tables across runs with

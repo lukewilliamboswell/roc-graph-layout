@@ -707,34 +707,6 @@ ConstrainedInternals :: {}.{
 		)
 	}
 
-	## Bounded alternation: one majorization step, then projection onto the
-	## rules, until convergence or until the fuel — the iteration cap — runs
-	## out (not converged). Convergence is either stop condition: the
-	## relative stress change of a step falls below tolerance (the descent
-	## has flattened against the rules), or the stress drops below `floor` —
-	## tolerance times the summed pair count, i.e. a mean squared relative
-	## pair error below tolerance — which catches exactly-embeddable inputs
-	## whose stress decays toward zero with a near-constant relative change
-	## that would otherwise stall the first test. Both report converged.
-	## `done` counts the alternation steps actually applied, and stress is
-	## always measured after projection, so what converged is the feasible
-	## drawing itself.
-	descend : List({ x : F64, y : F64 }), StressKernel.Distances, ConstrainedInternals.Rules, F64, F64, F64, U64, U64 -> { positions : List({ x : F64, y : F64 }), iterations : U64, converged : Bool }
-	descend = |positions, distances, rules, tolerance, floor, prev_stress, done, fuel|
-		if fuel == 0 {
-			{ positions, iterations: done, converged: False }
-		} else {
-			stepped = StressKernel.update_step(positions, distances, rules.pin_at)
-			next = ConstrainedInternals.apply_rules(stepped, rules)
-			stress = StressKernel.stress_of(next, distances)
-			relative = (prev_stress - stress).abs() / prev_stress.max(1e-12)
-			if stress < floor or relative < tolerance {
-				{ positions: next, iterations: done + 1, converged: True }
-			} else {
-				ConstrainedInternals.descend(next, distances, rules, tolerance, floor, stress, done + 1, fuel - 1)
-			}
-		}
-
 	## Per-node outward direction for self-loop routing: the unit vector
 	## from the drawing's centroid toward the node, pointing up for a node
 	## at the centroid itself.
@@ -890,9 +862,8 @@ ConstrainedPrepared := {
 		# Projecting the start (pins included) keeps even a zero-iteration
 		# run inside the feasible region.
 		start = ConstrainedInternals.apply_rules(base, prepared.rules)
-		initial_stress = StressKernel.stress_of(start, prepared.distances)
 		floor = prepared.tolerance * prepared.stress_terms
-		solved = ConstrainedInternals.descend(start, prepared.distances, prepared.rules, prepared.tolerance, floor, initial_stress, 0, prepared.max_iterations)
+		solved = StressKernel.solve(start, prepared.distances, prepared.rules.pin_at, prepared.tolerance, floor, prepared.max_iterations, |points| ConstrainedInternals.apply_rules(points, prepared.rules))
 
 		outwards = ConstrainedInternals.outward_directions(solved.positions)
 		routes = EdgeRoutes.route_edges(prepared.edges, solved.positions, outwards, prepared.nodes, prepared.node_gap)
@@ -995,9 +966,9 @@ Constrained := [].{
 	## node pinned twice keeps the last pin in the list.
 	##
 	## The default `Exact` visits every pair in each connected component
-	## on every iteration. Paths, cycles, stars and two stars joined at
-	## their centers need only linear storage for distances. Other shapes
-	## can need quadratic storage. For a large component, choose `Pivots(k)` with a
+	## on every iteration. Trees and simple cycles need only linear
+	## storage for distances. Other shapes can need quadratic storage.
+	## For a large component, choose `Pivots(k)` with a
 	## positive count to store distances to at most `k` representative nodes.
 	## A component with no representative receives no distance-based pull.
 	## Setting `max_iterations` to zero skips the distance table and still
