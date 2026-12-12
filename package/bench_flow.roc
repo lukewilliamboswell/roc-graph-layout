@@ -10,6 +10,7 @@ import LayeredFlowLabels
 import LayeredFlowLoops
 import LayeredFlowPlace
 import LayeredFlowFixtures
+import LayeredFlowFuzz
 
 ## Benchmark workloads for the coordinated flow layout, phase by phase, on
 ## the numeric chain and wide graphs of `flow_phase_bench.roc`: no text,
@@ -19,7 +20,7 @@ import LayeredFlowFixtures
 ##     ./flow-bench bench
 ##     ./flow-bench bench 'labels wide' --agent
 ##
-## The size of every case is the edge count. A `chain` is a path of that
+## Chain and wide cases count edges. The routing regression counts copies. A `chain` is a path of that
 ## many edges; `wide` is one node with that many children. Each phase
 ## workload builds the phases before it in `setup`, so only the named phase
 ## is measured; `label control` runs the label phase with no labels.
@@ -46,6 +47,19 @@ target = Star.suite(
 				},
 			),
 		],
+	).append(
+		Bench.workload({
+			name: "place and route independent copies",
+			cases: [8, 16, 32, 64],
+			max_growth: Linear,
+			setup: |count| {
+				match LayeredFlowFuzz.diagram([10, 42], count) {
+					None => crash "routing regression must generate a diagram"
+					Some(d) => LayeredFlow.order(LayeredFlow.layered(LayeredFlowImport.build(d.diagram, d.sizes).model), False, [])
+				}
+			},
+			run: |ordered| LayeredFlow.placed(ordered.model, ordered.randoms).edges.len(),
+		}),
 	),
 )
 

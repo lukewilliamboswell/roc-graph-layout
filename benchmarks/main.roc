@@ -191,6 +191,11 @@ run_case! = |family, operation, source, fixture, n, seed| {
 			Err(problems) => problems.len()
 		}
 		Measure.finish!(observation)
+	} else if family == "metrics_stress" {
+		positions = Generators.positions(fixture, n)
+		_ = Measure.start!({})
+		score = Metrics.stress(graph, positions, 40)
+		Measure.finish!(score.to_u64_wrap())
 	} else if family == "route" {
 		input = RouteCases.make(fixture, n)
 		_ = Measure.start!({})

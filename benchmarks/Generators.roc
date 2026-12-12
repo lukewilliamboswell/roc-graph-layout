@@ -152,6 +152,8 @@ Generators := [].{
 	routes = |name, n| Generators.indices(n).map(
 		|i| if name == "all_crossing" {
 			Line(Geom.point(0, i.to_f64()), Geom.point(1000, (n - i).to_f64()))
+		} else if name == "mixed" {
+			Line(Geom.point(0, (i % 37).to_f64()), Geom.point(1000, ((17 * i) % 101).to_f64()))
 		} else {
 			Line(Geom.point(0, i.to_f64() * 2), Geom.point(1000, i.to_f64() * 2))
 		},

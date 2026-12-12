@@ -1,9 +1,9 @@
 import Geom
+import Paths
+import PrefixCounts
+import RouteSort
 
-## Shared internal helpers for the public layout metrics: segment
-## extraction from routes, the orientation predicate behind crossing
-## detection, the bend test, and an inline breadth-first search for the
-## stress metric. Nothing here is part of the public vocabulary.
+## Geometry and graph traversals shared by the public metrics.
 MetricsInternals :: {}.{
 
 	## `[0, 1, .., n - 1]`, the shared building block for walking a bounded
@@ -57,7 +57,7 @@ MetricsInternals :: {}.{
 		((d1 > 0 and d2 < 0) or (d1 < 0 and d2 > 0)) and ((d3 > 0 and d4 < 0) or (d3 < 0 and d4 > 0))
 	}
 
-	## Whether the incoming direction `din` and outgoing direction `dout`
+	## Whether the incoming and outgoing directions
 	## differ enough to read as a bend: the cross-product magnitude exceeds
 	## `1e-9` scaled by both lengths, or the directions reverse (negative
 	## dot product, which the cross test alone cannot see). A zero-length
@@ -112,71 +112,101 @@ MetricsInternals :: {}.{
 		)
 	}
 
-	## Undirected adjacency lists over `n` nodes. Self-loops and edges with
-	## out-of-range endpoints are skipped, so any edge list is accepted.
-	adjacency : U64, List({ from : U64, to : U64 }) -> List(List(U64))
-	adjacency = |n, edges|
-		edges.fold(
-			List.repeat([], n),
-			|adj, edge| {
-				if edge.from == edge.to or edge.from >= n or edge.to >= n {
-					adj
-				} else {
-					forward = adj.set(edge.from, (adj.get(edge.from) ?? []).append(edge.to)) ?? adj
-					forward.set(edge.to, (forward.get(edge.to) ?? []).append(edge.from)) ?? forward
+	# For straight edges between two columns, a crossing is an inversion
+	# in endpoint order. Use this shortcut only where the original signed
+	# area tests are exact. Each coordinate difference has at most 26 bits
+	# and each product at most 52, even when the signs differ.
+	strip_crossings : List(Geom.Route) -> [Count(U64), General]
+	strip_crossings = |routes| {
+		(x0, x1) = match routes.first() {
+			Ok(Line(a, b)) if a.x != b.x => (a.x, b.x)
+			_ => return General
+		}
+		is_exact = |v| v.abs() < 33554432 and (v.abs().floor_to_u64_try() ?? 0).to_f64() == v.abs()
+		if !is_exact(x0) or !is_exact(x1) {
+			return General
+		}
+		var $ends = List.with_capacity(routes.len())
+		var $ordered = True
+		var $reversed = True
+		for route in routes {
+			match route {
+				Line(a, b) if a.x == x0 and b.x == x1 and is_exact(a.y) and is_exact(b.y) => {
+					match $ends.last() {
+						Ok(prev) => {
+							$ordered = $ordered and a.y >= prev.left and b.y >= prev.right
+							$reversed = $reversed and a.y > prev.left and b.y < prev.right
+						}
+						Err(_) => {}
+					}
+					$ends = $ends.append({ left: a.y, right: b.y })
 				}
+				_ => return General
+			}
+		}
+		n = routes.len()
+		if $ordered {
+			return Count(0)
+		}
+		if $reversed {
+			return Count(n * (n - 1) // 2)
+		}
+		ends = $ends
+		at = |i| ends.get(i) ?? crash "strip_crossings uses indices from RouteSort.by"
+		# Equal starts enter the sweep in increasing end order. Equal ends
+		# share a rank, so neither kind of contact adds a crossing.
+		starts = RouteSort.by(
+			n,
+			|i, j| {
+				a = at(i)
+				b = at(j)
+				a.left < b.left or (a.left == b.left and a.right < b.right)
 			},
 		)
+		finishes = RouteSort.by(n, |i, j| at(i).right < at(j).right)
+		var $ranks = List.repeat(0.U64, n)
+		var $rank = 0.U64
+		var $previous = 0.F64
+		for i in finishes {
+			y = at(i).right
+			if y != $previous {
+				$rank = $rank + 1
+			}
+			$previous = y
+			$ranks = $ranks.set(i, $rank) ?? []
+		}
+		var $counts = PrefixCounts.create($rank + 1)
+		var $seen = 0.U64
+		var $total = 0.U64
+		for i in starts {
+			rank = $ranks.get(i) ?? crash "strip_crossings has a rank for every endpoint"
+			$total = $total + ($seen - PrefixCounts.before($counts, rank + 1).to_u64_wrap())
+			$counts = PrefixCounts.add($counts, rank, 1)
+			$seen = $seen + 1
+		}
+		Count($total)
+	}
 
-	## Unweighted hop counts from `source` to every node, with `n` (an
-	## impossible distance in an `n`-node graph) marking unreachable nodes.
-	## Level-by-level frontier expansion, bounded by `n` rounds so it
-	## terminates on any input.
-	##
-	## NOTE: this duplicates breadth-first search planned for a shared
-	## internal Paths module; consolidate there once it lands.
-	bfs_hops : U64, List(List(U64)), U64 -> List(U64)
-	bfs_hops = |n, adj, source| {
-		unreachable = List.repeat(n, n)
-		start = unreachable.set(source, 0) ?? unreachable
-
-		final = MetricsInternals.indices_up_to(n).fold(
-			{ dist: start, frontier: [source], level: 1 },
-			|state, _round| {
-				if state.frontier.is_empty() {
-					state
-				} else {
-					stepped = state.frontier.fold(
-						{ dist: state.dist, next: [] },
-						|acc, u|
-							(adj.get(u) ?? []).fold(
-								acc,
-								|inner, v| {
-									if (inner.dist.get(v) ?? 0) == n {
-										{
-											dist: inner.dist.set(v, state.level) ?? inner.dist,
-											next: inner.next.append(v),
-										}
-									} else {
-										inner
-									}
-								},
-							),
-					)
-					{ dist: stepped.dist, frontier: stepped.next, level: state.level + 1 }
-				}
-			},
-		)
-
-		final.dist
+	# Thread the positioned nodes of each component in source order so the
+	# sum visits precisely the same pairs, in the same floating-point order.
+	successors : Paths.Adjacency, U64 -> List(U64)
+	successors = |adj, count| {
+		components = Paths.components(adj)
+		var $heads = List.repeat(count, components.count)
+		var $next = List.repeat(count, count)
+		for offset in 0..<count {
+			i = count - 1 - offset
+			label = components.labels.get(i) ?? crash "successors needs one label per node"
+			$next = $next.set(i, $heads.get(label) ?? count) ?? []
+			$heads = $heads.set(label, i) ?? []
+		}
+		$next
 	}
 }
 
-## Public measurements for comparing layout quality. Every metric is
-## algorithm-independent — it scores positions, routes, or bounds in the
-## shared output vocabulary — so consumers and regression tests can compare
-## any two layouts with the same numbers. All metrics are total and
-## deterministic: any well-typed input has a defined, finite result.
+## Compare layouts using the same geometry measurements. Use crossings and
+## bends to compare routes, displacement to track motion after a graph edit,
+## and stress to compare drawing distances with paths through the graph.
 Metrics :: {}.{
 
 	## Area of the layout bounds — the amount of page the drawing claims.
@@ -184,19 +214,19 @@ Metrics :: {}.{
 	area : { x : F64, y : F64, width : F64, height : F64 } -> F64
 	area = |bounds| bounds.width * bounds.height
 
-	## How many times edges visually cross each other — the strongest
-	## single predictor of how tangled a drawing reads. Counts transverse
-	## intersections between segments of different routes; segments within
-	## one route never count against each other, and two segments that only
-	## touch at a point (for example routes attaching to the same node
-	## boundary) or overlap collinearly are not crossings. Routes are
-	## straightened first: lines and polyline pieces score as themselves,
-	## and curve chains are scored by their chords (`from` to `to` of each
-	## cubic segment), an approximation that keeps the count exact for the
-	## polyline skeleton a curve smooths. O(s^2) over all segments; a
-	## sweep-based version for large drawings is future work.
+	## Count intersections strictly inside two segments on different routes.
+	## Touching endpoints and overlapping segments do not count. Each cubic
+	## segment is approximated by the straight line between its endpoints.
+	##
+	## Straight lines from one column to another with integer coordinates
+	## smaller than 2^25 in magnitude take O(n log n) time at most. Other
+	## routes use pairwise tests, quadratic in the total segment count.
 	crossings : List(Geom.Route) -> U64
 	crossings = |routes| {
+		match MetricsInternals.strip_crossings(routes) {
+			Count(total) => return total
+			General => {}
+		}
 		segments = routes.fold_with_index(
 			[],
 			|acc, route, route_index|
@@ -313,62 +343,62 @@ Metrics :: {}.{
 		}
 	}
 
-	## How faithfully drawn distances reflect graph distances — 0 means
-	## every reachable pair sits exactly where the graph structure says it
-	## should; larger values mean the drawing compresses or stretches
-	## relationships. For every unordered pair of mutually reachable nodes,
-	## the ideal distance is the unweighted hop count times `unit`, and the
-	## pair contributes the squared relative error `((drawn - ideal) /
-	## ideal)^2` (the classic 1/ideal^2 stress weighting). Self pairs,
-	## unreachable pairs, pairs without a position, and pairs whose ideal
-	## distance is not positive and finite contribute nothing, so the
-	## result is defined and finite for any input — this is a metric, not a
-	## validator, and self-loops or out-of-range edge endpoints are simply
-	## skipped. Fewer than two nodes scores 0. O(n * (n + m)) for the
-	## per-node breadth-first searches plus O(n^2) pair summation.
+	## Sum squared relative distance errors over reachable node pairs.
+	## A pair's ideal distance is the shortest undirected hop count times
+	## `unit`. A score of zero means every measured pair has its ideal length.
+	## Missing positions, invalid edge references and nonpositive or nonfinite
+	## ideal lengths contribute nothing. Paths can pass through unpositioned
+	## nodes. Each component takes O(n * (n + m)) time for n nodes and m
+	## edges. The traversal uses linear space across the whole graph.
 	stress : { nodes : List({ width : F64, height : F64 }), edges : List({ from : U64, to : U64 }) }, List({ x : F64, y : F64 }), F64 -> F64
 	stress = |graph, positions, unit| {
 		n = graph.nodes.len()
-
-		if n < 2 {
-			0
-		} else {
-			adj = MetricsInternals.adjacency(n, graph.edges)
-
-			MetricsInternals.indices_up_to(n).fold(
-				0.0,
-				|total, s| {
-					dist = MetricsInternals.bfs_hops(n, adj, s)
-					MetricsInternals.indices_up_to(n).fold(
-						total,
-						|acc, t| {
-							hops = dist.get(t) ?? n
-							if t <= s or hops == n {
-								acc
-							} else {
-								ideal = hops.to_f64() * unit
-								if F64.is_finite(ideal) and ideal > 0 {
-									match positions.get(s) {
-										Err(_) => acc
-										Ok(ps) =>
-											match positions.get(t) {
-												Err(_) => acc
-												Ok(pt) => {
-													drawn = Geom.hypot(pt.x - ps.x, pt.y - ps.y)
-													relative = (drawn - ideal) / ideal
-													acc + relative * relative
-												}
-											}
-									}
-								} else {
-									acc
-								}
-							}
-						},
-					)
-				},
-			)
+		count = n.min(positions.len())
+		if count < 2 or unit <= 0 or !F64.is_finite(unit) {
+			return 0
 		}
+		adj = Paths.adjacency(n, graph.edges)
+		next = MetricsInternals.successors(adj, count)
+		# The source index marks entries visited in this search. Each node
+		# enters the queue at most once, so every write is in bounds.
+		var $visits = List.repeat({ source: n, hops: 0.U64 }, n)
+		var $queue = List.repeat(0.U64, n)
+		var $sum = 0.F64
+		for source in 0..<count {
+			var $target = next.get(source) ?? count
+			if $target < count {
+				$queue = $queue.set(0, source) ?? []
+				$visits = $visits.set(source, { source, hops: 0 }) ?? []
+				var $head = 0.U64
+				var $tail = 1.U64
+				while $head < $tail {
+					u = $queue.get($head) ?? crash "stress queue is shorter than its tail"
+					$head = $head + 1
+					hops = ($visits.get(u) ?? crash "stress queue contains an invalid node").hops + 1
+					for slot in (adj.offsets.get(u) ?? 0)..<(adj.offsets.get(u + 1) ?? 0) {
+						v = adj.neighbors.get(slot) ?? crash "stress adjacency offset exceeds its table"
+						if ($visits.get(v) ?? crash "stress adjacency contains an invalid node").source != source {
+							$visits = $visits.set(v, { source, hops }) ?? []
+							$queue = $queue.set($tail, v) ?? []
+							$tail = $tail + 1
+						}
+					}
+				}
+				a = positions.get(source) ?? crash "stress source is outside the positioned prefix"
+				while $target < count {
+					hops = ($visits.get($target) ?? crash "stress target exceeds node count").hops
+					ideal = hops.to_f64() * unit
+					if F64.is_finite(ideal) and ideal > 0 {
+						b = positions.get($target) ?? crash "stress target is outside the positioned prefix"
+						drawn = Geom.hypot(b.x - a.x, b.y - a.y)
+						relative = (drawn - ideal) / ideal
+						$sum = Geom.saturate($sum + relative * relative)
+					}
+					$target = next.get($target) ?? count
+				}
+			}
+		}
+		$sum
 	}
 }
 
@@ -527,4 +557,47 @@ expect {
 	Metrics.crossings(routes) == Metrics.crossings(routes)
 		and Metrics.bends(routes) == Metrics.bends(routes)
 		and Metrics.stress(graph, positions, 10) == Metrics.stress(graph, positions, 10)
+}
+
+## Two-column routes agree with the general segment test for repeated
+## endpoints, reversed columns, ties and arbitrary input order.
+expect {
+	for n in 0..<40 {
+		lines = List.repeat({}, n).map_with_index(
+			|_, i| {
+				a: Geom.point(11, ((7 * i + n) % 9).to_f64()),
+				b: Geom.point(-3, ((3 * i + n) % 11).to_f64()),
+			},
+		)
+		fast = Metrics.crossings(lines.map(|s| Line(s.a, s.b)))
+		reference = Metrics.crossings(lines.map(|s| Polyline([s.a, s.b])))
+		if fast != reference {
+			crash "crossing count changed at ${n.to_str()} lines"
+		}
+	}
+	True
+}
+
+## A missing position can still connect two measured nodes. Ignore loops,
+## duplicate links and out-of-range endpoints when computing hop distances.
+expect {
+	graph = {
+		nodes: List.repeat({ width: 4, height: 2 }, 5),
+		edges: [
+			{ from: 0, to: 4 },
+			{ from: 4, to: 2 },
+			{ from: 1, to: 3 },
+			{ from: 0, to: 0 },
+			{ from: 4, to: 0 },
+			{ from: 0, to: 5 },
+		],
+	}
+	points = [Geom.point(0, 0), Geom.point(0, 1), Geom.point(10, 0), Geom.point(20, 1)]
+	Metrics.stress(graph, points, 10) == 1.25
+}
+
+## Overflow in the squared relative error saturates at a finite score.
+expect {
+	graph = { nodes: List.repeat({ width: 0, height: 0 }, 2), edges: [{ from: 0, to: 1 }] }
+	Metrics.stress(graph, [Geom.point(0, 0), Geom.point(1.0e200, 0)], 1) == F64.highest
 }
