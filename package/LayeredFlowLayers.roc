@@ -856,11 +856,10 @@ LayeredFlowLayers :: {}.{
 			None => 0
 		}
 
-	## Orders recorded so far by a model-order comparison of the items of one
-	## list, by their index in it: for each item, the items known to come
-	## before it (`bigger` holds them, as the engine names it) and after it,
-	## closed transitively as the engine closes them, as bit rows. Whether an
-	## item has been seen at all also matters to the engine's checks.
+	## Test oracle for node and port order. For each index, keep the items
+	## known to come before it in `bigger` and after it in `smaller`. The
+	## bit rows include transitive relations. The engine also checks whether
+	## a comparison has seen an item before.
 	Relations : { words : U64, bigger : List(U64), smaller : List(U64), has_bigger : List(Bool), has_smaller : List(Bool) }
 
 	relations : U64 -> Relations
@@ -1072,12 +1071,7 @@ LayeredFlowLayers :: {}.{
 							$orders = $orders.set(t, None) ?? []
 						}
 					}
-					new_ports = if LayeredFlowLayers.ordered_outputs(mm, items, target_order) {
-						items
-					} else {
-						(sorted, _) = LayeredFlowGraph.merge_sort(LayeredFlowLayers.upto(items.len()), LayeredFlowLayers.relations(items.len()), |r, i, j| LayeredFlowLayers.compare_ports(mm, prev, items, target_order, r, i, j))
-						sorted.map(|i| items.get(i) ?? 0)
-					}
+					new_ports = LayeredFlowLayers.sort_ports(mm, prev, items, target_order)
 					$m = LayeredFlowGraph.set_node($m, n, { ..LayeredFlowGraph.node($m, n), ports: new_ports })
 					for j in 0..<new_ports.len() {
 						p = new_ports.get(j) ?? 0
@@ -1139,17 +1133,18 @@ LayeredFlowLayers :: {}.{
 	upto : U64 -> List(U64)
 	upto = |n| List.repeat(0, n).map_with_index(|_, i| i)
 
-	## Distinct targets in increasing model order already agree with
-	## every comparison between outgoing ports on the same side.
+	## Increasing target orders agree with every outgoing comparison on
+	## one side. Repeated orders are safe within one target if its edges
+	## are authored and any reversed edges come last.
 	ordered_outputs : Model, List(U64), List([None, Some(I64)]) -> Bool
 	ordered_outputs = |m, items, orders| {
 		if items.len() <= 1 {
 			return True
 		}
-		side = LayeredFlowGraph.port(m, items.first() ?? 0).side
+		side = LayeredFlowGraph.port(m, items.first() ?? crash "nonempty port list").side
 		var $previous = None
 		for i in 0..<items.len() {
-			port = LayeredFlowGraph.port(m, items.get(i) ?? 0)
+			port = LayeredFlowGraph.port(m, items.get(i) ?? crash "port index from this list")
 			if !port.incoming.is_empty() or port.outgoing.is_empty() or port.side != side {
 				return False
 			}
@@ -1157,7 +1152,18 @@ LayeredFlowLayers :: {}.{
 				None => return False
 				Some(value) => {
 					match $previous {
-						Some(last) if last >= value => return False
+						Some(last) if last > value => return False
+						Some(last) if last == value => {
+							before = LayeredFlowGraph.port(m, items.get(i - 1) ?? crash "preceding port")
+							if port.long_edge_target_node == LayeredFlowLayers.nil or port.long_edge_target_node != before.long_edge_target_node {
+								return False
+							}
+							a = LayeredFlowGraph.edge(m, before.outgoing.first() ?? crash "outgoing port")
+							b = LayeredFlowGraph.edge(m, port.outgoing.first() ?? crash "outgoing port")
+							if a.model_order == None or b.model_order == None or (a.reversed and !b.reversed) {
+								return False
+							}
+						}
 						_ => {}
 					}
 					$previous = Some(value)
@@ -1167,92 +1173,146 @@ LayeredFlowLayers :: {}.{
 		True
 	}
 
-	compare_ports : Model, Previous, List(U64), List([None, Some(I64)]), Relations, U64, U64 -> (Relations, I64)
-	compare_ports = |m, previous, items, target_order, r0, i1, i2| {
-		(r, prior) = LayeredFlowLayers.known(r0, i1, i2)
-		match prior {
-			Known(v) => (r, v)
-			Unknown => {
-				a = LayeredFlowGraph.port(m, items.get(i1) ?? 0)
-				b = LayeredFlowGraph.port(m, items.get(i2) ?? 0)
-				answer = |big_first, value| if (big_first) (LayeredFlowLayers.record(r, i1, i2), value) else (LayeredFlowLayers.record(r, i2, i1), value)
-				if a.side != b.side {
-					result = LayeredFlowLayers.cmp_i64(LayeredFlowGraph.side_index(a.side).to_i64_wrap(), LayeredFlowGraph.side_index(b.side).to_i64_wrap())
-					answer(result != -1, result)
-				} else {
-					by_incoming = if !a.incoming.is_empty() and !b.incoming.is_empty() {
-						ea = a.incoming.first() ?? 0
-						eb = b.incoming.first() ?? 0
-						na = LayeredFlowGraph.source_node(m, ea)
-						nb = LayeredFlowGraph.source_node(m, eb)
-						if na == nb {
-							oa = LayeredFlowLayers.model_order_of_edge(m, ea)
-							ob = LayeredFlowLayers.model_order_of_edge(m, eb)
-							Decided(answer(oa > ob, LayeredFlowLayers.cmp_i64(oa, ob)))
-						} else {
-							match LayeredFlowLayers.first_in_previous(previous, na, nb) {
-								First(x) => if (x == na) Decided(answer(True, 1)) else Decided(answer(False, -1))
-								Neither => Undecided
-							}
-						}
-					} else {
-						Undecided
+	# As for general_node_indices, the merge preserves every comparison,
+	# including ties taken from the left. The side indices are distinct.
+	# Neither sort needs to store the transitive closure of the decisions.
+	sort_ports : Model, Previous, List(U64), List([None, Some(I64)]) -> List(U64)
+	sort_ports = |m, previous, items, target_order| {
+		if LayeredFlowLayers.ordered_outputs(m, items, target_order) {
+			return items
+		}
+		match LayeredFlowLayers.input_order(m, previous, items) {
+			Ordered(ports) => ports
+			General => {
+				sorted = LayeredFlowGraph.sort_by(LayeredFlowLayers.upto(items.len()), |i, j| LayeredFlowLayers.port_order(m, previous, items, target_order, i, j))
+				sorted.map(|i| items.get(i) ?? crash "port index from this list")
+			}
+		}
+	}
+
+	# For inputs on one side fed by the previous layer, source position
+	# decreases, then edge order increases. Fixed-side reversal can leave
+	# the last port in place. Check both ends for that port and keep ties
+	# stable by reversing only a strictly descending run.
+	input_order : Model, Previous, List(U64) -> [Ordered(List(U64)), General]
+	input_order = |m, previous, items| {
+		side = LayeredFlowGraph.port(m, items.first() ?? crash "nonempty port list").side
+		var $forward = True
+		var $reverse = True
+		for i in 0..<items.len() {
+			port = LayeredFlowGraph.port(m, items.get(i) ?? crash "port index from this list")
+			if port.side != side or port.incoming.is_empty() {
+				return General
+			}
+			source = LayeredFlowGraph.source_node(m, port.incoming.first() ?? crash "incoming port")
+			if (previous.layer_of.get(source) ?? LayeredFlowLayers.nil) != previous.layer {
+				return General
+			}
+			if i > 0 {
+				in_order = LayeredFlowLayers.port_order(m, previous, items, [], i - 1, i) <= 0
+				if i + 1 == items.len() {
+					if $forward and in_order {
+						return Ordered(items)
 					}
-					match by_incoming {
-						Decided(result) => result
-						Undecided =>
-							if !a.outgoing.is_empty() and !b.outgoing.is_empty() {
-								ta = a.long_edge_target_node
-								tb = b.long_edge_target_node
-								fa = a.outgoing.first() ?? 0
-								fb = b.outgoing.first() ?? 0
-								ea = LayeredFlowGraph.edge(m, fa)
-								# The engine reads p1's edge for both orders.
-								base_a = LayeredFlowLayers.model_order_of_edge(m, fa)
-								base_b = if (LayeredFlowGraph.edge(m, fb).model_order != None) base_a else 0
-								if ta != LayeredFlowLayers.nil and ta == tb {
-									eb = LayeredFlowGraph.edge(m, fb)
-									if ea.reversed and !eb.reversed {
-										answer(True, 1)
-									} else if !ea.reversed and eb.reversed {
-										answer(False, -1)
-									} else {
-										answer(base_a > base_b, LayeredFlowLayers.cmp_i64(base_a, base_b))
-									}
-								} else {
-									oa = match target_order.get(i1) ?? None {
-										Some(o) => o
-										None => base_a
-									}
-									ob = match target_order.get(i2) ?? None {
-										Some(o) => o
-										None => base_b
-									}
-									answer(oa > ob, LayeredFlowLayers.cmp_i64(oa, ob))
-								}
-							} else if !a.incoming.is_empty() and !b.outgoing.is_empty() {
-								answer(True, 1)
-							} else if !a.outgoing.is_empty() and !b.incoming.is_empty() {
-								answer(False, -1)
-							} else {
-								match (a.model_order, b.model_order) {
-									(Some(oa), Some(ob)) => answer(oa > ob, LayeredFlowLayers.cmp_i64(oa, ob))
-									_ => answer(False, -1)
-								}
-							}
+					if $reverse and !in_order {
+						return Ordered(items.rev())
+					}
+					first_before_last = LayeredFlowLayers.port_order(m, previous, items, [], 0, i) <= 0
+					if $forward and !first_before_last {
+						return Ordered(items.drop_first(i).concat(items.take_first(i)))
+					}
+					if $reverse and first_before_last {
+						return Ordered(items.take_first(i).rev().append(items.get(i) ?? crash "port index from this list"))
 					}
 				}
+				$forward = $forward and in_order
+				$reverse = $reverse and !in_order
+				if !$forward and !$reverse {
+					return General
+				}
+			}
+		}
+		General
+	}
+
+	port_order : Model, Previous, List(U64), List([None, Some(I64)]), U64, U64 -> I64
+	port_order = |m, previous, items, target_order, i1, i2| {
+		a = LayeredFlowGraph.port(m, items.get(i1) ?? crash "first port index")
+		b = LayeredFlowGraph.port(m, items.get(i2) ?? crash "second port index")
+		if a.side != b.side {
+			LayeredFlowLayers.cmp_i64(LayeredFlowGraph.side_index(a.side).to_i64_wrap(), LayeredFlowGraph.side_index(b.side).to_i64_wrap())
+		} else {
+			by_incoming = if !a.incoming.is_empty() and !b.incoming.is_empty() {
+				ea = a.incoming.first() ?? 0
+				eb = b.incoming.first() ?? 0
+				na = LayeredFlowGraph.source_node(m, ea)
+				nb = LayeredFlowGraph.source_node(m, eb)
+				if na == nb {
+					oa = LayeredFlowLayers.model_order_of_edge(m, ea)
+					ob = LayeredFlowLayers.model_order_of_edge(m, eb)
+					Decided(LayeredFlowLayers.cmp_i64(oa, ob))
+				} else {
+					match LayeredFlowLayers.first_in_previous(previous, na, nb) {
+						First(x) => if (x == na) Decided(1) else Decided(-1)
+						Neither => Undecided
+					}
+				}
+			} else {
+				Undecided
+			}
+			match by_incoming {
+				Decided(result) => result
+				Undecided =>
+					if !a.outgoing.is_empty() and !b.outgoing.is_empty() {
+						ta = a.long_edge_target_node
+						tb = b.long_edge_target_node
+						fa = a.outgoing.first() ?? 0
+						fb = b.outgoing.first() ?? 0
+						ea = LayeredFlowGraph.edge(m, fa)
+						# The engine reads p1's edge for both orders.
+						base_a = LayeredFlowLayers.model_order_of_edge(m, fa)
+						base_b = if (LayeredFlowGraph.edge(m, fb).model_order != None) base_a else 0
+						if ta != LayeredFlowLayers.nil and ta == tb {
+							eb = LayeredFlowGraph.edge(m, fb)
+							if ea.reversed and !eb.reversed {
+								1
+							} else if !ea.reversed and eb.reversed {
+								-1
+							} else {
+								LayeredFlowLayers.cmp_i64(base_a, base_b)
+							}
+						} else {
+							oa = match target_order.get(i1) ?? None {
+								Some(o) => o
+								None => base_a
+							}
+							ob = match target_order.get(i2) ?? None {
+								Some(o) => o
+								None => base_b
+							}
+							LayeredFlowLayers.cmp_i64(oa, ob)
+						}
+					} else if !a.incoming.is_empty() and !b.outgoing.is_empty() {
+						1
+					} else if !a.outgoing.is_empty() and !b.incoming.is_empty() {
+						-1
+					} else {
+						match (a.model_order, b.model_order) {
+							(Some(oa), Some(ob)) => LayeredFlowLayers.cmp_i64(oa, ob)
+							_ => -1
+						}
+					}
 			}
 		}
 	}
 
 	NodeInfo : { source_port : U64, from_edges : I64, model_order : [None, Some(I64)] }
 
-	## The sort's relation state is internal; callers need only item indices.
+	## Return indices into the input layer, preserving equal keys.
 	sort_node_indices : Model, Previous, List(U64), List(NodeInfo) -> List(U64)
 	sort_node_indices = |mm, prev, port_position, info| {
 		if info.all(|item| item.model_order != None) {
-			# With every item authored, compare_nodes reads only this numeric
+			# With every item authored, node_order reads only this numeric
 			# order. The stable sort therefore needs no relation bookkeeping.
 			keys = info.map(
 				|item| match item.model_order {
@@ -1337,7 +1397,7 @@ LayeredFlowLayers :: {}.{
 	}
 
 	## When every item is fed by the previous layer,
-	## compare_nodes always decides by source-node position, then source-port
+	## node_order always decides by source-node position, then source-port
 	## position. Those keys form a total preorder, so the same stable merge sort
 	## needs no transitive relation table when authored orders agree with it.
 	## Equal source keys retain source item order.
@@ -1360,22 +1420,6 @@ LayeredFlowLayers :: {}.{
 			}
 		}
 		Usable($keys)
-	}
-
-	compare_nodes : Model, Previous, List(U64), List(NodeInfo), Relations, U64, U64 -> (Relations, I64)
-	compare_nodes = |m, previous, port_position, info, r0, i1, i2| {
-		(r, prior) = LayeredFlowLayers.known(r0, i1, i2)
-		match prior {
-			Known(v) => (r, v)
-			Unknown => {
-				value = LayeredFlowLayers.node_order(m, previous, port_position, info, i1, i2)
-				if value > 0 {
-					(LayeredFlowLayers.record(r, i1, i2), value)
-				} else {
-					(LayeredFlowLayers.record(r, i2, i1), value)
-				}
-			}
-		}
 	}
 
 	node_order : Model, Previous, List(U64), List(NodeInfo), U64, U64 -> I64
@@ -1512,12 +1556,94 @@ source_key_case = |ports| {
 	node_order_case(info)
 }
 
+# Keep the stateful merge as a reference for both kinds of model order.
+reference_indices : U64, (U64, U64 -> I64) -> List(U64)
+reference_indices = |n, compare| {
+	(reference, _) = LayeredFlowGraph.merge_sort(
+		LayeredFlowLayers.upto(n),
+		LayeredFlowLayers.relations(n),
+		|state, i, j| {
+			(r, prior) = LayeredFlowLayers.known(state, i, j)
+			match prior {
+				Known(value) => (r, value)
+				Unknown => {
+					value = compare(i, j)
+					if value > 0 {
+						(LayeredFlowLayers.record(r, i, j), value)
+					} else {
+						(LayeredFlowLayers.record(r, j, i), value)
+					}
+				}
+			}
+		},
+	)
+	reference
+}
+
 node_order_case : List(LayeredFlowLayers.NodeInfo) -> Bool
 node_order_case = |info| {
-	indices = List.repeat(0, info.len()).map_with_index(|_, i| i)
-	(reference, _) = LayeredFlowGraph.merge_sort(indices, LayeredFlowLayers.relations(info.len()), |r, i, j| LayeredFlowLayers.compare_nodes(source_key_model, source_key_previous, source_key_ports, info, r, i, j))
+	reference = reference_indices(info.len(), |i, j| LayeredFlowLayers.node_order(source_key_model, source_key_previous, source_key_ports, info, i, j))
 	LayeredFlowLayers.sort_node_indices(source_key_model, source_key_previous, source_key_ports, info) == reference
 }
+
+port_order_case : LayeredFlowGraph.Model, List(U64) -> Bool
+port_order_case = |m, items| {
+	orders = items.map(
+		|p| {
+			port = LayeredFlowGraph.port(m, p)
+			if port.outgoing.is_empty() {
+				None
+			} else {
+				Some(port.long_edge_target_node.to_i64_wrap())
+			}
+		},
+	)
+	indices = reference_indices(items.len(), |i, j| LayeredFlowLayers.port_order(m, source_key_previous, items, orders, i, j))
+	LayeredFlowLayers.sort_ports(m, source_key_previous, items, orders) == indices.map(|i| items.get(i) ?? crash "test port index")
+}
+
+## Compare port identities with the stateful merge, including the last
+## port left in place by fixed-side reversal, tied parallel edges and
+## a mix of incoming, outgoing, authored and reversed edges.
+expect [0.U64, 1, 6, 7, 17, 65].all(
+	|n| {
+		ids = LayeredFlowLayers.upto(n)
+		items = ids.map(|i| source_key_model.ports.len() + i)
+		edges = ids.map(|i| { ..LayeredFlowGraph.blank_edge, source: 0, model_order: Some(i.to_i64_wrap()) })
+		inputs = ids.map(|i| { ..LayeredFlowGraph.blank_port, side: West, incoming: [i] })
+		outputs = ids.map(|i| { ..LayeredFlowGraph.blank_port, side: East, outgoing: [i], long_edge_target_node: i / 3 })
+		input = { ..source_key_model, edges, ports: source_key_model.ports.concat(inputs) }
+		output = { ..source_key_model, edges, ports: source_key_model.ports.concat(outputs) }
+		mixed = {
+			..source_key_model,
+			edges: edges.map_with_index(
+				|edge, i| {
+					..edge,
+					source: i % 12,
+					reversed: i % 3 == 1,
+					model_order: if i % 4 == 0 {
+						None
+					} else {
+						edge.model_order
+					},
+				},
+			),
+			ports: source_key_model.ports.concat(
+				ids.map(
+					|i| if i % 5 == 0 {
+						inputs.get(i) ?? LayeredFlowGraph.blank_port
+					} else {
+						outputs.get(i) ?? LayeredFlowGraph.blank_port
+					},
+				),
+			),
+		}
+		tied = { ..input, edges: edges.map(|edge| { ..edge, model_order: Some(0) }) }
+		[items, items.rev(), LayeredFlowLayers.reverse_west_and_south(items, |_| West), LayeredFlowLayers.reverse_west_and_south(items.rev(), |_| West)].all(
+			|order| port_order_case(input, order) and port_order_case(tied, order) and port_order_case(output, order) and port_order_case(mixed, order),
+		)
+	},
+)
 
 ## The fast path preserves the stateful comparator's stable source order,
 ## including equal keys, reversed producers and both merge-sort branches.
