@@ -181,8 +181,13 @@ test! = |bytes| {
 	Fuzz.keep
 }
 
+sparse_bridges : List(U8)
+sparse_bridges = [79, 79, 10, 79, 79, 79, 79]
+
 target = Fuzz.target_with!({
-	examples: [],
+	examples: [
+		Fuzz.example({ name: "sparse-bridges", revision: "1", make: || sparse_bridges }),
+	],
 	name: "graph-layout-layered-scaling",
 	generator: Fuzz.raw_bytes,
 	test!,
@@ -191,6 +196,19 @@ target = Fuzz.target_with!({
 		"${g.count.to_str()} nodes, edges ${Str.inspect(g.edges)}"
 	},
 })
+
+## fuzz regression: bridges between copies require sources at different
+## ranks. Every non-loop edge can still attain its minimum span. The
+## named example also checks allocation growth from one to eight copies.
+expect [1.U64, 2, 8].all(
+	|copies| {
+		s = stage(graph(sparse_bridges, copies))
+		s.ranks.len() == s.count and s.oriented.fold_with_index(
+			True,
+			|ok, e, i| ok and (e.from == e.to or (s.ranks.get(e.to) ?? 0) == (s.ranks.get(e.from) ?? 0) + (s.spans.get(i) ?? 1)),
+		)
+	},
+)
 
 ## fuzz regression: chained copies of a cyclic motif with self-loops needed
 ## more network-simplex exchanges than copies, and each exchange allocated

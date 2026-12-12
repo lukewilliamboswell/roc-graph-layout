@@ -42,6 +42,7 @@ target = Star.suite([
 	rank("grid", doubling),
 	rank("dag", doubling),
 	rank("dense", doubling),
+	rank("deep", doubling),
 	rank("longspan", small),
 	chains("longspan", small, False),
 	chains("longspan", small, True),
@@ -219,7 +220,7 @@ orient = |shape, cases| Bench.workload({ name: "orient ${shape}", max_growth: NL
 rank : Str, List(U64) -> Target
 rank = |shape, cases| Bench.workload({
 	name: "rank ${shape}",
-	max_growth: if (shape == "dense") NLogN else Linear,
+	max_growth: Linear,
 	cases,
 	setup: |n| {
 		g = graph(shape, n)
