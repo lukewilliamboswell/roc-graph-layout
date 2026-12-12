@@ -190,12 +190,20 @@ rules. Reuse the distance tables and updates from graph stress. The default
 O(k(n + m)) time and the distance terms take O(kn) per step. These bounds
 exclude rule analysis and projection. With a zero iteration limit, skip
 distance preparation and project the initial positions. Solve separations,
-alignment, containment and pins together on each
-axis. Solving each kind in sequence can undo an earlier correction.
+alignment, containment and pins together on each axis. Solving each kind
+in sequence can undo an earlier correction.
 Disconnected components may share rules, so packing them independently
 could invalidate a result. Report conflicts found during preparation
 and compare the final positions with the original rules to populate
 `unsatisfied`.
+
+Report a contradictory separation by its original rule index, even after
+merging aligned nodes. A positive cycle can raise the lower bounds of
+every variable downstream. Only a rule on the cycle explains that
+contradiction. Check mutually reachable groups independently. For a
+conflict with a pin or band, report the first rule that empties an
+interval in input order. A later change to either endpoint can require
+revisiting a rule in the next pass.
 
 ### Nested groups
 
