@@ -22,6 +22,38 @@ reference = |spans, gap| {
 	$placed.map(|old| old.offset)
 }
 
+# Retire every other label in a row of 72. This crosses a 64-lane
+# word boundary and leaves more than 32 gaps for the depth index.
+# Vary both the original depths and the next batch of arrivals.
+fragmented : List(U8) -> List(LabelStrip.Span)
+fragmented = |bytes| List.repeat(0, 88).map_with_index(
+	|_, i| {
+		byte = bytes.get(1 + i % 16) ?? 0
+		if i < 72 {
+			{
+				low: 0.F64,
+				high: if i % 2 == 0 {
+					0.F64
+				} else {
+					2.F64
+				},
+				depth: 1 + (byte % 5).to_f64() / 8,
+			}
+		} else {
+			{ low: 1.F64, high: 1 + (byte % 3).to_f64(), depth: (byte // 8).to_f64() / 8 }
+		}
+	},
+)
+
+check = |spans, gap| {
+	for sample in [spans, spans.map(|s| { ..s, depth: 1.1 })] {
+		actual = LabelStrip.offsets(sample, gap)
+		if actual != reference(sample, gap) or actual != LabelStrip.offsets(sample, gap) {
+			crash "first-fit placement changed for ${Str.inspect(sample)}"
+		}
+	}
+}
+
 test : List(U8) -> Fuzz.Outcome
 test = |bytes| {
 	var $low = 0.F64
@@ -31,11 +63,9 @@ test = |bytes| {
 		$spans = $spans.append({ low: $low, high: $low + (byte // 4 % 8).to_f64(), depth: (byte // 32).to_f64() / 3 })
 	}
 	gap = ((bytes.last() ?? 0) % 3).to_f64() / 5
-	for spans in [$spans, $spans.map(|s| { ..s, depth: 1.1 })] {
-		actual = LabelStrip.offsets(spans, gap)
-		if actual != reference(spans, gap) or actual != LabelStrip.offsets(spans, gap) {
-			crash "first-fit placement changed for ${Str.inspect(spans)}"
-		}
+	check($spans, gap)
+	if bytes.first() == Ok(254) {
+		check(fragmented(bytes), gap)
 	}
 	Fuzz.keep
 }
@@ -46,6 +76,7 @@ target = Fuzz.target_with({
 	test,
 	show: Str.inspect,
 	examples: [
+		Fuzz.example({ name: "fragmented lanes", revision: "1", make: || [254, 16, 25, 0, 42, 7, 100, 8, 29, 4, 81, 96, 12, 11, 34, 58, 65] }),
 		Fuzz.example({ name: "closed intervals", revision: "1", make: || [4, 33, 8, 9, 10] }),
 		Fuzz.example({ name: "coincident spans", revision: "1", make: || [32, 64, 96, 128] }),
 		Fuzz.example({ name: "free middle lane", revision: "1", make: || [60, 36, 44, 34, 35] }),
