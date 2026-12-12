@@ -6,113 +6,215 @@ import RouteSort
 ##
 ## A segment's lanes are decided only by the segments it overlaps itself:
 ## with `k` such segments (itself included) and `r` of them earlier in
-## order, it moves by `(r - (k - 1) / 2) * gap`. Counting is done per line
-## with sorted ends and Fenwick trees, so many segments on one line cost
-## `n log n` rather than every pair.
+## order, it moves by `(r - (k - 1) / 2) * gap`. Count overlaps per line. Shared
+## spans and ordered ends take a scan. Other orders use sorted ends
+## and Fenwick trees.
 RouteLanes :: {}.{
 	Segment : { edge : U64, index : U64, horizontal : Bool, coord : F64, low : F64, high : F64, movable : Bool }
 
-	## The first position in ascending `sorted` whose value is at least `value`.
-	first_at_least : List(F64), F64 -> U64
-	first_at_least = |sorted, value| {
-		var $lo = 0
-		var $hi = sorted.len()
-		while $lo < $hi {
-			mid = ($lo + $hi) // 2
-			if (sorted.get(mid) ?? 0) >= value {
-				$hi = mid
-			} else {
-				$lo = mid + 1
-			}
-		}
-		$lo
-	}
+	# Each endpoint has its own slot, even for equal coordinates.
+	# Pack 64 slots per word. A Fenwick tree counts complete words.
+	Word : { bits : U64, count : U64 }
 
-	## The first position in ascending `sorted` whose value is above `value`.
-	first_above : List(F64), F64 -> U64
-	first_above = |sorted, value| {
-		var $lo = 0
-		var $hi = sorted.len()
-		while $lo < $hi {
-			mid = ($lo + $hi) // 2
-			if (sorted.get(mid) ?? 0) > value {
-				$hi = mid
-			} else {
-				$lo = mid + 1
-			}
-		}
-		$lo
-	}
-
-	## How many entries a Fenwick tree holds in its first `count` places.
-	prefix : List(U64), U64 -> U64
+	prefix : List(RouteLanes.Word), U64 -> U64
 	prefix = |tree, count| {
-		var $sum = 0
-		var $at = count
+		var $at = count // 64
+		var $sum = 0.U64
+		if count % 64 != 0 {
+			block = tree.get($at) ?? crash "missing partial word"
+			mask = (1.U64).shl_wrap((count % 64).to_u8_wrap()) - 1
+			$sum = block.bits.bitwise_and(mask).count_one_bits().to_u64()
+		}
 		while $at > 0 {
-			$sum = $sum + (tree.get($at - 1) ?? 0)
+			block = tree.get($at - 1) ?? crash "missing complete word"
+			$sum = $sum + block.count
 			$at = $at.bitwise_and($at - 1)
 		}
 		$sum
+	}
+
+	insert : List(RouteLanes.Word), U64 -> List(RouteLanes.Word)
+	insert = |tree, slot| {
+		i = slot // 64
+		word = tree.get(i) ?? crash "missing endpoint word"
+		bits = word.bits.bitwise_or((1.U64).shl_wrap((slot % 64).to_u8_wrap()))
+		var $tree = tree.set(i, { ..word, bits }) ?? []
+		var $at = i
+		while $at < $tree.len() {
+			block = $tree.get($at) ?? crash "missing endpoint count"
+			$tree = $tree.set($at, { ..block, count: block.count + 1 }) ?? []
+			$at = $at.bitwise_or($at + 1)
+		}
+		$tree
+	}
+
+	shift : F64, U64, U64, F64 -> F64
+	shift = |coord, rank, count, gap| coord + (rank.to_f64() - (count - 1).to_f64() / 2) * gap
+
+	ordered_lines : List(RouteLanes.Segment) -> List(U64)
+	ordered_lines = |segments| {
+		# A stable sort by coordinate keeps the original edge order
+		# on each line. Separate the directions before sorting.
+		var $rows = 0.U64
+		var $columns = 0.U64
+		for segment in segments {
+			if segment.movable {
+				if segment.horizontal {
+					$rows = $rows + 1
+				} else {
+					$columns = $columns + 1
+				}
+			}
+		}
+		if $rows + $columns < 2 {
+			return []
+		}
+		var $vertical = List.with_capacity($columns)
+		var $horizontal = List.with_capacity($rows)
+		var $index = 0.U64
+		for segment in segments {
+			if segment.movable {
+				if segment.horizontal {
+					$horizontal = $horizontal.append($index)
+				} else {
+					$vertical = $vertical.append($index)
+				}
+			}
+			$index = $index + 1
+		}
+		sorted = |ids| RouteSort.by_value(ids.map(|i| (segments.get(i) ?? crash "missing coordinate").coord)).map(|k| ids.get(k) ?? crash "missing movable segment")
+		sorted($vertical).concat(sorted($horizontal))
+	}
+
+	Place : { low : U64, high : U64, reach : U64, behind : U64 }
+
+	endpoints : List(RouteLanes.Segment), List(U64) -> List(RouteLanes.Place)
+	endpoints = |segments, line| {
+		id_at = |k| line.get(k) ?? crash "missing segment on line"
+		lows_order = RouteSort.by_value(line.map(|id| (segments.get(id) ?? crash "missing segment").low))
+		highs_order = RouteSort.by_value(line.map(|id| (segments.get(id) ?? crash "missing segment").high))
+		# Merge the endpoint streams once. Each low records
+		# how many highs precede it and conversely. End a
+		# segment before starting any that just touch it.
+		var $places = List.repeat({ low: 0.U64, high: 0.U64, reach: 0.U64, behind: 0.U64 }, line.len())
+		var $started = 0.U64
+		var $ended = 0.U64
+		while $ended < line.len() {
+			b = highs_order.get($ended) ?? crash "missing high endpoint"
+			match lows_order.get($started) {
+				Ok(start) if (segments.get(id_at(start)) ?? crash "missing start").low < (segments.get(id_at(b)) ?? crash "missing end").high => {
+					slot = $places.get(start) ?? crash "missing start"
+					$places = $places.set(start, { ..slot, low: $started, behind: $ended }) ?? []
+					$started = $started + 1
+				}
+				_ => {
+					slot = $places.get(b) ?? crash "missing end"
+					$places = $places.set(b, { ..slot, high: $ended, reach: $started }) ?? []
+					$ended = $ended + 1
+				}
+			}
+		}
+		$places
+	}
+
+	place_line : List(RouteLanes.Segment), List(U64), F64, List(F64) -> List(F64)
+	place_line = |segments, line, gap, coords| {
+		var $result = coords
+		id_at = |k| line.get(k) ?? crash "missing segment on line"
+		first = segments.get(id_at(0)) ?? crash "missing first segment"
+		var $latest = first.low
+		var $earliest = first.high
+		var $forward = True
+		var $backward = True
+		var $prev = first
+		for k in 1..<line.len() {
+			s = segments.get(id_at(k)) ?? crash "missing segment"
+			$latest = $latest.max(s.low)
+			$earliest = $earliest.min(s.high)
+			$forward = $forward and $prev.low <= s.low and $prev.high <= s.high
+			$backward = $backward and $prev.low >= s.low and $prev.high >= s.high
+			$prev = s
+		}
+		if $latest < $earliest {
+			# Every pair overlaps, so the input rank is final.
+			for k in 0..<line.len() {
+				id = id_at(k)
+				$result = $result.set(id, RouteLanes.shift((segments.get(id) ?? crash "missing segment").coord, k, line.len(), gap)) ?? []
+			}
+		} else if $forward or $backward {
+			# In spatial order both ends advance together. The
+			# overlapping range [left, right) only moves forward.
+			backward = $backward
+			index = |k| if backward {
+				line.len() - 1 - k
+			} else {
+				k
+			}
+			ordered = |k| segments.get(id_at(index(k))) ?? crash "missing ordered segment"
+			var $left = 0.U64
+			var $right = 0.U64
+			for k in 0..<line.len() {
+				s = ordered(k)
+				while $left < k and ordered($left).high <= s.low {
+					$left = $left + 1
+				}
+				while $right < line.len() and ordered($right).low < s.high {
+					$right = $right + 1
+				}
+				count = $right - $left
+				if count > 1 {
+					rank = if backward {
+						$right - 1 - k
+					} else {
+						k - $left
+					}
+					id = id_at(index(k))
+					$result = $result.set(id, RouteLanes.shift(s.coord, rank, count, gap)) ?? []
+				}
+			}
+		} else {
+			places = RouteLanes.endpoints(segments, line)
+			var $low_tree = List.repeat({ bits: 0.U64, count: 0.U64 }, (line.len() + 63) // 64)
+			var $high_tree = List.repeat({ bits: 0.U64, count: 0.U64 }, (line.len() + 63) // 64)
+			for k in 0..<line.len() {
+				id = id_at(k)
+				s = segments.get(id) ?? crash "missing segment"
+				# Segments overlapping `s`: those starting before it ends, less
+				# those ending where it starts or earlier.
+				{ low, high, reach, behind } = places.get(k) ?? crash "missing endpoint ranks"
+				count = reach - behind
+				rank = RouteLanes.prefix($low_tree, reach) - RouteLanes.prefix($high_tree, behind)
+				if count > 1 {
+					$result = $result.set(id, RouteLanes.shift(s.coord, rank, count, gap)) ?? []
+				}
+				$low_tree = RouteLanes.insert($low_tree, low)
+				$high_tree = RouteLanes.insert($high_tree, high)
+			}
+		}
+		$result
 	}
 
 	## The lane coordinate of every segment, index-aligned with `segments`,
 	## which must be listed in order of edge and then of segment index.
 	lanes : List(Segment), F64 -> List(F64)
 	lanes = |segments, gap| {
-		nothing = { edge: 0, index: 0, horizontal: True, coord: 0, low: 0, high: 0, movable: False }
-		movable = List.repeat(0, segments.len()).map_with_index(|_, i| i).keep_if(|i| (segments.get(i) ?? nothing).movable)
-		# Lines: movable segments sorted by direction and coordinate.
-		order = RouteSort.by(
-			movable.len(),
-			|a, b| {
-				sa = segments.get(movable.get(a) ?? 0) ?? nothing
-				sb = segments.get(movable.get(b) ?? 0) ?? nothing
-				(!sa.horizontal and sb.horizontal) or (sa.horizontal == sb.horizontal and sa.coord < sb.coord)
-			},
-		).map(|k| movable.get(k) ?? 0)
+		order = RouteLanes.ordered_lines(segments)
 		var $result = segments.map(|segment| segment.coord)
 		var $start = 0
 		while $start < order.len() {
-			first = segments.get(order.get($start) ?? 0) ?? nothing
+			first = segments.get(order.get($start) ?? crash "missing line") ?? crash "missing route segment"
 			var $end = $start + 1
-			while $end < order.len() and (segments.get(order.get($end) ?? 0) ?? nothing).horizontal == first.horizontal and (segments.get(order.get($end) ?? 0) ?? nothing).coord == first.coord {
+			while $end < order.len() {
+				next = segments.get(order.get($end) ?? crash "missing line") ?? crash "missing route segment"
+				if next.coord != first.coord or next.horizontal != first.horizontal {
+					break
+				}
 				$end = $end + 1
 			}
 			if $end > $start + 1 {
 				# One line, in segment order (sorting kept equal lines in input order).
 				line = order.sublist({ start: $start, len: $end - $start })
-				lows_order = RouteSort.by_value(line.map(|id| (segments.get(id) ?? nothing).low))
-				highs_order = RouteSort.by_value(line.map(|id| (segments.get(id) ?? nothing).high))
-				lows = lows_order.map(|k| (segments.get(line.get(k) ?? 0) ?? nothing).low)
-				highs = highs_order.map(|k| (segments.get(line.get(k) ?? 0) ?? nothing).high)
-				low_place = lows_order.fold_with_index(List.repeat(0, line.len()), |acc, k, place| acc.set(k, place) ?? [])
-				high_place = highs_order.fold_with_index(List.repeat(0, line.len()), |acc, k, place| acc.set(k, place) ?? [])
-				var $low_tree = List.repeat(0, line.len())
-				var $high_tree = List.repeat(0, line.len())
-				for k in 0..<line.len() {
-					id = line.get(k) ?? 0
-					s = segments.get(id) ?? nothing
-					# Segments overlapping `s`: those starting before it ends, less
-					# those ending where it starts or earlier.
-					reach = RouteLanes.first_at_least(lows, s.high)
-					behind = RouteLanes.first_above(highs, s.low)
-					count = reach - behind
-					rank = RouteLanes.prefix($low_tree, reach) - RouteLanes.prefix($high_tree, behind)
-					if count > 1 {
-						$result = $result.set(id, s.coord + (rank.to_f64() - (count - 1).to_f64() / 2) * gap) ?? []
-					}
-					var $at = (low_place.get(k) ?? 0) + 1
-					while $at <= line.len() {
-						$low_tree = $low_tree.set($at - 1, ($low_tree.get($at - 1) ?? 0) + 1) ?? []
-						$at = $at + ($at - $at.bitwise_and($at - 1))
-					}
-					$at = (high_place.get(k) ?? 0) + 1
-					while $at <= line.len() {
-						$high_tree = $high_tree.set($at - 1, ($high_tree.get($at - 1) ?? 0) + 1) ?? []
-						$at = $at + ($at - $at.bitwise_and($at - 1))
-					}
-				}
+				$result = RouteLanes.place_line(segments, line, gap, $result)
 			}
 			$start = $end
 		}

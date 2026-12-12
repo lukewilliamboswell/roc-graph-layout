@@ -121,3 +121,31 @@ expect {
 # Keep the existing growth bounds on that same quantity.
 allocation_calls : Star.Stats -> U64
 allocation_calls = |stats| stats.allocs + stats.reallocs
+
+# Interleave coincident endpoints across several 64-bit words. A
+# partial final word and a full final word use different prefix sums.
+expect {
+	[128.U64, 193].all(
+		|n| {
+			line = List.repeat(0, n).map_with_index(
+				|_, edge| {
+					low = ((37 * edge) % 43).to_f64()
+					{
+						edge,
+						index: 0.U64,
+						horizontal: True,
+						coord: if edge % 2 == 0 {
+							-0.F64
+						} else {
+							0.F64
+						},
+						low,
+						high: low + (edge % 7 + 1).to_f64(),
+						movable: True,
+					}
+				},
+			)
+			same_bits(RouteLanes.lanes(line, 0.25), reference(line, 0.25))
+		},
+	)
+}

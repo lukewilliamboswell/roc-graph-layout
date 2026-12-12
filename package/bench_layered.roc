@@ -9,6 +9,7 @@ import LayeredPlace
 import LayeredRank
 import Route
 import RouteGrid
+import RouteLanes
 import RouteSort
 
 ## Benchmark workloads for the layered family: what each phase of the
@@ -19,7 +20,7 @@ import RouteSort
 ##     ./layered-bench bench 'rank grid' --agent
 ##     ./layered-bench --list-targets
 ##
-## Each case specifies the node count. The virtual chain workload also
+## Lane ranks count segments. Most other cases count nodes. The virtual chain workload also
 ## reports growth against the number of edges after splitting. A chain can
 ## span many layers, so that count can grow quadratically in the input size.
 ## Phase workloads build their inputs in `setup`. Layout workloads measure
@@ -44,6 +45,13 @@ target = Star.suite([
 	coordinates("reverse"),
 	coordinates("cluster"),
 	coordinates("equal"),
+	lane_ranks("touching"),
+	lane_ranks("forward"),
+	lane_ranks("reverse"),
+	lane_ranks("bundle"),
+	lane_ranks("mixed"),
+	lane_ranks("lines"),
+	lane_ranks("pairs"),
 	route("grid", large),
 	route("deep", large),
 	# Both long detours exercise the search window and its retry policy.
@@ -519,4 +527,46 @@ coordinates = |kind| Bench.workload({
 		},
 	),
 	run: |keys| RouteSort.by_value(keys).get(keys.len() // 2) ?? 0,
+})
+
+# Rank in edge order on one busy line, or distribute the same
+# segments over different lines to isolate the grouping cost.
+lane_ranks : Str -> Target
+lane_ranks = |kind| Bench.workload({
+	name: "lane ranks ${kind}",
+	max_growth: Linear,
+	cases: [512.U64, 1024, 2048, 4096, 8192, 16384],
+	setup: |n| List.repeat(0, n).map_with_index(
+		|_, i| {
+			scrambled = ((157 * i) % n).to_f64()
+			low = match kind {
+				"reverse" => (n - i).to_f64()
+				"bundle" | "mixed" => scrambled
+				_ => i.to_f64()
+			}
+			high = if kind == "bundle" {
+				2 * n.to_f64() - low
+			} else if kind == "touching" {
+				low + 1
+			} else {
+				low + 31
+			}
+			{
+				edge: i,
+				index: 0,
+				horizontal: kind != "lines" or i % 3 == 0,
+				coord: if kind == "pairs" {
+					(i // 2).to_f64()
+				} else if kind == "lines" {
+					scrambled
+				} else {
+					0
+				},
+				low,
+				high,
+				movable: True,
+			}
+		},
+	),
+	run: |segments| (RouteLanes.lanes(segments, 4).get(segments.len() // 2) ?? 0).to_bits(),
 })
