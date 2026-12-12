@@ -1,8 +1,9 @@
 name: Benchmarks
 
-# The scale rungs take longer than a pull request should wait, so they run on
-# request. Pull requests run the smoke rung as part of `blueprint run check`.
+# Pull requests run only the smoke checks in `blueprint run check`.
 on:
+  schedule:
+    - cron: '23 4 * * 1'
   workflow_dispatch:
 
 permissions: {}
@@ -10,7 +11,7 @@ permissions: {}
 jobs:
   scale:
     if: >-
-      github.event_name == 'workflow_dispatch' &&
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
       github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -39,10 +40,37 @@ jobs:
           echo "GRAPH_RELEASE_SOURCES_DIR=$raw" >> "$GITHUB_ENV"
 
       - name: Run the scale rungs
-        run: blueprint run bench -- scale --output benchmarks/results/manual
+        id: scale
+        run: blueprint run bench -- scale --output benchmarks/results/scale
 
       - name: Measure roc-star workload growth
+        id: growth
+        if: ${{ !cancelled() && steps.scale.outcome != 'skipped' }}
         run: blueprint run star -- growth
+
+      - name: Report instruction counter coverage
+        if: ${{ !cancelled() && steps.growth.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for target in package/bench_*.roc benchmarks/bench_*.roc; do
+            name=$(basename "$target" .roc)
+            report=".roc-star/growth/$name/bench.json"
+            jq -e '
+              (.workloads | length > 0) and
+              all(.workloads[];
+                (.cases | length >= 3) and
+                all(.cases[]; .failed == null and .runs > 0) and
+                .max_growth.declared != null and .max_growth.over != true)
+            ' "$report" > /dev/null
+            jq -r --arg name "$name" '
+              (.workloads | length) as $total |
+              ([.workloads[] | select(.max_growth.judged == true)] | length) as $judged |
+              "\($name) checked \($judged) of \($total) instruction ceilings.",
+              (.workloads[] | select(.max_growth.judged != true) |
+                "- \(.name) was unjudged. \(.max_growth.note)")
+            ' "$report" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
 
       - name: Upload the results
         if: always()
@@ -50,7 +78,7 @@ jobs:
         with:
           name: benchmark-scale
           path: |
-            benchmarks/results/manual
+            benchmarks/results/scale
             .roc-star/growth
           include-hidden-files: true
           if-no-files-found: warn

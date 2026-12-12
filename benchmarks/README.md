@@ -91,8 +91,11 @@ Run `blueprint run star` for a smoke check. Use `blueprint run star -- growth`
 to measure all three suites at their declared sizes. It runs each case
 three to five times with a 120-second timeout and saves a `bench.json`
 per suite in `.roc-star/growth/`. The command checks the growth limits
-declared by the workloads. Run the manual Benchmarks workflow on the
-default branch to upload these reports alongside the scale results.
+declared by the workloads when instruction counters are available.
+The Benchmarks workflow runs on Mondays at 04:23 UTC and on request
+on the default branch. It uploads the reports alongside the scale
+results. Check the job summary for unjudged limits. Rerun the growth
+command on a host with instruction counters to check those workloads.
 
 To investigate one workload, build its target with optimization and
 debug symbols. Coverage instrumentation

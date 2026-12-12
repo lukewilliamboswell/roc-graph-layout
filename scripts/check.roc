@@ -51,15 +51,18 @@ main! = |args| {
 	check_policy!()?
 	check_scripts!(roc_stable)?
 	check_package!(roc)?
+	# Finish checking the layout package before loading the optional
+	# diagram package and its font dependency.
+	Script.command("scripts/star.roc").run!(["layout"])?
+	check_benchmarks!()?
 	check_mermaid_package!(roc)?
+	Script.command("scripts/star.roc").run!(["mermaid"])?
 	check_examples!(roc, node_editor_checks_enabled)?
 	if node_editor_checks_enabled {
 		check_node_editor!(roc)?
 	} else {
 		Script.info!("SKIP node editor native smoke", node_editor_skip_reason)?
 	}
-	Script.command("scripts/star.roc").run!([])?
-	check_benchmarks!()?
 	check_release_artifacts!(roc)?
 	check_site!(roc)?
 

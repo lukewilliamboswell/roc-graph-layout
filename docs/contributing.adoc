@@ -15,7 +15,8 @@ blueprint run check
 
 For a smaller check during development, use `blueprint run policy` to check
 repository conventions or `blueprint run star` to exercise the roc-star
-targets. Run `blueprint run bench -- smoke` to test the native benchmark
+targets. Use `blueprint run star -- layout` or `blueprint run star -- mermaid`
+to limit the smoke checks to one package. Run `blueprint run bench -- smoke` to test the native benchmark
 harness. See the
 https://github.com/lukewilliamboswell/roc-graph-layout/blob/main/benchmarks/README.md[benchmark guide]
 to measure growth.
@@ -56,12 +57,18 @@ cut through a box or collapse a loop. They also check the port order and
 waypoints. Add a drawing with a feasible alternative when a route looks
 wrong. Test both orientations and reverse the edge order.
 
+For two to four alternating walls, the test computes the least travel
+distance plus the penalty for each bend. It tries the clear rows at the
+wall boundaries independently of the router. The test accepts any clear
+path with the minimum cost, including a single detour around all the walls.
+
 The example checks also limit bends and crossings in selected complete
 drawings. Inspect those counts before accepting a changed SVG. A lower
 bend count can hide a loop that has folded back on itself.
 
-Run the *Routing quality* workflow on the default branch to search for
-five minutes per target. The six jobs cover layout, quality, ports,
+The *Routing quality* workflow runs on Mondays at 05:47 UTC and on request
+on the default branch. It searches for five minutes per target.
+The six jobs cover layout, quality, ports,
 lanes, spatial queries and path search. Download the affected job’s
 evidence artifact for the original input and compiler version.
 

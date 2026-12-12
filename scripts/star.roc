@@ -12,14 +12,19 @@ import src/Files
 import src/Script
 
 ## Run native targets in isolation. Growth reports survive the build.
-## Pass `full` for 200 seeded inputs per target or `growth` to measure
-## the three optimized benchmark suites at their declared sizes.
+## Run smoke checks for both packages by default. Select `layout` or
+## `mermaid` to run just that package. Pass `full` for 200 seeded inputs
+## per target or `growth` to measure the optimized benchmark suites.
 main! = |args| {
-	mode = match args.map(OsStr.display) {
-		[] => Smoke
-		["full"] => Full
-		["growth"] => Growth
-		_ => return Script.fail!("usage: blueprint run star [-- full|growth]")
+	layout = ["package", "benchmarks"]
+	mermaid = ["package-mermaid"]
+	{ mode, roots } = match args.map(OsStr.display) {
+		[] => { mode: Smoke, roots: layout.concat(mermaid) }
+		["layout"] => { mode: Smoke, roots: layout }
+		["mermaid"] => { mode: Smoke, roots: mermaid }
+		["full"] => { mode: Full, roots: layout.concat(mermaid) }
+		["growth"] => { mode: Growth, roots: layout }
+		_ => return Script.fail!("usage: blueprint run star [-- layout|mermaid|full|growth]")
 	}
 	roc = Script.roc!()?
 	Script.section!("Native roc-star checks")?
@@ -32,7 +37,7 @@ main! = |args| {
 	}
 	Env.with_temp_dir!(
 		|build| {
-			for root in ["package", "package-mermaid", "benchmarks"] {
+			for root in roots {
 				for target in Files.direct_roc_files!(Path.utf8(root))? {
 					name = Script.file_name(target)?
 					is_bench = name.starts_with("bench_")
