@@ -24,7 +24,7 @@ LabelStrip :: {}.{
 			return LabelStrip.equal_depth(boxes, gap)
 		}
 		minimum = boxes.fold(last.depth, |smallest, b| smallest.min(b.depth))
-		if minimum + gap == 0 or boxes.len() < 16 {
+		if boxes.len() < 16 {
 			return LabelStrip.mixed_depth(boxes, gap)
 		}
 		LabelStrip.by_gap(boxes, gap, { minimum, ordered, equal })
@@ -92,6 +92,130 @@ LabelStrip :: {}.{
 		{ slots: $slots, gaps: $gaps }
 	}
 
+	# An offset is nonnegative, so the bits of each offset have the
+	# same order as the offsets. Store the gaps in a compressed binary
+	# trie. A branch tests the highest bit that differs between its
+	# leaves, bounding each search and update by 64 steps. Each new
+	# offset adds at most one leaf and one branch. Closed leaves stay
+	# in place with room = -1. A leaf uses left for the label index.
+	Branch : { key : U64, mask : U64, room : F64, left : U64, right : U64, parent : U64 }
+	Index : { nodes : List(Branch), root : U64 }
+
+	record : Index, F64, U64, F64 -> Index
+	record = |tree, at, owner, room| {
+		key = at.to_bits()
+		leaf = { key, mask: 0.U64, room, left: owner, right: 0.U64, parent: U64.highest }
+		var $nodes = tree.nodes
+		if $nodes.is_empty() {
+			return { root: 0, nodes: $nodes.append(leaf) }
+		}
+		var $current = tree.root
+		var $replacement = tree.root
+		while True {
+			node = $nodes.get($current) ?? crash "missing gap branch"
+			diff = node.key.bitwise_xor(key)
+			# A different prefix splits above this branch. A leaf
+			# (mask zero) either matches or splits here.
+			if diff >= node.mask * 2 {
+				if diff == 0 {
+					$nodes = $nodes.set($current, { ..leaf, parent: node.parent }) ?? []
+					$replacement = $current
+				} else {
+					mask = (1.U64).shl_wrap(63 - diff.count_leading_zero_bits())
+					fresh = $nodes.len()
+					$replacement = fresh + 1
+					lower = key < node.key
+					$nodes = $nodes.set($current, { ..node, parent: $replacement }) ?? []
+					$nodes = $nodes.append({ ..leaf, parent: $replacement }).append({
+						key,
+						mask,
+						room: node.room.max(room),
+						parent: node.parent,
+						left: if lower {
+							fresh
+						} else {
+							$current
+						},
+						right: if lower {
+							$current
+						} else {
+							fresh
+						},
+					})
+				}
+				break
+			}
+			$current = if key.bitwise_and(node.mask) == 0 {
+				node.left
+			} else {
+				node.right
+			}
+		}
+		var $parent = ($nodes.get($replacement) ?? crash "missing updated gap").parent
+		while $parent != U64.highest {
+			node = $nodes.get($parent) ?? crash "missing parent"
+			left = if node.left == $current {
+				$replacement
+			} else {
+				node.left
+			}
+			right = if node.right == $current {
+				$replacement
+			} else {
+				node.right
+			}
+			lower = $nodes.get(left) ?? crash "missing lower gap"
+			upper = $nodes.get(right) ?? crash "missing upper gap"
+			largest = lower.room.max(upper.room)
+			$nodes = $nodes.set($parent, { ..node, left, right, room: largest }) ?? []
+			if largest == node.room {
+				return { nodes: $nodes, root: tree.root }
+			}
+			$current = $parent
+			$replacement = $parent
+			$parent = node.parent
+		}
+		{ nodes: $nodes, root: $replacement }
+	}
+
+	# Subtracting the gap and offset can round differently from the
+	# placement test. Find the greatest depth that passes that exact
+	# test by bisecting the finite nonnegative floating-point values.
+	capacity : F64, F64, F64 -> F64
+	capacity = |at, limit, gap| {
+		if at + gap > limit {
+			return -1
+		}
+		var $low = 0.U64
+		var $high = F64.infinity.to_bits()
+		while $low + 1 < $high {
+			mid = ($low + $high) // 2
+			if at + F64.from_bits(mid) + gap <= limit {
+				$low = mid
+			} else {
+				$high = mid
+			}
+		}
+		F64.from_bits($low)
+	}
+
+	first_fit : Index, F64, U64 -> U64
+	first_fit = |tree, depth, tail| {
+		var $node = tree.nodes.get(tree.root) ?? crash "missing gap root"
+		if $node.room < depth {
+			return tail
+		}
+		while $node.mask != 0 {
+			left = tree.nodes.get($node.left) ?? crash "missing lower gap"
+			$node = if left.room >= depth {
+				left
+			} else {
+				tree.nodes.get($node.right) ?? crash "missing upper gap"
+			}
+		}
+		$node.left
+	}
+
 	# If upper coordinates follow lower coordinates, labels retire in
 	# input order. Retiring a label joins the two neighboring gaps.
 	# Only the gaps that could fit at least the shallowest label matter.
@@ -106,72 +230,121 @@ LabelStrip :: {}.{
 		var $slots = List.with_capacity(boxes.len() + 1).append(empty)
 		var $gaps = [0.U64]
 		var $oldest = 1.U64
+		var $tree = { root: 0.U64, nodes: [] }
 		var $offsets = List.with_capacity(boxes.len())
 		for box in boxes {
 			if !ordered {
 				$oldest = ends.first.get($offsets.len()) ?? 0
+			} else if $slots.len() > 1 and (boxes.get($slots.len() - 2) ?? crash "missing preceding label").high < box.low {
+				# Even the last label has cleared. Reset the sentinel
+				# instead of retiring an entire group one slot at a time.
+				$oldest = $slots.len()
+				$slots = $slots.set(0, empty) ?? []
+				$gaps = $gaps.drop_last($gaps.len() - 1).set(0, 0) ?? []
+				$tree = { root: 0, nodes: [] }
 			}
 			while $oldest > 0 and $oldest < $slots.len() and (!ordered or (boxes.get($oldest - 1) ?? crash "missing old label").high < box.low) {
 				old = $slots.get($oldest) ?? crash "missing old slot"
+				if !$tree.nodes.is_empty() and old.gap > 0 and old.next != 0 {
+					$tree = LabelStrip.record($tree, old.end, 0, -1)
+				}
 				state = LabelStrip.close_gap({ slots: $slots, gaps: $gaps }, $oldest)
 				$slots = state.slots
 				$gaps = state.gaps
 				left = $slots.get(old.prev) ?? crash "missing left neighbor"
-				if left.gap == 0 {
+				right = $slots.get(old.next) ?? crash "missing right neighbor"
+				# A zero depth or rounding can leave consecutive labels
+				# with the same end. Only the last such label owns a gap,
+				# since a box starting there clears all of them.
+				join = old.next == 0 or left.end < right.end
+				if join and left.gap == 0 {
 					$gaps = $gaps.append(old.prev)
 				}
-				id = if left.gap == 0 {
+				id = if join and left.gap == 0 {
 					$gaps.len()
 				} else {
 					left.gap
 				}
 				$slots = $slots.set(old.prev, { ..left, next: old.next, gap: id }) ?? []
-				right = $slots.get(old.next) ?? crash "missing right neighbor"
-				$slots = $slots.set(old.next, { ..right, prev: old.prev }) ?? []
+				# Both updates can address the sentinel.
+				after = $slots.get(old.next) ?? crash "missing right neighbor"
+				$slots = $slots.set(old.next, { ..after, prev: old.prev }) ?? []
+				if join and !$tree.nodes.is_empty() {
+					# The gap after the last label is implicit.
+					if old.next != 0 {
+						$tree = LabelStrip.record($tree, left.end, old.prev, LabelStrip.capacity(left.end, right.start, gap))
+					} else if left.gap != 0 {
+						$tree = LabelStrip.record($tree, left.end, 0, -1)
+					}
+				}
 				$oldest = if ordered {
 					$oldest + 1
 				} else {
 					ends.next.get($oldest) ?? 0
 				}
 			}
-			# Fragmented equal-depth strips have a logarithmic fallback.
-			if equal and $gaps.len() > 32 {
-				return LabelStrip.equal_depth(boxes, gap)
-			}
-			# The unbounded gap after the last label always fits.
-			var $best = ($slots.first() ?? empty).prev
-			var $at = ($slots.get($best) ?? empty).end
-			for index in $gaps {
-				before = $slots.get(index) ?? crash "missing gap owner"
-				if before.end < $at {
-					after = $slots.get(before.next) ?? crash "missing gap limit"
-					if before.end + box.depth + gap <= after.start {
-						$at = before.end
-						$best = index
+			# Keep direct scans bounded. When retirement leaves many
+			# gaps, index the bounded ones once and update their owners
+			# as labels arrive and retire.
+			if $gaps.len() > 32 and $tree.nodes.is_empty() {
+				if equal {
+					return LabelStrip.equal_depth(boxes, gap)
+				}
+				$tree = { root: 0, nodes: List.with_capacity(2 * $gaps.len()) }
+				for index in $gaps {
+					before = $slots.get(index) ?? crash "missing gap owner"
+					if before.next != 0 {
+						after = $slots.get(before.next) ?? crash "missing gap limit"
+						$tree = LabelStrip.record($tree, before.end, index, LabelStrip.capacity(before.end, after.start, gap))
 					}
 				}
 			}
-			state = LabelStrip.close_gap({ slots: $slots, gaps: $gaps }, $best)
-			$slots = state.slots
-			$gaps = state.gaps
+			tail = ($slots.first() ?? empty).prev
+			var $best = tail
+			var $at = ($slots.get($best) ?? empty).end
+			if $tree.nodes.is_empty() {
+				for index in $gaps {
+					before = $slots.get(index) ?? crash "missing gap owner"
+					if before.end < $at {
+						after = $slots.get(before.next) ?? crash "missing gap limit"
+						if before.end + box.depth + gap <= after.start {
+							$at = before.end
+							$best = index
+						}
+					}
+				}
+			} else {
+				$best = LabelStrip.first_fit($tree, box.depth, tail)
+				if $best != tail {
+					$at = ($slots.get($best) ?? empty).end
+				}
+			}
+			end = $at + box.depth + gap
+			# A label that adds no width here can still fit exactly
+			# at the start of this one, even with no space between them.
+			if end > $at and $at + minimum + gap == $at {
+				if !$tree.nodes.is_empty() {
+					$tree = LabelStrip.record($tree, $at, $best, LabelStrip.capacity($at, $at, gap))
+				}
+			} else {
+				if !$tree.nodes.is_empty() and $best != tail {
+					$tree = LabelStrip.record($tree, $at, 0, -1)
+				}
+				state = LabelStrip.close_gap({ slots: $slots, gaps: $gaps }, $best)
+				$slots = state.slots
+				$gaps = state.gaps
+			}
 			i = $slots.len()
 			left = $slots.get($best) ?? crash "missing predecessor"
 			$slots = $slots.set($best, { ..left, next: i }) ?? []
 			right = $slots.get(left.next) ?? crash "missing successor"
 			$slots = $slots.set(left.next, { ..right, prev: i }) ?? []
-			end = $at + box.depth + gap
-			# If addition rounds a positive label to zero width, the
-			# reference scan handles the resulting coincident offsets.
-			if end == $at {
-				return if equal {
-					LabelStrip.equal_depth(boxes, gap)
-				} else {
-					LabelStrip.mixed_depth(boxes, gap)
-				}
-			}
-			spare = end + minimum + gap <= right.start
+			spare = left.next == 0 or (end < right.end and end + minimum + gap <= right.start)
 			if spare {
 				$gaps = $gaps.append(i)
+				if !$tree.nodes.is_empty() and left.next != 0 {
+					$tree = LabelStrip.record($tree, end, i, LabelStrip.capacity(end, right.start, gap))
+				}
 			}
 			$slots = $slots.append({
 				start: $at,
@@ -282,7 +455,13 @@ expect {
 	ids = List.repeat(0, 160).map_with_index(|_, i| i)
 	ordered = ids.map(|i| { low: (i // 2).to_f64(), high: (i // 2).to_f64() + 18, depth: (1 + (i * 5) % 7).to_f64() / 3 })
 	varied = ordered.map_with_index(|b, i| { ..b, high: b.low + (i * 19 % 31).to_f64() })
-	[ordered, varied].all(
+	disjoint = ordered.map_with_index(
+		|b, i| {
+			low = (i // 16).to_f64()
+			{ ..b, low, high: low + 0.5 }
+		},
+	)
+	[ordered, varied, disjoint].all(
 		|boxes| {
 			offsets = LabelStrip.offsets(boxes, 0.2)
 			offsets.map(|x| x.to_bits()) == LabelStrip.mixed_depth(boxes, 0.2).map(|x| x.to_bits())
@@ -295,4 +474,71 @@ expect {
 expect {
 	spans = List.repeat(0, 128).map_with_index(|_, i| { low: i.to_f64(), high: i.to_f64() + 17, depth: 0.3 })
 	LabelStrip.offsets(spans, 0.1) == LabelStrip.equal_depth(spans, 0.1)
+}
+
+## Interleaved retirements open more than 32 holes. Deeper labels
+## skip them, smaller labels split them, then the holes coalesce.
+expect {
+	spans = List.repeat(0, 288).map_with_index(
+		|_, i| {
+			initial = i < 144
+			low = if initial {
+				0.F64
+			} else {
+				1 + ((i - 144) // 48).to_f64()
+			}
+			high = if initial and i % 2 == 0 {
+				0.F64
+			} else {
+				2 + low
+			}
+			depth = if initial {
+				0.7.F64
+			} else if i % 3 == 0 {
+				1.2
+			} else {
+				(i % 5 + 1).to_f64() / 10
+			}
+			{ low, high, depth }
+		},
+	)
+	LabelStrip.offsets(spans, 0.1).map(|x| x.to_bits()) == LabelStrip.mixed_depth(spans, 0.1).map(|x| x.to_bits())
+}
+
+## fuzz regression: a label whose depth rounds to zero at a large
+## offset can still fit against the start of an occupied interval.
+expect {
+	spans = List.repeat(0, 160).map_with_index(
+		|_, i| {
+			low = if i < 100 {
+				0.F64
+			} else {
+				1
+			}
+			high = if i < 100 and i % 2 == 0 {
+				0.F64
+			} else {
+				2
+			}
+			depth = match i % 5 {
+				0 => 0.3.F64
+				1 => 0
+				2 => 1e30
+				3 => 1e-20
+				_ => 1
+			}
+			{ low, high, depth }
+		},
+	)
+	LabelStrip.offsets(spans, 0).map(|x| x.to_bits()) == LabelStrip.mixed_depth(spans, 0).map(|x| x.to_bits())
+}
+
+## The largest fitting depth and the adjacent larger value must
+## fall on opposite sides of the original floating-point test.
+expect {
+	at = 1.2.F64
+	gap = 0.1.F64
+	limit = 1.6.F64
+	last = LabelStrip.capacity(at, limit, gap)
+	at + last + gap <= limit and at + F64.from_bits(last.to_bits() + 1) + gap > limit
 }
