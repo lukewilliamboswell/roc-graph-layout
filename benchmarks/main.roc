@@ -6,6 +6,7 @@ app [main!] {
 }
 
 import pf.Measure
+import GeometryHash
 import pf.Stdout
 import layout.Compound
 import layout.Constrained
@@ -43,20 +44,18 @@ run_case! = |family, operation, source, fixture, n, seed| {
 		tree = Generators.tree(fixture, n)
 		_ = Measure.start!({})
 		result = Tree.layout(tree, Tree.default_settings)
-		observation = match result {
-			Ok(value) => List.len(value.layout.positions) + List.len(value.layout.routes) + List.len(value.depths)
-			Err(problems) => List.len(problems)
+		match result {
+			Ok(value) => GeometryHash.layout(Measure.finish!(List.len(value.layout.positions) + List.len(value.layout.routes) + List.len(value.depths)), value.layout)
+			Err(_) => crash "valid layout benchmark input was rejected"
 		}
-		Measure.finish!(observation)
 	} else if family == "tree_radial" {
 		tree = Generators.tree(fixture, n)
 		_ = Measure.start!({})
 		result = Tree.layout_radial(tree, Tree.default_radial_settings)
-		observation = match result {
-			Ok(value) => List.len(value.layout.positions) + List.len(value.layout.routes) + List.len(value.depths)
-			Err(problems) => List.len(problems)
+		match result {
+			Ok(value) => GeometryHash.layout(Measure.finish!(List.len(value.layout.positions) + List.len(value.layout.routes) + List.len(value.depths)), value.layout)
+			Err(_) => crash "valid layout benchmark input was rejected"
 		}
-		Measure.finish!(observation)
 	} else if family == "layered_grouped" {
 		GroupedBench.run!(graph, fixture, operation, seed)
 	} else if family == "layered" {
@@ -71,7 +70,7 @@ run_case! = |family, operation, source, fixture, n, seed| {
 			_ = Measure.start!({})
 			match Route.layout(route_input, Route.default_settings) {
 				Ok(result) => {
-					measured = Measure.finish!(result.layout.routes.len())
+					measured = GeometryHash.layout(Measure.finish!(result.layout.routes.len()), result.layout)
 					if fixture == "dense" and source == "generated" {
 						RouteCases.check_dense(route_input, result.layout.routes)
 					}
@@ -83,9 +82,9 @@ run_case! = |family, operation, source, fixture, n, seed| {
 			s = Generators.hinted_layout(graph, operation)
 			_ = Measure.start!({})
 			result = Layered.layout_prepared(s.prepared, s.args)
-			Measure.finish!(result.layout.positions.len() + result.layout.routes.len() + result.layers.len())
+			GeometryHash.layout(Measure.finish!(result.layout.positions.len() + result.layout.routes.len() + result.layers.len()), result.layout)
 		} else if operation.starts_with("prepare_") {
-			s = Generators.chain_metadata(graph, operation)
+			s = Generators.preparation(graph, operation)
 			_ = Measure.start!({})
 			match Layered.prepare(s.input, s.settings) {
 				Ok(_) => Measure.finish!(1)
@@ -93,14 +92,11 @@ run_case! = |family, operation, source, fixture, n, seed| {
 			}
 		} else if operation == "prepared_layout" {
 			match Layered.prepare(input, Layered.default_settings) {
-				Err(problems) => {
-					_ = Measure.start!({})
-					Measure.finish!(List.len(problems))
-				}
+				Err(_) => crash "valid benchmark input failed preparation"
 				Ok(prepared) => {
 					_ = Measure.start!({})
 					result = Layered.layout_prepared(prepared, Layered.default_run)
-					Measure.finish!(result.layout.positions.len() + result.layout.routes.len() + result.layers.len())
+					GeometryHash.layout(Measure.finish!(result.layout.positions.len() + result.layout.routes.len() + result.layers.len()), result.layout)
 				}
 			}
 		} else {
@@ -118,26 +114,24 @@ run_case! = |family, operation, source, fixture, n, seed| {
 			}
 			_ = Measure.start!({})
 			result = Layered.layout(input, settings, Layered.default_run)
-			observation = match result {
-				Ok(value) => value.layout.positions.len() + value.layout.routes.len() + value.layers.len()
-				Err(problems) => List.len(problems)
+			match result {
+				Ok(value) => GeometryHash.layout(Measure.finish!(value.layout.positions.len() + value.layout.routes.len() + value.layers.len()), value.layout)
+				Err(_) => crash "valid layout benchmark input was rejected"
 			}
-			Measure.finish!(observation)
 		}
 	} else if family == "circular" {
 		_ = Measure.start!({})
 		result = Graph.layout_circular(graph, Graph.default_circular_settings)
-		observation = match result {
-			Ok(value) => List.len(value.layout.positions) + List.len(value.layout.routes) + List.len(value.order)
-			Err(problems) => List.len(problems)
+		match result {
+			Ok(value) => GeometryHash.layout(Measure.finish!(List.len(value.layout.positions) + List.len(value.layout.routes) + List.len(value.order)), value.layout)
+			Err(_) => crash "valid layout benchmark input was rejected"
 		}
-		Measure.finish!(observation)
 	} else if family == "force" {
-		hinted = operation == "hinted_zero" or operation == "hinted_one"
+		hinted = operation.starts_with("hinted_")
 		args = {
 			seed: seed.to_u32_wrap(),
 			hints: if hinted {
-				List.repeat({ x: 0, y: 0 }, graph.nodes.len())
+				Generators.force_hints(graph.nodes.len(), operation)
 			} else {
 				[]
 			},
@@ -146,6 +140,8 @@ run_case! = |family, operation, source, fixture, n, seed| {
 			..ForceLayout.force_defaults,
 			max_iterations: if operation == "hinted_zero" or operation == "place_zero" {
 				0
+			} else if operation == "hinted_budget" {
+				n
 			} else {
 				1
 			},
@@ -161,17 +157,16 @@ run_case! = |family, operation, source, fixture, n, seed| {
 						_ = Measure.start!({})
 					}
 					result = ForceLayout.place_force(prepared, args)
-					Measure.finish!(result.positions.len() + result.components.len() + result.convergence.iterations)
+					GeometryHash.points(Measure.finish!(result.positions.len() + result.components.len() + result.convergence.iterations), result.positions)
 				}
 			}
 		} else {
 			_ = Measure.start!({})
 			result = ForceLayout.layout_force(graph, settings, { ..ForceLayout.force_default_run, seed: seed.to_u32_wrap() })
-			observation = match result {
-				Ok(value) => List.len(value.layout.positions) + List.len(value.layout.routes) + value.convergence.iterations
-				Err(problems) => List.len(problems)
+			match result {
+				Ok(value) => GeometryHash.layout(Measure.finish!(List.len(value.layout.positions) + List.len(value.layout.routes) + value.convergence.iterations), value.layout)
+				Err(_) => crash "valid layout benchmark input was rejected"
 			}
-			Measure.finish!(observation)
 		}
 	} else if family == "stress" {
 		pivot_count : U64
@@ -194,59 +189,54 @@ run_case! = |family, operation, source, fixture, n, seed| {
 		} else if operation == "exact_placement" {
 			_ = Measure.start!({})
 			match StressLayout.prepare_stress(graph, settings) {
-				Ok(prepared) => Measure.finish!(StressLayout.place_stress(prepared, StressLayout.stress_default_run).positions.len())
+				Ok(prepared) => {
+					result = StressLayout.place_stress(prepared, StressLayout.stress_default_run)
+					GeometryHash.points(Measure.finish!(result.positions.len()), result.positions)
+				}
 				Err(_) => crash "invalid stress input"
 			}
 		} else if operation == "place_prepared" {
 			match StressLayout.prepare_stress(graph, settings) {
-				Err(problems) => {
-					_ = Measure.start!({})
-					Measure.finish!(List.len(problems))
-				}
+				Err(_) => crash "valid benchmark input failed preparation"
 				Ok(prepared) => {
 					_ = Measure.start!({})
 					result = StressLayout.place_stress(prepared, { ..StressLayout.stress_default_run, seed: seed.to_u32_wrap() })
-					Measure.finish!(result.positions.len() + result.components.len() + result.convergence.iterations)
+					GeometryHash.points(Measure.finish!(result.positions.len() + result.components.len() + result.convergence.iterations), result.positions)
 				}
 			}
 		} else {
 			_ = Measure.start!({})
 			result = StressLayout.layout_stress(graph, settings, { ..StressLayout.stress_default_run, seed: seed.to_u32_wrap() })
-			observation = match result {
-				Ok(value) => List.len(value.layout.positions) + List.len(value.layout.routes) + value.convergence.iterations
-				Err(problems) => List.len(problems)
+			match result {
+				Ok(value) => GeometryHash.layout(Measure.finish!(List.len(value.layout.positions) + List.len(value.layout.routes) + value.convergence.iterations), value.layout)
+				Err(_) => crash "valid layout benchmark input was rejected"
 			}
-			Measure.finish!(observation)
 		}
 	} else if family == "radial" {
 		_ = Measure.start!({})
 		result = RadialLayout.layout_radial(graph, RadialLayout.radial_defaults)
-		observation = match result {
-			Ok(value) => List.len(value.layout.positions) + List.len(value.layout.routes) + List.len(value.rings)
-			Err(problems) => List.len(problems)
+		match result {
+			Ok(value) => GeometryHash.layout(Measure.finish!(List.len(value.layout.positions) + List.len(value.layout.routes) + List.len(value.rings)), value.layout)
+			Err(_) => crash "valid layout benchmark input was rejected"
 		}
-		Measure.finish!(observation)
 	} else if family == "constrained" and operation == "project" {
 		example = Generators.projection(n, fixture)
 		settings = { ..Constrained.default_settings, mode: Pivots(1), max_iterations: 0 }
 		_ = Measure.start!({})
 		result = Constrained.layout(example.input, settings, example.args)
-		observation = match result {
-			Ok(value) if value.unsatisfied.is_empty() => value.layout.positions.len()
+		match result {
+			Ok(value) if value.unsatisfied.is_empty() => GeometryHash.layout(Measure.finish!(value.layout.positions.len()), value.layout)
 			_ => crash "invalid rule projection"
 		}
-		Measure.finish!(observation)
 	} else if family == "constrained" {
 		if operation.starts_with("align_") or operation.starts_with("gap_") {
 			s = Generators.path_rules(graph, operation)
 			_ = Measure.start!({})
 			value = Constrained.layout(s.input, s.settings, Constrained.default_run)
-			return Measure.finish!(
-				match value {
-					Ok(placed) => placed.layout.positions.len() + placed.unsatisfied.len()
-					Err(_) => crash "invalid path rules"
-				},
-			)
+			return match value {
+				Ok(placed) => GeometryHash.layout(Measure.finish!(placed.layout.positions.len() + placed.unsatisfied.len()), placed.layout)
+				Err(_) => crash "invalid path rules"
+			}
 		}
 		input = { graph, constraints: [] }
 		settings = {
@@ -260,21 +250,20 @@ run_case! = |family, operation, source, fixture, n, seed| {
 		}
 		_ = Measure.start!({})
 		result = Constrained.layout(input, settings, { ..Constrained.default_run, seed: seed.to_u32_wrap() })
-		observation = match result {
-			Ok(value) => value.layout.positions.len() + value.layout.routes.len() + value.convergence.iterations
-			Err(problems) => List.len(problems)
+		match result {
+			Ok(value) => GeometryHash.layout(Measure.finish!(value.layout.positions.len() + value.layout.routes.len() + value.convergence.iterations), value.layout)
+			Err(_) => crash "valid layout benchmark input was rejected"
 		}
-		Measure.finish!(observation)
 	} else if family == "overlap" {
 		input = Generators.overlap(fixture, n)
 		_ = Measure.start!({})
 		result = Overlap.remove(input.positions, input.sizes, input.gap)
-		Measure.finish!(result.len())
+		GeometryHash.points(Measure.finish!(result.len()), result)
 	} else if family == "pack" {
 		boxes = Generators.boxes(fixture, n)
 		_ = Measure.start!({})
 		result = Pack.pack(boxes, Pack.default_settings)
-		Measure.finish!(result.positions.len() + result.bounds.width.to_u64_wrap())
+		GeometryHash.points(Measure.finish!(result.positions.len() + result.bounds.width.to_u64_wrap()), result.positions)
 	} else if family == "compound" {
 		boxes = List.repeat({ width: 24, height: 16 }, n)
 		children = List.repeat(0, n).map_with_index(|_, i| Node(i))
@@ -282,11 +271,10 @@ run_case! = |family, operation, source, fixture, n, seed| {
 		input = { ..Compound.default_input, graph: { nodes: boxes, edges: [] }, root }
 		_ = Measure.start!({})
 		result = Compound.layout(input, Compound.default_run)
-		observation = match result {
-			Ok(value) => value.layout.positions.len() + value.groups.len()
-			Err(problems) => problems.len()
+		match result {
+			Ok(value) => GeometryHash.layout(Measure.finish!(value.layout.positions.len() + value.groups.len()), value.layout)
+			Err(_) => crash "valid layout benchmark input was rejected"
 		}
-		Measure.finish!(observation)
 	} else if family == "metrics_separation" {
 		boxes = Generators.separation(fixture, n)
 		_ = Measure.start!({})
@@ -312,7 +300,7 @@ run_case! = |family, operation, source, fixture, n, seed| {
 		_ = Measure.start!({})
 		match Route.layout(input, settings) {
 			Ok(value) => {
-				measured = Measure.finish!(value.layout.routes.len() + value.layout.positions.len())
+				measured = GeometryHash.layout(Measure.finish!(value.layout.routes.len() + value.layout.positions.len()), value.layout)
 				if fixture == "loop_blocked" or fixture == "loop_clear" {
 					RouteCases.check_loops(input, value.layout.routes)
 				} else if fixture.starts_with("jog_") {
@@ -358,7 +346,7 @@ main! = |args| {
 	line = Str.join_with(
 		[
 			telemetry,
-			\\,"family":"${family}","operation":"${operation}","fixture":"${fixture}","n":${n.to_str()},"m":${m.to_str()},"digest":${Str.count_utf8_bytes(telemetry).to_str()}}
+			\\,"family":"${family}","operation":"${operation}","fixture":"${fixture}","n":${n.to_str()},"m":${m.to_str()}}
 		],
 		"",
 	)

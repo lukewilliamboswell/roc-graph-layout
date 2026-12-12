@@ -211,8 +211,8 @@ sample! = |binary, case, index| {
 		Ok(value) => value
 		Err(Missing) => return malformed("the measurement has no observation")
 	}
-	# The observation is computed from the complete result after the timed
-	# operation; it is also recorded as `digest`, the field comparisons use.
+	# Keep the result count in both fields for readers of existing
+	# reports. Geometry-producing operations also return geometry_hash.
 	Ok(
 		[
 			("digest", observation),

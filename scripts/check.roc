@@ -161,6 +161,7 @@ check_benchmarks! = || {
 	Script.section!("Benchmarks, smoke rung")?
 	roc = Script.roc!()?
 	roc.run!(["test", "benchmarks/bench_families.roc", "--opt=dev"])?
+	roc.run!(["test", "benchmarks/main.roc", "--opt=dev"])?
 	match Headers.dependency(Path.read_utf8!("benchmarks/main.roc")?, Release.shorthand) {
 		Ok("../package/main.roc") => {}
 		_ => return Script.fail!("benchmarks/main.roc: the app header must declare ${Release.shorthand}: \"../package/main.roc\"")

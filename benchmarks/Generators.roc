@@ -283,14 +283,27 @@ Generators := [].{
 		)
 	}
 
-	## Use the same chain and straight routing for each preparation
-	## control. Edges and all nodes except the last have matching indices.
-	chain_metadata = |g, operation| {
+	## Use straight routing for preparation controls. For the chain
+	## cases edges and all nodes except the last have matching indices.
+	preparation = |g, operation| {
 		ids = Generators.indices(g.edges.len())
 		base = { ..Layered.default_input, graph: g }
 		straight = { ..Layered.default_settings, routing: Straight }
 		match operation {
 			"prepare_plain" => { input: base, settings: straight }
+			"prepare_tenths" | "prepare_mixed_tenths" => {
+				edge_weights = ids.map(
+					|edge| {
+						edge,
+						weight: if operation == "prepare_tenths" {
+							0.1
+						} else {
+							(edge % 10 + 1).to_f64() / 10
+						},
+					},
+				)
+				{ input: { ..base, edge_weights }, settings: straight }
+			}
 			"prepare_pins" => { input: base, settings: { ..straight, pins: ids.map(|node| { node, x: 0, y: node.to_f64() * 100 }) } }
 			"prepare_boundaries" => { input: { ..base, boundaries: ids.map(|node| { node, outline: Rectangle }) }, settings: straight }
 			"prepare_attachments" => { input: { ..base, attachments: ids.join_map(|edge| [{ edge, endpoint: From, attachment: Automatic }, { edge, endpoint: To, attachment: Automatic }]) }, settings: straight }
@@ -359,11 +372,31 @@ Generators := [].{
 		{ input: { graph: g, constraints }, settings: { ..Constrained.default_settings, pins, max_iterations: 0 } }
 	}
 
+	## Repeated positions can be adjacent in the input or a half-list apart.
+	## A single outlier keeps a pile of coincident nodes in a nonempty region.
+	force_hints = |n, operation| Generators.indices(n).map(
+		|i| Geom.point(
+			match operation {
+				"hinted_pairs" => (i % (n // 2).max(1)).to_f64()
+				"hinted_neighbors" => (i // 2).to_f64()
+				"hinted_distinct" => i.to_f64()
+				"hinted_outlier" if i + 1 == n => 1
+				_ => 0
+			},
+			0,
+		),
+	)
+
 	## Reverse the order of the rules separately from their direction.
 	## In the cascade the last rule invalidates the preceding gaps.
 	projection = |n, shape| {
 		ids = Generators.indices(n)
-		constraints = ids.drop_first(1).map(
+		span = if shape == "cascade_dual" {
+			(n // 2).max(1)
+		} else {
+			n.max(1)
+		}
+		chain = ids.drop_first(1).keep_if(|j| j % span != 0).map(
 			|j| {
 				(first, second) = if shape == "reverse" {
 					(n - j - 1, n - j)
@@ -376,17 +409,33 @@ Generators := [].{
 				}
 				gap = if shape == "fractional" {
 					0.1.F64
-				} else if shape == "cascade" and j + 1 == n {
-					n.to_f64()
+				} else if shape == "cascade_tail" {
+					if j + 2 == n {
+						n.to_f64()
+					} else {
+						1
+					}
+				} else if shape.starts_with("cascade") and (j + 1) % span == 0 {
+					span.to_f64()
 				} else {
 					1
 				}
 				Separate({ axis: X, first, second, gap })
 			},
 		)
+		# A slack rule at either end keeps the whole range in a naive scan.
+		constraints = if shape == "cascade_head" and n >= 2 {
+			chain.append(Separate({ axis: X, first: 0, second: n - 1, gap: 2 }))
+		} else {
+			chain
+		}
 		hints = ids.map(
 			|i| Geom.point(
-				if shape == "cascade" {
+				if shape == "cascade_head" and i == 0 {
+					0 - n.to_f64()
+				} else if shape == "cascade_tail" and i + 1 == n {
+					n.to_f64() * 4
+				} else if shape.starts_with("cascade") {
 					i.to_f64()
 				} else {
 					0
@@ -447,7 +496,29 @@ Generators := [].{
 	## Alternate box sizes so the largest extent alone cannot prove
 	## clearance. Each close pair resolves on one of the two axes.
 	overlap = |name, n| {
-		if name == "column_groups" or name == "column_chain" or name == "column_shuffled" {
+		if name.starts_with("pile_") {
+			ids = Generators.indices(n)
+			centers = ids.map(
+				|i| Geom.point(
+					match name {
+						"pile_two" => (i % 2).to_f64() * 16384
+						"pile_many" => (i // 8).to_f64() * 64
+						_ => 0
+					},
+					0,
+				),
+			)
+			sizes = ids.map(
+				|i| match name {
+					"pile_width" => { width: 24 + (i % 7).to_f64(), height: 12.F64 }
+					"pile_height" => { width: 12, height: 24 + (i % 7).to_f64() }
+					"pile_ordered" => { width: 24, height: 12 + (n - i).to_f64() / n.to_f64() }
+					"pile_many" | "pile_two" | "pile_fixed" => { width: 24, height: 12 }
+					_ => crash "unknown pile fixture"
+				},
+			)
+			{ positions: centers, sizes, gap: 1.F64 }
+		} else if name == "column_groups" or name == "column_chain" or name == "column_shuffled" {
 			# The ladder uses powers of two. The odd stride permutes every box.
 			ids = if name == "column_shuffled" {
 				Generators.indices(n).map(|i| i * 157 % n)

@@ -61,6 +61,8 @@ target = Star.suite([
 	rank("tree", doubling),
 	rank("grid", doubling),
 	rank("dag", doubling),
+	weighted_rank("tenths"),
+	weighted_rank("mixed tenths"),
 	rank("dense", doubling),
 	rank("deep", doubling),
 	rank("longspan", small),
@@ -303,6 +305,27 @@ rank = |shape, cases| Bench.workload({
 		{ count: g.count, oriented: LayeredRank.orient(g.count, g.edges).edges }
 	},
 	run: |s| LayeredRank.rank(s.count, s.oriented, [], []).len(),
+})
+
+## A tenth cannot be represented exactly in binary. Hold the DAG
+## fixed and vary how its edge weights accumulate across a cut.
+weighted_rank : Str -> Target
+weighted_rank = |shape| Bench.workload({
+	name: "rank dag ${shape}",
+	max_growth: Linear,
+	cases: large,
+	setup: |n| {
+		g = graph("dag", n)
+		weights = g.edges.map_with_index(
+			|_, i| if shape == "tenths" {
+				0.1.F64
+			} else {
+				(i % 10 + 1).to_f64() / 10
+			},
+		)
+		{ count: g.count, edges: g.edges, weights }
+	},
+	run: |s| LayeredRank.rank(s.count, s.edges, s.weights, []).len(),
 })
 
 ## Keep the source-size limit and independently check that emitting the

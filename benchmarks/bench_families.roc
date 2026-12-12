@@ -67,6 +67,9 @@ target = Star.suite([
 	projection("fractional"),
 	projection("inward"),
 	projection("cascade"),
+	projection("cascade_head"),
+	projection("cascade_tail"),
+	projection("cascade_dual"),
 	exact("disconnected", 1),
 	exact("edgeless", 1),
 	exact("path", 0),
@@ -165,6 +168,12 @@ target = Star.suite([
 	force_case("coincident hints", "star", True, 1),
 	force_case("star, zero iterations", "star", False, 0),
 	force_case("star, one iteration", "star", False, 1),
+	force_hints("edgeless", "hinted_one"),
+	force_hints("edgeless", "hinted_budget"),
+	force_hints("star", "hinted_pairs"),
+	force_hints("star", "hinted_neighbors"),
+	force_hints("star", "hinted_distinct"),
+	force_hints("star", "hinted_outlier"),
 	Bench.workload({
 		name: "stress path, one iteration",
 		max_growth: Linear,
@@ -192,6 +201,12 @@ target = Star.suite([
 	mixed_overlap("row_moved"),
 	mixed_overlap("column_moved"),
 	mixed_overlap("grid_fraction"),
+	mixed_overlap("pile_fixed"),
+	mixed_overlap("pile_width"),
+	mixed_overlap("pile_height"),
+	mixed_overlap("pile_ordered"),
+	mixed_overlap("pile_two"),
+	mixed_overlap("pile_many"),
 	Bench.workload({ name: "overlap pileup", cases: small, setup: |n| { positions: Generators.positions("pileup", n), sizes: List.repeat({ width: 24, height: 16 }, n) }, run: |i| Overlap.remove(i.positions, i.sizes, 4).len(), max_growth: Linear }),
 	pack("equal"),
 	pack("ordered"),
@@ -395,7 +410,11 @@ projection = |shape| Bench.workload({
 		"project ${shape} rules"
 	},
 	max_growth: Linear,
-	cases: small,
+	cases: if shape.starts_with("cascade") {
+		[250, 500, 1000, 2000, 4000, 8000]
+	} else {
+		small
+	},
 	setup: |n| Generators.projection(n, shape),
 	run: |s| match Constrained.layout(s.input, { ..Constrained.default_settings, mode: Pivots(1), max_iterations: 0 }, s.args) {
 		Ok(value) if value.unsatisfied.is_empty() => value.layout.positions.len()
@@ -422,6 +441,8 @@ mixed_overlap = |shape| Bench.workload({
 	max_growth: Linear,
 	cases: if shape.ends_with("_outlier") or shape.ends_with("_moved") or shape == "grid_fraction" or shape.starts_with("pairs") {
 		[125, 250, 500, 1000, 2000, 4000, 8000]
+	} else if shape.starts_with("pile_") {
+		[64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384]
 	} else if shape.starts_with("column_") {
 		[64, 128, 256, 512, 1024]
 	} else {
@@ -590,12 +611,43 @@ force_case = |name, fixture, hinted, iterations| Bench.workload({
 	run: |s| ForceLayout.place_force(s.prepared, { ..ForceLayout.force_default_run, hints: s.hints }).positions.len(),
 })
 
+force_hints : Str, Str -> Target
+force_hints = |fixture, operation| Bench.workload({
+	name: "force ${fixture} ${operation}",
+	max_growth: if fixture == "edgeless" or operation == "hinted_outlier" {
+		Linear
+	} else {
+		NLogN
+	},
+	cases: if fixture == "edgeless" {
+		[500, 1000, 2000, 4000, 8000]
+	} else {
+		[2000, 4000, 8000, 16000]
+	},
+	setup: |n| {
+		g = Generators.graph(fixture, n, 0)
+		iterations = if operation == "hinted_budget" {
+			n
+		} else {
+			1.U64
+		}
+		match ForceLayout.prepare_force(g, { ..ForceLayout.force_defaults, max_iterations: iterations }) {
+			Ok(prepared) => { prepared, hints: Generators.force_hints(n, operation) }
+			Err(_) => crash "invalid force input"
+		}
+	},
+	run: |s| {
+		result = ForceLayout.place_force(s.prepared, { ..ForceLayout.force_default_run, hints: s.hints })
+		result.positions.len() + result.convergence.iterations
+	},
+})
+
 metadata : Str -> Target
 metadata = |name| Bench.workload({
 	name: "prepare chain ${name}",
 	max_growth: Linear,
 	cases: small,
-	setup: |n| Generators.chain_metadata(Generators.graph("chain", n, 0), "prepare_${name}"),
+	setup: |n| Generators.preparation(Generators.graph("chain", n, 0), "prepare_${name}"),
 	run: |s| match Layered.prepare(s.input, s.settings) {
 		Ok(_) => 1
 		Err(_) => crash "invalid chain metadata"

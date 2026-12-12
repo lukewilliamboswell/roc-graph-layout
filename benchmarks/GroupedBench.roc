@@ -1,5 +1,6 @@
 import layout.Layered
 import pf.Measure
+import GeometryHash
 import GroupedCases
 
 GroupedBench :: {}.{
@@ -15,17 +16,16 @@ GroupedBench :: {}.{
 				Ok(prepared) => {
 					_ = Measure.start!({})
 					result = Layered.layout_grouped_prepared(prepared, args)
-					Measure.finish!(result.nodes.len() + result.layout.routes.len() + result.groups.len())
+					GeometryHash.layout(Measure.finish!(result.nodes.len() + result.layout.routes.len() + result.groups.len()), result.layout)
 				}
 			}
 		} else {
 			_ = Measure.start!({})
 			result = Layered.layout_grouped(input, settings, args)
-			observation = match result {
-				Ok(value) => value.nodes.len() + value.layout.routes.len() + value.groups.len() + value.end_label_placements.len()
-				Err(_) => crash "valid grouped benchmark input was rejected"
+			match result {
+				Ok(value) => GeometryHash.layout(Measure.finish!(value.nodes.len() + value.layout.routes.len() + value.groups.len() + value.end_label_placements.len()), value.layout)
+				Err(_) => crash "valid layout benchmark input was rejected"
 			}
-			Measure.finish!(observation)
 		}
 	}
 }

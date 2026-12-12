@@ -27,7 +27,14 @@ Measurement excludes fixture creation and reporting. Inspect
 sizes in its series. The command fails if any sample fails.
 
 Both tiers check that all repeats agree on the result count and allocation
-counters. The scale tier also compares median bytes requested per unit
+counters. For placement cases, `geometry_hash` fingerprints the returned
+positions in source order. For full layouts it also includes bounds, route
+types, bend points and curve handles. The harness computes this value after
+timing stops and rejects nonfinite coordinates. A changed fingerprint
+fails a repeat and appears in comparisons between revisions. A matching
+fingerprint alone cannot establish that a route clears every obstacle.
+
+The scale tier also compares median bytes requested per unit
 of input, such as a node or route. It fails when a larger case exceeds
 twice the smallest case's rate. Only the grouped zero-work controls skip
 this comparison. A repeated copy can exceed this limit even when
@@ -47,6 +54,9 @@ stress iterations, so projection has to do the work. The
 | Does rule order change the cost of alignment? | Compare `constrained-align-forward` and `constrained-align-reverse` with `constrained-align-hub`. All three align every node on the path. The hub always names node zero second. |
 | How far does one pin move a bound? | Compare `constrained-gap-first` with `constrained-gap-first-reverse`, `constrained-gap-last` and `constrained-gap-unpinned`. The gaps are identical. The first two apply them in opposite orders. |
 | How much work does one force iteration add? | `force-star-zero` and `force-star` start with the same prepared star and seed. Only the second runs the simulation. |
+| Does a large iteration limit cost anything after convergence? | Compare `force-isolated-one` with `force-isolated-budget`. Every node has its own component. Each converges in one iteration. |
+| Do repeated starting positions add unnecessary tree levels? | Compare `force-hints-distinct`, `force-hints-pairs` and `force-hints-neighbors`. The two paired cases change insertion order. In `force-hints-outlier` all but one starting position coincide. |
+| Do fractional edge weights slow down ranking? | Compare `layered-dag-tenths` with `layered-dag-mixed-tenths`. The first uses 0.1 everywhere. The second cycles from 0.1 to 1 by tenths. |
 | Can removing a bend send an edge through a node? | `route-jog-blocked` checks every segment against the nearby node. Compare with `route-jog-clear`, which moves that node, and `route-jog-unguided`, which removes the guide. |
 | Does a loop turn before its neighbor? | `route-loop-blocked` places another node across the approach to a lane. `route-loop-clear` moves it farther away. The scale check verifies both ports and the clearance after it stops timing. |
 | How expensive is sharing a port? | Compare `route-shared-port` with its `-no-refinement`, `-no-penalty` and `-no-gap` variants. Each changes one setting on the same set of edges. |
@@ -62,6 +72,8 @@ stress iterations, so projection has to do the work. The
 | Do exact distances cost time for unreachable pairs? | Compare `constrained-disconnected` with `constrained-edgeless`. The `constrained-path-zero` control has one component and skips the distance table. |
 | Does clearing overlaps dominate disconnected layouts? | `stress-disconnected-exact` stops after preparation and placement. `stress-disconnected-exact-layout` includes overlap removal and routing. `stress-disconnected-pivots-layout` runs the same layout with 16 pivots. |
 | Which projection rules cause repeated merges? | `constrained-backward` reverses the direction of every gap. `constrained-fractional` also changes the gap to 0.1. In `constrained-inward` every rule points to the same node. In `constrained-cascade` the last gap forces earlier nodes to move. |
+| Does the solver keep revisiting satisfied rules? | `constrained-cascade-head` and `constrained-cascade-tail` add a satisfied rule at either end of the scan. `constrained-cascade-dual` puts two independent chains in the same solve. |
+| Do piled boxes need a rule for every pair? | Compare `overlap-pile-fixed` with `overlap-pile-width` and `overlap-pile-height`. The ordered case varies the dimension along which boxes move. The two-pile and many-pile cases test independent stacks. |
 | Which input rules make preparation expensive? | Compare `prepare-chain-plain` with `prepare-chain-pins`, `prepare-chain-boundaries`, `prepare-chain-attachments` and `prepare-chain-nonranking`. |
 | Does preserving a previous drawing cost more? | Compare `hints-chain-none` with `hints-chain-reflow`. The wide cases reverse the preferred order, then add a rule that conflicts with it. |
 | Does the router depend on layer guides? | `unguided-dense` and `unguided-deep` route between the positions from a straight layout. The dense cases at 1,000 and 1,250 nodes exercise long detours. |

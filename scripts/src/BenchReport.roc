@@ -49,6 +49,14 @@ BenchReport := [].{
 			return Err(InvalidSamples("incomplete samples for ${case.id}"))
 		}
 		first = rows.first() ?? return Err(InvalidSamples("missing samples for ${case.id}"))
+		# Preparation and scalar measurements produce no geometry. If
+		# any repeat has a fingerprint, every repeat must have one.
+		if rows.any(|r| BenchJson.get(r, "geometry_hash") != Err(Missing)) {
+			hash = BenchJson.count(first, "geometry_hash") ?? return Err(InvalidSamples("missing or invalid geometry hash for ${case.id}"))
+			if rows.drop_first(1).any(|r| BenchJson.count(r, "geometry_hash") != Ok(hash)) {
+				return Err(InvalidSamples("geometry changed between samples for ${case.id}"))
+			}
+		}
 		for key in ["observation", "alloc_calls", "realloc_calls", "dealloc_calls", "bytes_requested", "bytes_released", "peak_extra_bytes"] {
 			value = BenchJson.count(first, key) ?? return Err(InvalidSamples("missing or invalid ${key} for ${case.id}"))
 			if rows.drop_first(1).any(|r| BenchJson.count(r, key) != Ok(value)) {
@@ -202,7 +210,12 @@ compare_samples = |id, x, y| {
 	if compatible {
 		time = 100.0 * (number(y, "elapsed_ns") / number(x, "elapsed_ns") - 1.0)
 		requested = 100.0 * (number(y, "bytes_requested") / number(x, "bytes_requested").max(1.0) - 1.0)
-		"${id}: time ${BenchFormat.signed(time, 1)}%, requested ${BenchFormat.signed(requested, 1)}%"
+		change = match (BenchJson.count(x, "geometry_hash"), BenchJson.count(y, "geometry_hash")) {
+			(Ok(a), Ok(b)) if a != b => ", geometry changed"
+			(Ok(_), Err(_)) | (Err(_), Ok(_)) => ", geometry unavailable for one revision"
+			_ => ""
+		}
+		"${id}: time ${BenchFormat.signed(time, 1)}%, requested ${BenchFormat.signed(requested, 1)}%${change}"
 	} else {
 		"${id}: incompatible environments"
 	}
@@ -283,7 +296,14 @@ expect {
 expect {
 	case = { id: "a", series: "s", tier: "smoke", family: "tree_tidy", operation: "one_call", source: "generated", fixture: "star", size: "1", seed: "0", warmups: 0, samples: 2, timeout_ms: 1 }
 	same = ["observation", "alloc_calls", "realloc_calls", "dealloc_calls", "bytes_released"].fold(row("a", "s", "1", "5"), |r, k| BenchJson.set(r, k, Num("1")))
+	drawing = BenchJson.set(same, "geometry_hash", Num("18446744073709551615"))
+	moved = BenchJson.set(same, "geometry_hash", Num("1"))
 	BenchReport.check_samples(case, [same, BenchJson.set(same, "elapsed_ns", Num("100"))]) == Ok({})
+		and BenchReport.check_samples(case, [drawing, drawing]) == Ok({})
+		and BenchReport.check_samples(case, [drawing, moved]) == Err(InvalidSamples("geometry changed between samples for a"))
+		and BenchReport.check_samples(case, [same, drawing]) == Err(InvalidSamples("missing or invalid geometry hash for a"))
+		and compare_samples("a", drawing, moved).ends_with(", geometry changed")
+		and compare_samples("a", same, moved).ends_with(", geometry unavailable for one revision")
 		and BenchReport.check_samples(case, [same, BenchJson.set(same, "bytes_requested", Num("11"))]) == Err(InvalidSamples("bytes_requested changed between samples for a"))
 		and BenchReport.check_samples({ ..case, tier: "scale" }, [same, BenchJson.set(same, "observation", Num("9"))]) == Err(InvalidSamples("observation changed between samples for a"))
 		and BenchReport.check_samples(case, [same]) == Err(InvalidSamples("incomplete samples for a"))
