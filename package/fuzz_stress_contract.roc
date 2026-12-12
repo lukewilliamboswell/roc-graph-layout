@@ -15,6 +15,23 @@ finite_point = |p| F64.is_finite(p.x) and F64.is_finite(p.y)
 check_distances = |graph, unit| {
 	n = graph.nodes.len()
 	adj = Paths.adjacency(n, graph.edges)
+	# Derive each neighbor list directly from the original edges.
+	# The BFS reference below also depends on this index.
+	for i in 0..<n {
+		var $neighbors = []
+		for edge in graph.edges {
+			if edge.from != edge.to {
+				if edge.from == i {
+					$neighbors = $neighbors.append(edge.to)
+				} else if edge.to == i {
+					$neighbors = $neighbors.append(edge.from)
+				}
+			}
+		}
+		if Paths.neighbors_of(adj, i) != $neighbors {
+			crash "neighbor order differs from edge order"
+		}
+	}
 	table = StressKernel.exact_table(adj, unit, Paths.components(adj))
 	var $terms = 0.F64
 	for i in 0..<n {

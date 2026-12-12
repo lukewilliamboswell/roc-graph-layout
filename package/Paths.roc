@@ -21,53 +21,40 @@ Paths :: {}.{
 	## defensively so every well-typed input yields a valid structure.
 	adjacency : U64, List({ from : U64, to : U64 }) -> Paths.Adjacency
 	adjacency = |node_count, edges| {
-		kept = edges.fold(
-			[],
-			|acc, edge| {
-				if edge.from < node_count and edge.to < node_count and edge.from != edge.to {
-					acc.append(edge)
-				} else {
-					acc
-				}
-			},
-		)
-
-		degrees = kept.fold(
-			List.repeat(0, node_count),
-			|acc, edge| {
-				from_degree = (acc.get(edge.from) ?? 0) + 1
-				bumped = acc.set(edge.from, from_degree) ?? []
-				to_degree = (bumped.get(edge.to) ?? 0) + 1
-				bumped.set(edge.to, to_degree) ?? []
-			},
-		)
-
-		offsets = degrees.fold(
-			{ list: [0], total: 0 },
-			|acc, degree| {
-				total = acc.total + degree
-				{ list: acc.list.append(total), total: total }
-			},
-		).list
-
-		# Cursors start at each node's offset and advance as its slots fill.
-		start_cursors = Paths.indices_up_to(node_count).map(|i| offsets.get(i) ?? 0)
-		total_slots = offsets.get(node_count) ?? 0
-
-		filled = kept.fold(
-			{ slots: List.repeat(0, total_slots), cursors: start_cursors },
-			|state, edge| {
-				from_slot = state.cursors.get(edge.from) ?? 0
-				slots_a = state.slots.set(from_slot, edge.to) ?? []
-				cursors_a = state.cursors.set(edge.from, from_slot + 1) ?? []
-				to_slot = cursors_a.get(edge.to) ?? 0
-				slots_b = slots_a.set(to_slot, edge.from) ?? []
-				cursors_b = cursors_a.set(edge.to, to_slot + 1) ?? []
-				{ slots: slots_b, cursors: cursors_b }
-			},
-		)
-
-		{ offsets: offsets, neighbors: filled.slots }
+		# Store each node's degree in its end slot. Replace it with
+		# the start of the node's range, then advance it once for
+		# each neighbor. The final cursors are the offsets we return.
+		var $offsets = List.repeat(0.U64, node_count + 1)
+		for edge in edges {
+			if edge.from < node_count and edge.to < node_count and edge.from != edge.to {
+				a = edge.from + 1
+				b = edge.to + 1
+				$offsets = $offsets.set(a, ($offsets.get(a) ?? 0) + 1) ?? []
+				$offsets = $offsets.set(b, ($offsets.get(b) ?? 0) + 1) ?? []
+			}
+		}
+		var $total = 0.U64
+		for i in 1..<(node_count + 1) {
+			degree = $offsets.get(i) ?? crash "missing degree"
+			$offsets = $offsets.set(i, $total) ?? []
+			$total = $total + degree
+		}
+		var $neighbors = List.repeat(0.U64, $total)
+		# Both passes admit the same edges in source order. Every
+		# write therefore consumes a slot reserved by the first pass.
+		for edge in edges {
+			if edge.from < node_count and edge.to < node_count and edge.from != edge.to {
+				a = edge.from + 1
+				b = edge.to + 1
+				from_slot = $offsets.get(a) ?? crash "missing source cursor"
+				to_slot = $offsets.get(b) ?? crash "missing destination cursor"
+				$neighbors = $neighbors.set(from_slot, edge.to) ?? []
+				$neighbors = $neighbors.set(to_slot, edge.from) ?? []
+				$offsets = $offsets.set(a, from_slot + 1) ?? []
+				$offsets = $offsets.set(b, to_slot + 1) ?? []
+			}
+		}
+		{ offsets: $offsets, neighbors: $neighbors }
 	}
 
 	## Node count recovered from the offsets list, tolerating an empty list.
@@ -297,4 +284,12 @@ expect {
 expect {
 	adj = Paths.adjacency(8, [{ from: 6, to: 2 }, { from: 2, to: 0 }, { from: 0, to: 6 }, { from: 1, to: 7 }, { from: 7, to: 1 }])
 	Paths.components(adj) == { labels: [0, 1, 0, 2, 3, 4, 0, 1], count: 5 }
+}
+
+## Reverse endpoints, duplicates and skipped edges must leave the
+## same neighbor order at each endpoint, including empty ranges.
+expect {
+	edges = [{ from: 3, to: 0 }, { from: 3, to: 5 }, { from: 0, to: 0 }, { from: 2, to: 3 }, { from: 4, to: 0 }, { from: 0, to: 3 }, { from: 9, to: 2 }]
+	Paths.adjacency(5, edges) == { offsets: [0, 3, 3, 4, 7, 8], neighbors: [3, 4, 3, 3, 0, 2, 0, 0] }
+		and Paths.adjacency(0, edges) == { offsets: [0], neighbors: [] }
 }

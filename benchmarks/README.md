@@ -90,7 +90,7 @@ build inputs.
 
 The targets use the published [roc-star 0.10.0 platform](https://github.com/lukewilliamboswell/roc-star/releases/tag/0.10.0).
 Run `blueprint run star` for a smoke check. Use `blueprint run star -- growth`
-to measure all three suites at their declared sizes. It runs each case
+to measure all four suites at their declared sizes. It runs each case
 three to five times with a 120-second timeout and saves a `bench.json`
 per suite in `.roc-star/growth/`. The command checks the growth limits
 declared by the workloads when instruction counters are available.
@@ -111,6 +111,7 @@ roc build --opt=speed --debug package/bench_layered.roc --output=layered-bench
 
 | Target | Cases |
 | --- | --- |
+| [Graph paths](../package/bench_paths.roc) | Building the adjacency index and finding components in a prepared index, including parallel edges, self-loops and a graph with no edges |
 | [Layered](../package/bench_layered.roc) | One-call layouts and separate ranking, ordering, placement and routing phases by node count |
 | [Coordinated flows](../package/bench_flow.roc) | Chains and wide flows by edge count, including a label-free control |
 | [Layout families](bench_families.roc) | Public operations on generated fixtures, including nested groups, model order, end labels, tree depth, ring order, solver iterations, packing, overlap and routing |
