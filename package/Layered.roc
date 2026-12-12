@@ -280,7 +280,10 @@ LayeredInternals :: {}.{
 		}
 		# Every real and virtual node occurs exactly once.
 		count = layers.fold(0, |total, layer| total + layer.len())
-		at = LayeredPlace.positions(count, layers)
+		LayeredInternals.precedences_hold_at(LayeredPlace.positions(count, layers), precedences)
+	}
+
+	precedences_hold_at = |at, precedences| {
 		precedences.all(
 			|rule| at.layer_of.get(rule.before) != at.layer_of.get(rule.after)
 				or (at.pos.get(rule.before) ?? 0) < (at.pos.get(rule.after) ?? 0),
@@ -297,22 +300,43 @@ LayeredInternals :: {}.{
 		if hard.is_empty() {
 			return preferred
 		}
+		# Start with a topological order of the hard rules. A path
+		# back to a candidate's start cannot run past its interval.
+		# Cross-layer attachment rules can form a cycle globally, in
+		# which case all nodes share one position and we search freely.
+		edges = hard.map(|rule| { from: rule.before, to: rule.after })
+		positions = match EdgeIndex.topological_order(node_count, edges, EdgeIndex.build(node_count, edges, True)) {
+			Ok(order) => LayeredPlace.positions(node_count, [order]).pos
+			Err(Cyclic) => List.repeat(0, node_count)
+		}
+		# A backward link joins the intervals it spans. Every accepted
+		# edge stays within its interval or points to a later one.
+		# Links to larger positions lead to the rightmost member.
+		var $end = LayeredInternals.indices_up_to(node_count)
+		rules = hard.concat(preferred)
 		# Each head and link is a one-based index into the accepted rules.
 		# Reuse the queue and visit marks between reachability queries.
 		var $heads = List.repeat(0.U64, node_count)
-		var $links = List.with_capacity(hard.len() + preferred.len())
-		var $accepted = List.with_capacity(hard.len() + preferred.len())
+		var $links = List.with_capacity(rules.len())
+		var $accepted = List.with_capacity(rules.len())
 		var $seen = List.repeat(0.U64, node_count)
 		var $queue = List.repeat(0.U64, node_count)
 		var $stamp = 0.U64
-		for rule in hard.concat(preferred) {
+		for rule in rules {
 			source = rule.after
 			$stamp = $stamp + 1
 			stamp = $stamp
 			var $blocked = False
 			if stamp > hard.len() {
+				from = positions.get(rule.before) ?? crash "precedence start"
+				to = positions.get(source) ?? crash "precedence end"
+				var $limit = from
+				while ($end.get($limit) ?? 0) > $limit {
+					$limit = $end.get($limit) ?? crash "interval end"
+				}
+				$end = $end.set(from, $limit) ?? []
 				$blocked = source == rule.before
-				if ($heads.get(source) ?? 0) != 0 {
+				if to <= $limit and ($heads.get(source) ?? 0) != 0 {
 					$queue = $queue.set(0, source) ?? []
 					$seen = $seen.set(source, stamp) ?? []
 					var $head = 0.U64
@@ -326,12 +350,22 @@ LayeredInternals :: {}.{
 							$next = $links.get($next - 1) ?? 0
 							if w == rule.before {
 								$blocked = True
-							} else if ($seen.get(w) ?? 0) != stamp {
+							} else if ($seen.get(w) ?? 0) != stamp and (positions.get(w) ?? 0) <= $limit {
 								$seen = $seen.set(w, stamp) ?? []
 								$queue = $queue.set($tail, w) ?? []
 								$tail = $tail + 1
 							}
 						}
+					}
+				}
+				if !$blocked {
+					# Join each intervening root once. Follow old links
+					# to skip intervals merged by earlier preferences.
+					var $i = to
+					while $i < $limit {
+						next = $end.get($i) ?? crash "interval member"
+						$end = $end.set($i, $limit) ?? []
+						$i = next.max($i + 1)
 					}
 				}
 			}
@@ -346,9 +380,7 @@ LayeredInternals :: {}.{
 
 	## Hard ordering constraints induced by attachment-rule declaration order. For two
 	## consecutive rules on one node, their opposite endpoints must appear
-	## in the same order whenever they share a layer. Repeated stable adjacent
-	## swaps compute the deterministic closure; crossings are optimized only
-	## inside the remaining unconstrained choices.
+	## in the same order whenever they share a layer.
 	attachment_precedences = |graph, attachments| {
 		if attachments.len() < 2 {
 			return []
@@ -378,56 +410,61 @@ LayeredInternals :: {}.{
 		$rules
 	}
 
-	## Moves nodes within each layer until every precedence rule whose two
-	## nodes share that layer holds: repeated passes over the rules in order,
-	## each moving a misplaced `before` node to just ahead of its `after`
-	## node, at most `len * len` passes and stopping once a pass changes
-	## nothing. Rules between other layers leave a layer untouched.
+	## Reproduce repeated passes that move a misplaced predecessor
+	## immediately before its successor. The first node can only be
+	## overtaken by its predecessors and their own predecessors. The
+	## first rule to insert a node there makes it the new first node,
+	## so its predecessors get the same treatment starting *after*
+	## that rule, wrapping at the end of the pass. Other predecessors
+	## of the original node follow in rule order.
+	##
+	## Visit those groups depth first, emitting each node on return.
+	## An already visited node belongs to an earlier group. Each rule
+	## is inspected at most twice. A cycle has no valid permutation
+	## and is rejected by the precedence check during preparation.
 	enforce_precedences = |layers, precedences| {
 		if precedences.is_empty() {
-			layers
-		} else {
-			size = layers.fold(0, |acc, layer| layer.fold(acc, |inner, v| inner.max(v + 1)))
-			{ layer_of, pos } = LayeredPlace.positions(size, layers)
-			# Only rules whose two nodes share a layer constrain that layer.
-			pairs = precedences.map(|rule| { from: layer_of.get(rule.before) ?? layers.len(), to: layer_of.get(rule.after) ?? layers.len() })
-			by_layer = EdgeIndex.build(layers.len(), pairs, True)
-			var $pos = pos
-			var $ordered = List.with_capacity(layers.len())
-			for i in 0..<layers.len() {
-				layer = layers.get(i) ?? crash "layer index"
-				relevant = EdgeIndex.items(by_layer, i).keep_if(|j| (pairs.get(j) ?? crash "precedence index").to == i)
-				passes = layer.len() * layer.len()
-				var $cur = layer
-				var $pass = 0
-				var $changed = !relevant.is_empty()
-				while $changed and $pass < passes {
-					previous = $cur
-					for j in relevant {
-						rule = precedences.get(j) ?? crash "precedence index"
-						a = $pos.get(rule.before) ?? crash "node in layer"
-						b = $pos.get(rule.after) ?? crash "node in layer"
-						# Only this interval moves. Keep its inverse map in sync
-						# for the next rule in this pass.
-						if a > b {
-							var $k = a
-							while $k > b {
-								v = $cur.get($k - 1) ?? crash "earlier node"
-								$cur = $cur.set($k, v) ?? []
-								$pos = $pos.set(v, $k) ?? []
-								$k = $k - 1
+			return layers
+		}
+		size = layers.fold(0, |acc, layer| layer.fold(acc, |inner, v| inner.max(v + 1)))
+		at = LayeredPlace.positions(size, layers)
+		if LayeredInternals.precedences_hold_at(at, precedences) {
+			return layers
+		}
+		incoming = EdgeIndex.build(size, precedences.map(|rule| { from: rule.before, to: rule.after }), False)
+		var $seen = List.repeat(False, size)
+		var $ordered = List.with_capacity(layers.len())
+		for layer in layers {
+			var $result = List.with_capacity(layer.len())
+			var $stack = layer.rev().map(|v| Visit(v, 0))
+			while !$stack.is_empty() {
+				frame = $stack.last() ?? crash "pending precedence"
+				$stack = $stack.drop_last(1)
+				match frame {
+					Finish(v) => {
+						$result = $result.append(v)
+					}
+					Visit(v, _) if ($seen.get(v) ?? False) => {}
+					Visit(v, start) => {
+						$seen = $seen.set(v, True) ?? []
+						$stack = $stack.append(Finish(v))
+						row = EdgeIndex.items(incoming, v)
+						split = row.find_first_index(|j| j >= start) ?? 0
+						# Push the rotated row backwards for LIFO traversal.
+						for k in 0..<row.len() {
+							slot = (split + row.len() - 1 - k) % row.len()
+							j = row.get(slot) ?? crash "incoming rule"
+							u = (precedences.get(j) ?? crash "rule index").before
+							if at.layer_of.get(u) == at.layer_of.get(v) {
+								$stack = $stack.append(Visit(u, j + 1))
 							}
-							$cur = $cur.set(b, rule.before) ?? []
-							$pos = $pos.set(rule.before, b) ?? []
 						}
 					}
-					$changed = $cur != previous
-					$pass = $pass + 1
 				}
-				$ordered = $ordered.append($cur)
 			}
-			$ordered
+			$ordered = $ordered.append($result)
 		}
+		$ordered
 	}
 
 	## Position of every node inside one layer, or `None` for nodes that live
@@ -3815,4 +3852,37 @@ expect {
 	accepted = LayeredInternals.compatible_precedences(5, hard, preferred)
 	accepted == hard.concat(preferred.take_first(2)).append({ before: 0, after: 4 }) and
 		LayeredInternals.enforce_precedences([[4, 1, 2, 3, 0]], accepted) == [[0, 4, 3, 2, 1]]
+}
+
+## Pulling 1 before 0 starts with the next rule, 3 before 1, then
+## wraps to 2 before 1. Node 2 is also needed by 0 and appears once.
+expect {
+	rules = [
+		{ before: 2, after: 1 },
+		{ before: 1, after: 0 },
+		{ before: 3, after: 1 },
+		{ before: 2, after: 0 },
+		{ before: 6, after: 1 },
+		{ before: 4, after: 0 },
+		{ before: 5, after: 2 },
+	]
+	LayeredInternals.enforce_precedences([[0, 1, 2, 3, 4, 5], [6]], rules) == [[3, 5, 2, 1, 4, 0], [6]]
+}
+
+## A backward preference expands the search for a later conflict.
+## After accepting 3 before 0, the path from 1 through 3 blocks 0 before 1.
+expect {
+	hard = [{ before: 0, after: 2 }, { before: 1, after: 3 }]
+	preferred = [{ before: 3, after: 0 }, { before: 0, after: 1 }]
+	LayeredInternals.compatible_precedences(4, hard, preferred) == hard.append({ before: 3, after: 0 })
+}
+
+## Attachment rules across layers can cycle without contradicting a
+## layer's order. Check each preference against the whole reachable set.
+expect {
+	hard = [{ before: 0, after: 1 }, { before: 1, after: 0 }, { before: 1, after: 2 }]
+	preferred = [{ before: 2, after: 0 }, { before: 0, after: 3 }]
+	accepted = LayeredInternals.compatible_precedences(4, hard, preferred)
+	accepted == hard.append({ before: 0, after: 3 }) and
+		LayeredInternals.enforce_precedences([[3, 0, 2], [1]], accepted) == [[0, 3, 2], [1]]
 }
