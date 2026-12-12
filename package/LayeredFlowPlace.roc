@@ -467,7 +467,7 @@ LayeredFlowPlace :: {}.{
 		inner: List.repeat(0, size),
 		block_size: List.repeat(0, size),
 		sink: List.repeat(0, size).map_with_index(|_, i| i),
-		shift: List.repeat(0, size),
+		shift: List.repeat(if (down) F64.infinity else 0 - F64.infinity, size),
 		y: List.repeat(0, size),
 		placed: List.repeat(False, size),
 		down,
@@ -521,10 +521,12 @@ LayeredFlowPlace :: {}.{
 		var $bal = bal0
 		# Roots in layer order, as the engine's blocks map keeps them.
 		var $roots = []
+		var $seen = List.repeat(False, bal0.root.len())
 		for layer in ni.layers {
 			for n in layer {
 				r = $bal.root.get(n) ?? n
-				if !$roots.contains(r) {
+				if $seen.get(r) == Ok(False) {
+					$seen = $seen.set(r, True) ?? []
 					$roots = $roots.append(r)
 				}
 			}
@@ -589,9 +591,8 @@ LayeredFlowPlace :: {}.{
 	horizontal_compaction = |m, g, ni, bal0| {
 		size = m.nodes.len()
 		inf = if (bal0.down) F64.infinity else 0 - F64.infinity
-		bal1 = { ..bal0, sink: List.repeat(0, size).map_with_index(|_, i| i), shift: List.repeat(inf, size), placed: List.repeat(False, size), y: List.repeat(0, size) }
 		layers = if (bal0.right) ni.layers else ni.layers.rev()
-		var $c = { bal: bal1, classes: [], finished: List.repeat(False, size), queue: [] }
+		var $c = { bal: bal0, classes: [], finished: List.repeat(False, size), queue: [] }
 		for layer in layers {
 			nodes = if (bal0.down) layer else layer.rev()
 			for v in nodes {
@@ -922,7 +923,8 @@ LayeredFlowPlace :: {}.{
 		var $going = True
 		var $guard = 0
 		while $going and $guard <= bal.y.len() {
-			$y = $y.set($current, ($y.get($current) ?? 0) + delta) ?? $y
+			# Alignment links always refer to nodes in this layout.
+			$y = $y.set($current, ($y.get($current) ?? 0) + delta) ?? []
 			$current = bal.align.get($current) ?? start
 			if $current == start {
 				$going = False
@@ -1023,9 +1025,138 @@ LayeredFlowPlace :: {}.{
 		$ok
 	}
 
-	## Brandes and Köpf on one graph: sets each node's `y`.
+	## A temporary inverse map for the ports and edges of one subgraph.
+	## Slots never determine iteration order. The table is less than half
+	## full, so every search ends at the key or an empty slot.
+	Slot : { source : U64, local : U64 }
+
+	find_slot : List(Slot), U64 -> U64
+	find_slot = |table, source| {
+		var $slot = source.times_wrap(11400714819323198485) % table.len()
+		var $probes = 0.U64
+		while $probes < table.len() {
+			entry = table.get($slot) ?? crash "invalid placement slot"
+			if entry.source == source or entry.source == LayeredFlowPlace.nil {
+				return $slot
+			}
+			$slot = ($slot + 1) % table.len()
+			$probes = $probes + 1
+		}
+		crash "full placement index"
+	}
+
+	inverse : List(U64) -> List(Slot)
+	inverse = |sources| {
+		var $table = List.repeat({ source: LayeredFlowPlace.nil, local: LayeredFlowPlace.nil }, 2 * sources.len() + 1)
+		for i in 0..<sources.len() {
+			source = sources.get(i) ?? crash "missing placement index"
+			slot = LayeredFlowPlace.find_slot($table, source)
+			$table = $table.set(slot, { source, local: i }) ?? []
+		}
+		$table
+	}
+
+	local_index : List(Slot), U64 -> U64
+	local_index = |table, source| (table.get(LayeredFlowPlace.find_slot(table, source)) ?? crash "invalid placement index").local
+
+	## The four alignments need only the nodes, ports and edges of this
+	## graph. Number them in traversal order and keep the original ordering
+	## of ports and incident edges. A graph with a connection outside its
+	## layers must use the full model to preserve that connection.
+	local_model : Model, U64 -> [Some({ model : Model, sources : List(U64) }), None]
+	local_model = |m, g| {
+		graph = LayeredFlowGraph.graph(m, g)
+		var $node_count = 0.U64
+		var $port_count = 0.U64
+		for layer in graph.layers {
+			$node_count = $node_count + layer.len()
+			for n in layer {
+				$port_count = $port_count + LayeredFlowGraph.node(m, n).ports.len()
+			}
+		}
+		var $sources = List.with_capacity($node_count)
+		var $nodes = List.with_capacity($node_count)
+		var $port_sources = List.with_capacity($port_count)
+		var $owners = List.with_capacity($port_count)
+		var $layers = List.with_capacity(graph.layers.len())
+		var $edge_sources = List.with_capacity($port_count)
+		for layer in graph.layers {
+			var $layer = List.with_capacity(layer.len())
+			for source in layer {
+				n = $nodes.len()
+				node = LayeredFlowGraph.node(m, source)
+				var $ids = List.with_capacity(node.ports.len())
+				for p in node.ports {
+					port = LayeredFlowGraph.port(m, p)
+					$port_sources = $port_sources.append(p)
+					$ids = $ids.append($owners.len())
+					$owners = $owners.append(n)
+					for e in port.outgoing {
+						$edge_sources = $edge_sources.append(e)
+					}
+				}
+				$sources = $sources.append(source)
+				$nodes = $nodes.append({ ..node, ports: $ids, graph: 0 })
+				$layer = $layer.append(n)
+			}
+			$layers = $layers.append($layer)
+		}
+		port_map = LayeredFlowPlace.inverse($port_sources)
+		edge_map = LayeredFlowPlace.inverse($edge_sources)
+		var $edges = List.with_capacity($edge_sources.len())
+		for e in $edge_sources {
+			edge = LayeredFlowGraph.edge(m, e)
+			source = LayeredFlowPlace.local_index(port_map, edge.source)
+			target = LayeredFlowPlace.local_index(port_map, edge.target)
+			if source == LayeredFlowPlace.nil or target == LayeredFlowPlace.nil {
+				return None
+			}
+			$edges = $edges.append({ ..edge, source, target })
+		}
+		var $remapped = List.with_capacity($port_count)
+		for i in 0..<$port_count {
+			port = LayeredFlowGraph.port(m, $port_sources.get(i) ?? crash "missing source port")
+			node = $owners.get(i) ?? crash "missing port owner"
+			incoming = port.incoming.map(|e| LayeredFlowPlace.local_index(edge_map, e))
+			if incoming.contains(LayeredFlowPlace.nil) {
+				return None
+			}
+			outgoing = port.outgoing.map(|e| LayeredFlowPlace.local_index(edge_map, e))
+			$remapped = $remapped.append({ ..port, node, incoming, outgoing })
+		}
+		local = { ..graph, layers: $layers, nodes: [] }
+		Some({ model: { nodes: $nodes, graphs: [local], ports: $remapped, edges: $edges, loops: [] }, sources: $sources })
+	}
+
+	## Brandes and Köpf sets the transverse coordinate of each layered node.
+	## Avoid a second model for a single graph or a graph that already
+	## covers at least half the diagram. At most two can meet that cutoff.
 	brandes_koepf : Model, U64 -> Model
 	brandes_koepf = |m0, g| {
+		size = LayeredFlowGraph.graph(m0, g).layers.fold(0.U64, |n, layer| n + layer.len())
+		if size == 0 {
+			return m0
+		}
+		if size * 2 >= m0.nodes.len() {
+			return LayeredFlowPlace.place_graph(m0, g)
+		}
+		match LayeredFlowPlace.local_model(m0, g) {
+			None => LayeredFlowPlace.place_graph(m0, g)
+			Some(local) => {
+				placed = LayeredFlowPlace.place_graph(local.model, 0)
+				var $m = m0
+				for i in 0..<local.sources.len() {
+					source = local.sources.get(i) ?? crash "missing node index"
+					y = LayeredFlowGraph.node(placed, i).y
+					$m = LayeredFlowGraph.set_node($m, source, { ..LayeredFlowGraph.node($m, source), y })
+				}
+				$m
+			}
+		}
+	}
+
+	place_graph : Model, U64 -> Model
+	place_graph = |m0, g| {
 		ni = LayeredFlowPlace.info(m0, g)
 		size = m0.nodes.len()
 		kinds = [{ down: True, right: True }, { down: False, right: True }, { down: True, right: False }, { down: False, right: False }]
@@ -1185,4 +1316,21 @@ expect {
 	inner = { ..LayeredFlowGraph.blank_graph, direction: Down, parent: 0, title_width: 20, title_height: 0 }
 	m = { graphs: [outer, inner], nodes: [node], ports: [], edges: [], loops: [] }
 	LayeredFlowGraph.node(LayeredFlowPlace.margins(m, 0), 0).margin == LayeredFlowGraph.no_box
+}
+
+## The local alignment uses the same port order as the full diagram.
+## Unrelated nodes and geometry survive the scatter back to source indices.
+expect {
+	setup = test_setup("flowchart LR\n    a --> b\n    a --> c\n    a --> d\n    b --> e\n    c --> e\n    d --> e\n")
+	layered = LayeredFlowLayers.prepare(setup.model, 0, LayeredFlowLayers.features(setup.model, 0, False))
+	ordered = LayeredFlowOrder.minimize(layered, True)
+	m = LayeredFlowPlace.prepare(ordered, 0, False)
+	siblings = List.repeat({ ..LayeredFlowGraph.blank_node, graph: 1, y: 173 }, m.nodes.len() + 1)
+	input = { ..m, nodes: m.nodes.concat(siblings), graphs: m.graphs.append(LayeredFlowGraph.blank_graph) }
+	match LayeredFlowPlace.local_model(input, 0) {
+		None => False
+		Some(local) =>
+			local.model.nodes.len() == m.nodes.len()
+				and LayeredFlowPlace.brandes_koepf(input, 0) == LayeredFlowPlace.place_graph(input, 0)
+	}
 }
