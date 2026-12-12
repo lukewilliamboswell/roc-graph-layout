@@ -6,6 +6,7 @@ app [main!] {
 
 import cli.Cmd
 import cli.Duration
+import cli.Env
 import cli.OsStr
 import cli.Path
 import cli.Stdout
@@ -58,7 +59,11 @@ benchmarks = Path.utf8("benchmarks")
 build_timeout_seconds : U64
 build_timeout_seconds = 600
 
-execute! = |tier, output| {
+# Each sample starts a new process. A concurrent smoke build must never
+# replace the optimized executable between samples of a scale run.
+execute! = |tier, output| Env.with_temp_dir!(|directory| run_cases!(tier, output, directory))
+
+run_cases! = |tier, output, build_dir| {
 	if !Path.is_dir!(Path.join(benchmarks, "cases"))? {
 		return Script.fail!("benchmarks/cases does not exist: run from the repository root")
 	}
@@ -68,7 +73,7 @@ execute! = |tier, output| {
 		Err(InvalidCases(problem)) => return Script.fail!(problem)
 	}
 	opt = if (tier == "smoke") "dev" else "speed"
-	binary = build!(opt)?
+	binary = build!(opt, build_dir)?
 	meta = metadata!(opt)?
 	var $rows = []
 	var $stopped = []
@@ -119,14 +124,12 @@ execute! = |tier, output| {
 }
 
 # Build the platform host, then the benchmark executable with `opt`.
-build! = |opt| {
+build! = |opt, build_dir| {
 	zig = Script.command("zig").cmd(["build", "-Doptimize=ReleaseFast"]).cwd(Path.join(benchmarks, "platform")).run!()?
 	if zig.status != Exited(0) {
 		return Script.fail!("${zig.stdout_utf8_lossy()}${zig.stderr_utf8_lossy()}")
 	}
-	cache = Path.join(benchmarks, ".cache")
-	Path.create_all!(cache)?
-	binary = Path.join(Path.absolute!(cache)?, "layout-bench")
+	binary = Path.join(Path.absolute!(build_dir)?, "layout-bench")
 	roc = Script.roc!()?
 	built = roc
 		.cmd(["build", "main.roc", OsStr.from_str("--output=${Path.display(binary)}"), OsStr.from_str("--opt=${opt}")])

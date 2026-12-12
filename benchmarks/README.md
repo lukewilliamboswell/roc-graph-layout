@@ -19,8 +19,10 @@ blueprint run bench -- scale --output benchmarks/results/after
 blueprint run bench -- compare benchmarks/results/before benchmarks/results/after
 ```
 
-Each case in [the scale list](cases/scale.jsonl) runs in a fresh process
-per sample. Measurement excludes fixture creation and reporting. Inspect
+Each invocation builds a private executable. Use separate output directories
+for simultaneous runs and keep the machine idle when comparing times.
+Each sample in [the scale list](cases/scale.jsonl) runs in a fresh process.
+Measurement excludes fixture creation and reporting. Inspect
 `samples.jsonl` for failures and timeouts. A failed sample can skip later
 sizes in its series. The command fails if any sample fails.
 
@@ -37,6 +39,13 @@ add. Compare `constrained-ordered` and `constrained-reverse` for the same
 separations in opposite orders. Both start with tied positions and zero
 stress iterations, so projection has to do the work. The
 `constrained-pivots` ladder uses 16 representatives and one iteration.
+
+| Question | Cases to compare |
+| --- | --- |
+| Does a disconnected graph cost more to prepare or place? | `force-once` includes preparation. `force-disconnected` starts from prepared data. `force-hinted` skips packing and runs zero iterations. |
+| Which input rules make preparation expensive? | Compare `prepare-chain-plain` with `prepare-chain-pins`, `prepare-chain-boundaries`, `prepare-chain-attachments` and `prepare-chain-nonranking`. |
+| Does preserving a previous drawing cost more? | Compare `hints-chain-none` with `hints-chain-reflow`. The wide cases reverse the preferred order, then add a rule that conflicts with it. |
+| Does the router depend on layer guides? | `unguided-dense` and `unguided-deep` route between the positions from a straight layout. The 1,000-node dense case exercises a long detour. |
 
 Compare at least three increasing sizes and include a control that isolates
 the suspected phase. Track edges and intermediate points alongside the
@@ -66,8 +75,8 @@ per suite in `.roc-star/growth/`. The command checks the growth limits
 declared by the workloads. Run the manual Benchmarks workflow on the
 default branch to upload these reports alongside the scale results.
 
-To investigate one workload, build the
-workload with optimization and debug symbols. Coverage instrumentation
+To investigate one workload, build its target with optimization and
+debug symbols. Coverage instrumentation
 changes comparison costs, so omit `--fuzz`.
 
 ```sh
@@ -89,6 +98,10 @@ node count to isolate the cost of labels in a complete layout. Use
 The `grouped model order` case repeats a three-node graph with nested
 groups and edge labels. Compare it with `grouped model order default seed`
 to see how different ordering choices affect allocation.
+
+Use `transpose fan` to exercise a hub that moves across an entire layer
+through adjacent swaps. In `transpose fan_control` the hub starts at the
+other end. Size counts nodes per layer for these two workloads.
 
 The first three targets support `bench`. Phase workloads build
 earlier phases in `setup`. Read `.roc-star/bench/bench.json` for case
