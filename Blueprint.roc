@@ -47,8 +47,10 @@ config = [
 	Shell("default", [Use("dev")]),
 	# Everything CI checks: compiler pins, scripts, package tests, fuzz
 	# targets, examples, benchmark smoke, release artifacts and the site.
-	Task("check", [Use("dev"), Run(["scripts/check.roc"])]),
-	Task("policy", [Use("dev"), Run(["scripts/check.roc", "policy"])]),
+	# Roc 0.1.0 can crash in boxy_lowering on Linux while compiling
+	# this runner. Specialize the runner and keep the package checks unchanged.
+	Task("check", [Use("dev"), Run(["roc-stable", "--specialize=yes", "scripts/check.roc"])]),
+	Task("policy", [Use("dev"), Run(["roc-stable", "--specialize=yes", "scripts/check.roc", "policy"])]),
 	Task("star", [Use("dev"), Run(["scripts/star.roc"])]),
 	# Run the examples and compare them with tests/examples.json. Pass
 	# `-- --update` to record their current output instead.
