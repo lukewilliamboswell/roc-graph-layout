@@ -61,7 +61,14 @@ run_case! = |family, operation, source, fixture, n, seed| {
 		GroupedBench.run!(graph, fixture, operation, seed)
 	} else if family == "layered" {
 		input = { ..Layered.default_input, graph }
-		if operation == "prepared_layout" {
+		if operation.starts_with("prepare_") {
+			s = Generators.chain_metadata(graph, operation)
+			_ = Measure.start!({})
+			match Layered.prepare(s.input, s.settings) {
+				Ok(_) => Measure.finish!(1)
+				Err(_) => crash "invalid chain metadata"
+			}
+		} else if operation == "prepared_layout" {
 			match Layered.prepare(input, Layered.default_settings) {
 				Err(problems) => {
 					_ = Measure.start!({})

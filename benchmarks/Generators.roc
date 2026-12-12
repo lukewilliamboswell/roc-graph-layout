@@ -1,4 +1,5 @@
 import layout.Geom
+import layout.Layered
 import layout.Tree
 
 Generators := [].{
@@ -32,6 +33,16 @@ Generators := [].{
 			)
 		} else if name == "disconnected" {
 			Generators.indices(n - 1).keep_if(|i| i % 4 != 3).map(|i| { from: i, to: i + 1 })
+		} else if name == "fan" or name == "fan_control" {
+			# One hub joins every node on the next layer. Move it from
+			# the beginning to the end without changing the degrees.
+			half = n // 2
+			hub = if name == "fan" {
+				0
+			} else {
+				half - 1
+			}
+			Generators.indices(half).map(|i| { from: i, to: half }).concat(Generators.indices(n - half - 1).map(|i| { from: hub, to: half + 1 + i }))
 		} else if name == "bands" {
 			half = n / 2
 			Generators.indices(half).map(|i| { from: i, to: half + (half - i - 1) })
@@ -144,6 +155,22 @@ Generators := [].{
 				{ width: width.to_f64(), height: 1 }
 			},
 		)
+	}
+
+	## Use the same chain and straight routing for each preparation
+	## control. Edges and all nodes except the last have matching indices.
+	chain_metadata = |g, operation| {
+		ids = Generators.indices(g.edges.len())
+		base = { ..Layered.default_input, graph: g }
+		straight = { ..Layered.default_settings, routing: Straight }
+		match operation {
+			"prepare_plain" => { input: base, settings: straight }
+			"prepare_pins" => { input: base, settings: { ..straight, pins: ids.map(|node| { node, x: 0, y: node.to_f64() * 100 }) } }
+			"prepare_boundaries" => { input: { ..base, boundaries: ids.map(|node| { node, outline: Rectangle }) }, settings: straight }
+			"prepare_attachments" => { input: { ..base, attachments: ids.join_map(|edge| [{ edge, endpoint: From, attachment: Automatic }, { edge, endpoint: To, attachment: Automatic }]) }, settings: straight }
+			"prepare_nonranking" => { input: { ..base, non_ranking_edges: ids }, settings: straight }
+			_ => crash "unknown chain metadata"
+		}
 	}
 
 	## Tied starting positions force the rule solver to merge each pair.

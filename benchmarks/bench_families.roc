@@ -42,6 +42,11 @@ target = Star.suite([
 	grouped("model order default seed", "model_order", "one_call", [12, 24, 48, 96, 192], 0),
 	grouped("end labels", "star", "end_labels", [51, 101, 201, 401, 801], 0),
 	grouped("label control", "star", "no_labels", [51, 101, 201, 401, 801], 0),
+	metadata("plain"),
+	metadata("pins"),
+	metadata("boundaries"),
+	metadata("attachments"),
+	metadata("nonranking"),
 	projection(False),
 	projection(True),
 	separated("column"),
@@ -275,4 +280,16 @@ force_case = |name, fixture, hinted, iterations| Bench.workload({
 		}
 	},
 	run: |s| ForceLayout.place_force(s.prepared, { ..ForceLayout.force_default_run, hints: s.hints }).positions.len(),
+})
+
+metadata : Str -> Target
+metadata = |name| Bench.workload({
+	name: "prepare chain ${name}",
+	max_growth: Linear,
+	cases: small,
+	setup: |n| Generators.chain_metadata(Generators.graph("chain", n, 0), "prepare_${name}"),
+	run: |s| match Layered.prepare(s.input, s.settings) {
+		Ok(_) => 1
+		Err(_) => crash "invalid chain metadata"
+	},
 })
