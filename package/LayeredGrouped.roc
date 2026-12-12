@@ -218,7 +218,13 @@ LayeredGrouped :: {}.{
 				$labels = $labels.set(label.edge, Some({ width: label.width, height: label.height })) ?? []
 			}
 		}
-		var $end_sizes = List.repeat({ from: None, to: None }, input.edges.len())
+		# Without endpoint labels each group's margin pass can skip the
+		# edge table. Otherwise keep it aligned with the input edges.
+		var $end_sizes = if input.end_labels.is_empty() {
+			[]
+		} else {
+			List.repeat({ from: None, to: None }, input.edges.len())
+		}
 		for (label, i) in input.end_labels.map_with_index(|label, i| (label, i)) {
 			if label.edge >= input.edges.len() {
 				$problems = $problems.append(MissingEndLabelEdge(i))

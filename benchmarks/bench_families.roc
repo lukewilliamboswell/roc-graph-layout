@@ -39,6 +39,7 @@ target = Star.suite([
 	radial("disconnected"),
 	grouped("nested star", "star", "one_call", [50, 100, 200, 400, 800], 1),
 	grouped("model order", "model_order", "one_call", [12, 24, 48, 96, 192], 1),
+	grouped("model order default seed", "model_order", "one_call", [12, 24, 48, 96, 192], 0),
 	grouped("end labels", "star", "end_labels", [51, 101, 201, 401, 801], 0),
 	grouped("label control", "star", "no_labels", [51, 101, 201, 401, 801], 0),
 	projection(False),
