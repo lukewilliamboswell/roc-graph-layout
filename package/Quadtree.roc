@@ -4,22 +4,18 @@ import Geom
 ##
 ## Pairwise repulsion is O(n^2) per iteration. A region quadtree over the
 ## point positions lets distant clusters act as single point masses, with an
-## opening-angle parameter bounding the approximation error, restoring
-## O((n + m) log n) per iteration.
+## opening angle controlling how much detail to retain. For well-spread
+## points and a fixed positive angle, a full pass typically costs
+## O(n log n) plus O(m) for the springs.
 ##
-## The tree is a flat, index-addressed structure (the package's performance
-## model for hot data): cells live in one list and refer to each other by
-## index, never by reference. `U64.highest` is the sentinel index meaning
-## "no cell" / "no point" — chosen over an optional tag so a cell stays one
-## flat record of scalars plus a fixed four-entry child list.
+## Cells live in a flat list. Each split appends four consecutive
+## children, so a single index locates all four. A leaf has no children.
 ##
-## Invariants, maintained by `build` and relied on by `repulsion_at`:
+## Invariants used by the traversal:
 ##
-## - Cell 0 is the root; its square covers every inserted point.
-## - A cell's `children` list always has exactly four entries, indexed by
-##   quadrant (0 = north-west, 1 = north-east, 2 = south-west,
-##   3 = south-east). Either all four are real indices (an internal cell)
-##   or all four are the sentinel (a leaf).
+## - Cell 0 is the root. Its square covers every inserted point.
+## - Consecutive children are north-west, north-east, south-west,
+##   south-east. Query them in this order to preserve sum bits.
 ## - `mass` is the number of points inside the cell's square and
 ##   `(com_x, com_y)` is their center of mass — exact for a mass-1 leaf,
 ##   the running mean otherwise.
@@ -31,7 +27,7 @@ import Geom
 ##   so insertion always terminates.
 Quadtree :: {}.{
 
-	## Sentinel index meaning "no child cell" or "no resident point".
+	## Sentinel for an unsplit leaf.
 	no_index : U64
 	no_index = U64.highest
 
@@ -45,9 +41,8 @@ Quadtree :: {}.{
 	## One quadtree cell over the square centered at `(center_x, center_y)`
 	## with half side length `half`. `mass` counts contained points (as F64,
 	## since it scales force contributions), `(com_x, com_y)` is their
-	## center of mass, `children` holds the four quadrant cell indices (all
-	## sentinel for a leaf), and `point` is the first resident point's input
-	## index (sentinel for internal and empty cells).
+	## center of mass and `first_child` starts the quartet for an
+	## internal node.
 	Cell : {
 		center_x : F64,
 		center_y : F64,
@@ -55,8 +50,7 @@ Quadtree :: {}.{
 		mass : F64,
 		com_x : F64,
 		com_y : F64,
-		children : List(U64),
-		point : U64,
+		first_child : U64,
 	}
 
 	## A built quadtree: the flat cell store. Empty input builds an empty
@@ -64,22 +58,21 @@ Quadtree :: {}.{
 	Tree : { cells : List(Cell) }
 
 	## A cell containing no points, covering the given square.
-	empty_cell : F64, F64, F64 -> Cell
-	empty_cell = |cx, cy, half| {
-		center_x: cx,
-		center_y: cy,
+	empty_cell : { x : F64, y : F64 }, F64 -> Cell
+	empty_cell = |center, half| {
+		center_x: center.x,
+		center_y: center.y,
 		half,
 		mass: 0,
 		com_x: 0,
 		com_y: 0,
-		children: List.repeat(Quadtree.no_index, 4),
-		point: Quadtree.no_index,
+		first_child: Quadtree.no_index,
 	}
 
 	## Which quadrant of `cell` the point falls in. Boundary points (exactly
 	## on a center line) go east/south — a fixed, deterministic convention.
-	quadrant_of : Cell, F64, F64 -> U64
-	quadrant_of = |cell, x, y| {
+	quadrant_of : Cell, { x : F64, y : F64 } -> U64
+	quadrant_of = |cell, { x, y }| {
 		qx = if x >= cell.center_x {
 			1
 		} else {
@@ -108,12 +101,12 @@ Quadtree :: {}.{
 		} else {
 			cell.center_y - h
 		}
-		Quadtree.empty_cell(cx, cy, h)
+		Quadtree.empty_cell({ x: cx, y: cy }, h)
 	}
 
 	## Fold one more point into a cell's aggregate mass and center of mass.
-	absorb : Cell, F64, F64 -> Cell
-	absorb = |cell, x, y| {
+	absorb : Cell, { x : F64, y : F64 } -> Cell
+	absorb = |cell, { x, y }| {
 		new_mass = cell.mass + 1
 		{
 			..cell,
@@ -123,62 +116,44 @@ Quadtree :: {}.{
 		}
 	}
 
-	## Insert point `point_idx` at `(x, y)` into the cell at `cell_idx`.
-	##
-	## Recursion is bounded: every self-call either descends one level
-	## (depth + 1) or immediately follows a leaf split at the same depth,
-	## and depth never exceeds `depth_cap`, where occupied leaves absorb
-	## further points instead of splitting.
-	insert_at : List(Cell), U64, U64, F64, F64, U64 -> List(Cell)
-	insert_at = |cells, cell_idx, point_idx, x, y, depth| {
-		# Every update index is established from this store or from the four
-		# children just appended to it. The empty fallbacks are unreachable;
-		# unlike `?? cells`, they do not retain an alias to the growing store
-		# and force `List.set` to copy it on every recursive update.
-		cell = cells.get(cell_idx) ?? Quadtree.empty_cell(0, 0, 0)
-		first_child = cell.children.get(0) ?? Quadtree.no_index
-		if cell.mass == 0 {
-			# Empty leaf: the point takes up residence.
-			claimed = { ..cell, mass: 1, com_x: x, com_y: y, point: point_idx }
-			cells.set(cell_idx, claimed) ?? []
-		} else if first_child != Quadtree.no_index {
-			# Internal cell: fold the point into the aggregate, descend.
-			q = Quadtree.quadrant_of(cell, x, y)
-			child_idx = cell.children.get(q) ?? Quadtree.no_index
-			updated = cells.set(cell_idx, Quadtree.absorb(cell, x, y)) ?? []
-			Quadtree.insert_at(updated, child_idx, point_idx, x, y, depth + 1)
-		} else if depth >= Quadtree.depth_cap {
-			# Occupied leaf at the depth cap: coincident or near-coincident
-			# points aggregate here rather than splitting forever.
-			cells.set(cell_idx, Quadtree.absorb(cell, x, y)) ?? []
-		} else {
-			# Occupied leaf below the cap: split into four children, move
-			# the resident point down (a mass-1 leaf's com is that point,
-			# exactly), then re-insert the new point into this cell, which
-			# is now internal.
-			base = cells.len()
-			with_children =
-				cells
-					.append(Quadtree.child_cell(cell, 0))
-					.append(Quadtree.child_cell(cell, 1))
-					.append(Quadtree.child_cell(cell, 2))
-					.append(Quadtree.child_cell(cell, 3))
-			child_indices = [base, base + 1, base + 2, base + 3]
-			as_internal = { ..cell, children: child_indices, point: Quadtree.no_index }
-			old_q = Quadtree.quadrant_of(cell, cell.com_x, cell.com_y)
-			old_child_idx = base + old_q
-			resident = {
-				..Quadtree.child_cell(cell, old_q),
-				mass: 1,
-				com_x: cell.com_x,
-				com_y: cell.com_y,
-				point: cell.point,
+	## Descend to a leaf, folding the point into each ancestor on
+	## the way down. Below the depth cap a full leaf holds just one
+	## point, so its center of mass is the exact resident position.
+	insert : List(Cell), { x : F64, y : F64, depth_limit : U64 } -> List(Cell)
+	insert = |store, { x, y, depth_limit }| {
+		var $cells = store
+		var $idx = 0.U64
+		var $depth = 0.U64
+		while True {
+			cell = $cells.get($idx) ?? crash "missing quadtree cell"
+			if cell.mass == 0 {
+				return $cells.set($idx, { ..cell, mass: 1, com_x: x, com_y: y }) ?? []
 			}
-			split =
-				(with_children.set(cell_idx, as_internal) ?? [])
-					.set(old_child_idx, resident)
-					?? []
-			Quadtree.insert_at(split, cell_idx, point_idx, x, y, depth)
+			updated = Quadtree.absorb(cell, { x, y })
+			if $depth == depth_limit {
+				return $cells.set($idx, updated) ?? []
+			}
+			base = if cell.first_child == Quadtree.no_index {
+				index = $cells.len()
+				resident = Quadtree.quadrant_of(cell, { x: cell.com_x, y: cell.com_y })
+				for q in 0..<4 {
+					child = Quadtree.child_cell(cell, q)
+					$cells = $cells.append(
+						if q == resident {
+							{ ..child, mass: 1, com_x: cell.com_x, com_y: cell.com_y }
+						} else {
+							child
+						},
+					)
+				}
+				index
+			} else {
+				cell.first_child
+			}
+			# Only the root and indices in complete quartets can be visited.
+			$cells = $cells.set($idx, { ..updated, first_child: base }) ?? []
+			$idx = base + Quadtree.quadrant_of(cell, { x, y })
+			$depth = $depth + 1
 		}
 	}
 
@@ -210,14 +185,18 @@ Quadtree :: {}.{
 				1
 			}
 			root = Quadtree.empty_cell(
-				(bounds.min_x + bounds.max_x) / 2,
-				(bounds.min_y + bounds.max_y) / 2,
+				{ x: (bounds.min_x + bounds.max_x) / 2, y: (bounds.min_y + bounds.max_y) / 2 },
 				side / 2,
 			)
-			cells = points.fold_with_index(
-				[root],
-				|acc, p, i| Quadtree.insert_at(acc, 0, i, p.x, p.y, 0),
-			)
+			# For identical positions every deeper split repeats the same
+			# mass and center. Keep the first split to preserve the order
+			# of additions, including the sign of zero.
+			depth_limit = if extent == 0 {
+				1
+			} else {
+				Quadtree.depth_cap
+			}
+			cells = points.fold([root], |acc, p| Quadtree.insert(acc, { x: p.x, y: p.y, depth_limit }))
 			{ cells }
 		}
 	}
@@ -230,16 +209,17 @@ Quadtree :: {}.{
 	## skipped — the caller adds seeded jitter — so the result is always
 	## finite. Recursion is bounded by the tree depth, itself bounded by
 	## `depth_cap`.
-	force_from : List(Cell), U64, { x : F64, y : F64 }, F64 -> { x : F64, y : F64 }
-	force_from = |cells, cell_idx, query, theta| {
-		cell = cells.get(cell_idx) ?? Quadtree.empty_cell(0, 0, 0)
+	force_from : { cells : List(Cell), query : { x : F64, y : F64 }, theta : F64 }, U64 -> { x : F64, y : F64 }
+	force_from = |ctx, cell_idx| {
+		{ cells, query, theta } = ctx
+		cell = cells.get(cell_idx) ?? crash "missing quadtree cell"
 		if cell.mass == 0 {
 			{ x: 0, y: 0 }
 		} else {
 			dx = query.x - cell.com_x
 			dy = query.y - cell.com_y
 			dist = Geom.hypot(dx, dy)
-			first_child = cell.children.get(0) ?? Quadtree.no_index
+			first_child = cell.first_child
 			is_leaf = first_child == Quadtree.no_index
 			# Opening test: side / dist < theta. A cell at distance 0 can
 			# never be approximated (and a coincident leaf is skipped).
@@ -251,13 +231,11 @@ Quadtree :: {}.{
 					{ x: dx * scale, y: dy * scale }
 				}
 			} else {
-				cell.children.fold(
-					{ x: 0, y: 0 },
-					|acc, child_idx| {
-						f = Quadtree.force_from(cells, child_idx, query, theta)
-						{ x: acc.x + f.x, y: acc.y + f.y }
-					},
-				)
+				a = Quadtree.force_from(ctx, first_child)
+				b = Quadtree.force_from(ctx, first_child + 1)
+				c = Quadtree.force_from(ctx, first_child + 2)
+				d = Quadtree.force_from(ctx, first_child + 3)
+				{ x: 0.0 + a.x + b.x + c.x + d.x, y: 0.0 + a.y + b.y + c.y + d.y }
 			}
 		}
 	}
@@ -274,7 +252,7 @@ Quadtree :: {}.{
 		if tree.cells.is_empty() {
 			{ x: 0, y: 0 }
 		} else {
-			Quadtree.force_from(tree.cells, 0, query, theta)
+			Quadtree.force_from({ cells: tree.cells, query, theta }, 0)
 		}
 	}
 }
@@ -332,10 +310,8 @@ expect {
 	(f0.x + f1.x).abs() < 1e-12 and (f0.y + f1.y).abs() < 1e-12 and (Geom.hypot(f0.x, f0.y) - Geom.hypot(f1.x, f1.y)).abs() < 1e-12
 }
 
-## Coincident points: two identical points build a finite tree (the depth
-## cap stops the split) and querying at their shared position skips the
-## self-contribution, returning a finite zero force. A query elsewhere sees
-## their aggregated mass and stays finite too.
+## At the shared position the two coincident points exert no force.
+## A query elsewhere sees their aggregated mass.
 expect {
 	tree = Quadtree.build([{ x: 1.0, y: 1.0 }, { x: 1.0, y: 1.0 }])
 	at_self = Quadtree.repulsion_at(tree, { x: 1.0, y: 1.0 }, 0.9)
@@ -391,4 +367,21 @@ expect {
 	tree = Quadtree.build([{ x: 5.0, y: 5.0 }])
 	f = Quadtree.repulsion_at(tree, { x: 6.0, y: 5.0 }, 0.5)
 	(f.x - 1.0).abs() < 1e-12 and f.y.abs() < 1e-12
+}
+
+## A coincident cloud occupies one branch regardless of the point count.
+## An exact query still sees the full mass.
+expect {
+	tree = Quadtree.build(List.repeat({ x: 3.F64, y: 4.F64 }, 256))
+	tree.cells.len() == 5 and Quadtree.repulsion_at(tree, { x: 3, y: 6 }, 0) == { x: 0, y: 128 }
+}
+
+## Duplicates mixed with a distant point still reach the depth bound.
+## The root's last child stays reachable after all the deeper splits.
+expect {
+	near = { x: 0.F64, y: 0.F64 }
+	far = { x: 1.F64, y: 1.F64 }
+	tree = Quadtree.build([near, near, far])
+	tree.cells.len() == 1 + 4 * Quadtree.depth_cap
+		and Quadtree.repulsion_at(tree, far, 0) == brute_repulsion([near, near, far], far)
 }

@@ -225,70 +225,47 @@ ForceInternals :: {}.{
 		none = U64.highest
 		adj = Paths.adjacency(n, level.springs.map(|s| { from: s.u, to: s.v }))
 
-		# Matches use indices from this level and its adjacency. Each
-		# parent is allocated once, before assigning the pair to it.
-		mates = ForceInternals.indices_up_to(n).fold(
-			List.repeat(none, n),
-			|acc, i| {
-				if (acc.get(i) ?? none) != none or ForceInternals.is_pinned(level.pins, i) {
-					acc
-				} else {
-					pick = Paths.neighbors_of(adj, i).fold(
-						none,
-						|found, j|
-							if found != none {
-								found
-							} else if j != i and (acc.get(j) ?? none) == none and !ForceInternals.is_pinned(level.pins, j) {
-								j
-							} else {
-								none
-							},
-					)
-					if pick == none {
-						acc
-					} else {
-						(acc.set(i, pick) ?? []).set(pick, i) ?? []
+		# Match the first eligible neighbor in input order. All indices
+		# come from this level and its validated adjacency. Each pair
+		# eliminates exactly one node, so we know whether to keep the
+		# level before allocating its parent map.
+		var $mates = List.repeat(none, n)
+		var $count = n
+		for i in 0..<n {
+			if ($mates.get(i) ?? none) == none and !ForceInternals.is_pinned(level.pins, i) {
+				start = adj.offsets.get(i) ?? 0
+				stop = adj.offsets.get(i + 1) ?? 0
+				for slot in start..<stop {
+					j = adj.neighbors.get(slot) ?? crash "missing matching neighbor"
+					if j != i and ($mates.get(j) ?? none) == none and !ForceInternals.is_pinned(level.pins, j) {
+						$mates = ($mates.set(i, j) ?? []).set(j, i) ?? []
+						$count = $count - 1
+						break
 					}
 				}
-			},
-		)
+			}
+		}
 
-		grouped = ForceInternals.indices_up_to(n).fold(
-			{ parent_of: List.repeat(0, n), count: 0 },
-			|acc, i| {
-				mate = mates.get(i) ?? none
-				if mate != none and mate < i {
-					# already assigned alongside its lower-index mate
-					acc
-				} else {
-					with_self = acc.parent_of.set(i, acc.count) ?? []
-					parent_of = if mate == none {
-						with_self
-					} else {
-						with_self.set(mate, acc.count) ?? []
-					}
-					{ parent_of, count: acc.count + 1 }
-				}
-			},
-		)
-
-		if grouped.count * 10 > n * 9 {
+		if $count * 10 > n * 9 {
 			Stop
 		} else {
-			members = ForceInternals.indices_up_to(n).fold(
-				List.repeat({ first: none, second: none }, grouped.count),
-				|acc, i| {
-					cid = grouped.parent_of.get(i) ?? 0
-					entry = acc.get(cid) ?? { first: none, second: none }
-					updated = if entry.first == none {
-						{ ..entry, first: i }
-					} else {
-						{ ..entry, second: i }
+			# Allocate each parent at its first member. Its mate, if any,
+			# is already assigned when the scan reaches the higher index.
+			var $members = List.with_capacity($count)
+			var $parents = List.repeat(0.U64, n)
+			for i in 0..<n {
+				mate = $mates.get(i) ?? none
+				if i < mate {
+					parent = $members.len()
+					$members = $members.append({ first: i, second: mate })
+					$parents = $parents.set(i, parent) ?? []
+					if mate != none {
+						$parents = $parents.set(mate, parent) ?? []
 					}
-					acc.set(cid, updated) ?? []
-				},
-			)
-
+				}
+			}
+			members = $members
+			parents = $parents
 			sizes = members.map(
 				|entry| {
 					a = level.sizes.get(entry.first) ?? { width: 0, height: 0 }
@@ -312,8 +289,8 @@ ForceInternals :: {}.{
 			springs = level.springs.fold(
 				[],
 				|acc, s| {
-					cu = grouped.parent_of.get(s.u) ?? 0
-					cv = grouped.parent_of.get(s.v) ?? 0
+					cu = parents.get(s.u) ?? 0
+					cv = parents.get(s.v) ?? 0
 					if cu == cv {
 						acc
 					} else {
@@ -324,7 +301,7 @@ ForceInternals :: {}.{
 				},
 			)
 
-			Coarser({ sizes, springs, pins, parent_of: grouped.parent_of })
+			Coarser({ sizes, springs, pins, parent_of: parents })
 		}
 	}
 
@@ -1738,4 +1715,27 @@ expect {
 	index = ForceInternals.component_index([0, 1, 0, 1, 2], 3, edges, [4, 7, 9, 12, 14])
 	index.members == [0, 2, 1, 3, 4] and index.node_offsets == [0, 2, 4, 5] and
 		index.spring_offsets == [0, 2, 4, 4] and index.springs == [{ u: 0, v: 1, ideal: 7 }, { u: 1, v: 0, ideal: 14 }, { u: 1, v: 0, ideal: 4 }, { u: 0, v: 1, ideal: 12 }]
+}
+
+## Greedy matching skips pins and already matched neighbors, keeps the
+## first eligible one in spring order, and assigns parents in node order.
+expect {
+	level = {
+		sizes: List.repeat({ width: 6, height: 8 }, 6),
+		springs: [
+			{ u: 0, v: 1, ideal: 10 },
+			{ u: 4, v: 0, ideal: 10 },
+			{ u: 0, v: 2, ideal: 10 },
+			{ u: 2, v: 4, ideal: 10 },
+			{ u: 3, v: 2, ideal: 10 },
+		],
+		pins: [Free, Pin({ x: 3, y: 4 }), Free, Free, Free, Free],
+		parent_of: [],
+	}
+	match ForceInternals.coarsen_once(level, 2) {
+		Stop => False
+		Coarser(coarse) => coarse.parent_of == [0, 1, 2, 2, 0, 3]
+			and coarse.pins == [Free, Pin({ x: 3, y: 4 }), Free, Free]
+			and coarse.springs.map(|s| (s.u, s.v)) == [(0, 1), (0, 2), (2, 0)]
+	}
 }

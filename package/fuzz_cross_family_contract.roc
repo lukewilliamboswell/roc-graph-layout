@@ -91,7 +91,8 @@ has_geometry = |spec, layout| {
 
 test : List(U8) -> Fuzz.Outcome
 test = |bytes| {
-	n = (byte_at(bytes, 0) % 9).to_u64()
+	# Include connected inputs above the eight-node coarsening threshold.
+	n = (byte_at(bytes, 0) % 13).to_u64()
 	m = (byte_at(bytes, 1) % 17).to_u64()
 	nodes = List.repeat({}, n).map_with_index(
 		|_, i| {
@@ -153,8 +154,40 @@ test = |bytes| {
 mixed : List(U8)
 mixed = [3, 3, 40, 16, 0, 0, 9, 25, 0, 2, 2, 0, 2, 2, 42]
 
+## The star shrinks by just one pair, so its coarsening stops.
+## The cycle forms six pairs and exercises refinement from a smaller graph.
+large_connected = |star| {
+	var $bytes = [
+		12.U8,
+		if star {
+			11
+		} else {
+			12
+		},
+	]
+	for _ in 0..<12 {
+		$bytes = $bytes.append(12).append(8)
+	}
+	for i in 1.U8..<12 {
+		$bytes = $bytes.append(
+			if star {
+				0
+			} else {
+				i - 1
+			},
+		).append(i)
+	}
+	if star {
+		$bytes
+	} else {
+		$bytes.append(11).append(0)
+	}
+}
+
 target = Fuzz.target_with({
 	examples: [
+		Fuzz.example({ name: "twelve node star", revision: "1", make: || large_connected(True) }),
+		Fuzz.example({ name: "twelve node cycle", revision: "1", make: || large_connected(False) }),
 		Fuzz.example({ name: "opposite edges and loop", revision: "1", make: || mixed }),
 		Fuzz.example({ name: "point nodes", revision: "1", make: || [2, 1, 0, 0, 0, 0, 1, 0] }),
 	],
