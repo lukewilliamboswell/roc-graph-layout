@@ -428,10 +428,64 @@ Generators := [].{
 		{ input, settings, shape }
 	}
 
+	# Each pair of forward steps gains one unit. Supply them in
+	# reverse order, then close the ring or add the return paths.
+	zigzag_validation = |n, shape| {
+		ids = Generators.indices(n - 1).map(
+			|i| if shape == "zigzag_shuffle" and n % 2 == 0 {
+				# Odd moduli keep the stride coprime.
+				(32 * i) % (n - 1)
+			} else {
+				n - 2 - i
+			},
+		)
+		gap = |i| if i % 2 == 0 {
+			2.F64
+		} else {
+			-1.F64
+		}
+		chain = ids.map(|i| Separate({ axis: X, first: i, second: i + 1, gap: gap(i) }))
+		constraints = if shape == "zigzag_returns" or shape == "zigzag_shuffle" {
+			chain.concat(ids.map(|i| Separate({ axis: X, first: i + 1, second: i // 2, gap: 0.F64 - n.to_f64() })))
+		} else if shape == "zigzag_tight" or shape == "zigzag_slack" {
+			chain.concat(
+				ids.map(
+					|i| Separate({
+						axis: X,
+						first: i + 1,
+						second: i,
+						gap: if shape == "zigzag_tight" {
+							0 - gap(i)
+						} else {
+							-3
+						},
+					}),
+				),
+			)
+		} else {
+			close = if shape == "zigzag_conflict" {
+				(n % 2).to_f64() - (n // 2).to_f64()
+			} else {
+				0.F64 - n.to_f64()
+			}
+			last = Separate({ axis: X, first: n - 1, second: 0, gap: close })
+			if shape == "zigzag_ring" {
+				chain.append(last)
+			} else {
+				chain.append(last).append(last)
+			}
+		}
+		input = { graph: { nodes: List.repeat({ width: 12, height: 8 }, n), edges: [] }, constraints }
+		{ input, settings: { ..Constrained.default_settings, max_iterations: 0 }, shape }
+	}
+
 	# A closing gap creates a ring. In the tail case only the first two
 	# nodes participate. Interleave odd and even edges to make propagation
 	# between pinned endpoints take many input-order passes.
 	validation = |size, shape| {
+		if shape.starts_with("zigzag_") {
+			return Generators.zigzag_validation(size.max(2), shape)
+		}
 		if shape.starts_with("hub_") {
 			return Generators.hub_validation(size.max(4), shape)
 		}
@@ -509,7 +563,7 @@ Generators := [].{
 
 	validate = |sample| {
 		shape = sample.shape
-		valid = shape == "path" or shape == "fits" or shape == "zero" or shape == "forward" or shape == "tight" or shape == "loose"
+		valid = (shape.starts_with("zigzag_") and shape != "zigzag_conflict") or shape == "path" or shape == "fits" or shape == "zero" or shape == "forward" or shape == "tight" or shape == "loose"
 		match Constrained.prepare(sample.input, sample.settings) {
 			Ok(_) if valid => 0.U64
 			Err([UnsatisfiableSeparation(index)]) if !valid => {
