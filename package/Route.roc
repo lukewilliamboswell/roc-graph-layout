@@ -1785,7 +1785,14 @@ RouteInternals :: {}.{
 		}
 	}
 
-	route_one : Context, U64, { from : U64, to : U64 }, { rank : U64, count : U64 }, { from : { rank : U64, count : U64 }, to : { rank : U64, count : U64 } }, Prior, Bool, [Initial, Refine(Geom.Route)] -> Geom.Route
+	# A direct route can depend only on the segments inside a known
+	# rectangle. A search or a guide can inspect other cells as well.
+	Choice : { route : Geom.Route, region : [All, Local(Bounds)] }
+
+	untracked : Geom.Route -> Choice
+	untracked = |route| { route, region: All }
+
+	route_one : Context, U64, { from : U64, to : U64 }, { rank : U64, count : U64 }, { from : { rank : U64, count : U64 }, to : { rank : U64, count : U64 } }, Prior, Bool, [Initial, Refine(Geom.Route)] -> Choice
 	route_one = |ctx, index, edge, parallel, endpoint_fan, prior, use_guides, previous| {
 		input = ctx.input
 		settings = ctx.settings
@@ -1834,15 +1841,15 @@ RouteInternals :: {}.{
 					}
 					first = loop_on(stem, $width, delta)
 					if RouteInternals.view_visible(ctx, view, first) {
-						return Polyline(first)
+						return RouteInternals.untracked(Polyline(first))
 					}
 					second = loop_on(stem, $width, 0 - delta)
 					if RouteInternals.view_visible(ctx, view, second) {
-						return Polyline(second)
+						return RouteInternals.untracked(Polyline(second))
 					}
 					$width = $width / 2
 				}
-				return Polyline(loop_on(base_ap, $width, $width))
+				return RouteInternals.untracked(Polyline(loop_on(base_ap, $width, $width)))
 			}
 			node = input.graph.nodes.get(edge.from) ?? { width: 0, height: 0 }
 			center = input.positions.get(edge.from) ?? a.point
@@ -1866,7 +1873,7 @@ RouteInternals :: {}.{
 					[a.point].concat(searched).append(b.point)
 				}
 			}
-			Polyline(RouteInternals.simplify(chosen))
+			RouteInternals.untracked(Polyline(RouteInternals.simplify(chosen)))
 		} else if portals.is_empty() and !waypoints.is_empty() {
 			ap = RouteInternals.escape_point(a, edge.from, input, settings.obstacle_gap)
 			bp = RouteInternals.escape_point(b, edge.to, input, settings.obstacle_gap)
@@ -1882,7 +1889,7 @@ RouteInternals :: {}.{
 							for delta in [width, 0 - width] {
 								path = RouteInternals.port_loop(a, ap, turn, delta)
 								if RouteInternals.view_visible(ctx, { ..body, endpoints: False }, path) {
-									return Polyline(path)
+									return RouteInternals.untracked(Polyline(path))
 								}
 							}
 						}
@@ -1893,7 +1900,7 @@ RouteInternals :: {}.{
 			af = RouteInternals.fan_point(ap, a, endpoint_fan.from, settings.edge_gap)
 			bf = RouteInternals.fan_point(bp, b, endpoint_fan.to, settings.edge_gap)
 			through = RouteInternals.route_through(ctx, body, af, bf, waypoints, prior)
-			Polyline(RouteInternals.simplify_preserving([a.point, ap, af].concat(through.drop_first(1)).concat([bf, bp, b.point]), waypoints))
+			RouteInternals.untracked(Polyline(RouteInternals.simplify_preserving([a.point, ap, af].concat(through.drop_first(1)).concat([bf, bp, b.point]), waypoints)))
 		} else if portals.is_empty() and !guides.is_empty() {
 			ap = RouteInternals.escape_point(a, edge.from, input, settings.obstacle_gap)
 			bp = RouteInternals.escape_point(b, edge.to, input, settings.obstacle_gap)
@@ -1902,7 +1909,7 @@ RouteInternals :: {}.{
 			through = RouteInternals.route_through(ctx, body, af, bf, guides, prior)
 			candidate = RouteInternals.simplify([a.point, ap, af].concat(through.drop_first(1)).concat([bf, bp, b.point]))
 			if RouteInternals.guided_path_valid(ctx, candidate, edge, a, b) and RouteInternals.terminal_path_valid(ctx, candidate, edge, a, b) {
-				Polyline(candidate)
+				RouteInternals.untracked(Polyline(candidate))
 			} else {
 				RouteInternals.route_one(ctx, index, edge, parallel, endpoint_fan, prior, False, previous)
 			}
@@ -1914,14 +1921,14 @@ RouteInternals :: {}.{
 			if parallel.count > 1 and endpoint_fan.from.count == 1 and endpoint_fan.to.count == 1 {
 				track = RouteInternals.parallel_path(a, b, ap, bp, parallel, settings.edge_gap)
 				if !track.is_empty() and RouteInternals.view_visible(ctx, body, track.drop_first(1).drop_last(1)) {
-					return Polyline(RouteInternals.simplify(track))
+					return RouteInternals.untracked(Polyline(RouteInternals.simplify(track)))
 				}
 			}
 			# With identical x coordinates both elbow choices only
 			# repeat an endpoint and there is no Z candidate. Compare
 			# bits so either elbow keeps the same sign on zero.
 			if af.x.to_bits() == bf.x.to_bits() and RouteInternals.view_visible(ctx, body, [ap, af, bf, bp]) {
-				return Polyline(RouteInternals.simplify([a.point, ap, af, bf, bp, b.point]))
+				return RouteInternals.untracked(Polyline(RouteInternals.simplify([a.point, ap, af, bf, bp, b.point])))
 			}
 			hv = [a.point, ap, af, { x: bf.x, y: af.y }, bf, bp, b.point]
 			vh = [a.point, ap, af, { x: af.x, y: bf.y }, bf, bp, b.point]
@@ -1972,7 +1979,7 @@ RouteInternals :: {}.{
 					searched = RouteInternals.search_path(ctx, body, af, bf, prior, scope)
 					if searched.is_empty() {
 						match previous {
-							Refine(old) => return old
+							Refine(old) => return RouteInternals.untracked(old)
 							Initial => hv
 						}
 					} else {
@@ -1980,7 +1987,21 @@ RouteInternals :: {}.{
 					}
 				}
 			}
-			Polyline(RouteInternals.simplify(chosen))
+			route = Polyline(RouteInternals.simplify(chosen))
+			if candidates.is_empty() or !use_guides {
+				# Falling back after trying a guide also depends on the
+				# segments encountered on the way to the guide.
+				RouteInternals.untracked(route)
+			} else {
+				# Any retained direct candidate and every alternative use
+				# only these legs. Their visibility depends on fixed boxes.
+				corners = RouteIndex.segment_extent(af, bf)
+				middle = (af.y + bf.y) / 2
+				channel = { ..corners, min_y: corners.min_y.min(middle), max_y: corners.max_y.max(middle) }
+				ends = RouteIndex.enclose(RouteIndex.segment_extent(a.point, b.point), RouteIndex.segment_extent(ap, bp))
+				area = RouteIndex.enclose(ends, channel)
+				{ route, region: Local(area) }
+			}
 		} else {
 			ap = RouteInternals.escape_point(a, edge.from, input, settings.obstacle_gap)
 			bp = RouteInternals.escape_point(b, edge.to, input, settings.obstacle_gap)
@@ -1997,7 +2018,7 @@ RouteInternals :: {}.{
 				},
 			)
 			last_leg = RouteInternals.route_leg(ctx, { ..body, leg: Between(through.current, bf) }, through.current, bf, prior)
-			Polyline(RouteInternals.simplify_preserving(through.points.concat(last_leg.drop_first(1)).concat([bp, b.point]), portals.map(|portal| portal.point)))
+			RouteInternals.untracked(Polyline(RouteInternals.simplify_preserving(through.points.concat(last_leg.drop_first(1)).concat([bp, b.point]), portals.map(|portal| portal.point))))
 		}
 	}
 
@@ -2239,15 +2260,71 @@ RouteInternals :: {}.{
 		False
 	}
 
-	## Bounded whole-drawing improvement: each sweep reroutes, in alternating
-	## edge order, every route that crosses or shares another or passes a
-	## group portal, keeping a candidate only when it is strictly better.
+	# Every move can affect the old cells as well as the new ones.
+	# Use exactly the same padding and cell boundaries as set_route.
+	mark_changed : List(U64), RouteIndex.Grid, List(Geom.Point), U64 -> List(U64)
+	mark_changed = |versions, grid, points, version| {
+		var $versions = versions
+		for i in 1..<points.len().max(1) {
+			box = RouteIndex.touch_box(points.get(i - 1) ?? crash "missing start", points.get(i) ?? crash "missing end")
+			c0 = RouteIndex.column_of(grid, box.min_x)
+			c1 = RouteIndex.column_of(grid, box.max_x)
+			for row in RouteIndex.row_of(grid, box.min_y)..=RouteIndex.row_of(grid, box.max_y) {
+				for col in c0..=c1 {
+					$versions = $versions.set(row * grid.columns + col, version) ?? []
+				}
+			}
+		}
+		$versions
+	}
+
+	# Direct routes use one rectangle for the endpoints, fan, elbows
+	# and optional channel. If no segment in this rectangle changed,
+	# repeating the choice and comparing its score gives the same answer.
+	unchanged : List(U64), RouteIndex.Grid, Bounds, U64 -> Bool
+	unchanged = |versions, grid, box, version| {
+		c0 = RouteIndex.column_of(grid, box.min_x)
+		c1 = RouteIndex.column_of(grid, box.max_x)
+		r0 = RouteIndex.row_of(grid, box.min_y)
+		r1 = RouteIndex.row_of(grid, box.max_y)
+		# Checking a large rectangle can cost more than routing again.
+		if (c1 - c0 + 1) * (r1 - r0 + 1) > 128 {
+			return False
+		}
+		for row in r0..=r1 {
+			for col in c0..=c1 {
+				if (versions.get(row * grid.columns + col) ?? crash "missing cell") > version {
+					return False
+				}
+			}
+		}
+		True
+	}
+
+	## Visit edges in alternating order and keep only strict improvements.
+	## Revisit crossings, shared legs and group portals when another move
+	## could have changed the choice of path.
 	refine_routes : Context, List({ rank : U64, count : U64 }), List({ from : { rank : U64, count : U64 }, to : { rank : U64, count : U64 } }), List(Geom.Route), RouteIndex.Segments -> { routes : List(Geom.Route), segments : RouteIndex.Segments }
 	refine_routes = |ctx, ranks, fan_table, routes, segments| {
 		edge_count = ctx.input.graph.edges.len()
 		var $routes = routes
 		var $segments = segments
 		var $sweep = 0
+		tracking = match segments.mode {
+			Cells(_) => ctx.settings.max_sweeps > 1
+			Hierarchy => False
+		}
+		var $versions = if tracking {
+			List.repeat(0.U64, segments.heads.len())
+		} else {
+			[]
+		}
+		var $checked = if tracking {
+			List.repeat(All, edge_count)
+		} else {
+			[]
+		}
+		var $version = 0.U64
 		var $fuel = ctx.settings.max_sweeps
 		while $fuel > 0 {
 			# Each edge is visited once per sweep. Tracking accepted moves
@@ -2259,19 +2336,45 @@ RouteInternals :: {}.{
 				} else {
 					edge_count - 1 - k
 				}
+				skip = $sweep > 0 and tracking and (
+					match (ctx.mode, $checked.get(edge_index)) {
+						(Cells(grid), Ok(Local(region))) => RouteInternals.unchanged($versions, grid, region.box, region.version)
+						_ => False
+					}
+				)
 				edge = ctx.input.graph.edges.get(edge_index) ?? { from: 0, to: 0 }
 				old = $routes.get(edge_index) ?? Polyline([])
-				affected = !(ctx.portals.get(edge_index) ?? []).is_empty() or RouteInternals.has_conflict(old, $segments, edge_index, ctx.settings)
+				affected = !skip and (!(ctx.portals.get(edge_index) ?? []).is_empty() or RouteInternals.has_conflict(old, $segments, edge_index, ctx.settings))
 				if affected {
-					candidate = RouteInternals.route_one(ctx, edge_index, edge, ranks.get(edge_index) ?? { rank: 0, count: 1 }, fan_table.get(edge_index) ?? { from: { rank: 0.U64, count: 1.U64 }, to: { rank: 0.U64, count: 1.U64 } }, { segments: $segments, excluded: edge_index }, True, Refine(old))
+					choice = RouteInternals.route_one(ctx, edge_index, edge, ranks.get(edge_index) ?? { rank: 0, count: 1 }, fan_table.get(edge_index) ?? { from: { rank: 0.U64, count: 1.U64 }, to: { rank: 0.U64, count: 1.U64 } }, { segments: $segments, excluded: edge_index }, True, Refine(old))
+					candidate = choice.route
 					# The same path has the same score against this index.
 					if candidate != old {
 						old_stats = RouteInternals.route_stats(old, $segments, edge_index, ctx.settings)
 						candidate_stats = RouteInternals.route_stats(candidate, $segments, edge_index, ctx.settings)
 						if RouteInternals.stats_better(candidate_stats, old_stats) {
 							$changed = True
+							match ctx.mode {
+								Cells(grid) if tracking and $fuel > 1 => {
+									$version = $version + 1
+									$versions = RouteInternals.mark_changed($versions, grid, RouteInternals.route_points(old), $version)
+									$versions = RouteInternals.mark_changed($versions, grid, RouteInternals.route_points(candidate), $version)
+								}
+								_ => {}
+							}
 							$routes = $routes.set(edge_index, candidate) ?? []
 							$segments = RouteIndex.set_route($segments, edge_index, RouteInternals.route_points(candidate))
+						}
+					}
+					if tracking and $fuel > 1 {
+						# Each score excludes the edge itself. Save the
+						# version after marking its own move. A direct
+						# path and its alternatives lie in the same box.
+						match choice.region {
+							Local(box) => {
+								$checked = $checked.set(edge_index, Local({ box, version: $version })) ?? []
+							}
+							All => {}
 						}
 					}
 				}
@@ -2544,7 +2647,7 @@ RouteInternals :: {}.{
 		var $segments = RouteIndex.empty(ctx.mode, edge_count)
 		for edge_index in 0..<edge_count {
 			edge = ctx.input.graph.edges.get(edge_index) ?? { from: 0, to: 0 }
-			route = RouteInternals.route_one(ctx, edge_index, edge, ranks.get(edge_index) ?? { rank: 0, count: 1 }, fan_table.get(edge_index) ?? { from: { rank: 0.U64, count: 1.U64 }, to: { rank: 0.U64, count: 1.U64 } }, { segments: $segments, excluded: RouteInternals.no_edge }, True, Initial)
+			route = RouteInternals.route_one(ctx, edge_index, edge, ranks.get(edge_index) ?? { rank: 0, count: 1 }, fan_table.get(edge_index) ?? { from: { rank: 0.U64, count: 1.U64 }, to: { rank: 0.U64, count: 1.U64 } }, { segments: $segments, excluded: RouteInternals.no_edge }, True, Initial).route
 			$routes = $routes.append(route)
 			$segments = RouteIndex.set_route($segments, edge_index, RouteInternals.route_points(route))
 		}
@@ -3344,7 +3447,7 @@ expect {
 	ctx = RouteInternals.prepare(input, Route.default_settings)
 	rank = { rank: 0.U64, count: 1.U64 }
 	prior = { segments: RouteIndex.segments(1), excluded: 0.U64 }
-	route = |previous| RouteInternals.route_one(ctx, 0, edge, rank, { from: rank, to: rank }, prior, True, previous)
+	route = |previous| RouteInternals.route_one(ctx, 0, edge, rank, { from: rank, to: rank }, prior, True, previous).route
 	initial = route(Initial)
 	blocked = Polyline([Geom.point(5, 0), Geom.point(95, 0)])
 	detour = Polyline([Geom.point(5, 0), Geom.point(20, 0), Geom.point(20, 220), Geom.point(80, 220), Geom.point(80, 0), Geom.point(95, 0)])
@@ -3405,4 +3508,16 @@ expect {
 	problems == [InvalidEdgeFrom(0), InvalidEdgeTo(0), InvalidObstacleGap]
 		and Route.layout(input, settings) == Err(problems)
 		and Route.validate(Route.default_input, Route.default_settings).is_empty()
+}
+
+## A moved segment invalidates its old and new cells. A segment
+## on a cell boundary also touches the cell to the left.
+expect {
+	grid = { min_x: 0.F64, min_y: 0.F64, cell_width: 10.F64, cell_height: 10.F64, columns: 4.U64, rows: 4.U64 }
+	old = [Geom.point(10, 2), Geom.point(10, 28)]
+	new = [Geom.point(25, 2), Geom.point(25, 28)]
+	removed = RouteInternals.mark_changed(List.repeat(0.U64, 16), grid, old, 2)
+	changed = RouteInternals.mark_changed(removed, grid, new, 2)
+	current = |x, version| RouteInternals.unchanged(changed, grid, RouteIndex.segment_extent(Geom.point(x, 11), Geom.point(x, 19)), version)
+	!current(9, 1) and !current(10, 1) and !current(25, 1) and current(35, 1) and current(10, 2)
 }
