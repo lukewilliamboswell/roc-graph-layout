@@ -1,15 +1,15 @@
 import EdgeIndex
 
 ## Project ordered separation constraints by merging rigid blocks. A block
-## starts at its first member. Following the links visits only that block,
-## so adding one variable to a chain never has to scan all variables.
+## links its members starting at its representative. The logical offset
+## of a member is the sum of the block bias and the stored offset.
 Solver :: {}.{
 
 	## A separation rule between two variables addressed by index:
 	## `position[right] - position[left] >= gap` must hold in the result.
 	Constraint : { left : U64, right : U64, gap : F64 }
 
-	Block : { tail : U64, weight : F64, weighted : F64 }
+	Block : { tail : U64, weight : F64, weighted : F64, bias : F64, mass : U64, first : U64 }
 	Member : { block : U64, offset : F64, next : U64 }
 
 	## A singleton keeps its exact position, including when multiplication
@@ -19,8 +19,119 @@ Solver :: {}.{
 		if block.tail == member.block {
 			desired
 		} else {
-			block.weighted / block.weight + member.offset
+			block.weighted / block.weight + (block.bias + member.offset)
 		}
+	}
+
+	# A uniform chain can merge in a single sweep, from either end.
+	# Verify every merge in solver order before committing. In a reverse
+	# chain each merge adds the same gap to all existing offsets. Compute
+	# those sums just once, in the same order, even for fractional gaps.
+	chain : List({ position : F64, weight : F64 }), List(Constraint), List(F64) -> [Merged(List(F64)), General]
+	chain = |variables, rules, desired| {
+		if rules.len() < 2 or rules.len() >= variables.len() {
+			return General
+		}
+		first = rules.get(0) ?? crash "first rule"
+		second = rules.get(1) ?? crash "second rule"
+		backward = first.left == second.right
+		root = if backward {
+			first.right
+		} else {
+			first.left
+		}
+		seed = variables.get(root) ?? return General
+		gap = first.gap
+		if !F64.is_finite(gap) or gap <= 0 {
+			return General
+		}
+		var $end = root
+		var $weight = seed.weight
+		var $weighted = seed.weight * seed.position
+		var $position = seed.position
+		var $distance = 0.F64
+		for rule in rules {
+			# Strictly monotone indices prove the next variable is new.
+			if rule.gap != gap or rule.left == rule.right or (rule.left < rule.right) != (first.left < first.right) {
+				return General
+			}
+			current = if backward {
+				rule.right
+			} else {
+				rule.left
+			}
+			if current != $end {
+				return General
+			}
+			$end = if backward {
+				rule.left
+			} else {
+				rule.right
+			}
+			next = variables.get($end) ?? return General
+			separation = if backward {
+				$position - next.position
+			} else {
+				next.position - $position
+			}
+			if !(separation < gap) {
+				return General
+			}
+			w = next.position * next.weight
+			if backward {
+				$weighted = w + $weighted - gap * $weight
+			} else {
+				$distance = $distance + gap
+				$weighted = $weighted + w - $distance * next.weight
+			}
+			$weight = $weight + next.weight
+			$position = $weighted / $weight + $distance
+		}
+		base = $weighted / $weight
+		start = if backward {
+			$end
+		} else {
+			root
+		}
+		var $result = desired.set(start, base + 0.F64) ?? []
+		$distance = 0
+		for i in 0..<rules.len() {
+			index = if backward {
+				rules.len() - 1 - i
+			} else {
+				i
+			}
+			rule = rules.get(index) ?? crash "chain rule"
+			$distance = $distance + gap
+			$result = $result.set(rule.right, base + $distance) ?? []
+		}
+		Merged($result)
+	}
+
+	# Check all rules from the left block to the right one. Looking
+	# through outgoing rules on the left or incoming rules on the right
+	# finds exactly the same boundary. Preserve the original scan order
+	# in the inexact case by always choosing the right block there.
+	Origin : { id : U64, bias : F64 }
+	widest : List(Constraint), EdgeIndex.Table, List(Member), U64, Origin, Origin, F64 -> F64
+	widest = |rules, table, members, moving, left, right, initial| {
+		var $delta = initial
+		var $i = moving
+		while $i < members.len() {
+			start = table.offsets.get($i) ?? 0
+			stop = table.offsets.get($i + 1) ?? start
+			for slot in start..<stop {
+				index = table.items.get(slot) ?? crash "missing incident constraint"
+				edge = rules.get(index) ?? crash "missing constraint"
+				source = members.get(edge.left) ?? crash "missing constraint source"
+				target = members.get(edge.right) ?? crash "missing constraint target"
+				if source.block == left.id and target.block == right.id {
+					$delta = $delta.max(left.bias + source.offset + edge.gap - (right.bias + target.offset))
+				}
+			}
+			$i = (members.get($i) ?? crash "missing member").next
+		}
+		$delta
 	}
 
 	## Project in deterministic constraint order, rechecking after merges.
@@ -78,60 +189,117 @@ Solver :: {}.{
 		} else {
 			constraints.sort_with(constraint_order)
 		}
-		# Only a requirement entering the absorbed block from the survivor
-		# can widen the shift. Keep source order within each incoming list.
-		incoming = EdgeIndex.build(count, ordered.map(|c| { from: c.left, to: c.right }), False)
-		var $blocks = variables.map_with_index(|v, i| { tail: i, weight: v.weight, weighted: v.position * v.weight })
+		match Solver.chain(variables, ordered, desired) {
+			Merged(result) => return result
+			General => {}
+		}
+		# Logical offsets are signed sums along paths in the tree of
+		# accepted rules, even when a wider parallel rule sets the gap.
+		# If all gaps are multiples of 2^-16, with each scaled path
+		# bounded by 2^49, rebasing even the intermediate differences
+		# stays within the 53 exact integer bits of an F64. Otherwise
+		# retain the original order of additions to every member.
+		limit = 562949953421312.F64 / count.to_f64()
+		exact = ordered.all(
+			|rule| {
+				scaled = rule.gap * 65536
+				scaled.abs() <= limit and scaled.to_i64_wrap().to_f64() == scaled
+			},
+		)
+		edges = ordered.map(|c| { from: c.left, to: c.right })
+		incoming = EdgeIndex.build(count, edges, False)
+		outgoing = EdgeIndex.build(count, edges, True)
+		# Weigh a block by both members and incident rules. The first
+		# rule touching it bounds how far to rewind after a merge.
+		var $blocks = variables.map_with_index(
+			|v, i| {
+				in_start = incoming.offsets.get(i) ?? 0
+				in_count = (incoming.offsets.get(i + 1) ?? in_start) - in_start
+				out_start = outgoing.offsets.get(i) ?? 0
+				out_count = (outgoing.offsets.get(i + 1) ?? out_start) - out_start
+				first_in = if in_count == 0 {
+					ordered.len()
+				} else {
+					incoming.items.get(in_start) ?? 0
+				}
+				first_out = if out_count == 0 {
+					ordered.len()
+				} else {
+					outgoing.items.get(out_start) ?? 0
+				}
+				{ tail: i, weight: v.weight, weighted: v.position * v.weight, bias: 0.F64, mass: in_count + out_count + 1, first: first_in.min(first_out) }
+			},
+		)
 		var $members = variables.map_with_index(|_, i| { block: i, offset: 0.F64, next: count })
-		# Every productive sweep reduces the number of blocks. All indices
-		# below come from a checked endpoint or a link between live members.
+		var $start = 0.U64
+		var $stop = ordered.len()
+		# Each productive sweep reduces the number of blocks. A rule
+		# before the first incident index of any merged block has not
+		# changed. A rule beyond the last unmerged pair is internal
+		# forever. Preserve the order of everything in between.
 		for _ in 0..<count {
-			var $changed = False
-			for rule in ordered {
+			var $rewind = ordered.len()
+			var $live_end = $start
+			for at in $start..<$stop {
+				rule = ordered.get(at) ?? crash "rule within sweep"
 				if rule.left < count and rule.right < count and rule.left != rule.right {
 					a = $members.get(rule.left) ?? crash "missing left member"
 					b = $members.get(rule.right) ?? crash "missing right member"
 					if a.block != b.block {
-						keep = $blocks.get(a.block) ?? crash "missing left block"
-						gone = $blocks.get(b.block) ?? crash "missing right block"
-						left = Solver.position_of(keep, a, desired.get(rule.left) ?? 0)
-						right = Solver.position_of(gone, b, desired.get(rule.right) ?? 0)
+						lhs = $blocks.get(a.block) ?? crash "missing left block"
+						rhs = $blocks.get(b.block) ?? crash "missing right block"
+						left = Solver.position_of(lhs, a, desired.get(rule.left) ?? 0)
+						right = Solver.position_of(rhs, b, desired.get(rule.right) ?? 0)
 						if right - left < rule.gap {
-							$changed = True
-							var $delta = a.offset + rule.gap - b.offset
-							var $i = b.block
+							first = lhs.first.min(rhs.first)
+							$rewind = $rewind.min(first)
+							# The logical left origin and weighted sum are independent
+							# of which list is shorter. Each moved member joins a
+							# block at least twice as heavy when rebasing is exact.
+							swap = exact and lhs.mass < rhs.mass
+							(root, moving, tail, new_tail, table) = if swap {
+								(b.block, a.block, rhs.tail, lhs.tail, outgoing)
+							} else {
+								(a.block, b.block, lhs.tail, rhs.tail, incoming)
+							}
+							delta = Solver.widest(ordered, table, $members, moving, { id: a.block, bias: lhs.bias }, { id: b.block, bias: rhs.bias }, lhs.bias + a.offset + rule.gap - (rhs.bias + b.offset))
+							# Keep the retained list's stored offsets unchanged. Only
+							# members on the moving list need a new representative.
+							(bias, shift) = if swap {
+								(rhs.bias + delta, lhs.bias - (rhs.bias + delta))
+							} else {
+								(lhs.bias, rhs.bias + delta - lhs.bias)
+							}
+							var $i = moving
 							while $i < count {
 								member = $members.get($i) ?? crash "missing member"
-								start = incoming.offsets.get($i) ?? 0
-								stop = incoming.offsets.get($i + 1) ?? start
-								for slot in start..<stop {
-									index = incoming.items.get(slot) ?? crash "missing incoming constraint"
-									edge = ordered.get(index) ?? crash "missing constraint"
-									source = $members.get(edge.left) ?? crash "missing constraint source"
-									if source.block == a.block {
-										$delta = $delta.max(source.offset + edge.gap - member.offset)
-									}
-								}
+								$members = $members.set($i, { ..member, block: root, offset: member.offset + shift }) ?? []
 								$i = member.next
 							}
-							# Shift each offset in the original merge order to preserve
-							# rounding, then splice the two member lists in constant time.
-							$i = b.block
-							while $i < count {
-								member = $members.get($i) ?? crash "missing member"
-								$members = $members.set($i, { ..member, block: a.block, offset: member.offset + $delta }) ?? []
-								$i = member.next
-							}
-							last = $members.get(keep.tail) ?? crash "missing block tail"
-							$members = $members.set(keep.tail, { ..last, next: b.block }) ?? []
-							$blocks = $blocks.set(a.block, { tail: gone.tail, weight: keep.weight + gone.weight, weighted: keep.weighted + gone.weighted - $delta * gone.weight }) ?? []
+							last = $members.get(tail) ?? crash "missing block tail"
+							$members = $members.set(tail, { ..last, next: moving }) ?? []
+							$blocks = $blocks.set(
+								root,
+								{
+									tail: new_tail,
+									weight: lhs.weight + rhs.weight,
+									weighted: lhs.weighted + rhs.weighted - delta * rhs.weight,
+									bias,
+									mass: lhs.mass + rhs.mass,
+									first,
+								},
+							) ?? []
+						} else {
+							$live_end = at + 1
 						}
 					}
 				}
 			}
-			if !$changed {
+			if $rewind >= $live_end {
 				break
 			}
+			$start = $rewind
+			$stop = $live_end
 		}
 		blocks = $blocks
 		$members.map_with_index(|member, i| Solver.position_of(blocks.get(member.block) ?? crash "missing final block", member, desired.get(i) ?? 0))
@@ -166,7 +334,7 @@ expect Solver.project(
 	[{ left: 0, right: 1, gap: 10 }, { left: 1, right: 2, gap: 10 }],
 ) == [0 - 10, 0, 10]
 
-## A merge can newly violate an earlier constraint: with desired 0, 100, 1,
+## A merge leaves a distant constraint satisfied. With desired 0, 100, 1,
 ## constraint (0,1) starts satisfied, but merging 1 with 2 pulls 1 down to
 ## (100 + 1 - 10) / 2 = 45.5. Both constraints hold in the optimum
 ## 0, 45.5, 55.5 — and (0,1) survives because 45.5 - 0 >= 10.
@@ -243,4 +411,70 @@ expect {
 	rules = [{ left: 0, right: 1, gap: 2.F64 }, { left: 2, right: 3, gap: 3 }, { left: 3, right: 0, gap: 5 }, { left: 3, right: 1, gap: 10 }]
 	result = Solver.project(vars, rules)
 	result.len() == 4 and rules.all(|r| (result.get(r.right) ?? 0) - (result.get(r.left) ?? 0) >= r.gap)
+}
+
+## The last constraint activates the preceding one on every sweep.
+## The final displacement keeps the sum of the positions unchanged.
+expect {
+	variables = List.repeat(0, 16).map_with_index(|_, i| { position: i.to_f64(), weight: 1.F64 })
+	rules = List.repeat(0, 15).map_with_index(
+		|_, i| {
+			left: i,
+			right: i + 1,
+			gap: if i == 14 {
+				17.F64
+			} else {
+				1
+			},
+		},
+	)
+	Solver.project(variables, rules) == variables.map_with_index(
+		|v, i| if i == 15 {
+			30.F64
+		} else {
+			v.position - 1
+		},
+	)
+}
+
+## Inward edges keep absorbing the block with the most incident rules.
+## Choosing its representative still splits all four gaps symmetrically.
+expect {
+	variables = List.repeat({ position: 0.F64, weight: 1.F64 }, 5)
+	rules = [1.U64, 2, 3, 4].map(|i| { left: i, right: 0, gap: 5.F64 })
+	Solver.project(variables, rules) == [4, -1, -1, -1, -1]
+}
+
+## Each prepended link adds 0.1 to the existing offsets. Multiplying
+## the count by 0.1 would change the rounded endpoint of this path.
+expect {
+	variables = List.repeat({ position: 0.F64, weight: 1.F64 }, 11)
+	rules = List.repeat(0, 10).map_with_index(|_, i| { left: i + 1, right: i, gap: 0.1.F64 })
+	extra = { left: 0.U64, right: 0.U64, gap: 0.25.F64 }
+	bits = |xs| xs.map(|x| x.to_bits())
+	result = Solver.project(variables, rules)
+	bits(result) == bits(Solver.project(variables, rules.append(extra)))
+		and result.first() == Ok(0.4999999999999998.F64)
+}
+
+## A gap between satisfied neighbors separates two independent runs.
+expect {
+	variables = [0.F64, 0, 20, 20].map(|position| { position, weight: 1.F64 })
+	rules = [0.U64, 1, 2].map(|i| { left: i, right: i + 1, gap: 2.F64 })
+	Solver.project(variables, rules) == [-1, 1, 19, 21]
+}
+
+## Two edges enter a heavier block. The second one sets the shift even
+## though the first one triggers the merge. Another prepend tests the
+## resulting offsets when the old right block is again the larger one.
+expect {
+	vars = List.repeat({ position: 0.F64, weight: 1.F64 }, 5)
+	rules = [
+		{ left: 0, right: 1, gap: 2.F64 },
+		{ left: 1, right: 2, gap: 3 },
+		{ left: 3, right: 0, gap: 4 },
+		{ left: 3, right: 1, gap: 10 },
+		{ left: 4, right: 3, gap: 1 },
+	]
+	Solver.project(vars, rules) == [2, 4, 7, -6, -7]
 }

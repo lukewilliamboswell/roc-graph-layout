@@ -33,6 +33,23 @@ test = |bytes| {
 	if result.len() != n or !result.all(F64.is_finite) or result != Solver.project(vars, rules) {
 		crash "invalid or unstable projection"
 	}
+	# A fractional self-pair cannot move any variable. It forces the
+	# member-by-member arithmetic for comparison with exact shifts.
+	check = |variables, constraints| {
+		original = Solver.project(variables, constraints)
+		control = Solver.project(variables, constraints.append({ left: 0, right: 0, gap: 0.1 }))
+		if original.map(|x| x.to_bits()) != control.map(|x| x.to_bits()) {
+			crash "projection changed bits with a redundant self-pair"
+		}
+		{}
+	}
+	check(vars, rules.map_with_index(|r, i| { ..r, gap: (bytes.get(i) ?? 0).to_f64() / 8 - 3 }))
+	tied = vars.map(|v| { ..v, position: 0 })
+	indices = List.repeat(0, n).map_with_index(|_, i| i).drop_first(1)
+	gap = 0.1 + (bytes.get(1) ?? 0).to_f64() / 13
+	check(tied, indices.map(|i| { left: i, right: i - 1, gap }))
+	check(tied, indices.map(|i| { left: i - 1, right: i, gap }))
+	check(tied, indices.map(|i| { left: i, right: 0, gap: i.to_f64() / 2 }))
 	Fuzz.keep
 }
 
@@ -42,6 +59,7 @@ target = Fuzz.target_with({
 	test,
 	show: Str.inspect,
 	examples: [
+		Fuzz.example({ name: "fractional chain", revision: "1", make: || [15, 0, 8, 2, 5, 0, 3] }),
 		Fuzz.example({ name: "empty", revision: "1", make: || [] }),
 		Fuzz.example({ name: "repeated edges", revision: "1", make: || [4, 1, 2, 1, 2, 2, 1, 6, 7, 1] }),
 	],
