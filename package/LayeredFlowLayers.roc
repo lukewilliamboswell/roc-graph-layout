@@ -204,7 +204,7 @@ LayeredFlowLayers :: {}.{
 				while !$stack.is_empty() {
 					top = $stack.last() ?? { node: start, edges: [], next: 0 }
 					if top.next >= top.edges.len() {
-						$active = $active.set(slot(top.node), False) ?? $active
+						$active = $active.set(slot(top.node), False) ?? []
 						$stack = $stack.drop_last(1)
 					} else {
 						$stack = $stack.set($stack.len() - 1, { ..top, next: top.next + 1 }) ?? []
@@ -214,8 +214,8 @@ LayeredFlowLayers :: {}.{
 							if $active.get(slot(t)) ?? False {
 								$reverse = $reverse.append(e)
 							} else if !($visited.get(slot(t)) ?? True) {
-								$visited = $visited.set(slot(t), True) ?? $visited
-								$active = $active.set(slot(t), True) ?? $active
+								$visited = $visited.set(slot(t), True) ?? []
+								$active = $active.set(slot(t), True) ?? []
 								$stack = $stack.append({ node: t, edges: LayeredFlowGraph.outgoing(m0, t), next: 0 })
 							}
 						}
@@ -336,13 +336,17 @@ LayeredFlowLayers :: {}.{
 						if on.layer_constraint == Free {
 							bit : U64
 							bit = if (node.layer_constraint == FirstSeparate) 1 else 2
-							before = match $connections.find_first(|c| c.node == opposite) {
-								Ok(c) => c.value
-								Err(_) => 0.U64
+							# Count a free node's incident ends once, including
+							# the end just removed. Each later detachment removes
+							# one more until the node is isolated.
+							old = match $connections.find_first(|c| c.node == opposite) {
+								Ok(c) => c
+								Err(_) => { node: opposite, value: 0.U64, remaining: on.ports.fold(1.U64, |deg, p| deg + LayeredFlowGraph.degree(LayeredFlowGraph.port($m, p))) }
 							}
-							value = before.bitwise_or(bit)
-							$connections = $connections.drop_if(|c| c.node == opposite).append({ node: opposite, value })
-							if LayeredFlowGraph.connected($m, opposite).is_empty() {
+							value = old.value.bitwise_or(bit)
+							remaining = old.remaining - 1
+							$connections = $connections.drop_if(|c| c.node == opposite).append({ node: opposite, value, remaining })
+							if remaining == 0 {
 								if value == 1 {
 									$m = LayeredFlowGraph.set_node($m, opposite, { ..on, layer_constraint: First })
 								} else if value == 2 {
@@ -368,8 +372,17 @@ LayeredFlowLayers :: {}.{
 			m0
 		} else {
 			count = nodes.len()
-			# Each node's place in the graph's node list, by node index.
-			var $slots = List.repeat(count, m0.nodes.len())
+			# For small groups, bounded local searches avoid building two
+			# tables the size of the entire diagram for each group.
+			local = count <= 32 and count * 4 < m0.nodes.len()
+			var $slots = List.repeat(
+				count,
+				if local {
+					0
+				} else {
+					m0.nodes.len()
+				},
+			)
 			for i in 0..<count {
 				n = nodes.get(i) ?? 0
 				if n < $slots.len() {
@@ -377,14 +390,18 @@ LayeredFlowLayers :: {}.{
 				}
 			}
 			slots = $slots
-			slot = |n| slots.get(n) ?? count
+			slot = |n| if local {
+				nodes.find_first_index(|x| x == n) ?? count
+			} else {
+				slots.get(n) ?? count
+			}
 			# Connected components, depth first in port order.
 			var $visited = List.repeat(False, count)
 			var $components = []
 			for n in nodes {
 				if !($visited.get(slot(n)) ?? True) {
 					var $component = []
-					$visited = $visited.set(slot(n), True) ?? $visited
+					$visited = $visited.set(slot(n), True) ?? []
 					var $stack = [{ node: n, edges: LayeredFlowLayers.port_edges(m0, n), next: 0 }]
 					$component = $component.append(n)
 					while !$stack.is_empty() {
@@ -398,7 +415,7 @@ LayeredFlowLayers :: {}.{
 							opposite_port = if (edge.source == pe.port) edge.target else edge.source
 							o = LayeredFlowGraph.port(m0, opposite_port).node
 							if !($visited.get(slot(o)) ?? True) {
-								$visited = $visited.set(slot(o), True) ?? $visited
+								$visited = $visited.set(slot(o), True) ?? []
 								$component = $component.append(o)
 								$stack = $stack.append({ node: o, edges: LayeredFlowLayers.port_edges(m0, o), next: 0 })
 							}
@@ -411,7 +428,7 @@ LayeredFlowLayers :: {}.{
 			var $previous = []
 			iteration_factor = 7 * 4
 			# Each node's place in its component, by node index.
-			var $component_slots = List.repeat(0, m0.nodes.len())
+			var $component_slots = List.repeat(0, slots.len())
 			for component in $components {
 				for i in 0..<component.len() {
 					n = component.get(i) ?? 0
@@ -421,12 +438,19 @@ LayeredFlowLayers :: {}.{
 				}
 			}
 			component_slots = $component_slots
-			cslot = |n| component_slots.get(n) ?? 0
+
 			# Nodes join the end of their layer in the order the solutions
 			# list them; the layers are built once at the end.
 			var $placed = []
 			var $sizes = LayeredFlowGraph.graph(m0, g).layers.map(|l| l.len())
 			for component in $components {
+				# The walk follows edges in both directions, so every
+				# edge we emit has both endpoints in this component.
+				cslot = |n| if local {
+					component.find_first_index(|x| x == n) ?? crash "component index"
+				} else {
+					component_slots.get(n) ?? 0
+				}
 				var $edges = []
 				for n in component {
 					for e in LayeredFlowGraph.outgoing($m, n) {
@@ -1092,7 +1116,7 @@ LayeredFlowLayers :: {}.{
 			# Clear the graph's layers in the model first, so `graph` holds the
 			# only reference and the update below need not copy every layer.
 			$m = LayeredFlowGraph.set_graph($m, g, { ..graph, layers: [] })
-			$m = LayeredFlowGraph.set_graph($m, g, { ..graph, layers: graph.layers.set(l, sorted_nodes) ?? graph.layers })
+			$m = LayeredFlowGraph.set_graph($m, g, { ..graph, layers: graph.layers.set(l, sorted_nodes) ?? [] })
 		}
 		$m
 	}
