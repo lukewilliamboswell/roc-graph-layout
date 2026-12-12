@@ -553,23 +553,25 @@ ForceInternals :: {}.{
 	## and cools geometrically each iteration. `converged` reports whether
 	## the threshold — not the budget — ended the loop.
 	refine : List({ x : F64, y : F64 }), List({ u : U64, v : U64, ideal : F64 }), List([Pin({ x : F64, y : F64 }), Free]), ForceInternals.Config, U64, Rand.State -> { positions : List({ x : F64, y : F64 }), temp : F64, iterations : U64, converged : Bool, rand : Rand.State }
-	refine = |start, springs, pins, cfg, budget, rand0|
-		ForceInternals.indices_up_to(budget).fold(
-			{ positions: start, temp: cfg.k, iterations: 0, converged: False, rand: rand0 },
-			|st, _|
-				if st.converged {
-					st
-				} else {
-					step = ForceInternals.one_iteration(st.positions, springs, pins, cfg, st.temp, st.rand)
-					{
-						positions: step.positions,
-						temp: st.temp * ForceInternals.cooling,
-						iterations: st.iterations + 1,
-						converged: step.max_move < cfg.threshold,
-						rand: step.rand,
-					}
-				},
-		)
+	refine = |start, springs, pins, cfg, budget, rand0| {
+		# An isolated component may converge on the first step even if the
+		# iteration bound is much larger than the graph.
+		var $positions = start
+		var $temp = cfg.k
+		var $iterations = 0.U64
+		var $rand = rand0
+		while $iterations < budget {
+			step = ForceInternals.one_iteration($positions, springs, pins, cfg, $temp, $rand)
+			$positions = step.positions
+			$temp = $temp * ForceInternals.cooling
+			$iterations = $iterations + 1
+			$rand = step.rand
+			if step.max_move < cfg.threshold {
+				return { positions: $positions, temp: $temp, iterations: $iterations, converged: True, rand: $rand }
+			}
+		}
+		{ positions: $positions, temp: $temp, iterations: $iterations, converged: False, rand: $rand }
+	}
 
 	pow2 : U64 -> U64
 	pow2 = |exponent|
@@ -1737,5 +1739,18 @@ expect {
 		Coarser(coarse) => coarse.parent_of == [0, 1, 2, 2, 0, 3]
 			and coarse.pins == [Free, Pin({ x: 3, y: 4 }), Free, Free]
 			and coarse.springs.map(|s| (s.u, s.v)) == [(0, 1), (0, 2), (2, 0)]
+	}
+}
+
+## Each isolated component stops after one step regardless of the cap.
+expect {
+	spec = { nodes: List.repeat({ width: 12, height: 8 }, 3), edges: [] }
+	hints = [{ x: 0, y: 0 }, { x: 2, y: 9 }, { x: 1, y: 4 }]
+	match ForcePrepared.build(spec, { ..ForcePrepared.defaults, max_iterations: U64.highest }) {
+		Err(_) => False
+		Ok(prepared) => {
+			result = ForcePrepared.place(prepared, { seed: 3, hints })
+			result.positions == hints and result.convergence == { iterations: 3, converged: True }
+		}
 	}
 }
