@@ -13,7 +13,7 @@ Generators := [].{
 		} else {
 			List.repeat({ width: 24, height: 16 }, n)
 		}
-		edges = if n < 2 {
+		edges = if n < 2 or name == "edgeless" {
 			[]
 		} else if name == "model_order" {
 			# Independent three-node, ten-edge copies of the layering witness.
@@ -210,20 +210,43 @@ Generators := [].{
 		}
 	}
 
-	## Tied starting positions force the rule solver to merge each pair.
-	## Reverse the rules without changing the requested geometry.
-	separations = |n, reversed| {
-		constraints = Generators.indices(n).drop_first(1).map(
+	## Reverse the order of the rules separately from their direction.
+	## In the cascade the last rule invalidates the preceding gaps.
+	projection = |n, shape| {
+		ids = Generators.indices(n)
+		constraints = ids.drop_first(1).map(
 			|j| {
-				left = if reversed {
-					n - 1 - j
+				(first, second) = if shape == "reverse" {
+					(n - j - 1, n - j)
+				} else if shape == "backward" or shape == "fractional" {
+					(j, j - 1)
+				} else if shape == "inward" {
+					(j, 0)
 				} else {
-					j - 1
+					(j - 1, j)
 				}
-				Separate({ axis: X, first: left, second: left + 1, gap: 1.F64 })
+				gap = if shape == "fractional" {
+					0.1.F64
+				} else if shape == "cascade" and j + 1 == n {
+					n.to_f64()
+				} else {
+					1
+				}
+				Separate({ axis: X, first, second, gap })
 			},
 		)
-		{ graph: { nodes: List.repeat({ width: 24.F64, height: 16.F64 }, n), edges: [] }, constraints }
+		hints = ids.map(
+			|i| Geom.point(
+				if shape == "cascade" {
+					i.to_f64()
+				} else {
+					0
+				},
+				0,
+			),
+		)
+		input = { graph: { nodes: List.repeat({ width: 24.F64, height: 16.F64 }, n), edges: [] }, constraints }
+		{ input, args: { seed: 0.U32, hints } }
 	}
 
 	positions : Str, U64 -> List({ x : F64, y : F64 })
@@ -242,7 +265,26 @@ Generators := [].{
 	## Alternate box sizes so the largest extent alone cannot prove
 	## clearance. Each close pair resolves on one of the two axes.
 	overlap = |name, n| {
-		if name == "pairs" or name == "column_pairs" or name == "mixed_row" or name == "mixed_column" {
+		if name == "column_groups" or name == "column_chain" or name == "column_shuffled" {
+			# The ladder uses powers of two. The odd stride permutes every box.
+			ids = if name == "column_shuffled" {
+				Generators.indices(n).map(|i| i * 157 % n)
+			} else {
+				Generators.indices(n)
+			}
+			centers = ids.map(
+				|i| {
+					y = if name != "column_chain" {
+						(i / 4).to_f64() * 160 + (i % 4).to_f64() * 7
+					} else {
+						i.to_f64() * 10
+					}
+					Geom.point((i % 2).to_f64() * 3, y)
+				},
+			)
+			sizes = ids.map(|i| { width: 24.F64, height: 14 + (i % 3).to_f64() * 2 })
+			{ positions: centers, sizes, gap: 1.F64 }
+		} else if name == "pairs" or name == "column_pairs" or name == "mixed_row" or name == "mixed_column" {
 			ids = Generators.indices(n)
 			centers = ids.map(
 				|i| if name == "pairs" {
@@ -284,6 +326,25 @@ Generators := [].{
 	routes = |name, n| Generators.indices(n).map(
 		|i| if name == "all_crossing" {
 			Line(Geom.point(0, i.to_f64()), Geom.point(1000, (n - i).to_f64()))
+		} else if name == "diagonal_pairs" or name == "diagonal_column" {
+			j = if name == "diagonal_pairs" {
+				i
+			} else {
+				n - i - 1
+			}
+			left = (j / 2).to_f64() * 8
+			first = if j % 2 == 0 {
+				0.F64
+			} else {
+				4
+			}
+			if name == "diagonal_pairs" {
+				Line(Geom.point(left, first), Geom.point(left + 4, 4 - first))
+			} else {
+				Line(Geom.point(first + 0.25, left + 0.25), Geom.point(4.25 - first, left + 4.25))
+			}
+		} else if name == "fractional_strip" {
+			Line(Geom.point(0, (i + 1).to_f64()), Geom.point(n.to_f64() + 0.5, (n - i).to_f64()))
 		} else if name == "mixed" {
 			Line(Geom.point(0, (i % 37).to_f64()), Geom.point(1000, ((17 * i) % 101).to_f64()))
 		} else if name == "orthogonal" or name == "orthogonal_clear" {

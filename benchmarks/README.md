@@ -43,11 +43,15 @@ stress iterations, so projection has to do the work. The
 | Question | Cases to compare |
 | --- | --- |
 | Does a disconnected graph cost more to prepare or place? | `force-once` includes preparation. `force-disconnected` starts from prepared data. `force-hinted` skips packing and runs zero iterations. |
+| Do exact distances cost time for unreachable pairs? | Compare `constrained-disconnected` with `constrained-edgeless`. The `constrained-path-zero` control has one component and skips the distance table. `stress-disconnected-exact` includes preparation and placement up to overlap removal. |
+| Which projection rules cause repeated merges? | `constrained-backward` reverses the direction of every gap. `constrained-fractional` also changes the gap to 0.1. In `constrained-inward` every rule points to the same node. In `constrained-cascade` the last gap forces earlier nodes to move. |
 | Which input rules make preparation expensive? | Compare `prepare-chain-plain` with `prepare-chain-pins`, `prepare-chain-boundaries`, `prepare-chain-attachments` and `prepare-chain-nonranking`. |
 | Does preserving a previous drawing cost more? | Compare `hints-chain-none` with `hints-chain-reflow`. The wide cases reverse the preferred order, then add a rule that conflicts with it. |
 | Does the router depend on layer guides? | `unguided-dense` and `unguided-deep` route between the positions from a straight layout. The dense cases at 1,000 and 1,250 nodes exercise long detours. |
 | Does overlap removal spend time on distant boxes? | Compare `overlap-mixed-row` and `overlap-mixed-column` with `overlap-pairs` and `overlap-column-pairs`. Only the last two need movement. |
+| What if moving one pair affects its neighbors? | `overlap-column-groups` places boxes in groups of four. `overlap-column-shuffled` changes only the input order. In `overlap-column-chain` each box is close to the next. |
 | Does counting crossings depend on how many occur? | Every pair of paths crosses once in `metrics-crossings-orthogonal`. Reversing the vertical legs in `metrics-crossings-orthogonal-clear` removes every crossing. |
+| Can the counter skip distant diagonal segments? | `metrics-crossings-diagonal-pairs` puts pairs side by side. `metrics-crossings-diagonal-column` stacks pairs in reverse order on fractional coordinates. In `metrics-crossings-fractional-strip` every pair crosses. |
 
 After timing each dense unguided sample, the harness checks that all
 routes use horizontal and vertical segments and leave eight units of

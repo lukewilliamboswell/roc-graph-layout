@@ -176,8 +176,22 @@ run_case! = |family, operation, source, fixture, n, seed| {
 	} else if family == "stress" {
 		pivot_count : U64
 		pivot_count = n.min(16)
-		settings = { ..StressLayout.stress_defaults, mode: Pivots(pivot_count), max_iterations: 1 }
-		if operation == "place_prepared" {
+		settings = {
+			..StressLayout.stress_defaults,
+			mode: if operation == "exact_placement" {
+				Exact
+			} else {
+				Pivots(pivot_count)
+			},
+			max_iterations: 1,
+		}
+		if operation == "exact_placement" {
+			_ = Measure.start!({})
+			match StressLayout.prepare_stress(graph, settings) {
+				Ok(prepared) => Measure.finish!(StressLayout.place_stress(prepared, StressLayout.stress_default_run).positions.len())
+				Err(_) => crash "invalid stress input"
+			}
+		} else if operation == "place_prepared" {
 			match StressLayout.prepare_stress(graph, settings) {
 				Err(problems) => {
 					_ = Measure.start!({})
@@ -207,11 +221,10 @@ run_case! = |family, operation, source, fixture, n, seed| {
 		}
 		Measure.finish!(observation)
 	} else if family == "constrained" and operation == "project" {
-		input = Generators.separations(n, fixture == "reverse")
+		example = Generators.projection(n, fixture)
 		settings = { ..Constrained.default_settings, mode: Pivots(1), max_iterations: 0 }
-		args = { seed: 0, hints: List.repeat({ x: 0, y: 0 }, n) }
 		_ = Measure.start!({})
-		result = Constrained.layout(input, settings, args)
+		result = Constrained.layout(example.input, settings, example.args)
 		observation = match result {
 			Ok(value) if value.unsatisfied.is_empty() => value.layout.positions.len()
 			_ => crash "invalid rule projection"
@@ -219,7 +232,15 @@ run_case! = |family, operation, source, fixture, n, seed| {
 		Measure.finish!(observation)
 	} else if family == "constrained" {
 		input = { graph, constraints: [] }
-		settings = { ..Constrained.default_settings, mode: if (operation == "pivots") Pivots(16) else Exact, max_iterations: 1 }
+		settings = {
+			..Constrained.default_settings,
+			mode: if (operation == "pivots") Pivots(16) else Exact,
+			max_iterations: if operation == "zero" {
+				0
+			} else {
+				1
+			},
+		}
 		_ = Measure.start!({})
 		result = Constrained.layout(input, settings, { ..Constrained.default_run, seed: seed.to_u32_wrap() })
 		observation = match result {

@@ -52,8 +52,25 @@ target = Star.suite([
 	metadata("boundaries"),
 	metadata("attachments"),
 	metadata("nonranking"),
-	projection(False),
-	projection(True),
+	projection("ordered"),
+	projection("reverse"),
+	projection("backward"),
+	projection("fractional"),
+	projection("inward"),
+	projection("cascade"),
+	exact("disconnected", 1),
+	exact("edgeless", 1),
+	exact("path", 0),
+	Bench.workload({
+		name: "stress disconnected exact placement",
+		max_growth: NLogN,
+		cases: small,
+		setup: |n| Generators.graph("disconnected", n, 0),
+		run: |graph| match StressLayout.prepare_stress(graph, { ..StressLayout.stress_defaults, max_iterations: 1 }) {
+			Ok(p) => StressLayout.place_stress(p, StressLayout.stress_default_run).positions.len()
+			Err(_) => crash "invalid disconnected stress input"
+		},
+	}),
 	separated("column"),
 	separated("grid"),
 	Bench.workload({
@@ -126,6 +143,9 @@ target = Star.suite([
 	}),
 	mixed_overlap("pairs"),
 	mixed_overlap("column_pairs"),
+	mixed_overlap("column_groups"),
+	mixed_overlap("column_shuffled"),
+	mixed_overlap("column_chain"),
 	mixed_overlap("mixed_row"),
 	mixed_overlap("mixed_column"),
 	Bench.workload({ name: "overlap pileup", cases: small, setup: |n| { positions: Generators.positions("pileup", n), sizes: List.repeat({ width: 24, height: 16 }, n) }, run: |i| Overlap.remove(i.positions, i.sizes, 4).len(), max_growth: Linear }),
@@ -148,8 +168,11 @@ target = Star.suite([
 		run: Metrics.crossings,
 		max_growth: NLogN,
 	}),
-	orthogonal("orthogonal"),
-	orthogonal("orthogonal_clear"),
+	crossing_case("orthogonal"),
+	crossing_case("orthogonal_clear"),
+	crossing_case("diagonal_pairs"),
+	crossing_case("diagonal_column"),
+	crossing_case("fractional_strip"),
 	Bench.workload({
 		name: "metrics disconnected stress",
 		cases: big,
@@ -184,22 +207,46 @@ grouped = |name, fixture, operation, cases, seed| Bench.workload({
 	},
 })
 
-projection : Bool -> Target
-projection = |reversed| Bench.workload({
-	name: if (reversed) "project reversed rules" else "project ordered rules",
+exact : Str, U64 -> Target
+exact = |shape, iterations| Bench.workload({
+	name: if iterations == 0 {
+		"constrained exact ${shape}, zero iterations"
+	} else {
+		"constrained exact ${shape}, one iteration"
+	},
 	max_growth: Linear,
 	cases: small,
-	setup: |n| { input: Generators.separations(n, reversed), args: { seed: 0, hints: List.repeat({ x: 0, y: 0 }, n) } },
+	setup: |n| { graph: Generators.graph(shape, n, 0), constraints: [] },
+	run: |input| match Constrained.layout(input, { ..Constrained.default_settings, max_iterations: iterations }, Constrained.default_run) {
+		Ok(value) => value.layout.positions.len()
+		Err(_) => crash "invalid constrained input"
+	},
+})
+
+projection : Str -> Target
+projection = |shape| Bench.workload({
+	name: if shape == "reverse" {
+		"project reversed rules"
+	} else {
+		"project ${shape} rules"
+	},
+	max_growth: Linear,
+	cases: small,
+	setup: |n| Generators.projection(n, shape),
 	run: |s| match Constrained.layout(s.input, { ..Constrained.default_settings, mode: Pivots(1), max_iterations: 0 }, s.args) {
 		Ok(value) if value.unsatisfied.is_empty() => value.layout.positions.len()
 		_ => crash "invalid rule projection"
 	},
 })
 
-orthogonal : Str -> Target
-orthogonal = |shape| Bench.workload({
+crossing_case : Str -> Target
+crossing_case = |shape| Bench.workload({
 	name: "metrics ${shape}",
-	max_growth: NLogN,
+	max_growth: if shape.starts_with("orthogonal") {
+		NLogN
+	} else {
+		Linear
+	},
 	cases: small,
 	setup: |n| Generators.routes(shape, n),
 	run: Metrics.crossings,
@@ -208,12 +255,12 @@ orthogonal = |shape| Bench.workload({
 mixed_overlap : Str -> Target
 mixed_overlap = |shape| Bench.workload({
 	name: "overlap ${shape}",
-	max_growth: if shape == "pairs" or shape == "column_pairs" {
+	max_growth: if shape == "pairs" or shape == "column_shuffled" {
 		NLogN
 	} else {
 		Linear
 	},
-	cases: if shape == "column_pairs" {
+	cases: if shape.starts_with("column_") {
 		[64, 128, 256, 512, 1024]
 	} else {
 		small
@@ -221,6 +268,12 @@ mixed_overlap = |shape| Bench.workload({
 	setup: |n| Generators.overlap(shape, n),
 	run: |s| Overlap.remove(s.positions, s.sizes, s.gap).len(),
 })
+
+expect Metrics.crossings(Generators.routes("diagonal_pairs", 33)) == 16
+
+expect Metrics.crossings(Generators.routes("diagonal_column", 33)) == 16
+
+expect Metrics.crossings(Generators.routes("fractional_strip", 32)) == 496
 
 expect Metrics.crossings(Generators.routes("orthogonal", 32)) == 496
 
