@@ -655,6 +655,42 @@ RouteInternals :: {}.{
 		}
 	}
 
+	# Spread the middle segments of a bundle across the free channel.
+	# For a rightward, downward edge the top port must turn last.
+	# Reflecting either axis reverses that order, reflecting both keeps it.
+	parallel_path = |a, b, ap, bp, parallel, gap| {
+		horizontal = a.outward.x != 0
+		dx = bp.x - ap.x
+		dy = bp.y - ap.y
+		along = if horizontal {
+			dx
+		} else {
+			dy
+		}
+		across = if horizontal {
+			dy
+		} else {
+			dx
+		}
+		span = (parallel.count - 1).to_f64() * gap
+		if a.outward.x + b.outward.x != 0 or a.outward.y + b.outward.y != 0 or dx * a.outward.x + dy * a.outward.y <= span or across == 0 or gap == 0 {
+			return []
+		}
+		offset = parallel.rank.to_f64() * gap - span / 2
+		shift = if (along > 0) == (across > 0) {
+			0 - offset
+		} else {
+			offset
+		}
+		if horizontal {
+			x = ap.x / 2 + bp.x / 2 + shift
+			[a.point, ap, { x, y: ap.y }, { x, y: bp.y }, bp, b.point]
+		} else {
+			y = ap.y / 2 + bp.y / 2 + shift
+			[a.point, ap, { x: ap.x, y }, { x: bp.x, y }, bp, b.point]
+		}
+	}
+
 	## The Z-shaped path whose middle segment runs halfway between a bottom
 	## and a top port that face each other, when both escapes lead towards it:
 	## the channel between two rows of a top-down drawing.
@@ -1727,6 +1763,24 @@ RouteInternals :: {}.{
 			base_bp = RouteInternals.escape_point(b, edge.to, input, settings.obstacle_gap)
 			ap = { x: base_ap.x + a.outward.x * settings.edge_gap * (parallel.rank + 1).to_f64(), y: base_ap.y + a.outward.y * settings.edge_gap * (parallel.rank + 1).to_f64() }
 			bp = { x: base_bp.x + b.outward.x * settings.edge_gap * (parallel.rank + 1).to_f64(), y: base_bp.y + b.outward.y * settings.edge_gap * (parallel.rank + 1).to_f64() }
+			if a.point == b.point and a.side == b.side {
+				# Both ends must travel along the same normal. Close a rectangle
+				# outside the escape point, trying both sides of that shared stem.
+				width = d.max(1)
+				outer = { x: ap.x + a.outward.x * width, y: ap.y + a.outward.y * width }
+				loop_on = |delta| {
+					shift = |p| { x: p.x - a.outward.y * delta, y: p.y + a.outward.x * delta }
+					[ap, outer, shift(outer), shift(ap), ap]
+				}
+				first = loop_on(width)
+				second = loop_on(0 - width)
+				chosen_loop = if RouteInternals.view_visible(ctx, body, first) or !RouteInternals.view_visible(ctx, body, second) {
+					first
+				} else {
+					second
+				}
+				return Polyline(RouteInternals.simplify([a.point].concat(chosen_loop).append(b.point)))
+			}
 			node = input.graph.nodes.get(edge.from) ?? { width: 0, height: 0 }
 			center = input.positions.get(edge.from) ?? a.point
 			above = center.y - node.height / 2 - d - settings.edge_gap
@@ -1774,6 +1828,12 @@ RouteInternals :: {}.{
 			bp = RouteInternals.escape_point(b, edge.to, input, settings.obstacle_gap)
 			af = RouteInternals.fan_point(ap, a, endpoint_fan.from, settings.edge_gap)
 			bf = RouteInternals.fan_point(bp, b, endpoint_fan.to, settings.edge_gap)
+			if parallel.count > 1 and endpoint_fan.from.count == 1 and endpoint_fan.to.count == 1 {
+				track = RouteInternals.parallel_path(a, b, ap, bp, parallel, settings.edge_gap)
+				if !track.is_empty() and RouteInternals.view_visible(ctx, body, track.drop_first(1).drop_last(1)) {
+					return Polyline(RouteInternals.simplify(track))
+				}
+			}
 			hv = [a.point, ap, af, { x: bf.x, y: af.y }, bf, bp, b.point]
 			vh = [a.point, ap, af, { x: af.x, y: bf.y }, bf, bp, b.point]
 			z = RouteInternals.channel_path(a, b, ap, af, bf, bp)
