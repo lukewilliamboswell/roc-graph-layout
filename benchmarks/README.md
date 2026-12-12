@@ -43,7 +43,8 @@ stress iterations, so projection has to do the work. The
 | Question | Cases to compare |
 | --- | --- |
 | Does a disconnected graph cost more to prepare or place? | `force-once` includes preparation. `force-disconnected` starts from prepared data. `force-hinted` skips packing and runs zero iterations. |
-| Do exact distances cost time for unreachable pairs? | Compare `constrained-disconnected` with `constrained-edgeless`. The `constrained-path-zero` control has one component and skips the distance table. `stress-disconnected-exact` includes preparation and placement up to overlap removal. |
+| Do exact distances cost time for unreachable pairs? | Compare `constrained-disconnected` with `constrained-edgeless`. The `constrained-path-zero` control has one component and skips the distance table. |
+| Does clearing overlaps dominate disconnected layouts? | `stress-disconnected-exact` stops after preparation and placement. `stress-disconnected-exact-layout` includes overlap removal and routing. `stress-disconnected-pivots-layout` runs the same layout with 16 pivots. |
 | Which projection rules cause repeated merges? | `constrained-backward` reverses the direction of every gap. `constrained-fractional` also changes the gap to 0.1. In `constrained-inward` every rule points to the same node. In `constrained-cascade` the last gap forces earlier nodes to move. |
 | Which input rules make preparation expensive? | Compare `prepare-chain-plain` with `prepare-chain-pins`, `prepare-chain-boundaries`, `prepare-chain-attachments` and `prepare-chain-nonranking`. |
 | Does preserving a previous drawing cost more? | Compare `hints-chain-none` with `hints-chain-reflow`. The wide cases reverse the preferred order, then add a rule that conflicts with it. |

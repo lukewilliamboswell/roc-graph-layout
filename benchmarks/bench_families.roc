@@ -71,6 +71,8 @@ target = Star.suite([
 			Err(_) => crash "invalid disconnected stress input"
 		},
 	}),
+	disconnected_stress("exact"),
+	disconnected_stress("pivots"),
 	separated("column"),
 	separated("grid"),
 	Bench.workload({
@@ -204,6 +206,29 @@ grouped = |name, fixture, operation, cases, seed| Bench.workload({
 	run: |s| match Layered.layout_grouped(s.input, s.settings, s.args) {
 		Ok(value) => value.nodes.len() + value.layout.routes.len() + value.groups.len() + value.end_label_placements.len()
 		Err(_) => crash "invalid grouped benchmark input"
+	},
+})
+
+disconnected_stress : Str -> Target
+disconnected_stress = |mode| Bench.workload({
+	name: "stress disconnected ${mode} layout",
+	max_growth: NLogN,
+	cases: [125, 250, 500, 1000, 2000, 4000, 8000],
+	setup: |n| Generators.graph("disconnected", n, 0),
+	run: |graph| {
+		settings = {
+			..StressLayout.stress_defaults,
+			mode: if mode == "exact" {
+				Exact
+			} else {
+				Pivots(16)
+			},
+			max_iterations: 1,
+		}
+		match StressLayout.layout_stress(graph, settings, StressLayout.stress_default_run) {
+			Ok(value) => value.layout.positions.len() + value.layout.routes.len() + value.convergence.iterations
+			Err(_) => crash "invalid disconnected stress layout"
+		}
 	},
 })
 

@@ -178,7 +178,7 @@ run_case! = |family, operation, source, fixture, n, seed| {
 		pivot_count = n.min(16)
 		settings = {
 			..StressLayout.stress_defaults,
-			mode: if operation == "exact_placement" {
+			mode: if operation == "exact_placement" or operation == "exact" {
 				Exact
 			} else {
 				Pivots(pivot_count)
