@@ -100,6 +100,25 @@ Pileup :: {}.{
 # Prove separation conservatively using the largest box on each axis.
 # If the proof fails, the ordinary passes use the exact pairwise sizes.
 Separated :: {}.{
+	partition : List({ x : F64, y : F64 }), F64 -> { ids : List(U64), count : U64 }
+	partition = |points, dx| {
+		# Partition by x without rounding coordinates to cell numbers.
+		# Each strip spans less than dx. Non-neighboring strips have
+		# a whole strip between their starts and are at least dx apart.
+		var $strip = List.repeat(0.U64, points.len())
+		var $last = 0.U64
+		var $start = 0.F64
+		for i in RouteSort.by_value(points.map(|p| p.x)) {
+			p = points.get(i) ?? crash "x order"
+			if $last == 0 or p.x - $start >= dx {
+				$start = p.x
+				$last = $last + 1
+			}
+			$strip = $strip.set(i, $last) ?? []
+		}
+		{ ids: $strip, count: $last }
+	}
+
 	check : List({ x : F64, y : F64 }), List({ width : F64, height : F64 }), F64 -> Bool
 	check = |points, sizes, gap| {
 		n = points.len()
@@ -143,27 +162,14 @@ Separated :: {}.{
 			return True
 		}
 
-		# Partition by x without rounding coordinates to cell numbers.
-		# Each strip spans less than dx. Non-neighboring strips have
-		# a whole strip between their starts and are at least dx apart.
-		var $strip = List.repeat(0.U64, n)
-		var $last = 0.U64
-		var $start = 0.F64
-		for i in RouteSort.by_value(points.map(|p| p.x)) {
-			p = points.get(i) ?? crash "x order"
-			if $last == 0 or p.x - $start >= dx {
-				$start = p.x
-				$last = $last + 1
-			}
-			$strip = $strip.set(i, $last) ?? []
-		}
+		strips = Separated.partition(points, dx)
 		# Sweep in ascending y. Before the first possible collision,
 		# each strip has at most one point in the previous dy units.
 		# Empty sentinels on both ends keep all three reads in bounds.
-		var $latest = List.repeat(n, $last + 2)
+		var $latest = List.repeat(n, strips.count + 2)
 		for i in RouteSort.by_value(points.map(|p| p.y)) {
 			p = points.get(i) ?? crash "y order"
-			band = $strip.get(i) ?? crash "strip index"
+			band = strips.ids.get(i) ?? crash "strip index"
 			for j in (band - 1)..<(band + 2) {
 				match points.get($latest.get(j) ?? n) {
 					Ok(q) if p.y - q.y < dy and (p.x - q.x).abs() < dx => return False
@@ -504,6 +510,19 @@ Nearby :: {}.{
 		Projected(result)
 	}
 
+	project_x : List(Point), List(Rule) -> List(Point)
+	project_x = |positions, x_rules| {
+		if x_rules.is_empty() {
+			positions
+		} else {
+			solved = Solver.project(
+				positions.map(|p| { position: p.x, weight: 1.0 }),
+				x_rules,
+			)
+			positions.map_with_index(|p, i| { ..p, x: solved.get(i) ?? p.x })
+		}
+	}
+
 	vertical : List(Point), List(Rule), List(U64) -> List(Point)
 	vertical = |with_x, y_rules, order| {
 		solved = Solver.project(
@@ -605,6 +624,186 @@ Nearby :: {}.{
 
 ## Use `remove` to separate overlapping boxes in an existing placement.
 ## Pass the center and size of each box in the same order.
+# Equal boxes scattered across several rows and columns can still
+# generate a vertical rule for every pair in a column. Retain nearby
+# rules only when no merge or final sweep can activate a distant one.
+Sparse :: {}.{
+	Point : { x : F64, y : F64 }
+	Rule : { left : U64, right : U64, gap : F64 }
+
+	# Keep at most four sites per connected component. Hence each
+	# chain of links ends at a root after at most three steps.
+	root : List(U64), U64 -> U64
+	root = |parents, site| {
+		var $i = site
+		while True {
+			next = parents.get($i) ?? crash "component"
+			if next == $i {
+				break
+			}
+			$i = next
+		}
+		$i
+	}
+
+	# At each site, scan the preceding sites within reach in the
+	# three possible strips. Ties on y follow input order.
+	scan : List(Point), List(U64), F64, F64, F64, F64, Bool -> [Found(List(Rule), List(Rule)), General]
+	scan = |points, order, dx, dy, tolerance, slack, horizontal| {
+		n = points.len()
+		strips = Separated.partition(points, dx)
+		reach = if horizontal {
+			dy
+		} else {
+			7 * dy + slack
+		}
+		var $latest = List.repeat(n, strips.count + 2)
+		var $next = List.repeat(n, n)
+		var $rules = []
+		var $outer = []
+		var $visits = 0.U64
+		var $violated = False
+		for i in order {
+			p = points.get(i) ?? crash "site"
+			band = strips.ids.get(i) ?? crash "site strip"
+			for j in (band - 1)..<(band + 2) {
+				var $prior = $latest.get(j) ?? n
+				while $prior < n {
+					q = points.get($prior) ?? crash "prior site"
+					y = p.y - q.y
+					if y > reach {
+						break
+					}
+					$visits = $visits + 1
+					if $visits > 16 * n {
+						return General
+					}
+					x = (q.x - p.x).abs()
+					if horizontal {
+						if dx - x > tolerance and dy - y > tolerance and dx - x <= dy - y {
+							if q.x < p.x or (q.x == p.x and $prior < i) {
+								$rules = $rules.append({ left: $prior, right: i, gap: dx })
+							} else {
+								$rules = $rules.append({ left: i, right: $prior, gap: dx })
+							}
+						}
+					} else if x < dx - tolerance {
+						rule = { left: $prior, right: i, gap: dy }
+						if y <= 2 * dy + slack {
+							$rules = $rules.append(rule)
+							$violated = $violated or y < dy - tolerance
+						} else {
+							$outer = $outer.append(rule)
+						}
+					}
+					$prior = $next.get($prior) ?? n
+				}
+			}
+			$next = $next.set(i, $latest.get(band) ?? n) ?? []
+			$latest = $latest.set(band, i) ?? []
+		}
+		if horizontal or $violated {
+			Found($rules, $outer)
+		} else {
+			Found([], [])
+		}
+	}
+
+	project : List(Point), List({ width : F64, height : F64 }), F64, F64 -> [Projected(List(Point)), General]
+	project = |points, sizes, gap, tolerance| {
+		n = points.len()
+		if n < 16 or n != sizes.len() {
+			return General
+		}
+		s = sizes.first() ?? crash "nonempty sizes"
+		dx = (s.width + s.width) / 2 + gap
+		dy = (s.height + s.height) / 2 + gap
+		if !(dx > tolerance and dx <= 1e9 and dy >= 1 and dy <= 1e9) or !sizes.all(|box| box == s) {
+			return General
+		}
+		var $low = F64.highest
+		var $high = 0 - F64.highest
+		for p in points {
+			if !(p.y.abs() <= 1e9 and p.x.abs() <= 1e9) {
+				return General
+			}
+			$low = $low.min(p.x)
+			$high = $high.max(p.x)
+		}
+		if $high - $low < dx {
+			return General
+		}
+		# With at most three merges and unit weights, offsets are at
+		# most 3 * dy and weighted sums below 2^36. Reserve over 60
+		# ulps at that upper limit for rounding in the movement bounds.
+		slack = 0.001
+		order = RouteSort.by_value(points.map(|p| p.y))
+		with_x = match Sparse.scan(points, order, dx, dy, tolerance, slack, True) {
+			General => return General
+			Found(rules, _) => Nearby.project_x(points, rules)
+		}
+		if !with_x.all(|p| F64.is_finite(p.x)) {
+			return General
+		}
+		(rules, outer) = match Sparse.scan(with_x, order, dx, dy, tolerance, slack, False) {
+			General => return General
+			Found(inner, rest) => (inner, rest)
+		}
+		if rules.is_empty() {
+			return Projected(with_x)
+		}
+
+		# A k-site block can move any site at most (k-1)*dy/2.
+		# Indeed every rule follows original y order, so by induction
+		# two blocks of sizes a,b lack at most (a+b)*dy/2 on any
+		# rule between them. The left block moves b/(a+b) of that
+		# distance and the right block a/(a+b).
+		var $parents = List.repeat(0, n).map_with_index(|_, i| i)
+		var $counts = List.repeat(1.U64, n)
+		for rule in rules {
+			a = Sparse.root($parents, rule.left)
+			b = Sparse.root($parents, rule.right)
+			if a != b {
+				count = ($counts.get(a) ?? 0) + ($counts.get(b) ?? 0)
+				if count > 4 {
+					return General
+				}
+				$parents = $parents.set(b, a) ?? []
+				$counts = $counts.set(a, count) ?? []
+			}
+		}
+		# Keep all internal rules for the final sweep. Between
+		# components, check the combined size, at most eight.
+		# More distant pairs are always safe.
+		var $kept = rules
+		for rule in outer {
+			a = Sparse.root($parents, rule.left)
+			b = Sparse.root($parents, rule.right)
+			count = ($counts.get(a) ?? 0) + ($counts.get(b) ?? 0)
+			p = points.get(rule.left) ?? crash "left site"
+			q = points.get(rule.right) ?? crash "right site"
+			if a == b {
+				$kept = $kept.append(rule)
+			} else if q.y - p.y <= count.to_f64() * dy / 2 + slack {
+				return General
+			}
+		}
+		result = Nearby.vertical(with_x, $kept, order)
+		# The forward sweep can add up to three gaps to the
+		# upper bound of 1.5 gaps. It never reduces a site. Thus
+		# sites originally over seven gaps apart still clear one
+		# another. Check the rest at their actual final positions.
+		for rule in outer {
+			p = result.get(rule.left) ?? crash "swept source"
+			q = result.get(rule.right) ?? crash "swept target"
+			if q.y <= p.y + dy and Sparse.root($parents, rule.left) != Sparse.root($parents, rule.right) {
+				return General
+			}
+		}
+		Projected(result)
+	}
+}
+
 Overlap :: {}.{
 
 	## Move centers so the boxes clear the requested gap. The result
@@ -631,9 +830,10 @@ Overlap :: {}.{
 	## pair, ordered rows take linear time and other arrangements take
 	## at most O(n log n). With mixed sizes a sorted scan narrows the
 	## pairs to check. A narrow column can often move in one pass
-	## when the input follows the column from top to bottom. Crowded
-	## rows or columns can still require quadratic work and additional
-	## passes.
+	## when the input follows the column from top to bottom. A grid
+	## of equal boxes with small groups of overlaps can often skip
+	## distant rows. Crowded rows or columns can still require
+	## quadratic work and additional passes.
 	remove : List({ x : F64, y : F64 }), List({ width : F64, height : F64 }), F64 -> List({ x : F64, y : F64 })
 	remove = |positions, sizes, gap| {
 		safe_gap = if F64.is_finite(gap) and gap > 0 {
@@ -649,20 +849,16 @@ Overlap :: {}.{
 		if Separated.check(positions, sizes, safe_gap) {
 			return positions
 		}
+		match Sparse.project(positions, sizes, safe_gap, tolerance) {
+			Projected(result) => return result
+			General => {}
+		}
 		first = Nearby.rules(positions, sizes, safe_gap, tolerance, True)
 		x_rules = first.rules
 		if x_rules.is_empty() and !first.violated {
 			return positions
 		}
-		with_x = if x_rules.is_empty() {
-			positions
-		} else {
-			solved = Solver.project(
-				positions.map(|p| { position: p.x, weight: 1.0 }),
-				x_rules,
-			)
-			positions.map_with_index(|p, i| { ..p, x: solved.get(i) ?? p.x })
-		}
+		with_x = Nearby.project_x(positions, x_rules)
 
 		if !first.column.is_empty() {
 			match Nearby.isolated(with_x, sizes, first.column, safe_gap, tolerance) {
@@ -1097,5 +1293,17 @@ expect {
 	match Nearby.groups(points, sizes, order, 0, 0.000000001) {
 		General => True
 		Projected(_) => False
+	}
+}
+
+## Each column contains two groups of four boxes. At five heights
+## apart they can move independently. Three heights leave too little
+## room for the two inner boxes, so retain the cross-group rules.
+expect {
+	make = |distance| [0.F64, 80].join_map(|x| [0.F64, distance].join_map(|y| List.repeat({ x, y }, 4)))
+	sizes = List.repeat({ width: 24.F64, height: 16.F64 }, 16)
+	match (Sparse.project(make(80), sizes, 0, 0.000000001), Sparse.project(make(48), sizes, 0, 0.000000001)) {
+		(Projected(result), General) => result.map(|p| p.y) == List.repeat([-24.F64, -8, 8, 24, 56, 72, 88, 104], 2).join_map(|ys| ys)
+		_ => False
 	}
 }

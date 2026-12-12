@@ -94,7 +94,32 @@ check_groups = |bytes| {
 	{}
 }
 
+# Compare independently projected groups with their packed layout.
+# Vary both axes and include tied centers and fractional coordinates.
+check_packed : List(U8) -> {}
+check_packed = |bytes| {
+	var $points = []
+	var $expected = []
+	size = { width: 24.F64, height: 16.F64 }
+	for group in 0.U64..<6 {
+		points = [0.U64, 1, 2, 3].map(
+			|i| {
+				byte = byte_at(bytes, group * 4 + i)
+				{ x: (group % 2).to_f64() * 120 + (byte % 23).to_f64(), y: (group / 2).to_f64() * 112 + (byte % 47).to_f64() / 3 }
+			},
+		)
+		$points = $points.concat(points)
+		$expected = $expected.concat(Overlap.remove(points, List.repeat(size, 4), 0))
+	}
+	bits = |ps| ps.map(|p| (p.x.to_bits(), p.y.to_bits()))
+	if bits(Overlap.remove($points, List.repeat(size, $points.len()), 0)) != bits($expected) {
+		crash "packed groups changed each other's projection"
+	}
+	{}
+}
+
 test = |bytes| {
+	check_packed(bytes)
 	check_pairs(bytes)
 	check_groups(bytes)
 	n = (byte_at(bytes, 0) % 9).to_u64()
@@ -179,6 +204,7 @@ test = |bytes| {
 
 target = Fuzz.target_with({
 	examples: [
+		Fuzz.example({ name: "packed groups", revision: "1", make: || [0, 10, 25, 15, 65, 8, 130, 81] }),
 		Fuzz.example({ name: "shuffled column groups", revision: "1", make: || [2, 3, 2, 0, 1, 5, 1, 4, 2] }),
 		Fuzz.example({ name: "vertical pairs", revision: "1", make: || [7] }),
 		Fuzz.example({ name: "mixed pair directions", revision: "1", make: || [0, 0, 1, 2, 1, 2, 0, 0, 2, 1] }),
