@@ -986,6 +986,77 @@ LayeredRank :: {}.{
 		)
 	}
 
+	## A forest can make every edge tight even when its sources need
+	## different ranks. Walk each component in both directions, fixing
+	## each rank relative to the first vertex. If a cycle disagrees,
+	## discard the trial and use the ordinary weighted solver.
+	tight_components : U64, List({ from : U64, to : U64 }), List(U64) -> [Some(List(U64)), None]
+	tight_components = |count, edges, spans| {
+		# A trial path uses at most count edges, including the closing
+		# edge. Keep its signed sum and the final translation in range.
+		max_span = I64.highest.to_u64_wrap() // count
+		if spans.any(|span| span > max_span) {
+			return None
+		}
+		outgoing = LayeredRank.adjacency(count, edges, True)
+		incoming = LayeredRank.adjacency(count, edges, False)
+		var $visited = List.repeat(False, count)
+		var $rank = List.repeat(0.I64, count)
+		var $queue = List.with_capacity(count)
+		var $head = 0
+		for start in 0..<count {
+			if !($visited.get(start) ?? True) {
+				first = $head
+				$visited = $visited.set(start, True) ?? []
+				$queue = $queue.append(start)
+				var $minimum = 0.I64
+				while $head < $queue.len() {
+					v = $queue.get($head) ?? crash "component queue"
+					$head = $head + 1
+					base = $rank.get(v) ?? crash "component vertex"
+					for direction in 0..<2 {
+						adj = if direction == 0 {
+							outgoing
+						} else {
+							incoming
+						}
+						for i in LayeredRank.edges_of(adj, v) {
+							e = edges.get(i) ?? crash "incident edge"
+							w = if direction == 0 {
+								e.to
+							} else {
+								e.from
+							}
+							span = (spans.get(i) ?? 1).to_i64_wrap()
+							wanted = if direction == 0 {
+								base + span
+							} else {
+								base - span
+							}
+							if $visited.get(w) ?? True {
+								if ($rank.get(w) ?? 0) != wanted {
+									return None
+								}
+							} else {
+								$visited = $visited.set(w, True) ?? []
+								$rank = $rank.set(w, wanted) ?? []
+								$minimum = $minimum.min(wanted)
+								$queue = $queue.append(w)
+							}
+						}
+					}
+				}
+				if $minimum < 0 {
+					for j in first..<$head {
+						v = $queue.get(j) ?? crash "component queue"
+						$rank = $rank.set(v, ($rank.get(v) ?? 0) - $minimum) ?? []
+					}
+				}
+			}
+		}
+		Some($rank.map(|r| r.to_u64_wrap()))
+	}
+
 	## Exact weighted ranking: every edge spans at least its minimum, and the
 	## total of weight times span is minimal. Self-loops are ignored; each
 	## weakly connected component starts at rank 0. Input should be acyclic
@@ -1005,7 +1076,11 @@ LayeredRank :: {}.{
 					$tight = False
 				}
 			}
-			if $tight {
+			# With unit spans, reaching rank n - 1 requires a path through
+			# every node. No feasible ranking can shorten a path edge or
+			# any edge that skips ahead along it. The unit-weight simplex
+			# therefore has no improving exchange, even with parallel edges.
+			if $tight or ((init.max() ?? 0) == node_count - 1 and spans.all(|span| span == 1) and weights.all(|weight| weight == 1)) {
 				init
 			} else {
 				var $spanning = List.with_capacity(edges.len())
@@ -1017,6 +1092,14 @@ LayeredRank :: {}.{
 						$spanning = $spanning.append(e)
 						$spanning_weights = $spanning_weights.append(weights.get(i) ?? 1)
 						$spanning_spans = $spanning_spans.append(spans.get(i) ?? 1)
+					}
+				}
+				# Forests have fewer edges than nodes. A disconnected graph
+				# can still contain cycles, so verify every equality.
+				if $spanning.len() < node_count {
+					match LayeredRank.tight_components(node_count, $spanning, $spanning_spans) {
+						Some(ranks) => return ranks
+						None => {}
 					}
 				}
 				forest = LayeredRank.tight_forest(node_count, $spanning, $spanning_spans, init.map(|r| r.to_i64_wrap()))
@@ -1085,4 +1168,27 @@ expect {
 		and LayeredRank.incremental(7, edges, weights, spans, forest.ranks, forest.tree, 80, 19) == expected
 		and LayeredRank.incremental(7, edges, weights, spans, forest.ranks, forest.tree, 80, 0) == expected
 		and NetworkSimplex.refine(7, edges, weights, spans, forest.ranks, forest.tree, { effort_cap: 80, cut_tolerance: 0, order: ByIndex }) == expected
+}
+
+## A path through all nodes fixes the span of its shortcuts even when
+## edges run against index order or occur more than once.
+expect {
+	edges = [{ from: 2, to: 1 }, { from: 2, to: 1 }, { from: 2, to: 0 }, { from: 3, to: 3 }, { from: 0, to: 3 }, { from: 3, to: 1 }]
+	LayeredRank.rank(4, edges, [], []) == [1, 3, 0, 2]
+		and LayeredRank.rank(4, edges.rev(), List.repeat(1, 6), List.repeat(1, 6)) == [1, 3, 0, 2]
+}
+
+## A larger minimum span can reach rank n - 1 without a spanning path.
+expect {
+	edges = [{ from: 0, to: 1 }, { from: 2, to: 1 }]
+	LayeredRank.rank(3, edges, [], [2, 1]) == [0, 2, 1]
+}
+
+## Each connected component has its own zero point. A shortcut
+## contradicting a tight path must still go through refinement.
+expect {
+	edges = [{ from: 0, to: 1 }, { from: 2, to: 1 }, { from: 3, to: 4 }]
+	spans = [4, 1, 2]
+	LayeredRank.rank(6, edges, [0, 1, 2], spans) == [0, 4, 3, 0, 2, 0]
+		and LayeredRank.tight_components(6, edges.append({ from: 0, to: 2 }), spans.append(1)) == None
 }
