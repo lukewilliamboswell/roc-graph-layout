@@ -5,7 +5,71 @@ import Overlap
 
 byte_at = |bytes, i| bytes.get(i) ?? 0
 
+# Put the top members of every pair first, then their partners. Adjacent
+# pairs are far enough apart to have independent, exact solutions. Some
+# move five units along x, the rest move three and a half along y.
+check_pairs : List(U8) -> {}
+check_pairs = |bytes| {
+	count = 9 + (byte_at(bytes, 0) % 8).to_u64()
+	indices = List.repeat(0, 2 * count).map_with_index(|_, i| i)
+	make = |i, resolved| {
+		pair = i % count
+		upper = i < count
+		row = (count - pair).to_f64() * 64
+		kind = byte_at(bytes, pair + 1) % 3
+		x = if upper or kind == 0 {
+			0.F64
+		} else {
+			6
+		}
+		y = if upper {
+			row
+		} else if kind == 1 {
+			row + 1
+		} else {
+			row + 10
+		}
+		if !resolved {
+			{ x, y }
+		} else if kind == 1 {
+			{
+				x: if upper {
+					-5
+				} else {
+					11
+				},
+				y,
+			}
+		} else {
+			{
+				x,
+				y: if upper {
+					y - 3.5
+				} else {
+					y + 3.5
+				},
+			}
+		}
+	}
+	sizes = indices.map(
+		|i| {
+			width: if i < count {
+				12.F64
+			} else {
+				18
+			},
+			height: 16.F64,
+		},
+	)
+	actual = Overlap.remove(indices.map(|i| make(i, False)), sizes, 1)
+	if actual != indices.map(|i| make(i, True)) {
+		crash "isolated pairs moved along the wrong axis or changed order"
+	}
+	{}
+}
+
 test = |bytes| {
+	check_pairs(bytes)
 	n = (byte_at(bytes, 0) % 9).to_u64()
 	gap = (byte_at(bytes, 1) % 9).to_f64()
 	positions = List.repeat({}, n).map_with_index(
@@ -87,7 +151,10 @@ test = |bytes| {
 }
 
 target = Fuzz.target_with({
-	examples: [],
+	examples: [
+		Fuzz.example({ name: "vertical pairs", revision: "1", make: || [7] }),
+		Fuzz.example({ name: "mixed pair directions", revision: "1", make: || [0, 0, 1, 2, 1, 2, 0, 0, 2, 1] }),
+	],
 	name: "graph-layout-overlap",
 	generator: Fuzz.list(Fuzz.u8, 40),
 	test,
