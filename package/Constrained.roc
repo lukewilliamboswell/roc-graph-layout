@@ -20,6 +20,7 @@ ConstrainedInternals :: {}.{
 
 	## One axis's unified projection data, over alignment-merged variables so
 	## every rule kind is satisfied by one minimal-movement projection.
+	## An empty `root_of` means the axis is unrestricted. Otherwise
 	## `root_of` maps each node to its merged variable (itself when
 	## unaligned); `member_count` holds each variable's member count at its
 	## root index (zero elsewhere); `intervals` holds each variable's
@@ -37,8 +38,8 @@ ConstrainedInternals :: {}.{
 		constraints : List({ left : U64, right : U64, gap : F64 }),
 	}
 
-	## What one axis's rule analysis produces: the union-find parents of the
-	## alignment merge, the merged separations (constraint order, intra-group
+	## What one axis's rule analysis produces: the representative of each
+	## alignment group, the merged separations (constraint order, intra-group
 	## entries dropped after the fused check), each merged variable's
 	## band-and-pin interval, and every rule conflict the analysis can prove.
 	## `build` rejects input whose `problems` is non-empty and assembles the
@@ -46,7 +47,7 @@ ConstrainedInternals :: {}.{
 	## run share one analysis and the run projects onto exactly the intervals
 	## and separations the feasibility check proved consistent.
 	AxisAnalysis : {
-		parents : List(U64),
+		root_of : List(U64),
 		separations : List({ index : U64, left : U64, right : U64, gap : F64 }),
 		intervals : List({ lo : F64, hi : F64 }),
 		problems : List(Constrained.Problem),
@@ -191,61 +192,76 @@ ConstrainedInternals :: {}.{
 			_ => False
 		}
 
-	## The root of `index`'s union-find tree. The fuel is the variable
-	## count — no parent chain is longer — so the walk always terminates.
-	find_root : List(U64), U64, U64 -> U64
-	find_root = |parents, index, fuel| {
-		parent = parents.get(index) ?? index
-		if parent == index or fuel == 0 {
-			index
-		} else {
-			ConstrainedInternals.find_root(parents, parent, fuel - 1)
+	# Union by size bounds the tree depth even when every rule names
+	# a new first member. Halve the path on each lookup. A parent is
+	# always the index of a validated member or of its own ancestor.
+	find_root : List(U64), U64 -> { parents : List(U64), root : U64 }
+	find_root = |parents, node| {
+		var $parents = parents
+		var $v = node
+		while True {
+			parent = $parents.get($v) ?? crash "missing alignment parent"
+			if parent == $v {
+				break
+			}
+			next = $parents.get(parent) ?? crash "missing alignment ancestor"
+			if parent != next {
+				$parents = $parents.set($v, next) ?? []
+			}
+			$v = next
 		}
+		{ parents: $parents, root: $v }
 	}
 
-	## Union by root relabeling: the second argument's root hangs under the
-	## first argument's root.
-	union_roots : List(U64), U64, U64 -> List(U64)
-	union_roots = |parents, a, b| {
-		fuel = parents.len()
-		root_a = ConstrainedInternals.find_root(parents, a, fuel)
-		root_b = ConstrainedInternals.find_root(parents, b, fuel)
-		if root_a == root_b {
-			parents
-		} else {
-			parents.set(root_b, root_a) ?? []
+	# The solver breaks ties by variable index. Keep the representative
+	# of the first member's group even if the other tree is larger.
+	# Resolve every node once before reading bands, pins or separations.
+	align_roots : List(Constrained.Constraint), U64, [X, Y] -> List(U64)
+	align_roots = |constraints, node_count, axis| {
+		var $parents = Paths.indices_up_to(node_count)
+		var $groups = List.with_capacity(node_count)
+		for node in 0..<node_count {
+			$groups = $groups.append({ size: 1.U64, representative: node })
 		}
-	}
-
-	## Union-find parents after merging every Align group on one axis:
-	## aligned nodes must share one coordinate there, so the feasibility
-	## analysis treats each group as a single merged variable.
-	align_parents : List(Constrained.Constraint), U64, [X, Y] -> List(U64)
-	align_parents = |constraints, node_count, axis|
-		constraints.fold(
-			Paths.indices_up_to(node_count),
-			|parents, constraint|
-				match constraint {
-					Align(rule) =>
-						if ConstrainedInternals.same_axis(rule.axis, axis) {
-							match rule.nodes.get(0) {
-								Ok(first) => rule.nodes.fold(parents, |acc, member| ConstrainedInternals.union_roots(acc, first, member))
-								Err(_) => parents
+		for constraint in constraints {
+			match constraint {
+				Align(rule) if ConstrainedInternals.same_axis(rule.axis, axis) and rule.nodes.len() > 1 => {
+					first = ConstrainedInternals.find_root($parents, rule.nodes.get(0) ?? crash "empty alignment")
+					$parents = first.parents
+					var $root = first.root
+					for i in 1..<rule.nodes.len() {
+						member = ConstrainedInternals.find_root($parents, rule.nodes.get(i) ?? crash "missing member")
+						$parents = member.parents
+						if member.root != $root {
+							a = $groups.get($root) ?? crash "missing alignment group"
+							b = $groups.get(member.root) ?? crash "missing member group"
+							if a.size >= b.size {
+								$parents = $parents.set(member.root, $root) ?? []
+							} else {
+								$parents = $parents.set($root, member.root) ?? []
+								$root = member.root
 							}
-						} else {
-							parents
+							$groups = $groups.set($root, { size: a.size + b.size, representative: a.representative }) ?? []
 						}
-
-					Separate(_) => parents
-					Inside(_) => parents
-				},
-		)
+					}
+				}
+				_ => {}
+			}
+		}
+		var $roots = List.with_capacity(node_count)
+		for node in 0..<node_count {
+			found = ConstrainedInternals.find_root($parents, node)
+			$parents = found.parents
+			group = $groups.get(found.root) ?? crash "missing final alignment group"
+			$roots = $roots.append(group.representative)
+		}
+		$roots
+	}
 
 	## The axis's separations with both endpoints replaced by their merged
 	## variables, each carrying its constraint index for problem reports.
 	merged_separations : List(Constrained.Constraint), List(U64), [X, Y] -> List({ index : U64, left : U64, right : U64, gap : F64 })
-	merged_separations = |constraints, parents, axis| {
-		fuel = parents.len()
+	merged_separations = |constraints, root_of, axis| {
 		constraints.fold_with_index(
 			[],
 			|acc, constraint, index|
@@ -254,8 +270,8 @@ ConstrainedInternals :: {}.{
 						if ConstrainedInternals.same_axis(rule.axis, axis) {
 							acc.append({
 								index,
-								left: ConstrainedInternals.find_root(parents, rule.first, fuel),
-								right: ConstrainedInternals.find_root(parents, rule.second, fuel),
+								left: root_of.get(rule.first) ?? crash "missing alignment representative",
+								right: root_of.get(rule.second) ?? crash "missing alignment representative",
 								gap: rule.gap,
 							})
 						} else {
@@ -308,16 +324,6 @@ ConstrainedInternals :: {}.{
 	## unsatisfiable cycle, and a deterministic choice.
 	positive_cycle_problems : List({ index : U64, left : U64, right : U64, gap : F64 }), U64 -> List(Constrained.Problem)
 	positive_cycle_problems = |edges, variable_count| {
-		if edges.is_empty() {
-			return []
-		}
-		# Self-pairs were already checked during alignment. Acyclic rules
-		# cannot have a positive cycle, even in reverse producer order.
-		links = edges.map(|e| { from: e.left, to: e.right })
-		match EdgeIndex.topological_order(variable_count, links, EdgeIndex.build(variable_count, links, True)) {
-			Ok(_) => return []
-			Err(Cyclic) => {}
-		}
 		var $dist = List.repeat(0.F64, variable_count)
 		for _ in 0..<variable_count {
 			pass = ConstrainedInternals.relaxation_pass($dist, edges)
@@ -341,12 +347,12 @@ ConstrainedInternals :: {}.{
 	## keeps only its last pin — the documented pin semantics — so
 	## overridden pins do not participate.
 	rule_intervals : List(Constrained.Constraint), List({ node : U64, x : F64, y : F64 }), List(U64), [X, Y] -> { intervals : List({ lo : F64, hi : F64 }), problems : List(Constrained.Problem) }
-	rule_intervals = |constraints, pins, parents, axis| {
-		fuel = parents.len()
+	rule_intervals = |constraints, pins, root_of, axis| {
+		node_count = root_of.len()
 		open = { lo: 0.0 - F64.infinity, hi: F64.infinity }
 
 		banded = constraints.fold_with_index(
-			{ intervals: List.repeat(open, fuel), problems: [] },
+			{ intervals: List.repeat(open, node_count), problems: [] },
 			|acc, constraint, index|
 				match constraint {
 					Inside(rule) =>
@@ -354,7 +360,7 @@ ConstrainedInternals :: {}.{
 							rule.nodes.fold(
 								acc,
 								|inner, member| {
-									root = ConstrainedInternals.find_root(parents, member, fuel)
+									root = root_of.get(member) ?? crash "missing alignment representative"
 									current = inner.intervals.get(root) ?? open
 									next = { lo: current.lo.max(rule.low), hi: current.hi.min(rule.high) }
 									problems = if current.lo <= current.hi and next.lo > next.hi {
@@ -374,8 +380,11 @@ ConstrainedInternals :: {}.{
 				},
 		)
 
+		if pins.is_empty() {
+			return banded
+		}
 		last_pin = pins.fold_with_index(
-			List.repeat(NoPin, fuel),
+			List.repeat(NoPin, node_count),
 			|acc, pin, index| acc.set(pin.node, LastPin(index)) ?? [],
 		)
 
@@ -393,7 +402,7 @@ ConstrainedInternals :: {}.{
 						X => pin.x
 						Y => pin.y
 					}
-					root = ConstrainedInternals.find_root(parents, pin.node, fuel)
+					root = root_of.get(pin.node) ?? crash "missing alignment representative"
 					current = acc.intervals.get(root) ?? open
 					next = { lo: current.lo.max(coordinate), hi: current.hi.min(coordinate) }
 					problems = if current.lo <= current.hi and next.lo > next.hi {
@@ -458,6 +467,51 @@ ConstrainedInternals :: {}.{
 		}
 	}
 
+	# On an acyclic graph each lower bound reaches all successors in
+	# one forward pass. Each upper bound reaches all predecessors in
+	# one backward pass. No intermediate interval can be narrower
+	# than its final value, regardless of the caller's rule order.
+	compatible_bounds : List({ lo : F64, hi : F64 }), List({ index : U64, left : U64, right : U64, gap : F64 }), EdgeIndex.Table, List(U64) -> Bool
+	compatible_bounds = |intervals, edges, outgoing, order| {
+		var $bounds = intervals
+		for forward in [True, False] {
+			for step in 0..<order.len() {
+				i = if forward {
+					step
+				} else {
+					order.len() - 1 - step
+				}
+				node = order.get(i) ?? crash "missing variable"
+				start = outgoing.offsets.get(node) ?? 0
+				end = outgoing.offsets.get(node + 1) ?? start
+				for slot in start..<end {
+					index = outgoing.items.get(slot) ?? crash "missing separation index"
+					e = edges.get(index) ?? crash "missing separation"
+					left = $bounds.get(e.left) ?? crash "missing left bound"
+					right = $bounds.get(e.right) ?? crash "missing right bound"
+					if forward {
+						lo = left.lo + e.gap
+						if lo > right.hi {
+							return False
+						}
+						if lo > right.lo {
+							$bounds = $bounds.set(e.right, { ..right, lo }) ?? []
+						}
+					} else {
+						hi = right.hi - e.gap
+						if hi < left.lo {
+							return False
+						}
+						if hi < left.hi {
+							$bounds = $bounds.set(e.left, { ..left, hi }) ?? []
+						}
+					}
+				}
+			}
+		}
+		True
+	}
+
 	## One axis's full rule analysis, shared by build and run. Its `problems`
 	## are every conflict the analysis can prove, in a fixed order:
 	## separations fused by alignment, positive separation cycles, emptied
@@ -470,8 +524,31 @@ ConstrainedInternals :: {}.{
 	## Runs only on input whose references and values already validated.
 	axis_analysis : List(Constrained.Constraint), List({ node : U64, x : F64, y : F64 }), U64, [X, Y] -> ConstrainedInternals.AxisAnalysis
 	axis_analysis = |constraints, pins, node_count, axis| {
-		parents = ConstrainedInternals.align_parents(constraints, node_count, axis)
-		separations = ConstrainedInternals.merged_separations(constraints, parents, axis)
+		var $aligned = False
+		var $restricted = !pins.is_empty()
+		for constraint in constraints {
+			match constraint {
+				Align(rule) if ConstrainedInternals.same_axis(rule.axis, axis) and rule.nodes.len() > 1 => {
+					$aligned = True
+				}
+				Inside(rule) if ConstrainedInternals.same_axis(rule.axis, axis) => {
+					$restricted = True
+				}
+				Separate(rule) if ConstrainedInternals.same_axis(rule.axis, axis) => {
+					$restricted = True
+				}
+				_ => {}
+			}
+		}
+		if !$aligned and !$restricted {
+			return { root_of: [], separations: [], intervals: [], problems: [] }
+		}
+		root_of = if $aligned {
+			ConstrainedInternals.align_roots(constraints, node_count, axis)
+		} else {
+			Paths.indices_up_to(node_count)
+		}
+		separations = ConstrainedInternals.merged_separations(constraints, root_of, axis)
 		edges = separations.fold(
 			[],
 			|acc, sep|
@@ -483,16 +560,32 @@ ConstrainedInternals :: {}.{
 		)
 
 		fused = ConstrainedInternals.fused_separation_problems(separations)
-		cycles = ConstrainedInternals.positive_cycle_problems(edges, node_count)
-		ruled = ConstrainedInternals.rule_intervals(constraints, pins, parents, axis)
-
-		direct = fused.concat(cycles).concat(ruled.problems)
-		problems = if direct.is_empty() {
-			ConstrainedInternals.tightened_problems(ruled.intervals, edges, node_count)
+		ruled = ConstrainedInternals.rule_intervals(constraints, pins, root_of, axis)
+		problems = if edges.is_empty() {
+			fused.concat(ruled.problems)
 		} else {
-			direct
+			links = edges.map(|e| { from: e.left, to: e.right })
+			outgoing = EdgeIndex.build(node_count, links, True)
+			topology = EdgeIndex.topological_order(node_count, links, outgoing)
+			cycles = match topology {
+				Ok(_) => []
+				Err(Cyclic) => ConstrainedInternals.positive_cycle_problems(edges, node_count)
+			}
+			direct = fused.concat(cycles).concat(ruled.problems)
+			if !direct.is_empty() {
+				direct
+			} else if !ruled.intervals.any(|b| b.lo > 0.0 - F64.infinity or b.hi < F64.infinity) {
+				[]
+			} else {
+				# If the proof fails, use input order to report the same
+				# first conflicting separation as on a cyclic graph.
+				match topology {
+					Ok(order) if ConstrainedInternals.compatible_bounds(ruled.intervals, edges, outgoing, order) => []
+					_ => ConstrainedInternals.tightened_problems(ruled.intervals, edges, node_count)
+				}
+			}
 		}
-		{ parents, separations: edges, intervals: ruled.intervals, problems }
+		{ root_of, separations: edges, intervals: ruled.intervals, problems }
 	}
 
 	## The run-time projection data for one axis, from the axis's analysis:
@@ -511,7 +604,10 @@ ConstrainedInternals :: {}.{
 	## anchor block at exactly its bound.
 	axis_rules_of : ConstrainedInternals.AxisAnalysis, U64 -> ConstrainedInternals.AxisRules
 	axis_rules_of = |analysis, node_count| {
-		root_of = Paths.indices_up_to(node_count).map(|i| ConstrainedInternals.find_root(analysis.parents, i, node_count))
+		root_of = analysis.root_of
+		if root_of.is_empty() {
+			return { root_of, member_count: [], intervals: [], constraints: [] }
+		}
 		member_count = root_of.fold(
 			List.repeat(0.0, node_count),
 			|acc, root| acc.set(root, (acc.get(root) ?? 0) + 1) ?? [],
@@ -663,6 +759,10 @@ ConstrainedInternals :: {}.{
 	## anchor holds the variable within ~1e-18 relative error of the pin).
 	project_axis : List(F64), ConstrainedInternals.AxisRules -> List(F64)
 	project_axis = |coords, axis_rules| {
+		if axis_rules.root_of.is_empty() {
+			# Match the singleton sum even for a negative zero hint.
+			return coords.map(|x| 0.0 + x)
+		}
 		node_count = coords.len()
 		open = { lo: 0.0 - F64.infinity, hi: F64.infinity }
 		sums = coords.fold_with_index(
@@ -696,6 +796,9 @@ ConstrainedInternals :: {}.{
 	## rules are feasible.
 	apply_rules : List({ x : F64, y : F64 }), ConstrainedInternals.Rules -> List({ x : F64, y : F64 })
 	apply_rules = |positions, rules| {
+		if rules.axis_x.root_of.is_empty() and rules.axis_y.root_of.is_empty() {
+			return positions.map(|p| { x: 0.0 + p.x, y: 0.0 + p.y })
+		}
 		xs = ConstrainedInternals.project_axis(positions.map(|p| p.x), rules.axis_x)
 		ys = ConstrainedInternals.project_axis(positions.map(|p| p.y), rules.axis_y)
 		positions.map_with_index(
@@ -874,7 +977,11 @@ ConstrainedPrepared := {
 			},
 		)
 
-		outwards = ConstrainedInternals.outward_directions(solved.positions)
+		outwards = if prepared.edges.any(|e| e.from == e.to) {
+			ConstrainedInternals.outward_directions(solved.positions)
+		} else {
+			[]
+		}
 		routes = EdgeRoutes.route_edges(prepared.edges, solved.positions, outwards, prepared.nodes, prepared.node_gap)
 		normalized = EdgeRoutes.normalize(solved.positions, prepared.nodes, routes)
 
@@ -1658,4 +1765,42 @@ expect {
 				and Constrained.layout(input, settings, args) == Ok(result)
 		}
 	}
+}
+
+## The first member's group keeps its representative when it joins a
+## larger group. Repeated members and rules on the other axis do nothing.
+expect {
+	rules = [
+		Align({ axis: Y, nodes: [0, 1, 2] }),
+		Align({ axis: Y, nodes: [3, 1] }),
+		Align({ axis: Y, nodes: [4, 0, 4, 1] }),
+		Align({ axis: Y, nodes: [5, 0] }),
+		Align({ axis: X, nodes: [0, 6] }),
+		Align({ axis: Y, nodes: [] }),
+	]
+	ConstrainedInternals.align_roots(rules, 7, Y) == [5, 5, 5, 5, 5, 5, 6]
+		and ConstrainedInternals.align_roots(rules, 7, X) == [0, 1, 2, 3, 4, 5, 0]
+}
+
+## Bounds propagate in both directions. When the chain cannot fit,
+## the third separation in input order first empties an interval.
+expect {
+	chain = [
+		Separate({ axis: X, first: 2, second: 3, gap: 2 }),
+		Separate({ axis: X, first: 1, second: 2, gap: 2 }),
+		Separate({ axis: X, first: 0, second: 1, gap: 2 }),
+	]
+	forward = chain.map_with_index(|_, i| chain.get(2 - i) ?? crash "missing link")
+	check = |rules, end| ConstrainedInternals.axis_analysis(rules, [{ node: 0, x: 0, y: 0 }, { node: 3, x: end, y: 0 }], 4, X).problems
+	check(chain, 6).is_empty() and check(forward, 6).is_empty()
+		and check(chain, 5) == [UnsatisfiableSeparation(2)]
+		and check(forward, 5) == [UnsatisfiableSeparation(2)]
+}
+
+## No axis rules still gives the same bits as summing singleton groups.
+expect {
+	open = ConstrainedInternals.axis_rules_of(ConstrainedInternals.axis_analysis([], [], 1, X), 1)
+	neg_zero = (0.F64 - 1.0) * 0.0
+	pts = ConstrainedInternals.apply_rules([{ x: neg_zero, y: neg_zero }], { pin_at: [Free], axis_x: open, axis_y: open })
+	pts.map(|p| (p.x.to_bits(), p.y.to_bits())) == [(0, 0)] and ConstrainedInternals.project_axis([neg_zero], open).map(|x| x.to_bits()) == [0]
 }
