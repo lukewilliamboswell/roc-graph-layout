@@ -80,6 +80,20 @@ target = Star.suite([
 			Err(_) => crash "invalid compound benchmark input"
 		},
 	}),
+	force_case("disconnected", "disconnected", False, 1),
+	Bench.workload({
+		name: "force disconnected including preparation",
+		max_growth: Linear,
+		cases: small,
+		setup: |n| Generators.graph("disconnected", n, 0),
+		run: |g| match ForceLayout.prepare_force(g, { ..ForceLayout.force_defaults, max_iterations: 1 }) {
+			Ok(p) => ForceLayout.place_force(p, ForceLayout.force_default_run).positions.len()
+			Err(_) => crash "invalid disconnected force input"
+		},
+	}),
+	force_case("disconnected hinted", "disconnected", True, 0),
+	force_case("paired hinted", "bands", True, 0),
+	force_case("coincident hints", "star", True, 1),
 	Bench.workload({
 		name: "force star, one iteration",
 		max_growth: NLogN,
@@ -240,3 +254,25 @@ expect [1.U64, 2, 3, 4, 7, 8, 9].all(
 		}
 	},
 )
+
+## Hints bypass packing and initialization. Zero iterations isolate
+## component assembly from repulsion and the spring simulation.
+force_case : Str, Str, Bool, U64 -> Target
+force_case = |name, fixture, hinted, iterations| Bench.workload({
+	name: "force ${name}",
+	max_growth: Linear,
+	cases: small,
+	setup: |n| {
+		g = Generators.graph(fixture, n, 0)
+		hints = if hinted {
+			List.repeat({ x: 0, y: 0 }, n)
+		} else {
+			[]
+		}
+		match ForceLayout.prepare_force(g, { ..ForceLayout.force_defaults, max_iterations: iterations }) {
+			Ok(prepared) => { prepared, hints }
+			Err(_) => crash "invalid force input"
+		}
+	},
+	run: |s| ForceLayout.place_force(s.prepared, { ..ForceLayout.force_default_run, hints: s.hints }).positions.len(),
+})

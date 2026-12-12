@@ -103,16 +103,34 @@ run_case! = |family, operation, source, fixture, n, seed| {
 		}
 		Measure.finish!(observation)
 	} else if family == "force" {
-		settings = { ..ForceLayout.force_defaults, max_iterations: 1 }
-		if operation == "place_prepared" {
+		hinted = operation == "hinted_zero" or operation == "hinted_one"
+		args = {
+			seed: seed.to_u32_wrap(),
+			hints: if hinted {
+				List.repeat({ x: 0, y: 0 }, graph.nodes.len())
+			} else {
+				[]
+			},
+		}
+		settings = {
+			..ForceLayout.force_defaults,
+			max_iterations: if operation == "hinted_zero" {
+				0
+			} else {
+				1
+			},
+		}
+		if operation == "place_prepared" or operation == "prepare_and_place" or hinted {
+			if operation == "prepare_and_place" {
+				_ = Measure.start!({})
+			}
 			match ForceLayout.prepare_force(graph, settings) {
-				Err(problems) => {
-					_ = Measure.start!({})
-					Measure.finish!(List.len(problems))
-				}
+				Err(_) => crash "invalid force benchmark input"
 				Ok(prepared) => {
-					_ = Measure.start!({})
-					result = ForceLayout.place_force(prepared, { ..ForceLayout.force_default_run, seed: seed.to_u32_wrap() })
+					if operation != "prepare_and_place" {
+						_ = Measure.start!({})
+					}
+					result = ForceLayout.place_force(prepared, args)
 					Measure.finish!(result.positions.len() + result.components.len() + result.convergence.iterations)
 				}
 			}
