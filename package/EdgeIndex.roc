@@ -48,4 +48,41 @@ EdgeIndex :: {}.{
 		adj.items.sublist({ start, len: end - start })
 	}
 
+	## Kahn's topological order of the non-loop edges, or `Err(Cyclic)`.
+	topological_order : U64, List({ from : U64, to : U64 }), Table -> [Ok(List(U64)), Err([Cyclic])]
+	topological_order = |node_count, edges, outgoing| {
+		var $indegree = List.repeat(0, node_count)
+		for e in edges {
+			if e.from != e.to and e.to < node_count and e.from < node_count {
+				$indegree = $indegree.set(e.to, ($indegree.get(e.to) ?? 0) + 1) ?? []
+			}
+		}
+		var $order = List.with_capacity(node_count)
+		for v in 0..<node_count {
+			if ($indegree.get(v) ?? 0) == 0 {
+				$order = $order.append(v)
+			}
+		}
+		var $head = 0
+		while $head < $order.len() {
+			u = $order.get($head) ?? 0
+			$head = $head + 1
+			for i in EdgeIndex.items(outgoing, u) {
+				e = edges.get(i) ?? { from: 0, to: 0 }
+				if e.from != e.to {
+					left = ($indegree.get(e.to) ?? 1) - 1
+					$indegree = $indegree.set(e.to, left) ?? []
+					if left == 0 {
+						$order = $order.append(e.to)
+					}
+				}
+			}
+		}
+		if $order.len() == node_count {
+			Ok($order)
+		} else {
+			Err(Cyclic)
+		}
+	}
+
 }

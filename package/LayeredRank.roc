@@ -83,43 +83,6 @@ LayeredRank :: {}.{
 		}
 	}
 
-	## Kahn's topological order of the non-loop edges, or `Err(Cyclic)`.
-	topological_order : U64, List({ from : U64, to : U64 }), Adjacency -> [Ok(List(U64)), Err([Cyclic])]
-	topological_order = |node_count, edges, outgoing| {
-		var $indegree = List.repeat(0, node_count)
-		for e in edges {
-			if e.from != e.to and e.to < node_count and e.from < node_count {
-				$indegree = $indegree.set(e.to, ($indegree.get(e.to) ?? 0) + 1) ?? []
-			}
-		}
-		var $order = List.with_capacity(node_count)
-		for v in 0..<node_count {
-			if ($indegree.get(v) ?? 0) == 0 {
-				$order = $order.append(v)
-			}
-		}
-		var $head = 0
-		while $head < $order.len() {
-			u = $order.get($head) ?? 0
-			$head = $head + 1
-			for i in LayeredRank.edges_of(outgoing, u) {
-				e = edges.get(i) ?? { from: 0, to: 0 }
-				if e.from != e.to {
-					left = ($indegree.get(e.to) ?? 1) - 1
-					$indegree = $indegree.set(e.to, left) ?? []
-					if left == 0 {
-						$order = $order.append(e.to)
-					}
-				}
-			}
-		}
-		if $order.len() == node_count {
-			Ok($order)
-		} else {
-			Err(Cyclic)
-		}
-	}
-
 	## Orient every edge forward along the greedy (Eades-Lin-Smyth) vertex
 	## ordering: repeatedly take the lowest-index sink to the right end, else
 	## the lowest-index source to the left end, else the lowest-index vertex
@@ -129,7 +92,7 @@ LayeredRank :: {}.{
 	orient : U64, List({ from : U64, to : U64 }) -> { edges : List({ from : U64, to : U64 }), reversed : List(U64), reversed_flags : List(Bool) }
 	orient = |node_count, edges| {
 		outgoing = LayeredRank.adjacency(node_count, edges, True)
-		match LayeredRank.topological_order(node_count, edges, outgoing) {
+		match EdgeIndex.topological_order(node_count, edges, outgoing) {
 			Ok(_) => { edges, reversed: [], reversed_flags: List.repeat(False, edges.len()) }
 			Err(Cyclic) => {
 				incoming = LayeredRank.adjacency(node_count, edges, False)
@@ -270,7 +233,7 @@ LayeredRank :: {}.{
 	initial_ranks : U64, List({ from : U64, to : U64 }), List(U64) -> List(U64)
 	initial_ranks = |node_count, edges, spans| {
 		outgoing = LayeredRank.adjacency(node_count, edges, True)
-		match LayeredRank.topological_order(node_count, edges, outgoing) {
+		match EdgeIndex.topological_order(node_count, edges, outgoing) {
 			Ok(order) => {
 				var $ranks = List.repeat(0, node_count)
 				for u in order {

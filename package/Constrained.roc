@@ -3,7 +3,7 @@ import Paths
 import Rand
 import Solver
 import EdgeRoutes
-
+import EdgeIndex
 import StressKernel
 
 ## Validate and project the rules after each stress update.
@@ -308,11 +308,25 @@ ConstrainedInternals :: {}.{
 	## unsatisfiable cycle, and a deterministic choice.
 	positive_cycle_problems : List({ index : U64, left : U64, right : U64, gap : F64 }), U64 -> List(Constrained.Problem)
 	positive_cycle_problems = |edges, variable_count| {
-		settled = Paths.indices_up_to(variable_count).fold(
-			List.repeat(0.0, variable_count),
-			|dist, _round| ConstrainedInternals.relaxation_pass(dist, edges).dist,
-		)
-		match ConstrainedInternals.relaxation_pass(settled, edges).fired {
+		if edges.is_empty() {
+			return []
+		}
+		# Self-pairs were already checked during alignment. Acyclic rules
+		# cannot have a positive cycle, even in reverse producer order.
+		links = edges.map(|e| { from: e.left, to: e.right })
+		match EdgeIndex.topological_order(variable_count, links, EdgeIndex.build(variable_count, links, True)) {
+			Ok(_) => return []
+			Err(Cyclic) => {}
+		}
+		var $dist = List.repeat(0.F64, variable_count)
+		for _ in 0..<variable_count {
+			pass = ConstrainedInternals.relaxation_pass($dist, edges)
+			if pass.fired == NoFire {
+				return []
+			}
+			$dist = pass.dist
+		}
+		match ConstrainedInternals.relaxation_pass($dist, edges).fired {
 			Fired(index) => [UnsatisfiableSeparation(index)]
 			NoFire => []
 		}

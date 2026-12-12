@@ -1,190 +1,40 @@
-## Internal per-axis projection of separation constraints — the shared
-## machinery behind overlap removal ("no overlaps, minimal movement, relative
-## order preserved") and the constrained family's projection step.
-##
-## Given one scalar coordinate per variable (a single axis of a placement)
-## and rules of the form `position[right] - position[left] >= gap`, `project`
-## finds feasible positions minimizing the total weighted squared movement
-## away from the desired ones.
-##
-## The method is incremental block merging: every variable starts as its own
-## rigid block whose optimal position is its desired value. A violated
-## constraint between two blocks fuses them into one rigid block whose
-## members keep fixed internal offsets satisfying the merging constraint
-## exactly; the block sits at the weighted average of its members' desired
-## positions minus those offsets, which is precisely the position minimizing
-## the members' weighted squared movement. Blocks are tracked with an
-## explicit membership list — each variable stores its block's label (a
-## representative variable index) and its offset inside that block — rather
-## than a parent forest: a merge relabels and shifts the absorbed block's
-## members in one linear scan, keeping every state list flat,
-## index-addressed, and deterministic.
+import EdgeIndex
+
+## Project ordered separation constraints by merging rigid blocks. A block
+## starts at its first member. Following the links visits only that block,
+## so adding one variable to a chain never has to scan all variables.
 Solver :: {}.{
 
 	## A separation rule between two variables addressed by index:
 	## `position[right] - position[left] >= gap` must hold in the result.
 	Constraint : { left : U64, right : U64, gap : F64 }
 
-	## Flat solver state. Indexed by variable: `block_of[i]` names variable
-	## `i`'s block by a representative variable index, `offset[i]` is `i`'s
-	## fixed position inside that block, and `desired[i]` keeps the input
-	## position so never-merged variables reproduce it bit-exactly. Indexed
-	## by block label: `size` counts members, `weight_sum` totals member
-	## weights, and `desired_sum` totals weighted `desired - offset`, so a
-	## block's reference position is `desired_sum / weight_sum`.
-	State : {
-		block_of : List(U64),
-		offset : List(F64),
-		desired : List(F64),
-		size : List(U64),
-		weight_sum : List(F64),
-		desired_sum : List(F64),
-	}
+	Block : { tail : U64, weight : F64, weighted : F64 }
+	Member : { block : U64, offset : F64, next : U64 }
 
-	## Current position of variable `i`: its block's reference position plus
-	## its own offset. A variable still alone in its block returns its
-	## desired position exactly, with no division, so already-feasible input
-	## passes through unchanged.
-	position_of : State, U64 -> F64
-	position_of = |state, i| {
-		block = state.block_of.get(i) ?? 0
-		if (state.size.get(block) ?? 1) == 1 {
-			state.desired.get(i) ?? 0
+	## A singleton keeps its exact position, including when multiplication
+	## followed by division would round to another value.
+	position_of : Block, Member, F64 -> F64
+	position_of = |block, member, desired| {
+		if block.tail == member.block {
+			desired
 		} else {
-			weight = state.weight_sum.get(block) ?? 1
-			reference = (state.desired_sum.get(block) ?? 0) / weight
-			reference + (state.offset.get(i) ?? 0)
+			block.weighted / block.weight + member.offset
 		}
 	}
 
-	## Fuse the two blocks joined by a violated constraint. The right side's
-	## block is shifted so the constraint holds exactly
-	## (`offset[right] - offset[left] == gap`), its members relabel to the
-	## left side's block in one linear scan, and its weight and desired sums
-	## fold into the survivor — the merged block's reference position is
-	## then the weighted average minimizing its members' squared movement.
-	merge_blocks : State, U64, U64, F64, List(Constraint) -> State
-	merge_blocks = |state, left, right, gap, constraints| {
-		keep = state.block_of.get(left) ?? 0
-		gone = state.block_of.get(right) ?? 0
-		# The shift must respect EVERY forward constraint crossing the two
-		# blocks, not only the triggering one: in a clique of separations
-		# over coincident points, satisfying just the trigger would land a
-		# member short of a sibling constraint that then becomes intra-block
-		# and unfixable. The max over crossing constraints places the merged
-		# offsets so all of them hold (a larger shift only widens forward
-		# separations).
-		trigger_delta = (state.offset.get(left) ?? 0) + gap - (state.offset.get(right) ?? 0)
-		count = state.block_of.len()
-		delta = constraints.fold(
-			trigger_delta,
-			|best, k|
-				if k.left >= count or k.right >= count {
-					best
-				} else if (state.block_of.get(k.left) ?? 0) == keep and (state.block_of.get(k.right) ?? 0) == gone {
-					best.max((state.offset.get(k.left) ?? 0) + k.gap - (state.offset.get(k.right) ?? 0))
-				} else {
-					best
-				},
-		)
-		gone_size = state.size.get(gone) ?? 0
-		gone_weight = state.weight_sum.get(gone) ?? 0
-		gone_desired = state.desired_sum.get(gone) ?? 0
-		moved = state.block_of.fold_with_index(
-			{ block_of: state.block_of, offset: state.offset },
-			|acc, block, i| if block == gone {
-				{
-					block_of: acc.block_of.set(i, keep) ?? acc.block_of,
-					offset: acc.offset.set(i, (acc.offset.get(i) ?? 0) + delta) ?? acc.offset,
-				}
-			} else {
-				acc
-			},
-		)
-		{
-			block_of: moved.block_of,
-			offset: moved.offset,
-			desired: state.desired,
-			size: state.size.set(keep, (state.size.get(keep) ?? 0) + gone_size) ?? state.size,
-			weight_sum: state.weight_sum.set(keep, (state.weight_sum.get(keep) ?? 0) + gone_weight) ?? state.weight_sum,
-			desired_sum: state.desired_sum.set(keep, (state.desired_sum.get(keep) ?? 0) + gone_desired - delta * gone_weight) ?? state.desired_sum,
-		}
-	}
-
-	## One sweep over the ordered constraints, merging the blocks of every
-	## violated constraint whose endpoints sit in different blocks. Skips
-	## out-of-range indices, self-pairs, and same-block pairs (a block is
-	## rigid; see `project` for what that implies), and reports whether any
-	## merge happened so the caller can re-check to a fixed point.
-	sweep : State, List(Constraint) -> { state : State, merged : Bool }
-	sweep = |initial, constraints| {
-		constraints.fold(
-			{ state: initial, merged: False },
-			|acc, c| {
-				count = acc.state.block_of.len()
-				if c.left >= count or c.right >= count or c.left == c.right {
-					acc
-				} else if (acc.state.block_of.get(c.left) ?? 0) == (acc.state.block_of.get(c.right) ?? 0) {
-					acc
-				} else {
-					left_pos = Solver.position_of(acc.state, c.left)
-					right_pos = Solver.position_of(acc.state, c.right)
-					if right_pos - left_pos < c.gap {
-						{ state: Solver.merge_blocks(acc.state, c.left, c.right, c.gap, constraints), merged: True }
-					} else {
-						acc
-					}
-				}
-			},
-		)
-	}
-
-	## Sweep repeatedly until a sweep merges nothing — a merge can newly
-	## violate a constraint checked earlier, so one pass is not enough. The
-	## countdown makes termination structural; every recursing sweep merged
-	## at least once and merging reduces the block count, so at most one
-	## sweep per variable ever recurses and the caller's cap is generous.
-	solve : State, List(Constraint), U64 -> State
-	solve = |state, constraints, rounds_left| {
-		if rounds_left == 0 {
-			state
-		} else {
-			swept = Solver.sweep(state, constraints)
-			if swept.merged {
-				Solver.solve(swept.state, constraints, rounds_left - 1)
-			} else {
-				swept.state
-			}
-		}
-	}
-
-	## Minimal weighted-squared-movement feasible positions: among position
-	## lists satisfying every constraint, minimize
-	## `sum(weight[i] * (result[i] - position[i])^2)` — each variable moves
-	## as little as its weight allows, and variables no constraint forces
-	## keep their desired positions bit-exactly. Weights must be > 0
-	## (callers validate); out-of-range constraint indices and self-pairs
-	## are skipped, keeping the function total.
-	##
-	## Constraints are processed in a deterministic order — by the left
-	## variable's desired position, then left index, then right index, then
-	## wider gap first — and re-checked after merges until a full pass
-	## changes nothing, capped at `constraints * variables + 1` rounds so
-	## termination is structural (block count actually bounds the merging
-	## rounds by the variable count).
-	##
-	## Assumes the constraint graph is a DAG in left-to-right position order,
-	## which is what an axis sweep over a placement generates; the result is
-	## then the exact minimizer. Cyclic or redundant transitive inputs (a
-	## direct gap wider than the chain it spans) still terminate under the
-	## cap and return a best-effort result: every constraint whose endpoints
-	## ended in different blocks holds, but a constraint between members of
-	## an already-rigid block may remain violated, because blocks never
-	## split.
+	## Project in deterministic constraint order, rechecking after merges.
+	## A merged block stays rigid, so a conflicting or redundant requirement
+	## inside a block may still need a correction by the caller.
+	## Skip invalid indices and self-pairs. Callers supply positive weights.
 	project : List({ position : F64, weight : F64 }), List(Constraint) -> List(F64)
 	project = |variables, constraints| {
 		count = variables.len()
 		desired = variables.map(|v| v.position)
+		# Already satisfied variables pass through without any block storage.
+		if !constraints.any(|c| c.left < count and c.right < count and c.left != c.right and (desired.get(c.right) ?? 0) - (desired.get(c.left) ?? 0) < c.gap) {
+			return desired
+		}
 		constraint_order = |a, b| {
 			a_key = desired.get(a.left) ?? 0
 			b_key = desired.get(b.left) ?? 0
@@ -223,17 +73,63 @@ Solver :: {}.{
 		} else {
 			constraints.sort_with(constraint_order)
 		}
-		initial = {
-			block_of: List.repeat(0, count).map_with_index(|_, i| i),
-			offset: List.repeat(0.0, count),
-			desired: desired,
-			size: List.repeat(1, count),
-			weight_sum: variables.map(|v| v.weight),
-			desired_sum: variables.map(|v| v.position * v.weight),
+		# Only a requirement entering the absorbed block from the survivor
+		# can widen the shift. Keep source order within each incoming list.
+		incoming = EdgeIndex.build(count, ordered.map(|c| { from: c.left, to: c.right }), False)
+		var $blocks = variables.map_with_index(|v, i| { tail: i, weight: v.weight, weighted: v.position * v.weight })
+		var $members = variables.map_with_index(|_, i| { block: i, offset: 0.F64, next: count })
+		# Every productive sweep reduces the number of blocks. All indices
+		# below come from a checked endpoint or a link between live members.
+		for _ in 0..<count {
+			var $changed = False
+			for rule in ordered {
+				if rule.left < count and rule.right < count and rule.left != rule.right {
+					a = $members.get(rule.left) ?? crash "missing left member"
+					b = $members.get(rule.right) ?? crash "missing right member"
+					if a.block != b.block {
+						keep = $blocks.get(a.block) ?? crash "missing left block"
+						gone = $blocks.get(b.block) ?? crash "missing right block"
+						left = Solver.position_of(keep, a, desired.get(rule.left) ?? 0)
+						right = Solver.position_of(gone, b, desired.get(rule.right) ?? 0)
+						if right - left < rule.gap {
+							$changed = True
+							var $delta = a.offset + rule.gap - b.offset
+							var $i = b.block
+							while $i < count {
+								member = $members.get($i) ?? crash "missing member"
+								start = incoming.offsets.get($i) ?? 0
+								stop = incoming.offsets.get($i + 1) ?? start
+								for slot in start..<stop {
+									index = incoming.items.get(slot) ?? crash "missing incoming constraint"
+									edge = ordered.get(index) ?? crash "missing constraint"
+									source = $members.get(edge.left) ?? crash "missing constraint source"
+									if source.block == a.block {
+										$delta = $delta.max(source.offset + edge.gap - member.offset)
+									}
+								}
+								$i = member.next
+							}
+							# Shift each offset in the original merge order to preserve
+							# rounding, then splice the two member lists in constant time.
+							$i = b.block
+							while $i < count {
+								member = $members.get($i) ?? crash "missing member"
+								$members = $members.set($i, { ..member, block: a.block, offset: member.offset + $delta }) ?? []
+								$i = member.next
+							}
+							last = $members.get(keep.tail) ?? crash "missing block tail"
+							$members = $members.set(keep.tail, { ..last, next: b.block }) ?? []
+							$blocks = $blocks.set(a.block, { tail: gone.tail, weight: keep.weight + gone.weight, weighted: keep.weighted + gone.weighted - $delta * gone.weight }) ?? []
+						}
+					}
+				}
+			}
+			if !$changed {
+				break
+			}
 		}
-		cap = ordered.len() * count + 1
-		final = Solver.solve(initial, ordered, cap)
-		final.block_of.map_with_index(|_, i| Solver.position_of(final, i))
+		blocks = $blocks
+		$members.map_with_index(|member, i| Solver.position_of(blocks.get(member.block) ?? crash "missing final block", member, desired.get(i) ?? 0))
 	}
 }
 
@@ -334,3 +230,12 @@ expect Solver.project(
 	[{ position: 1, weight: 1 }, { position: 2, weight: 1 }],
 	[{ left: 0, right: 9, gap: 4 }],
 ) == [1, 2]
+
+## Two already merged pairs must use the widest requirement crossing
+## both blocks, even when a shorter one triggered their merge.
+expect {
+	vars = List.repeat({ position: 0.F64, weight: 1.F64 }, 4)
+	rules = [{ left: 0, right: 1, gap: 2.F64 }, { left: 2, right: 3, gap: 3 }, { left: 3, right: 0, gap: 5 }, { left: 3, right: 1, gap: 10 }]
+	result = Solver.project(vars, rules)
+	result.len() == 4 and rules.all(|r| (result.get(r.right) ?? 0) - (result.get(r.left) ?? 0) >= r.gap)
+}

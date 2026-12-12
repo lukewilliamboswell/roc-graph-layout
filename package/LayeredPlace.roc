@@ -1,3 +1,4 @@
+import EdgeIndex
 import LayeredBalance
 import LayeredOrder
 import LayeredRank
@@ -233,7 +234,7 @@ LayeredPlace :: {}.{
 		as_edges = constraints.map(|c| { from: c.left, to: c.right })
 		after = LayeredRank.adjacency(size, as_edges, True)
 		var $block_x = List.repeat(0.F64, node_total)
-		match LayeredRank.topological_order(size, as_edges, after) {
+		match EdgeIndex.topological_order(size, as_edges, after) {
 			Ok(order) if constraints.all(|c| c.left != c.right) => {
 				for u in order {
 					base = $block_x.get(u) ?? 0
