@@ -2,6 +2,7 @@ import ForceLayout
 import Geom
 import Paths
 import RadialLayout
+import RouteSort
 import StressLayout
 import Trig
 
@@ -179,8 +180,83 @@ CircularInternals :: {}.{
 		$after < $before
 	}
 
+	# Omit u from the circle and number the remaining seats from the one
+	# immediately after u. The relative order of those seats stays fixed
+	# throughout a run of accepted swaps moving u clockwise. Keep repeated
+	# seats so every parallel chord contributes its own crossings.
+	neighbor_keys : Paths.Adjacency, List(U64), U64, U64 -> List(U64)
+	neighbor_keys = |adj, seats, u, start| {
+		first = adj.offsets.get(u) ?? 0
+		stop = adj.offsets.get(u + 1) ?? first
+		var $keys = List.with_capacity(stop - first)
+		var $ordered = True
+		var $previous = 0.U64
+		for i in first..<stop {
+			node = adj.neighbors.get(i) ?? crash "missing neighbor"
+			seat = seats.get(node) ?? crash "missing seat"
+			# Paths omits loops, so the clockwise distance is positive.
+			key = (seat + seats.len() - start) % seats.len() - 1
+			$ordered = $ordered and $previous <= key
+			$previous = key
+			$keys = $keys.append(key)
+		}
+		if $ordered {
+			return $keys
+		}
+		keys = $keys
+		RouteSort.by(keys.len(), |a, b| (keys.get(a) ?? 0) < (keys.get(b) ?? 0)).map(|i| keys.get(i) ?? 0)
+	}
+
+	lower_bound : List(U64), U64 -> U64
+	lower_bound = |keys, value| {
+		var $low = 0.U64
+		var $high = keys.len()
+		while $low < $high {
+			mid = $low + ($high - $low) / 2
+			if (keys.get(mid) ?? 0) < value {
+				$low = mid + 1
+			} else {
+				$high = mid
+			}
+		}
+		$low
+	}
+
+	# Each move rotates the circle without u by one place. The next
+	# neighbor v has key moved. Count the u chords strictly on each
+	# side of v–y in cyclic order, excluding both shared endpoints.
+	indexed_swap : Paths.Adjacency, List(U64), U64, U64, U64, U64, List(U64) -> Bool
+	indexed_swap = |adj, seats, u, v, seat, moved, keys| {
+		left = CircularInternals.lower_bound(keys, moved)
+		right = CircularInternals.lower_bound(keys, moved + 1)
+		if right - left == keys.len() {
+			return False
+		}
+		var $before = 0.U64
+		var $after = 0.U64
+		for j in (adj.offsets.get(v) ?? 0)..<(adj.offsets.get(v + 1) ?? 0) {
+			y = adj.neighbors.get(j) ?? crash "missing neighbor"
+			if y != u {
+				distance = ((seats.get(y) ?? 0) + seats.len() - seat) % seats.len()
+				key = (distance - 1 + moved) % (seats.len() - 1)
+				low = CircularInternals.lower_bound(keys, key)
+				high = CircularInternals.lower_bound(keys, key + 1)
+				if moved < key {
+					$before = $before + (low - right)
+					$after = $after + (keys.len() - high) + left
+				} else {
+					$before = $before + (keys.len() - right) + low
+					$after = $after + (left - high)
+				}
+			}
+		}
+		$after < $before
+	}
+
 	## Walk cyclic adjacencies in order, accepting only strict improvements.
-	## Each comparison costs the product of the two incident degrees.
+	## Compare small degrees directly. Each larger left endpoint needs one
+	## sort for its entire run. Each right endpoint is visited once per
+	## sweep, plus the wraparound step. This bounds a sweep by O(n + m log m).
 	polish : List(U64), Paths.Adjacency, U64 -> List(U64)
 	polish = |sequence, adj, round_cap| {
 		count = sequence.len()
@@ -194,18 +270,36 @@ CircularInternals :: {}.{
 		while $improved and $round < round_cap {
 			$improved = False
 			var $seat = 0.U64
+			var $first = True
+			var $indexed_at = 0.U64
+			var $keys = []
 			while $seat < count {
 				next = ($seat + 1) % count
 				u = $order.get($seat) ?? crash "missing seat"
 				v = $order.get(next) ?? crash "missing next seat"
-				if CircularInternals.is_improving_swap(adj, $seats, u, v) {
+				degree = (adj.offsets.get(u + 1) ?? 0) - (adj.offsets.get(u) ?? 0)
+				# One direct comparison against a small right endpoint
+				# is cheap, even for a hub. On a second step index it.
+				improves = if degree <= 16 or ($first and (adj.offsets.get(v + 1) ?? 0) - (adj.offsets.get(v) ?? 0) <= 8) {
+					CircularInternals.is_improving_swap(adj, $seats, u, v)
+				} else {
+					if $keys.is_empty() {
+						$indexed_at = $seat
+						$keys = CircularInternals.neighbor_keys(adj, $seats, u, $seat)
+					}
+					CircularInternals.indexed_swap(adj, $seats, u, v, $seat, ($seat - $indexed_at) % (count - 1), $keys)
+				}
+				if improves {
 					# Both arrays remain permutations of 0..<count.
 					$order = $order.set($seat, v) ?? []
 					$order = $order.set(next, u) ?? []
 					$seats = $seats.set(u, next) ?? []
 					$seats = $seats.set(v, $seat) ?? []
 					$improved = True
+				} else {
+					$keys = []
 				}
+				$first = !improves
 				$seat = $seat + 1
 			}
 			$round = $round + 1
@@ -1157,4 +1251,32 @@ expect {
 	CircularInternals.is_improving_swap(crossing, seats, 3, 0)
 		and !CircularInternals.is_improving_swap(shared, seats, 3, 0)
 		and !CircularInternals.is_improving_swap(crossing, [3, 1, 2, 0], 0, 3)
+}
+
+## Move a hub across every seat, up to the wraparound comparison. Keep
+## duplicate chords and endpoints shared with both neighbors. Every
+## indexed comparison must agree with testing each chord pair directly.
+expect {
+	count = 12.U64
+	hub = [8.U64, 2, 4, 2, 4, 11, 9, 4, 3, 2, 7, 4, 6, 8, 1, 2, 10, 4, 8, 8].map(|i| { from: 0.U64, to: i })
+	rim = CircularInternals.indices_up_to(count - 1).map(|i| { from: i + 1, to: (i + 5) % (count - 1) + 1 })
+	adj = Paths.adjacency(count, hub.concat(rim))
+	initial = CircularInternals.indices_up_to(count)
+	keys = CircularInternals.neighbor_keys(adj, initial, 0, 0)
+	initial.all(
+		|seat| {
+			seats = initial.map(
+				|i| if i == 0 {
+					seat
+				} else if i <= seat {
+					i - 1
+				} else {
+					i
+				},
+			)
+			next = seat % (count - 1) + 1
+			CircularInternals.indexed_swap(adj, seats, 0, next, seat, seat % (count - 1), keys)
+				== CircularInternals.is_improving_swap(adj, seats, 0, next)
+		},
+	)
 }
