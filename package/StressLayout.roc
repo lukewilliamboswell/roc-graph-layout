@@ -311,9 +311,11 @@ StressPrepared := {
 
 	## `node_gap` sets the per-hop unit distance: the mean over edges of the
 	## endpoint diagonals' average plus the gap (the gap alone if edgeless).
-	## `Exact` stores a distance for every pair within each connected
-	## component. For a large component, `Pivots(k)` limits the table
-	## to distances from at most `k` representative nodes.
+	## `Exact` visits every pair in each connected component per iteration.
+	## Preparing a path, cycle, star or two stars joined at their centers
+	## takes linear time and space. Other components can need a distance
+	## table with one entry per pair. For a large component, `Pivots(k)`
+	## limits the table to distances from at most `k` representative nodes.
 	## `Pivots(0)` is a problem. Iteration stops when the relative stress
 	## change of a step drops below `tolerance`, when the stress itself
 	## becomes negligible (a mean squared relative pair error below

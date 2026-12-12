@@ -994,8 +994,10 @@ Constrained := [].{
 	## `max_iterations`. Pinned nodes keep exactly the given position; a
 	## node pinned twice keeps the last pin in the list.
 	##
-	## The default `Exact` stores one distance per pair of nodes within each
-	## connected component. For a large component, choose `Pivots(k)` with a
+	## The default `Exact` visits every pair in each connected component
+	## on every iteration. Paths, cycles, stars and two stars joined at
+	## their centers need only linear storage for distances. Other shapes
+	## can need quadratic storage. For a large component, choose `Pivots(k)` with a
 	## positive count to store distances to at most `k` representative nodes.
 	## A component with no representative receives no distance-based pull.
 	## Setting `max_iterations` to zero skips the distance table and still

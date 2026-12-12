@@ -140,7 +140,8 @@ a different measurement.
 `Graph.layout_circular` orders nodes by adjacency and improves the order by
 swapping neighboring seats when doing so removes chord crossings. Maintain
 the inverse seat map and incident edges so a trial swap can use local
-crossing changes.
+crossing changes. When two hubs meet, index the neighbors of the moving
+hub in cyclic order and reuse that index as it advances.
 
 `Graph.layout_radial` uses breadth-first distance from a root to assign
 rings. Each component has its own center. The size of each ring depends
@@ -154,17 +155,22 @@ individual positions. A full set of finite hints can supply the start.
 
 `Graph.layout_stress` reduces weighted error between drawn distances and
 scaled graph distances. The simultaneous update reads the same previous
-positions for every node. Exact mode stores each reachable pair once.
-One large connected component can be expensive even in a sparse graph.
-Pivot mode stores rows from selected
-nodes and adjusts their weights to represent nearby nodes. Reuse the
-distance tables across runs with different seeds.
+positions for every node. In exact mode a node's position along a path
+or cycle determines its distance to any other node in that component.
+In trees with one or two internal nodes, record which center each leaf
+touches. Both representations take linear time and space to prepare.
+For other components, store one distance per reachable unordered pair.
+Each exact iteration still visits every reachable pair.
+
+Pivot mode stores rows from selected nodes and adjusts their weights to
+represent nearby nodes. Reuse the distance tables across runs with
+different seeds.
 
 ### The constrained class
 
 `Constrained.layout` alternates stress reduction with projection onto the
 rules. Reuse the distance tables and updates from graph stress. The default
-`Exact` stores distances within each component. With `Pivots(k)`, distance preparation takes
+`Exact` uses every reachable pair. With `Pivots(k)`, distance preparation takes
 O(k(n + m)) time and the distance terms take O(kn) per step. These bounds
 exclude rule analysis and projection. With a zero iteration limit, skip
 distance preparation and project the initial positions. Solve separations,
