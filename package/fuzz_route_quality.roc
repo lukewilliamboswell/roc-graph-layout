@@ -21,6 +21,7 @@ target = Fuzz.target_with({
 		Fuzz.example({ name: "quarter-unit gap", revision: "1", make: || [2, 11, 20] }),
 		Fuzz.example({ name: "two loops at one port", revision: "1", make: || [2, 15, 20] }),
 		Fuzz.example({ name: "loop through a waypoint", revision: "1", make: || [2, 19, 20] }),
+		Fuzz.example({ name: "opposite ports beside a node", revision: "1", make: || [128, 0, 9, 0] }),
 		Fuzz.example({ name: "reverse port order", revision: "1", make: || [3, 1] }),
 	],
 	name: "graph-layout-route-quality",
@@ -45,6 +46,9 @@ test = |bytes| {
 		_ => check_reversed_ports((1 + a % 3).to_f64() / 8)
 	}
 	# Keep the original four checks for every existing corpus input.
+	if (bytes.first() ?? 0) >= 128 and (bytes.first() ?? 0) < 192 {
+		check_opposite_ports(a, 2 + (b % 10).to_u64(), (1 + ((bytes.get(3) ?? 0) % 48)).to_f64() / 4)
+	}
 	if (bytes.first() ?? 0) >= 192 {
 		check_walls(a, bytes.drop_first(2))
 	}
@@ -400,6 +404,11 @@ check_reversed_ports = |upper| {
 	check_parallel(2, 0, pair(0, 1 - upper).concat(pair(1, upper)))
 }
 
+# For an axis-aligned segment, strict overlap on both axes
+# excludes a legal run along the boundary.
+enters_square : Geom.Point, Geom.Point, Geom.Point, F64 -> Bool
+enters_square = |a, b, marker, radius| a.x.min(b.x) < marker.x + radius and a.x.max(b.x) > marker.x - radius and a.y.min(b.y) < marker.y + radius and a.y.max(b.y) > marker.y - radius
+
 ## A loop at one fixed port must enclose area. A degenerate segment or
 ## a path that retraces itself has zero signed area on either axis.
 check_loop : U8, F64 -> {}
@@ -479,7 +488,7 @@ check_loop = |index, size| {
 		}
 		var $twice_area = 0.F64
 		for (a, b) in segments(points) {
-			if compact and a.x.min(b.x) < marker.x + radius and a.x.max(b.x) > marker.x - radius and a.y.min(b.y) < marker.y + radius and a.y.max(b.y) > marker.y - radius {
+			if compact and enters_square(a, b, marker, radius) {
 				crash "check_loop crossed the neighbour's clearance boundary in ${Str.inspect(points)}"
 			}
 			$twice_area = $twice_area + a.x * b.y - b.x * a.y
@@ -489,6 +498,58 @@ check_loop = |index, size| {
 		}
 	}
 	{}
+}
+
+## Several loops leave opposite fixed ports on the same node. Check
+## every leg, including the two straight runs between the ports and the
+## first turns. The neighboring box leaves enough room for a detour.
+check_opposite_ports : U8, U64, F64 -> {}
+check_opposite_ports = |direction, count, room| {
+	(side, other, normal) = match direction % 4 {
+		0 => (Right, Left, Geom.point(1, 0))
+		1 => (Left, Right, Geom.point(-1, 0))
+		2 => (Top, Bottom, Geom.point(0, -1))
+		_ => (Bottom, Top, Geom.point(0, 1))
+	}
+	at = |distance| Geom.point(normal.x * distance, normal.y * distance)
+	radius = 10 + Route.default_settings.obstacle_gap
+	marker = at(2 * radius + room)
+	node = { width: 20, height: 20 }
+	routes = routes_for({
+		..Route.default_input,
+		graph: { nodes: [node, node], edges: List.repeat({ from: 0, to: 0 }, count) },
+		positions: [Geom.point(0, 0), marker],
+		attachments: List.repeat({}, count).map_with_index(
+			|_, edge| [
+				{ edge, endpoint: From, attachment: Fixed({ side, offset: 0.5 }) },
+				{ edge, endpoint: To, attachment: Fixed({ side: other, offset: 0.5 }) },
+			],
+		).join(),
+	})
+	for route in routes {
+		points = points_of(route)
+		if points.first() != Ok(at(10)) or points.last() != Ok(at(-10)) {
+			crash "loop moved an opposite port"
+		}
+		for (a, b) in segments(points) {
+			if enters_square(a, b, at(0), 10) {
+				crash "loop passed through its own node in ${Str.inspect(points)}"
+			}
+			if enters_square(a, b, marker, radius) {
+				crash "loop from opposite ports entered the neighbor in ${Str.inspect(points)}"
+			}
+		}
+	}
+	{}
+}
+
+## fuzz regression: the outer loop crossed a neighbor before its first turn.
+expect {
+	for side in 0..<4 {
+		check_opposite_ports(side.to_u8_wrap(), 11, 0.25)
+		check_opposite_ports(side.to_u8_wrap(), 3, 12)
+	}
+	True
 }
 
 ## A clear path can run along a box boundary. Moving the box one unit
