@@ -1,4 +1,31 @@
-# Performance hypotheses to investigate
+# Native layout performance
+
+## Growth checks
+
+Run `blueprint run star -- growth` on an idle machine. The 72 workloads
+cover 354 sizes and shapes. On Apple Silicon with Roc
+`nightly-2026-12-12-a6ebb0e` and roc-star 0.10.0, all 46 declared
+instruction growth limits passed. The other 26 workloads report growth
+without enforcing a limit. Inspect requested bytes separately.
+
+These are the largest fitted instruction exponents on selected inputs.
+An exponent of 2 means roughly four times the work when size doubles.
+Fits describe the measured range. They cannot establish a worst-case bound.
+
+| Workload | Size range | Instructions | Requested bytes | Peak live bytes |
+|---|---:|---:|---:|---:|
+| Layered routing, wide | 125–2,000 nodes | 2.66 | 1.50 | 1.53 |
+| Shared port | 125–2,000 edges | 2.56 | 2.08 | 1.57 |
+| Grid ranking | 125–2,000 nodes | 2.07 | 1.06 | 1.01 |
+| Constrained path, one iteration | 32–256 nodes | 1.93 | 1.88 | 1.88 |
+| Compound rows | 125–2,000 nodes | 1.88 | 1.69 | 1.97 |
+| Splitting long edges | 32–512 nodes | 1.88 | 1.95 | 1.90 |
+| Endpoint labels, wide flow | 50–800 edges | 1.72 | 1.42 | 0.98 |
+
+Wide layered placement alone fit 1.00 for instructions. The corresponding
+routing phase accounts for most of the growth. For long edges, compare
+against the expanded graph as well as the input. The number of intermediate
+points in this fixture grows quadratically.
 
 ## Placement and routing of independent subgraphs
 
@@ -43,34 +70,14 @@ roc build --opt=speed --debug package/bench_flow.roc --output=flow-bench
 ./flow-bench bench 'place and route independent copies' --agent
 ```
 
-## November 18 benchmark startup migration (2026-11-19)
+## Separating host startup from a layout failure
 
-Hosted Linux completed all 38 DEV fuzz campaigns, then the first benchmark
-smoke process (`tree_tidy one_call generated star 100 0`) exited with SIGSEGV.
-This failure must not be attributed to graph complexity without a startup control.
-`benchmarks/probe_host.roc` separates argument entry (`entry`) from a zero-work
-measurement (`measure`); both execute natively on macOS, and the latter records
-zero allocation calls, reallocations and requested bytes.
-
-Two independent host defects were corrected first: an uninitialized backing
-element count (its new Zig regression failed before the fix), and compiling
-Linux host objects for GNU while linking a musl runtime. Neither correction
-removed the Linux crash, so both were refuted as its explanation. Cross-built
-x64 DEV/LLVM disassembly also passes the string-return output pointer in the
-expected C ABI registers; no hosted-return compiler bug was established.
-
-The pinned compiler's [platform contract](https://github.com/roc-lang/roc/blob/a520eed/docs/langref/modules.md)
-requires PIE executables and self-relocating Linux startup. Both cross-built
-controls are ELF static PIE. Our vendored template still selected ordinary
-`crt1.o`; the current upstream template and published basic-cli 0.28.1 select
-musl's relocating `rcrt1.o`. The benchmark manifest now selects `rcrt1.o` with
-matching verified musl runtimes for both declared Linux architectures. Exact
-input hashes, source release and licenses are in `benchmarks/platform/PROVENANCE.md`.
-PIE/ASLR remains enabled; this is an enduring compiler-contract migration.
-
-The corrected x64 DEV/LLVM and ARM64 DEV controls cross-build. Native confirmation
-belongs to the ordinary Linux `blueprint run check`, retaining all smoke cases
-and telemetry assertions. No benchmark is skipped and no backend is substituted.
+If a Linux benchmark crashes before printing its first sample, run
+`benchmarks/probe_host.roc` in `entry` and `measure` modes. The first
+checks argument handling. The second must report zero allocations,
+reallocations and requested bytes. Linux static PIE builds need musl's
+relocating `rcrt1.o`. Check the target and runtime hashes against
+[the platform manifest](benchmarks/platform/PROVENANCE.md).
 
 ## November 18 migration: flow layering allocation finding (2026-11-19)
 
@@ -181,37 +188,18 @@ superlinear; the phase fix does not claim to remove all package scaling costs.
 
 
 
-## Temporary release allowance for roc-lang/roc#13214 (2026-11-19)
+## Layering allocation limit
 
-TODO: https://github.com/roc-lang/roc/issues/13214 — restore the layering
-fuzz target's `within` implementation to `LayeredFlowFuzz.within_bound`, the
-original `8 * small + 8192` limit, once the upstream allocation fix passes the
-retained inputs and the seeded campaign. Keep the regression cases and native
-scale controls when removing this workaround.
+`package/fuzz_layered_phase_layering.roc` allows `13 * small + 8192`
+allocation and reallocation calls for 32 copies compared with eight.
+The retained `mixed-layer-order-dense` example measured 190,689 calls
+against 14,841. A multiplier of 12 would allow 186,284.
 
-At the user's request, `package/fuzz_layered_phase_layering.roc` temporarily
-allows `13 * small + 8192` combined allocation/reallocation calls for its
-8-versus-32-copy comparison. The shared bound and all other fuzz targets stay
-at their original limits. This target uses the allowance for both DEV and LLVM
-builds; it is a release tolerance, not a new linear-cost claim or a compiler fix.
-Geometry, deterministic output, source alignment, leak checks, the 200-input
-budget, fixed seed and fresh-corpus policy are unchanged. No baseline is accepted.
-
-The 12x trial passes the first two retained examples, then fails at execution
-128 of the fresh seed-1 campaign on bytes `[254, 197, 254, 10]`: 190,689 calls
-at 32 copies against 14,841 at 8 copies. The old limit is 126,920; 12x allows
-186,284 and still fails; 13x allows 201,125. The new case is retained as
-`mixed-layer-order-dense` with a permanent geometry/determinism expect. Both
-13x trials complete 200 inputs, including the final fresh corpus with all three
-retained examples. Hosted validation must also pass before a compatible release
-is published.
-
-Reversion must run all three retained examples and the fresh 200-input seed-1
-campaign with the original bound. Recheck DEV and optimized native measurements
-at the three preserved sizes, exact model output, and the comparator regressions
-before removing the related guarded-sort/unchanged-write workarounds. Their
-implementation sites also carry issue-linked TODOs.
-
+To test whether [Roc #13214](https://github.com/roc-lang/roc/issues/13214)
+still affects this target, substitute `LayeredFlowFuzz.within_bound`
+for the local limit. Run all three named examples and a fresh 200-input
+campaign with seed 1. Compare the complete models, comparator tests and
+native costs for 8, 16 and 32 copies in dev and optimized builds.
 
 ## Mermaid theme and messy-label baseline (2026-10-28)
 
@@ -284,12 +272,12 @@ the dominant source.
 
 ## Reproducing the measurements
 
-Put the Roc nightly under investigation on `PATH` as `roc` (the measurements
-above used `nightly-2026-08-13-2fdd90e`), build the harness by running its
-smoke suite, then invoke the cached binary directly:
+Put the Roc nightly under investigation on `PATH` as `roc`. Build the
+optimized binary with the scale suite. The smoke suite uses a development
+build and replaces the same binary, so rerun the scale command after smoke.
 
 ```sh
-blueprint run bench -- smoke --output benchmarks/results/investigate-smoke
+blueprint run bench -- scale --output benchmarks/results/investigate
 export BENCH=benchmarks/.cache/layout-bench
 ```
 
