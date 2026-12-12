@@ -27,12 +27,11 @@ import src/Script
 ## `benchmarks/cases/<tier>.jsonl` in a fresh process per sample, and write
 ## `samples.jsonl`, `summary.csv` and `summary.md` to DIR, by default
 ## `benchmarks/results/<tier>`. After a sample times out or fails, the later
-## cases of its series are skipped. The smoke tier also fails unless every
-## sample succeeded and each case's telemetry is identical across samples.
+## cases of its series are skipped. Both tiers require matching results
+## and allocation counters across samples of each case.
 ##
-## `scale` builds with `--opt=speed`, so its times mean something. `smoke`
-## only shows the harness and every case still work, so it builds with
-## `--opt=dev`, which compiles in seconds; its times are not comparable.
+## Use `scale` for optimized timings and allocation growth checks.
+## `smoke` uses a development build to check the harness quickly.
 ##
 ## `compare` prints the change in time and in bytes requested for each case
 ## that two sample files, or directories holding `samples.jsonl`, both
@@ -77,6 +76,7 @@ run_cases! = |tier, output, build_dir| {
 	meta = metadata!(opt)?
 	var $rows = []
 	var $stopped = []
+	var $failures = []
 	for case in cases {
 		if $stopped.contains(case.series) {
 			$rows = $rows.append(with_meta(Obj([("case_id", Text(case.id)), ("series", Text(case.series)), ("status", Text("skipped_after_failure"))]), meta))
@@ -93,8 +93,12 @@ run_cases! = |tier, output, build_dir| {
 				$case_rows = $case_rows.append(with_meta(row, meta))
 			}
 			$rows = $rows.concat($case_rows)
-			if $case_rows.any(|row| status(row) != "ok") {
-				$stopped = $stopped.append(case.series)
+			match BenchReport.check_samples(case, $case_rows) {
+				Ok({}) => {}
+				Err(InvalidSamples(problem)) => {
+					$failures = $failures.append(problem)
+					$stopped = $stopped.append(case.series)
+				}
 			}
 			Stdout.line!("${case.id}: ${Str.join_with($case_rows.map(status), ", ")}")?
 		}
@@ -110,14 +114,10 @@ run_cases! = |tier, output, build_dir| {
 	}
 	Path.write_utf8!(Path.join(directory, "summary.csv"), summary.csv)?
 	Path.write_utf8!(Path.join(directory, "summary.md"), summary.markdown)?
-	if tier == "smoke" {
-		match BenchReport.smoke_problem(cases, rows) {
-			Ok({}) => {}
-			Err(SmokeFailed(problem)) => return Script.fail!(problem)
-		}
-	} else if rows.any(|row| status(row) != "ok") {
-		return Script.fail!("incomplete scale run, see ${output}/samples.jsonl")
-	} else if !summary.allocation_failures.is_empty() {
+	if !$failures.is_empty() {
+		return Script.fail!(Str.join_with($failures.append("See ${output}/samples.jsonl"), "\n"))
+	}
+	if tier == "scale" and !summary.allocation_failures.is_empty() {
 		return Script.fail!(Str.join_with(summary.allocation_failures, "\n"))
 	}
 	Ok({})
