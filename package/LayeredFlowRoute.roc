@@ -503,19 +503,27 @@ LayeredFlowRoute :: {}.{
 		}
 	}
 
-	## In a run, the low and high groups both advance. When adjacent
-	## spans overlap, crossing the near ends costs at least two crossings,
-	## and crossing the far ends costs at most one (a shared port).
-	## All other dependencies point along that same chain. Between runs,
-	## disjoint spans pointing opposite ways have no conflicting ports.
 	fan_dependencies : List(Segment), F64, F64 -> [Some(Gap), None]
 	fan_dependencies = |segs, critical_threshold, conflict_threshold| {
 		match LayeredFlowRoute.ordered_fan(segs, critical_threshold, conflict_threshold) {
 			Some(gap) => return Some(gap)
 			None => {}
 		}
-		margin = critical_threshold.max(conflict_threshold)
 		order = LayeredFlowRoute.fan_order(segs)
+		match LayeredFlowRoute.grouped_fan(segs, order, critical_threshold, conflict_threshold) {
+			Some(gap) => Some(gap)
+			None => LayeredFlowRoute.overlapping_fan(segs, order, critical_threshold, conflict_threshold)
+		}
+	}
+
+	## In a run, the low and high groups both advance. When adjacent
+	## spans overlap, crossing the near ends costs at least two crossings,
+	## and crossing the far ends costs at most one (a shared port).
+	## All other dependencies point along that same chain. Between runs,
+	## disjoint spans pointing opposite ways have no conflicting ports.
+	grouped_fan : List(Segment), List(U64), F64, F64 -> [Some(Gap), None]
+	grouped_fan = |segs, order, critical_threshold, conflict_threshold| {
+		margin = critical_threshold.max(conflict_threshold)
 		index = |k| order.get(k) ?? crash "missing fan index"
 		at = |k| segs.get(index(k)) ?? crash "missing fan segment"
 		var $gap = { segs, deps: List.with_capacity(order.len()), critical_threshold, conflict_threshold }
@@ -591,6 +599,123 @@ LayeredFlowRoute :: {}.{
 			$first = $next
 		}
 		Some($gap)
+	}
+
+	Span : { index : U64, start : F64, end : F64 }
+
+	## Opposite directions cost one crossing each. They tie if neither
+	## direction has a critical conflict and both have the same ordinary
+	## conflicts. Compare whole windows of opposing spans at once. Each
+	## cursor advances monotonically, even when the ends are reversed.
+	## Keep the exact strict comparisons and operand order of count_conflicts.
+	balanced : List(Span), List(Span), Bool, F64, Bool -> Bool
+	balanced = |rising, falling, nested, threshold, critical| {
+		at = |i| falling.get(i) ?? crash "missing opposing span"
+		var $low_first = 0
+		var $low_limit = 0
+		var $high_first = 0
+		var $high_limit = 0
+		for r in rising {
+			while $low_first < falling.len() and at($low_first).start + threshold <= r.start {
+				$low_first = $low_first + 1
+			}
+			while $low_limit < falling.len() and at($low_limit).start - threshold < r.start {
+				$low_limit = $low_limit + 1
+			}
+			while $high_first < falling.len() and (if (nested) at($high_first).end >= r.end + threshold else at($high_first).end <= r.end - threshold) {
+				$high_first = $high_first + 1
+			}
+			while $high_limit < falling.len() and (if (nested) at($high_limit).end > r.end - threshold else at($high_limit).end < r.end + threshold) {
+				$high_limit = $high_limit + 1
+			}
+			if $low_first != $high_first or $low_limit != $high_limit or (critical and $low_first != $low_limit) {
+				return False
+			}
+		}
+		True
+	}
+
+	## Every pair overlaps. Strictly nested spans tie in either direction.
+	## Otherwise each direction forms a positive chain, and opposing spans
+	## tie. The cycle pass keeps one edge per pair, so the order of its
+	## marks alone determines the slots. Keep just one chain in that order.
+	overlapping_fan : List(Segment), List(U64), F64, F64 -> [Some(Gap), None]
+	overlapping_fan = |segs, order, critical_threshold, conflict_threshold| {
+		if order.len() < 2 {
+			return None
+		}
+		margin = critical_threshold.max(conflict_threshold)
+		at = |i| segs.get(i) ?? crash "missing fan segment"
+		first = at(order.first() ?? 0)
+		last = at(order.last() ?? 0)
+		if first.end < last.start {
+			return None
+		}
+		nested = first.end > last.end
+		var $rising = []
+		var $falling = []
+		var $start = 0 - F64.infinity
+		var $end = if (nested) F64.infinity else 0 - F64.infinity
+		for i in order {
+			s = at(i)
+			if s.incoming.len() != 1 or s.outgoing.len() != 1 or s.start + margin > s.end or s.end - margin < s.start {
+				return None
+			}
+			if s.start <= $start or (if (nested) s.end >= $end else s.end <= $end) {
+				return None
+			}
+			$start = s.start
+			$end = s.end
+			span = { index: i, start: s.start, end: s.end }
+			if (s.incoming.first() ?? 0) > (s.outgoing.first() ?? 0) {
+				$rising = $rising.append(span)
+			} else {
+				$falling = $falling.append(span)
+			}
+		}
+		if !LayeredFlowRoute.balanced($rising, $falling, nested, critical_threshold, True) or !LayeredFlowRoute.balanced($rising, $falling, nested, conflict_threshold, False) {
+			return None
+		}
+		lanes = if nested {
+			# Zero weights make all spans sinks in input order.
+			LayeredFlowRoute.upto(segs.len()).keep_if(|i| !LayeredFlowRoute.straight(at(i))).rev()
+		} else {
+			LayeredFlowRoute.interleave($rising.rev(), $falling)
+		}
+		var $gap = { segs, deps: List.with_capacity(lanes.len()), critical_threshold, conflict_threshold }
+		for k in 1..<lanes.len() {
+			$gap = LayeredFlowRoute.add_dep($gap, lanes.get(k - 1) ?? crash "missing preceding lane", lanes.get(k) ?? crash "missing lane", 1, False)
+		}
+		Some($gap)
+	}
+
+	## The two chains are in sink-first order. The cycle pass drains
+	## sinks in a queue, alternating chains until one runs out. A chain
+	## of two or more has a source, processed separately in input order.
+	interleave : List(Span), List(Span) -> List(U64)
+	interleave = |a, b| {
+		var $sources = []
+		var $sinks = List.with_capacity(a.len() + b.len())
+		first = |chain| match chain.first() {
+			Ok(s) => s.index
+			Err(_) => LayeredFlowRoute.nil
+		}
+		chains = if (first(a) < first(b)) [a, b] else [b, a]
+		for k in 0..<a.len().max(b.len()) {
+			for chain in chains {
+				match chain.get(k) {
+					Ok(s) if k > 0 and k + 1 == chain.len() => {
+						$sources = $sources.append(s.index)
+					}
+					Ok(s) => {
+						$sinks = $sinks.append(s.index)
+					}
+					Err(_) => {}
+				}
+			}
+		}
+		sources = if (($sources.first() ?? 0) > ($sources.last() ?? 0)) $sources.rev() else $sources
+		sources.concat($sinks.rev())
 	}
 
 	## The lanes of one gap: returns how many lanes it needs.
@@ -1444,7 +1569,54 @@ expect {
 				LayeredFlowRoute.detect_cycles(full, True, seed) == (seed, []) and LayeredFlowRoute.detect_cycles(full, False, seed) == (seed, []) and LayeredFlowRoute.number(segs, fan.deps) == LayeredFlowRoute.number(segs, full.deps)
 			}
 		},
-	) and [[segment(0, 20), segment(30, 10)], [segment(0, 30), segment(10, 20)], [segment(1, 2)]].all(|segs| LayeredFlowRoute.fan_dependencies(segs, 1, 4) == None)
+	) and [[segment(0, 20), segment(31, 2)], [segment(0, 30), segment(10, 40), segment(15, 20)], [segment(1, 2)]].all(|segs| LayeredFlowRoute.fan_dependencies(segs, 1, 4) == None)
+}
+
+# Exercise the full cycle pass as a test oracle. Condensing the
+# dependencies must preserve every input lane and the random state.
+same_lanes : List(LayeredFlowRoute.Segment) -> Bool
+same_lanes = |segs| {
+	seed = LayeredFlowRandom.from_seed(1)
+	match LayeredFlowRoute.fan_dependencies(segs, 1, 4) {
+		None => False
+		Some(fan) => {
+			full = LayeredFlowRoute.dependencies(segs, 1, 4).gap
+			(random, removed) = LayeredFlowRoute.detect_cycles(full, False, seed)
+			kept = LayeredFlowRoute.upto(full.deps.len()).keep_if(|i| !removed.contains(i)).map(|i| full.deps.get(i) ?? LayeredFlowRoute.no_dep)
+			random == seed and fan.deps.len() < segs.len()
+				and LayeredFlowRoute.detect_cycles(full, True, seed) == (seed, [])
+				and LayeredFlowRoute.number(segs, fan.deps) == LayeredFlowRoute.number(segs, kept)
+		}
+	}
+}
+
+## Strict nesting leaves all lane pairs tied. Opposing runs with a
+## common overlap feed both directions into the same sink queue.
+expect {
+	segment = |a, b| LayeredFlowRoute.with_extent({ ..LayeredFlowRoute.no_segment, incoming: [a], outgoing: [b] })
+	nested = [segment(20, 30), segment(50, 0), segment(10, 40), segment(8, 8)]
+	crossing = [segment(30, 0), segment(2, 32), segment(36, 6), segment(34, 4), segment(8, 38), segment(40, 10)]
+	runs = [
+		[segment(0, 20), segment(30, 10)],
+		[segment(0, 30), segment(10, 20)],
+		nested,
+		nested.rev(),
+		crossing,
+		crossing.rev(),
+		crossing.take_first(3),
+		crossing.drop_first(1),
+		crossing.append(segment(42, 12)).append(segment(44, 14)),
+	]
+	runs.all(same_lanes)
+}
+
+## fuzz regression: a narrow inner span can have conflicts across
+## both ends. The full pass also handles critical and unbalanced ties.
+expect {
+	segment = |a, b| LayeredFlowRoute.with_extent({ ..LayeredFlowRoute.no_segment, incoming: [a], outgoing: [b] })
+	LayeredFlowRoute.fan_dependencies([segment(100, 0), segment(46, 54)], 0.2, 11) == None
+		and LayeredFlowRoute.fan_dependencies([segment(50, 0), segment(0.5, 50.5)], 1, 4) == None
+		and LayeredFlowRoute.fan_dependencies([segment(50, 0), segment(2, 40)], 1, 4) == None
 }
 
 ## Equal spans at either end or inside a run must keep the cycle
@@ -1458,21 +1630,8 @@ expect {
 	e = segment([70, 71], [100, 101])
 	f = segment([80, 81], [110, 111])
 	mixed = [c, e, b, a, f, c, d, b, a, d, f, e]
-	seed = LayeredFlowRandom.from_seed(1)
 	runs = [[a, a], [f, f], [a, a, b, b, c, c], [f, e, f, d, e, d], mixed, mixed.rev(), mixed.append(segment([42], [42]))]
-	runs.all(
-		|segs| match LayeredFlowRoute.fan_dependencies(segs, 1, 4) {
-			None => False
-			Some(fan) => {
-				full = LayeredFlowRoute.dependencies(segs, 1, 4).gap
-				(random, removed) = LayeredFlowRoute.detect_cycles(full, False, seed)
-				kept = LayeredFlowRoute.upto(full.deps.len()).keep_if(|i| !removed.contains(i)).map(|i| full.deps.get(i) ?? LayeredFlowRoute.no_dep)
-				random == seed and fan.deps.len() < segs.len()
-					and LayeredFlowRoute.detect_cycles(full, True, seed) == (seed, [])
-					and LayeredFlowRoute.number(segs, fan.deps) == LayeredFlowRoute.number(segs, kept)
-			}
-		},
-	) and LayeredFlowRoute.fan_dependencies([a, a], 31, 4) == None
+	runs.all(same_lanes) and LayeredFlowRoute.fan_dependencies([a, a], 31, 4) == None
 		and LayeredFlowRoute.fan_dependencies([d, segment([60, 62], [95, 96])], 1, 4) == None
 }
 
