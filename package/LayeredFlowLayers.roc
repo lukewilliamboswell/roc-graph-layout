@@ -179,7 +179,18 @@ LayeredFlowLayers :: {}.{
 	break_cycles = |m0, g| {
 		nodes = LayeredFlowGraph.graph(m0, g).nodes
 		count = nodes.len()
-		slot = |n| nodes.find_first_index(|x| x == n) ?? count
+		# Index larger graphs once. Keep a small subgraph independent of
+		# the total diagram size when its node indices are sparse.
+		slots = if m0.nodes.len() <= count * 4 {
+			nodes.fold_with_index(List.repeat(count, m0.nodes.len()), |table, node, i| table.set(node, i) ?? [])
+		} else {
+			[]
+		}
+		slot = |n| if slots.is_empty() {
+			nodes.find_first_index(|x| x == n) ?? count
+		} else {
+			slots.get(n) ?? count
+		}
 		sources = nodes.keep_if(|n| LayeredFlowGraph.incoming(m0, n).is_empty())
 		var $visited = List.repeat(False, count)
 		var $active = List.repeat(False, count)
@@ -972,6 +983,7 @@ LayeredFlowLayers :: {}.{
 		var $layer_of = List.repeat(LayeredFlowLayers.nil, m0.nodes.len())
 		var $position = List.repeat(0, m0.nodes.len())
 		var $port_position = List.repeat(0, m0.ports.len())
+		var $orders = List.repeat(None, m0.nodes.len())
 		for l in 0..<layers.len() {
 			members = layers.get(l) ?? []
 			for i in 0..<members.len() {
@@ -995,7 +1007,6 @@ LayeredFlowLayers :: {}.{
 				node = LayeredFlowGraph.node($m, n)
 				if node.port_constraints != FixedOrder and node.port_constraints != FixedPos {
 					# Targets of outgoing ports and the least edge model order to each.
-					var $orders = []
 					for p in node.ports {
 						if !LayeredFlowGraph.port($m, p).outgoing.is_empty() {
 							t = LayeredFlowLayers.long_edge_target_node($m, p)
@@ -1004,29 +1015,33 @@ LayeredFlowLayers :: {}.{
 								first = LayeredFlowGraph.port($m, p).outgoing.first() ?? 0
 								if !LayeredFlowGraph.edge($m, first).reversed {
 									value = LayeredFlowLayers.model_order_of_edge($m, first)
-									$orders = match $orders.find_first_index(|o| o.node == t) {
-										Ok(i) => $orders.set(i, { node: t, order: value.min(($orders.get(i) ?? { node: t, order: value }).order) }) ?? []
-										Err(_) => $orders.append({ node: t, order: value })
+									# A resolved target indexes the model's nodes.
+									least = match $orders.get(t) ?? None {
+										Some(old) => value.min(old)
+										None => value
 									}
+									$orders = $orders.set(t, Some(least)) ?? []
 								}
 							}
 						}
 					}
-					orders = $orders
 					mm = $m
 					items = node.ports
-					# The order recorded for each port's target, if any.
-					target_order = items.map(
-						|p| {
-							t = LayeredFlowGraph.port(mm, p).long_edge_target_node
-							match orders.find_first(|o| o.node == t) {
-								Ok(o) => Some(o.order)
-								Err(_) => None
-							}
-						},
-					)
-					(sorted, _) = LayeredFlowGraph.merge_sort(LayeredFlowLayers.upto(items.len()), LayeredFlowLayers.relations(items.len()), |r, i, j| LayeredFlowLayers.compare_ports(mm, prev, items, target_order, r, i, j))
-					new_ports = sorted.map(|i| items.get(i) ?? 0)
+					# Read all minima before clearing the touched targets, since
+					# parallel edges can share one target.
+					target_order = items.map(|p| $orders.get(LayeredFlowGraph.port(mm, p).long_edge_target_node) ?? None)
+					for p in items {
+						t = LayeredFlowGraph.port(mm, p).long_edge_target_node
+						if t < $orders.len() {
+							$orders = $orders.set(t, None) ?? []
+						}
+					}
+					new_ports = if LayeredFlowLayers.ordered_outputs(mm, items, target_order) {
+						items
+					} else {
+						(sorted, _) = LayeredFlowGraph.merge_sort(LayeredFlowLayers.upto(items.len()), LayeredFlowLayers.relations(items.len()), |r, i, j| LayeredFlowLayers.compare_ports(mm, prev, items, target_order, r, i, j))
+						sorted.map(|i| items.get(i) ?? 0)
+					}
 					$m = LayeredFlowGraph.set_node($m, n, { ..LayeredFlowGraph.node($m, n), ports: new_ports })
 					for j in 0..<new_ports.len() {
 						p = new_ports.get(j) ?? 0
@@ -1087,6 +1102,34 @@ LayeredFlowLayers :: {}.{
 
 	upto : U64 -> List(U64)
 	upto = |n| List.repeat(0, n).map_with_index(|_, i| i)
+
+	## Distinct targets in increasing model order already agree with
+	## every comparison between outgoing ports on the same side.
+	ordered_outputs : Model, List(U64), List([None, Some(I64)]) -> Bool
+	ordered_outputs = |m, items, orders| {
+		if items.len() <= 1 {
+			return True
+		}
+		side = LayeredFlowGraph.port(m, items.first() ?? 0).side
+		var $previous = None
+		for i in 0..<items.len() {
+			port = LayeredFlowGraph.port(m, items.get(i) ?? 0)
+			if !port.incoming.is_empty() or port.outgoing.is_empty() or port.side != side {
+				return False
+			}
+			match orders.get(i) ?? None {
+				None => return False
+				Some(value) => {
+					match $previous {
+						Some(last) if last >= value => return False
+						_ => {}
+					}
+					$previous = Some(value)
+				}
+			}
+		}
+		True
+	}
 
 	compare_ports : Model, Previous, List(U64), List([None, Some(I64)]), Relations, U64, U64 -> (Relations, I64)
 	compare_ports = |m, previous, items, target_order, r0, i1, i2| {
