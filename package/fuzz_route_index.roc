@@ -299,3 +299,46 @@ expect {
 		and RouteIndex.score(index, [p(0), p(9007199254740992)], 1) == Err(OrderedSum)
 		and RouteIndex.score(index, [p(0), p(3)], 1) == Ok({ crossings: 0, shared: 3 })
 }
+
+# The binary range tree can skip a whole empty channel. Alternating
+# boxes above and below the channel instead force its grid fallback.
+# Exercise a non-power-of-two leaf count and an excluded obstacle.
+expect {
+	[True, False].all(
+		|horizontal| {
+			point = |x, y| if horizontal {
+				{ x, y }
+			} else {
+				{ x: y, y: x }
+			}
+			[True, False].all(
+				|alternate| {
+					boxes = List.repeat(0, 97).map_with_index(
+						|_, i| {
+							x = i.to_f64() * 20
+							y = if i == 1 {
+								0
+							} else if alternate and i % 2 == 0 {
+								-20
+							} else {
+								20
+							}
+							RouteIndex.segment_extent(point(x - 3, y - 3), point(x + 3, y + 3))
+						},
+					)
+					check({
+						boxes,
+						routes: [],
+						queries: [
+							{ a: point(-200, 0), b: point(2400, 0) },
+							{ a: point(2100, 17), b: point(-10, 17) },
+							{ a: point(150, 20), b: point(1250, 20) },
+							{ a: point(1220, -20), b: point(280, -20) },
+							{ a: point(-400, -10), b: point(410, -10) },
+						],
+					})
+				},
+			)
+		},
+	)
+}

@@ -111,7 +111,33 @@ RouteIndex :: {}.{
 
 	# ---- Fixed boxes ----
 
-	Boxes : { grid : Grid, offsets : List(U64), entries : List(U64), boxes : List(Bounds) }
+	Boxes : { grid : Grid, offsets : List(U64), entries : List(U64), boxes : List(Bounds), ranges : List(Bounds) }
+
+	# A long leg through empty space can pass hundreds of occupied cells.
+	# Store the union of each pair of children in a binary heap. Internal
+	# nodes occupy 1..<n, leaves n..<2*n read the original boxes directly.
+	bound_at : List(Bounds), List(Bounds), U64 -> Bounds
+	bound_at = |items, ranges, at| if at < items.len() {
+		ranges.get(at) ?? crash "missing obstacle range"
+	} else {
+		items.get(at - items.len()) ?? crash "missing obstacle"
+	}
+
+	ranges_for : List(Bounds) -> List(Bounds)
+	ranges_for = |items| {
+		var $ranges = List.repeat({ min_x: 0.F64, min_y: 0.F64, max_x: 0.F64, max_y: 0.F64 }, items.len())
+		var $at = items.len()
+		while $at > 1 {
+			$at = $at - 1
+			a = RouteIndex.bound_at(items, $ranges, 2 * $at)
+			b = RouteIndex.bound_at(items, $ranges, 2 * $at + 1)
+			$ranges = $ranges.set($at, RouteIndex.enclose(a, b)) ?? []
+		}
+		$ranges
+	}
+
+	enclose : Bounds, Bounds -> Bounds
+	enclose = |a, b| { min_x: a.min_x.min(b.min_x), min_y: a.min_y.min(b.min_y), max_x: a.max_x.max(b.max_x), max_y: a.max_y.max(b.max_y) }
 
 	boxes : List(Bounds) -> Boxes
 	boxes = |items| {
@@ -148,7 +174,17 @@ RouteIndex :: {}.{
 				}
 			}
 		}
-		{ grid, offsets, entries: $entries, boxes: items }
+		{
+			grid,
+			offsets,
+			entries: $entries,
+			boxes: items,
+			ranges: if grid.columns > 8 or grid.rows > 8 {
+				RouteIndex.ranges_for(items)
+			} else {
+				[]
+			},
+		}
 	}
 
 	## Every box whose closed extent meets the closed `query`, each once, in
@@ -176,6 +212,36 @@ RouteIndex :: {}.{
 		$found
 	}
 
+	range_blocked : List(Bounds), List(Bounds), Point, Point, (U64 -> Bool), U64 -> Try(Bool, [UseGrid])
+	range_blocked = |items, ranges, a, b, skip, span| {
+		var $at = 1.U64
+		var $fuel = span * 2
+		while $at != 0 and $fuel > 0 {
+			$fuel = $fuel - 1
+			box = RouteIndex.bound_at(items, ranges, $at)
+			hit = RouteIndex.segment_hits(a, b, box)
+			if hit and $at < items.len() {
+				$at = $at * 2
+			} else {
+				if hit and !skip($at - items.len()) {
+					return Ok(True)
+				}
+				# Skip this subtree. Climb past right children, then
+				# visit the next sibling, or stop at the root.
+				while $at % 2 == 1 {
+					$at = $at // 2
+				}
+				if $at > 0 {
+					$at = $at + 1
+				}
+			}
+		}
+		if $at == 0 {
+			return Ok(False)
+		}
+		Err(UseGrid)
+	}
+
 	## Whether segment `a`-`b` enters any box `skip` does not exclude.
 	## Matches `boxes.any(|box| segment_hits(a, b, box))` over the kept boxes.
 	segment_blocked : Boxes, Point, Point, (U64 -> Bool) -> Bool
@@ -186,6 +252,16 @@ RouteIndex :: {}.{
 		c1 = RouteIndex.column_of(grid, query.max_x)
 		r0 = RouteIndex.row_of(grid, query.min_y)
 		r1 = RouteIndex.row_of(grid, query.max_y)
+		# Use the grid directly for short legs. For long ones, try
+		# pruning whole ranges first. If input order gives poor bounds,
+		# cap the search by the grid distance and resume on the grid.
+		span = (c1 - c0).max(r1 - r0)
+		if span >= 8 {
+			match RouteIndex.range_blocked(index.boxes, index.ranges, a, b, skip, span) {
+				Ok(blocked) => return blocked
+				Err(_) => {}
+			}
+		}
 		var $hit = False
 		var $row = r0
 		while !$hit and $row <= r1 {
@@ -196,7 +272,7 @@ RouteIndex :: {}.{
 				end = index.offsets.get(cell + 1) ?? 0
 				while !$hit and $slot < end {
 					id = index.entries.get($slot) ?? 0
-					if !skip(id) and RouteIndex.segment_hits(a, b, index.boxes.get(id) ?? query) {
+					if RouteIndex.segment_hits(a, b, index.boxes.get(id) ?? query) and !skip(id) {
 						$hit = True
 					}
 					$slot = $slot + 1
@@ -390,7 +466,7 @@ RouteIndex :: {}.{
 	# spans both extremes still touches every box in the subtree.
 	merge : Tree, Tree, U64 -> Tree
 	merge = |a, b, first| {
-		outer: { min_x: a.outer.min_x.min(b.outer.min_x), min_y: a.outer.min_y.min(b.outer.min_y), max_x: a.outer.max_x.max(b.outer.max_x), max_y: a.outer.max_y.max(b.outer.max_y) },
+		outer: RouteIndex.enclose(a.outer, b.outer),
 		inner: { min_x: a.inner.min_x.max(b.inner.min_x), min_y: a.inner.min_y.max(b.inner.min_y), max_x: a.inner.max_x.min(b.inner.max_x), max_y: a.inner.max_y.min(b.inner.max_y) },
 		size: a.size + b.size,
 		axis: if a.axis == b.axis {

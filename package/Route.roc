@@ -1480,13 +1480,17 @@ RouteInternals :: {}.{
 	}
 
 	## Whether `group` contains either end of an edge between `from` and `to`.
-	owns_end = |ctx, group, from, to| (ctx.chains.get(from) ?? []).contains(group) or (ctx.chains.get(to) ?? []).contains(group)
+	owns_end = |chains, group, from, to| (chains.get(from) ?? []).contains(group) or (chains.get(to) ?? []).contains(group)
 
 	## The obstacles one edge must avoid: every node box except, when
 	## `endpoints` is false, its own two, and every group box that contains
 	## neither end (by membership or by position). Box ids below the node count are nodes; the rest groups.
 	skips : Context, View -> (U64 -> Bool)
 	skips = |ctx, view| {
+		# This predicate runs inside the obstacle traversal. Capture only
+		# the two tables it reads, leaving the rest of the context outside.
+		groups = ctx.group_boxes
+		chains = ctx.chains
 		node_count = ctx.node_boxes.len()
 		from_center = ctx.input.positions.get(view.from) ?? { x: 0, y: 0 }
 		to_center = ctx.input.positions.get(view.to) ?? { x: 0, y: 0 }
@@ -1494,11 +1498,11 @@ RouteInternals :: {}.{
 		|id| if id < node_count {
 			!view.endpoints and (id == view.from or id == view.to)
 		} else {
-			box = ctx.group_boxes.get(id - node_count) ?? { min_x: 0, min_y: 0, max_x: 0, max_y: 0 }
+			box = groups.get(id - node_count) ?? { min_x: 0, min_y: 0, max_x: 0, max_y: 0 }
 			match view.leg {
 				# A group that holds an end, by membership or merely by
 				# position, cannot be avoided by this edge.
-				Whole => RouteInternals.owns_end(ctx, id - node_count, view.from, view.to) or inside(from_center, box) or inside(to_center, box)
+				Whole => RouteInternals.owns_end(chains, id - node_count, view.from, view.to) or inside(from_center, box) or inside(to_center, box)
 				# Between group portals only the groups holding this leg's own
 				# ends may be crossed, so a route never re-enters a group it
 				# has left.
@@ -1520,7 +1524,7 @@ RouteInternals :: {}.{
 			}
 		}
 		for group in 0..<ctx.group_boxes.len() {
-			if !RouteInternals.owns_end(ctx, group, view.from, view.to) {
+			if !RouteInternals.owns_end(ctx.chains, group, view.from, view.to) {
 				$boxes = $boxes.append(ctx.group_boxes.get(group) ?? nothing)
 			}
 		}
@@ -1539,11 +1543,12 @@ RouteInternals :: {}.{
 	## view's obstacles.
 	view_visible : Context, View, List(Geom.Point) -> Bool
 	view_visible = |ctx, view, points| {
+		obstacle_index = ctx.obstacles
 		skip = RouteInternals.skips(ctx, view)
 		points.fold_with_index(
 			True,
 			|clear, a, i| match points.get(i + 1) {
-				Ok(b) => clear and (a.x == b.x or a.y == b.y) and !RouteIndex.segment_blocked(ctx.obstacles, a, b, skip)
+				Ok(b) => clear and (a.x == b.x or a.y == b.y) and !RouteIndex.segment_blocked(obstacle_index, a, b, skip)
 				Err(_) => clear
 			},
 		)
@@ -1553,12 +1558,13 @@ RouteInternals :: {}.{
 	## than the edge's own two.
 	clear_path : Context, List(Geom.Point), U64, U64 -> Bool
 	clear_path = |ctx, points, from, to| {
+		obstacle_index = ctx.obstacles
 		node_count = ctx.node_boxes.len()
 		skip = |id| id >= node_count or id == from or id == to
 		points.fold_with_index(
 			True,
 			|ok, a, i| match points.get(i + 1) {
-				Ok(b) => ok and !RouteIndex.segment_blocked(ctx.obstacles, a, b, skip)
+				Ok(b) => ok and !RouteIndex.segment_blocked(obstacle_index, a, b, skip)
 				Err(_) => ok
 			},
 		)
