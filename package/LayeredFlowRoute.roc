@@ -425,6 +425,52 @@ LayeredFlowRoute :: {}.{
 		$out
 	}
 
+	## An ordered fan has strictly increasing starts and ends. Within each
+	## run, adjacent spans overlap and point the same way. Each overlap
+	## forces the same lane order because the outer ends are farther apart
+	## than both conflict thresholds. Nonadjacent dependencies are therefore
+	## transitive. The runs meet across a gap with no dependency.
+	##
+	## Keep only the adjacent dependencies. This acyclic graph has the
+	## same longest paths and needs no random tie breaks.
+	fan_dependencies : List(Segment), F64, F64 -> [Some(Gap), None]
+	fan_dependencies = |segs, critical_threshold, conflict_threshold| {
+		margin = critical_threshold.max(conflict_threshold)
+		var $previous = None
+		var $gap = { segs, deps: [], critical_threshold, conflict_threshold }
+		for i in 0..<segs.len() {
+			s = segs.get(i) ?? crash "missing fan segment"
+			if !LayeredFlowRoute.straight(s) {
+				if s.incoming.len() != 1 or s.outgoing.len() != 1 or s.start + margin >= s.end or s.end - margin <= s.start {
+					return None
+				}
+				rising = (s.incoming.first() ?? 0) > (s.outgoing.first() ?? 0)
+				match $previous {
+					None => {}
+					Some(prev) => {
+						if s.start <= prev.start or s.end <= prev.end {
+							return None
+						}
+						if rising == prev.rising {
+							if s.start > prev.end {
+								return None
+							}
+							$gap = if rising {
+								LayeredFlowRoute.add_dep($gap, prev.index, i, 1, False)
+							} else {
+								LayeredFlowRoute.add_dep($gap, i, prev.index, 1, False)
+							}
+						} else if rising or s.start <= prev.end {
+							return None
+						}
+					}
+				}
+				$previous = Some({ start: s.start, end: s.end, rising, index: i })
+			}
+		}
+		Some($gap)
+	}
+
 	## The lanes of one gap: returns how many lanes it needs.
 	route_gap : Model, List(U64), List(U64), F64, F64, LayeredFlowRandom.Random, List(Bool) -> { model : Model, slots : U64, random : LayeredFlowRandom.Random, mapped : List(Bool) }
 	route_gap = |m0, left_nodes, right_nodes, start_pos, edge_spacing, random0, mapped0| {
@@ -477,7 +523,10 @@ LayeredFlowRoute :: {}.{
 			$best
 		}
 		critical_threshold = 0.2 * min_diff(segments0.fold([], |a, s| a.concat(s.incoming))).min(min_diff(segments0.fold([], |a, s| a.concat(s.outgoing))))
-		initial = LayeredFlowRoute.dependencies(segments0, critical_threshold, 0.5 * edge_spacing)
+		initial = match LayeredFlowRoute.fan_dependencies(segments0, critical_threshold, 0.5 * edge_spacing) {
+			Some(fan) => { gap: fan, critical_count: 0 }
+			None => LayeredFlowRoute.dependencies(segments0, critical_threshold, 0.5 * edge_spacing)
+		}
 		var $gap = initial.gap
 		var $random = random0
 		if initial.critical_count >= 2 {
@@ -1263,4 +1312,23 @@ expect {
 			},
 		),
 	)
+}
+
+## Transitive fan dependencies preserve lane numbers and leave the random
+## sequence untouched, even with a straight edge or touching spans.
+expect {
+	segment = |a, b| LayeredFlowRoute.with_extent({ ..LayeredFlowRoute.no_segment, incoming: [a], outgoing: [b] })
+	upper = [segment(30, 0), segment(31, 10), segment(32, 20)]
+	lower = [segment(33, 45), segment(34, 55), segment(35, 65)]
+	runs = [upper, lower, upper.concat(lower), upper.append(segment(32.5, 32.5)).concat(lower), [segment(0, 10), segment(10, 20), segment(20, 30)]]
+	seed = LayeredFlowRandom.from_seed(1)
+	runs.all(
+		|segs| match LayeredFlowRoute.fan_dependencies(segs, 1, 4) {
+			None => False
+			Some(fan) => {
+				full = LayeredFlowRoute.dependencies(segs, 1, 4).gap
+				LayeredFlowRoute.detect_cycles(full, True, seed) == (seed, []) and LayeredFlowRoute.detect_cycles(full, False, seed) == (seed, []) and LayeredFlowRoute.number(segs, fan.deps) == LayeredFlowRoute.number(segs, full.deps)
+			}
+		},
+	) and [upper.rev(), [segment(30, 0), segment(30, 10)], [segment(0, 20), segment(30, 10)], [segment(1, 2)]].all(|segs| LayeredFlowRoute.fan_dependencies(segs, 1, 4) == None)
 }

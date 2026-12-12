@@ -669,6 +669,7 @@ LayeredFlowPlace :: {}.{
 		} else {
 			F64.infinity
 		}
+		# Each root is an index in the node-aligned placement arrays.
 		var $c = { ..c0, bal: { ..c0.bal, placed: c0.bal.placed.set(root, True) ?? [], y: c0.bal.y.set(root, 0) ?? [] } }
 		var $root = root
 		var $current = root
@@ -723,7 +724,7 @@ LayeredFlowPlace :: {}.{
 					$c = c1
 					$thresh = t
 					if ($c.bal.sink.get($root) ?? $root) == $root {
-						$c = { ..$c, bal: { ..$c.bal, sink: $c.bal.sink.set($root, $c.bal.sink.get(neighbor_root) ?? neighbor_root) ?? $c.bal.sink } }
+						$c = { ..$c, bal: { ..$c.bal, sink: $c.bal.sink.set($root, $c.bal.sink.get(neighbor_root) ?? neighbor_root) ?? [] } }
 					}
 					bal = $c.bal
 					cur = LayeredFlowGraph.node(m, $current)
@@ -741,7 +742,7 @@ LayeredFlowPlace :: {}.{
 							if ($initial) pos.min($thresh) else current_pos.min(pos.min($thresh))
 						}
 						$initial = False
-						$c = { ..$c, bal: { ..bal, y: bal.y.set($root, new_value) ?? bal.y } }
+						$c = { ..$c, bal: { ..bal, y: bal.y.set($root, new_value) ?? [] } }
 					} else {
 						spacing = spacing_of.node_node
 						required = if down {
@@ -853,8 +854,9 @@ LayeredFlowPlace :: {}.{
 				- LayeredFlowPlace.port_y(m, root_port)
 			ln = LayeredFlowGraph.port(m, left).node
 			rn = LayeredFlowGraph.port(m, right).node
-			su1 = bal.su.set(bal.root.get(ln) ?? ln, True) ?? bal.su
-			su2 = su1.set(bal.root.get(rn) ?? rn, True) ?? su1
+			# Both ports belong to nodes in this model.
+			su1 = bal.su.set(bal.root.get(ln) ?? ln, True) ?? []
+			su2 = su1.set(bal.root.get(rn) ?? rn, True) ?? []
 			({ ..c, bal: { ..bal, su: su2 } }, t)
 		} else {
 			(c, invalid)
@@ -922,7 +924,7 @@ LayeredFlowPlace :: {}.{
 		var $current = start
 		var $going = True
 		var $guard = 0
-		while $going and $guard <= bal.y.len() {
+		while $going and $guard <= $y.len() {
 			# Alignment links always refer to nodes in this layout.
 			$y = $y.set($current, ($y.get($current) ?? 0) + delta) ?? []
 			$current = bal.align.get($current) ?? start
