@@ -4,6 +4,7 @@ import Rand
 import Solver
 import EdgeRoutes
 import EdgeIndex
+import SeparationGraph
 import StressKernel
 
 ## Validate and project the rules after each stress update.
@@ -298,46 +299,6 @@ ConstrainedInternals :: {}.{
 				},
 		)
 
-	## One longest-path relaxation pass over the merged separation digraph,
-	## reporting the last relaxation that fired.
-	relaxation_pass : List(F64), List({ index : U64, left : U64, right : U64, gap : F64 }) -> { dist : List(F64), fired : [NoFire, Fired(U64)] }
-	relaxation_pass = |dist, separations|
-		separations.fold(
-			{ dist, fired: NoFire },
-			|acc, sep| {
-				candidate = (acc.dist.get(sep.left) ?? 0) + sep.gap
-				if candidate > (acc.dist.get(sep.right) ?? 0) {
-					{ dist: acc.dist.set(sep.right, candidate) ?? [], fired: Fired(sep.index) }
-				} else {
-					acc
-				}
-			},
-		)
-
-	## Positive-cycle detection over the merged separation digraph. The
-	## difference constraints `x_right - x_left >= gap` admit positions iff
-	## no cycle has positive total gap, and Bellman-Ford longest-path
-	## relaxation from an all-zero start settles within variable-count
-	## passes when no such cycle exists — so a relaxation that still fires
-	## in the extra pass proves one. The reported index is the constraint
-	## whose relaxation fired last in that extra pass: always an edge of an
-	## unsatisfiable cycle, and a deterministic choice.
-	positive_cycle_problems : List({ index : U64, left : U64, right : U64, gap : F64 }), U64 -> List(Constrained.Problem)
-	positive_cycle_problems = |edges, variable_count| {
-		var $dist = List.repeat(0.F64, variable_count)
-		for _ in 0..<variable_count {
-			pass = ConstrainedInternals.relaxation_pass($dist, edges)
-			if pass.fired == NoFire {
-				return []
-			}
-			$dist = pass.dist
-		}
-		match ConstrainedInternals.relaxation_pass($dist, edges).fired {
-			Fired(index) => [UnsatisfiableSeparation(index)]
-			NoFire => []
-		}
-	}
-
 	## Each merged variable's feasible interval on one axis, with the
 	## problem for whatever emptied an intersection. Bands intersect first:
 	## `ConflictingInside` names the band whose intersection emptied. Pins
@@ -414,57 +375,6 @@ ConstrainedInternals :: {}.{
 				}
 			},
 		)
-	}
-
-	## One interval-tightening pass: each separation raises its right
-	## variable's lower bound to at least the left's plus the gap, and
-	## lowers its left variable's upper bound to at most the right's minus
-	## the gap. An interval that empties names the separation that emptied
-	## it, and the pass stops there.
-	tightening_pass : List({ lo : F64, hi : F64 }), List({ index : U64, left : U64, right : U64, gap : F64 }) -> { intervals : List({ lo : F64, hi : F64 }), changed : Bool, emptied : [NotEmptied, Emptied(U64)] }
-	tightening_pass = |intervals, separations|
-		separations.fold(
-			{ intervals, changed: False, emptied: NotEmptied },
-			|acc, sep|
-				match acc.emptied {
-					Emptied(_) => acc
-					NotEmptied => {
-						open = { lo: 0.0 - F64.infinity, hi: F64.infinity }
-						left = acc.intervals.get(sep.left) ?? open
-						right = acc.intervals.get(sep.right) ?? open
-						new_right_lo = right.lo.max(left.lo + sep.gap)
-						new_left_hi = left.hi.min(right.hi - sep.gap)
-						changed = acc.changed or new_right_lo > right.lo or new_left_hi < left.hi
-						with_right = acc.intervals.set(sep.right, { ..right, lo: new_right_lo }) ?? []
-						with_left = with_right.set(sep.left, { lo: left.lo, hi: new_left_hi }) ?? []
-						emptied = if new_right_lo > right.hi or left.lo > new_left_hi {
-							Emptied(sep.index)
-						} else {
-							NotEmptied
-						}
-						{ intervals: with_left, changed, emptied }
-					}
-				},
-		)
-
-	## Bounded propagation of separations against the band-and-pin
-	## intervals: tightening passes until nothing changes or the round
-	## budget — the variable count — runs out. Sound but not complete: any
-	## interval this empties proves the named separation unsatisfiable, but
-	## a conflict needing deeper propagation than the budget allows is not
-	## found here and surfaces in the result's `unsatisfied` list instead.
-	tightened_problems : List({ lo : F64, hi : F64 }), List({ index : U64, left : U64, right : U64, gap : F64 }), U64 -> List(Constrained.Problem)
-	tightened_problems = |intervals, separations, rounds_left| {
-		pass = ConstrainedInternals.tightening_pass(intervals, separations)
-		match pass.emptied {
-			Emptied(index) => [UnsatisfiableSeparation(index)]
-			NotEmptied =>
-				if pass.changed and rounds_left > 0 {
-					ConstrainedInternals.tightened_problems(pass.intervals, separations, rounds_left - 1)
-				} else {
-					[]
-				}
-		}
 	}
 
 	# On an acyclic graph each lower bound reaches all successors in
@@ -569,7 +479,8 @@ ConstrainedInternals :: {}.{
 			topology = EdgeIndex.topological_order(node_count, links, outgoing)
 			cycles = match topology {
 				Ok(_) => []
-				Err(Cyclic) => ConstrainedInternals.positive_cycle_problems(edges, node_count)
+				Err(Cyclic) if edges.any(|r| r.gap > 0) => SeparationGraph.conflicts(node_count, edges, outgoing, EdgeIndex.build(node_count, links, False)).map(|i| UnsatisfiableSeparation(i))
+				Err(Cyclic) => []
 			}
 			direct = fused.concat(cycles).concat(ruled.problems)
 			if !direct.is_empty() {
@@ -581,7 +492,10 @@ ConstrainedInternals :: {}.{
 				# first conflicting separation as on a cyclic graph.
 				match topology {
 					Ok(order) if ConstrainedInternals.compatible_bounds(ruled.intervals, edges, outgoing, order) => []
-					_ => ConstrainedInternals.tightened_problems(ruled.intervals, edges, node_count)
+					_ => match SeparationGraph.first_empty(ruled.intervals, edges, outgoing, EdgeIndex.build(node_count, links, False)) {
+						None => []
+						Some(index) => [UnsatisfiableSeparation(index)]
+					}
 				}
 			}
 		}
@@ -1111,6 +1025,9 @@ Constrained := [].{
 	## the other rules on its axis — a positive gap inside one aligned
 	## group, a member of a positive-total cycle of separations, or a
 	## separation that empties a variable's band-and-pin interval.
+	## For cycles, the report names one participating rule per group of
+	## mutually reachable variables with a proven contradiction. Each axis
+	## reports those rules in input order.
 	## `ConflictingInside` is a band whose intersection with the other bands
 	## on its (alignment-merged) nodes is empty. `ConflictingPin` — indexed
 	## into the pins list — is a pin outside its node's band interval, or
@@ -1489,7 +1406,7 @@ expect {
 
 ## Contradictory separations are rejected at prepare: a two-cycle of
 ## positive x gaps admits no positions, and the report names a separation on
-## the cycle — the one whose relaxation fired last in the proving pass.
+## the cycle.
 expect {
 	input = {
 		graph: {
@@ -1803,4 +1720,45 @@ expect {
 	neg_zero = (0.F64 - 1.0) * 0.0
 	pts = ConstrainedInternals.apply_rules([{ x: neg_zero, y: neg_zero }], { pin_at: [Free], axis_x: open, axis_y: open })
 	pts.map(|p| (p.x.to_bits(), p.y.to_bits())) == [(0, 0)] and ConstrainedInternals.project_axis([neg_zero], open).map(|x| x.to_bits()) == [0]
+}
+
+## Only the first two rules form a cycle. Its outgoing tail cannot
+## explain a contradiction, even if every step increases a bound.
+expect {
+	rules = [
+		Separate({ axis: X, first: 1, second: 0, gap: 2 }),
+		Separate({ axis: X, first: 0, second: 1, gap: 0 }),
+		Separate({ axis: X, first: 1, second: 2, gap: 1 }),
+		Separate({ axis: X, first: 2, second: 3, gap: 1 }),
+	]
+	ConstrainedInternals.axis_analysis(rules, [], 4, X).problems == [UnsatisfiableSeparation(0)]
+}
+
+## Report independent contradictions in source order. Alignments can
+## close a cycle, and a negative return gap can make another one legal.
+expect {
+	rules = [
+		Separate({ axis: X, first: 4, second: 5, gap: F64.highest }),
+		Separate({ axis: X, first: 5, second: 4, gap: F64.highest }),
+		Align({ axis: X, nodes: [1, 2] }),
+		Separate({ axis: X, first: 0, second: 1, gap: 6 }),
+		Separate({ axis: X, first: 2, second: 0, gap: -5 }),
+		Separate({ axis: X, first: 2, second: 3, gap: 1 }),
+		Separate({ axis: X, first: 3, second: 2, gap: -1 }),
+	]
+	ConstrainedInternals.axis_analysis(rules, [], 6, X).problems == [UnsatisfiableSeparation(1), UnsatisfiableSeparation(4)]
+}
+
+## The signed sum is positive even though the small gap disappears
+## when added to the first gap in floating point.
+expect {
+	check = |gap| {
+		rules = [
+			Separate({ axis: X, first: 0, second: 1, gap: F64.highest }),
+			Separate({ axis: X, first: 1, second: 2, gap }),
+			Separate({ axis: X, first: 2, second: 0, gap: 0 - F64.highest }),
+		]
+		ConstrainedInternals.axis_analysis(rules, [], 3, X).problems
+	}
+	check(1e-200) == [UnsatisfiableSeparation(2)] and check(0) == [] and check(-1) == []
 }
