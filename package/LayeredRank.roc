@@ -6,8 +6,9 @@ import SlotSet
 ## greedy vertex ordering, then exact weighted ranking by network simplex.
 ##
 ## Stable source indices break ties. Ranking skips exchanges when every
-## edge is already tight and updates integer cuts on the exchanged path.
-## Fractional weights retain the shared solver's summation order.
+## edge is already tight and updates cuts on the exchanged path.
+## For fractional weights, sum in source order when rounding could
+## change the sign of a cut.
 LayeredRank :: {}.{
 
 	## Edge indices grouped by one endpoint: the edges of node `v` are
@@ -401,16 +402,50 @@ LayeredRank :: {}.{
 		{ ranks: $ranks, tree: $tree }
 	}
 
+	# A cut value only decides whether an exchange is eligible. Keep
+	# integer weights unchanged when they already sum exactly.
+	CutScale : { unit : F64, margin : F64 }
+	cut_scale : U64, U64, List(F64) -> [Some(CutScale), None]
+	cut_scale = |count, m, weights| {
+		var $whole = True
+		var $total = 0.F64
+		for i in 0..<m {
+			w = weights.get(i) ?? 1
+			$total = $total + w.abs()
+			if !(w.abs() < 1.0e15 and w.to_i64_wrap().to_f64() == w) {
+				$whole = False
+			}
+		}
+		if $whole and $total < 4.0e15 {
+			return Some({ unit: 1, margin: 0 })
+		}
+
+		# In 2^50 units the absolute total stays below 2^52, so
+		# subtree sums and exchange updates use exact integers. Limit
+		# summation to 2^40 terms (relative error below 1/1024), keep
+		# one unit normal, and leave room for rounding the total up.
+		# Outside those bounds use the shared solver directly.
+		if m + count > (1.U64).shl_wrap(40) or $total < 1.0e-290 or $total > F64.highest / 2 {
+			return None
+		}
+		# Rounding the division and truncating loses less than two
+		# units per edge. NetworkSimplex's rounding bound contributes
+		# (5m + 2n + 4) * 2.3e-16 * 2^50 more units. Check every
+		# sign within their combined margin in source order.
+		Some({ unit: $total / (1.U64).shl_wrap(50).to_f64(), margin: 8 * (m + count + 1).to_f64() })
+	}
+
 	## Root the forest once. The cut value of each tree edge is the net
 	## incoming weight of its head side. Sum from leaves to roots, negating
 	## a subtree's total when its parent edge points out of it.
-	initial_cuts : U64, List({ from : U64, to : U64 }), List(Bool), Adjacency, Adjacency, List(F64) -> { parent : List(U64), component : List(U64), cuts : List(F64), pending : List(Entry) }
-	initial_cuts = |count, edges, tree, outgoing, incoming, weights| {
+	initial_cuts : U64, List({ from : U64, to : U64 }), List(Bool), Adjacency, Adjacency, List(F64), CutScale -> { parent : List(U64), component : List(U64), cuts : List(F64), pending : List(Entry) }
+	initial_cuts = |count, edges, tree, outgoing, incoming, weights, scale| {
 		m = edges.len()
 		var $net = List.repeat(0.F64, count)
 		for i in 0..<m {
 			e = edges.get(i) ?? crash "edge index"
-			w = weights.get(i) ?? 1
+			weight = weights.get(i) ?? 1
+			w = if (scale.margin == 0) weight else (weight / scale.unit).to_i64_wrap().to_f64()
 			$net = $net.set(e.to, ($net.get(e.to) ?? 0) + w) ?? []
 			$net = $net.set(e.from, ($net.get(e.from) ?? 0) - w) ?? []
 		}
@@ -470,7 +505,7 @@ LayeredRank :: {}.{
 					0 - sum
 				}
 				$cuts = $cuts.set(i, cut) ?? []
-				if cut < 0 {
+				if cut < scale.margin {
 					$pending = LayeredRank.heap_push($pending, { key: 0, item: i })
 				}
 			}
@@ -511,17 +546,11 @@ LayeredRank :: {}.{
 		{ meet: $meet, seen: $seen }
 	}
 
-	ScanWork : { seen : List(U64), queue : List(U64), ranks : List(I64), offset : List(I64) }
+	Side : { seen : List(U64), queue : List(U64), start : U64, end : U64, small_head : Bool, inside : U64 }
 
-	# When a cut is too wide to index within the linear storage
-	# budget, find the crossing edge by visiting the smaller side.
-	scan_cut : List({ from : U64, to : U64 }), List(U64), List(Bool), U64, Adjacency, Adjacency, U64, ScanWork, U64 -> { best : Entry, work : ScanWork }
-	scan_cut = |edges, spans, tree, out, outgoing, incoming, root, work, first_stamp| {
-		{ seen, queue, ranks, offset } = work
-		count = ranks.len()
-		m = edges.len()
-		var $ranks = ranks
-		var $offset = offset
+	cut_side : List({ from : U64, to : U64 }), List(Bool), U64, Adjacency, Adjacency, List(U64), List(U64), U64 -> Side
+	cut_side = |edges, tree, out, outgoing, incoming, seen, queue, first_stamp| {
+		count = seen.len()
 		var $seen = seen
 		var $queue = queue
 		leaving = edges.get(out) ?? crash "leaving edge"
@@ -587,19 +616,33 @@ LayeredRank :: {}.{
 		} else {
 			tail
 		}
-		candidates = if small_head {
-			outgoing
-		} else {
-			incoming
-		}
 		start = if small_head {
 			0
 		} else {
 			count - $cursor
 		}
+		{ seen: $seen, queue: $queue, start, end: start + $cursor, small_head, inside }
+	}
+
+	ScanWork : { seen : List(U64), queue : List(U64), ranks : List(I64), offset : List(I64) }
+
+	# When a cut is too wide to index within the linear storage
+	# budget, find the crossing edge by visiting the smaller side.
+	scan_cut : List({ from : U64, to : U64 }), List(U64), List(Bool), U64, Adjacency, Adjacency, U64, ScanWork, U64 -> { best : Entry, work : ScanWork }
+	scan_cut = |edges, spans, tree, out, outgoing, incoming, root, work, first_stamp| {
+		{ seen, queue, ranks, offset } = work
+		m = edges.len()
+		var $ranks = ranks
+		var $offset = offset
+		{ seen: marked, queue: sites, small_head, inside, start, end } = LayeredRank.cut_side(edges, tree, out, outgoing, incoming, seen, queue, first_stamp)
+		candidates = if small_head {
+			outgoing
+		} else {
+			incoming
+		}
 		var $best = { key: 0.I64, item: m }
-		for k in start..<(start + $cursor) {
-			v = $queue.get(k) ?? crash "cut member"
+		for k in start..<end {
+			v = sites.get(k) ?? crash "cut member"
 			for i in LayeredRank.edges_of(candidates, v) {
 				e = edges.get(i) ?? crash "incident edge"
 				w = if small_head {
@@ -607,7 +650,7 @@ LayeredRank :: {}.{
 				} else {
 					e.from
 				}
-				if ($seen.get(w) ?? 0) != inside {
+				if (marked.get(w) ?? 0) != inside {
 					key = ($ranks.get(e.to) ?? 0) - ($ranks.get(e.from) ?? 0) - (spans.get(i) ?? 1).to_i64_wrap()
 					if $best.item == m or LayeredRank.entry_before({ key, item: i }, $best) {
 						$best = { key, item: i }
@@ -628,13 +671,13 @@ LayeredRank :: {}.{
 				if !small_head {
 					$offset = $offset.set(root, ($offset.get(root) ?? 0) + $best.key) ?? []
 				}
-				for k in start..<(start + $cursor) {
-					v = $queue.get(k) ?? crash "rank shift"
+				for k in start..<end {
+					v = sites.get(k) ?? crash "rank shift"
 					$ranks = $ranks.set(v, ($ranks.get(v) ?? 0) + shift) ?? []
 				}
 			}
 		}
-		{ best: $best, work: { seen: $seen, queue: $queue, ranks: $ranks, offset: $offset } }
+		{ best: $best, work: { seen: marked, queue: sites, ranks: $ranks, offset: $offset } }
 	}
 
 	# A tight tree is determined by its root rank and edge spans.
@@ -758,22 +801,72 @@ LayeredRank :: {}.{
 		{ entries: $entries, marks: $marks, first: $combined }
 	}
 
-	## For exactly summable weights, a tree exchange only changes cuts on
-	## the cycle closed by the entering edge. Keep negative cuts in a heap
-	## keyed by edge index. Discard stale entries when they reach the top.
+	# Each crossing has one endpoint on the smaller side. If that
+	# side contains the head, outgoing edges have negative weight.
+	# Otherwise incoming edges have negative weight.
+	crossing_slots : List({ from : U64, to : U64 }), Adjacency, Adjacency, Side, List(U64), U64 -> List(U64)
+	crossing_slots = |edges, outgoing, incoming, side, words, base| {
+		var $words = words
+		for k in side.start..<side.end {
+			v = side.queue.get(k) ?? crash "cut vertex"
+			for forward in [True, False] {
+				adj = if (forward) outgoing else incoming
+				for i in LayeredRank.edges_of(adj, v) {
+					e = edges.get(i) ?? crash "incident edge"
+					w = if (forward) e.to else e.from
+					if (side.seen.get(w) ?? 0) != side.inside {
+						slot = 2 * i + (if (forward == side.small_head) 1 else 0)
+						$words = SlotSet.toggle($words, { base, slot })
+					}
+				}
+			}
+		}
+		$words
+	}
+
+	# Sum the crossing edges in original edge order. The low bit
+	# distinguishes outgoing weights, which the reference subtracts.
+	# Drain the set before returning to reuse it for the next cut.
+	source_cut : List(F64), List(U64), U64 -> { negative : Bool, words : List(U64) }
+	source_cut = |weights, words, base| {
+		var $words = words
+		var $value = 0.F64
+		while ($words.first() ?? 0) != 0 {
+			slot = SlotSet.first_slot($words, base)
+			weight = weights.get(slot // 2) ?? 1
+			$value = if (slot % 2 == 0) $value + weight else $value - weight
+			$words = SlotSet.toggle($words, { base, slot })
+		}
+		{ negative: $value < 0, words: $words }
+	}
+
+	## Only the cycle closed by the entering edge changes. Keep
+	## potentially negative cuts in a heap keyed by edge index.
+	## Discard stale entries when they reach the top.
 	incremental : U64, List({ from : U64, to : U64 }), List(F64), List(U64), List(I64), List(Bool), U64, U64 -> List(I64)
 	incremental = |count, edges, weights, spans, init_ranks, init_tree, cap, budget| {
 		m = edges.len()
+		scale = match LayeredRank.cut_scale(count, m, weights) {
+			Some(value) => value
+			None => return NetworkSimplex.refine(count, edges, weights, spans, init_ranks, init_tree, { effort_cap: cap, cut_tolerance: 0, order: ByIndex })
+		}
 		outgoing = LayeredRank.adjacency(count, edges, True)
 		incoming = LayeredRank.adjacency(count, edges, False)
-		{ parent, component, cuts, pending } = LayeredRank.initial_cuts(count, edges, init_tree, outgoing, incoming, weights)
+		margin = scale.margin
+		{ parent, component, cuts, pending } = LayeredRank.initial_cuts(count, edges, init_tree, outgoing, incoming, weights, scale)
 		if pending.is_empty() {
 			return init_ranks
 		}
 		var $parent = parent
 		var $cuts = cuts
 		var $pending = pending
-		var $queued = cuts.map(|cut| cut < 0)
+		var $queued = List.repeat(False, m)
+		for entry in pending {
+			$queued = $queued.set(entry.item, True) ?? []
+		}
+		{ base, words } = SlotSet.empty(if (margin == 0) 0 else 2 * m)
+		var $words = words
+		var $inspection = 0.U64
 		var $tree = init_tree
 		var $ranks = init_ranks
 		var $seen = List.repeat(0.U64, count)
@@ -795,13 +888,39 @@ LayeredRank :: {}.{
 			$pending = LayeredRank.heap_pop($pending)
 			$queued = $queued.set(out, False) ?? []
 			delta = $cuts.get(out) ?? 0
-			if delta < 0 {
+			# Each inspection can use two marks to check the sign,
+			# two to find a crossing and one for the common ancestor.
+			# A rejected cut consumes no exchange from the effort cap.
+			$inspection = $inspection + 1
+			stamp = 5 * $inspection
+			var $negative = delta < 0 - margin
+			if !$negative and delta < margin {
+				if $indexed {
+					# The tree edge itself enters the head side.
+					$words = SlotSet.toggle($words, { base, slot: 2 * out })
+					var $member = $rows.get(out) ?? 0
+					while $member != 0 {
+						crossing = $entries.get($member - 1) ?? crash "cut crossing"
+						slot = 2 * crossing.edge + (if (crossing.forward) 0 else 1)
+						$words = SlotSet.toggle($words, { base, slot })
+						$member = crossing.next
+					}
+				} else {
+					side = LayeredRank.cut_side(edges, $tree, out, outgoing, incoming, $seen, $queue, stamp + 3)
+					$seen = side.seen
+					$queue = side.queue
+					$words = LayeredRank.crossing_slots(edges, outgoing, incoming, side, $words, base)
+				}
+				checked = LayeredRank.source_cut(weights, $words, base)
+				$words = checked.words
+				$negative = checked.negative
+			}
+			if $negative {
 				$steps = $steps + 1
 				leaving = edges.get(out) ?? crash "leaving edge"
 				row = $rows.get(out) ?? 0
 				var $best = { key: 0.I64, item: m }
 				var $entry = row
-				stamp = 3 * $steps
 				root = component.get(leaving.to) ?? crash "component"
 				if !$indexed {
 					work = { seen: $seen, queue: $queue, ranks: $ranks, offset: $offset }
@@ -857,7 +976,7 @@ LayeredRank :: {}.{
 								before - delta
 							}
 							$cuts = $cuts.set(i, after) ?? []
-							if after < 0 and !($queued.get(i) ?? False) {
+							if i != out and after < margin and !($queued.get(i) ?? False) {
 								$queued = $queued.set(i, True) ?? []
 								$pending = LayeredRank.heap_push($pending, { key: 0, item: i })
 							}
@@ -940,22 +1059,7 @@ LayeredRank :: {}.{
 	improve : U64, List({ from : U64, to : U64 }), List(F64), List(U64), List(I64), List(Bool) -> List(I64)
 	improve = |node_count, edges, weights, spans, init_ranks, init_tree| {
 		cap = 8 + 4 * (node_count + edges.len())
-		# Match the exact summation bounds in NetworkSimplex. For
-		# fractional or large weights, preserve reference rounding.
-		var $whole = True
-		var $total = 0.F64
-		for i in 0..<edges.len() {
-			w = weights.get(i) ?? 1
-			$total = $total + w.abs()
-			if !(w.abs() < 1.0e15 and w.to_i64_wrap().to_f64() == w) {
-				$whole = False
-			}
-		}
-		if $whole and $total < 4.0e15 {
-			LayeredRank.incremental(node_count, edges, weights, spans, init_ranks, init_tree, cap, 4 * edges.len())
-		} else {
-			NetworkSimplex.refine(node_count, edges, weights, spans, init_ranks, init_tree, { effort_cap: cap, cut_tolerance: 0, order: ByIndex })
-		}
+		LayeredRank.incremental(node_count, edges, weights, spans, init_ranks, init_tree, cap, 4 * edges.len())
 	}
 
 	## Shift every weakly connected component so its lowest rank is 0.
@@ -1233,4 +1337,30 @@ expect {
 	spans = [4, 1, 2]
 	LayeredRank.rank(6, edges, [0, 1, 2], spans) == [0, 4, 3, 0, 2, 0]
 		and LayeredRank.tight_components(6, edges.append({ from: 0, to: 2 }), spans.append(1)) == None
+}
+
+## The same edges in two orders produce different rounded cut signs.
+## 0.7 - 0.2 - 0.5 < 0, but -0.2 - 0.5 + 0.7 == 0. Check both the
+## crossing index and the small-side scan.
+expect {
+	chain = [{ from: 0, to: 1 }, { from: 1, to: 2 }, { from: 2, to: 3 }]
+	feed = { from: 0, to: 4 }
+	drain = { from: 4, to: 3 }
+	verify = |connections, values, goal| {
+		edges = chain.concat(connections)
+		weights = [1.F64, 1, 1].concat(values)
+		ranks = [0.I64, 1, 2, 3, 1]
+		forest = LayeredRank.tight_forest(5, edges, [], ranks)
+		expected = NetworkSimplex.refine(5, edges, weights, [], forest.ranks, forest.tree, { effort_cap: 52, cut_tolerance: 0, order: ByIndex })
+		expected == [0, 1, 2, 3, goal]
+			and LayeredRank.improve(5, edges, weights, [], forest.ranks, forest.tree) == expected
+			and LayeredRank.incremental(5, edges, weights, [], forest.ranks, forest.tree, 52, 0) == expected
+	}
+	verify([feed, drain, drain], [0.7, 0.2, 0.5], 2) and verify([drain, drain, feed], [0.2, 0.5, 0.7], 1)
+}
+
+## Tiny and huge finite totals use the original weights directly.
+expect {
+	edges = [{ from: 0, to: 1 }, { from: 1, to: 2 }, { from: 2, to: 3 }, { from: 0, to: 4 }, { from: 4, to: 3 }, { from: 4, to: 3 }]
+	[1.0e-300.F64, 2.0e307].all(|weight| LayeredRank.rank(5, edges, List.repeat(weight, edges.len()), []) == [0, 1, 2, 3, 2])
 }
