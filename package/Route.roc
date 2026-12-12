@@ -1760,7 +1760,13 @@ RouteInternals :: {}.{
 				_ => ok
 			},
 		)
+		# Lane moves and jog removal can extend the first or last
+		# segment. Their interior checks stop at the adjacent bends.
+		# Check the part of each stem beyond its required escape.
+		skip = RouteInternals.skips(ctx, { from: edge.from, to: edge.to, endpoints: True, leg: Whole })
 		points.first() == Ok(a.point) and points.last() == Ok(b.point) and orthogonal and from_straight and to_straight and from_advance >= from_required and to_advance >= to_required and body_clear and RouteInternals.simple_path(points)
+			and (from_next == from_escape or !RouteIndex.segment_blocked(ctx.obstacles, from_escape, from_next, skip))
+			and (to_previous == to_escape or !RouteIndex.segment_blocked(ctx.obstacles, to_escape, to_previous, skip))
 	}
 
 	route_through = |ctx, view, start, finish, waypoints, prior| {

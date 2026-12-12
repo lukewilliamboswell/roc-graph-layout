@@ -564,3 +564,39 @@ expect {
 	}
 	clear(1, 31) and clear(11, 60)
 }
+
+## fuzz regression: a guide led around a third node, then removing
+## a short jog extended the last segment through its clearance box.
+## Reverse the edge to check the first segment as well.
+expect {
+	clear = |edge| {
+		input = {
+			..Route.default_input,
+			graph: { nodes: List.repeat({ width: 0, height: 7 }, 3), edges: [edge] },
+			positions: [{ x: 0, y: 53 }, { x: 16, y: 53 }, { x: 16, y: 90 }],
+			attachments: [
+				{ edge: 0, endpoint: From, attachment: On(Right) },
+				{ edge: 0, endpoint: To, attachment: On(Right) },
+			],
+			guides: [{ edge: 0, points: [{ x: -30, y: 0 }] }],
+		}
+		match Route.layout(input, Route.default_settings) {
+			Ok(result) => {
+				route = result.layout.routes.first() ?? Polyline([])
+				points = route_points(route)
+				box = { min_x: 8, max_x: 24, min_y: 41.5, max_y: 64.5 }
+				orthogonal(route) and terminal_escape(0, From, edge, input, result)
+					and terminal_escape(0, To, edge, input, result)
+					and points.fold_with_index(
+						True,
+						|ok, p, i| match points.get(i + 1) {
+							Ok(q) => ok and !segment_hits(p, q, box)
+							Err(_) => ok
+						},
+					)
+			}
+			Err(_) => False
+		}
+	}
+	clear({ from: 2, to: 0 }) and clear({ from: 0, to: 2 })
+}
