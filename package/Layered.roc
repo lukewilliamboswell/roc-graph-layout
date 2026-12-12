@@ -7,6 +7,7 @@ import LayeredGrouped
 import LayeredOrder
 import LayeredPlace
 import LayeredRank
+import PrefixCounts
 import Route
 import Solver
 
@@ -290,6 +291,119 @@ LayeredInternals :: {}.{
 		)
 	}
 
+	## A depth-first forest certifies reachability through hard rules.
+	## Each subtree occupies a half-open interval of discovery indices.
+	## Reaching a node in the forest also reaches its entire subtree.
+	precedence_forest = |node_count, order, outgoing, edges| {
+		var $first = List.repeat(node_count, node_count)
+		var $end = List.repeat(node_count, node_count)
+		var $stack = List.with_capacity(node_count)
+		var $count = 0.U64
+		for root in order {
+			if ($first.get(root) ?? 0) == node_count {
+				$stack = $stack.append(Visit(root))
+				while !$stack.is_empty() {
+					frame = $stack.last() ?? crash "precedence forest"
+					$stack = $stack.drop_last(1)
+					match frame {
+						Finish(v) => {
+							$end = $end.set(v, $count) ?? []
+						}
+						Visit(v) if ($first.get(v) ?? 0) == node_count => {
+							$first = $first.set(v, $count) ?? []
+							$count = $count + 1
+							$stack = $stack.append(Finish(v))
+							for slot in (outgoing.offsets.get(v) ?? 0)..<(outgoing.offsets.get(v + 1) ?? 0) {
+								i = outgoing.items.get(slot) ?? crash "precedence arc"
+								$stack = $stack.append(Visit((edges.get(i) ?? crash "precedence target").to))
+							}
+						}
+						Visit(_) => {}
+					}
+				}
+			}
+		}
+		{ first: $first, end: $end }
+	}
+
+	## Nodes with the same DFS subtree end form a chain. With at
+	## most two such chains, reaching the opposite chain takes just
+	## one crossing rule. Any further crossings would re-enter a
+	## chain farther along it, since accepted rules are acyclic.
+	##
+	## Index crossings by their start, in reverse discovery order.
+	## Each chain's Fenwick table gives the earliest opposite node
+	## reachable from this start or any later start on the chain.
+	chain_precedences = |node_count, forest, rules, required| {
+		first = rules.first() ?? crash "missing rule"
+		first_chain = forest.end.get(first.before) ?? crash "precedence start"
+		# Subtree ends are one-based, so zero marks an unused chain.
+		var $second = 0.U64
+		for rule in rules {
+			for side in 0..<2.U64 {
+				v = if side == 0 {
+					rule.before
+				} else {
+					rule.after
+				}
+				chain = forest.end.get(v) ?? crash "precedence node"
+				if chain != first_chain {
+					if $second != 0 and $second != chain {
+						return None
+					}
+					$second = chain
+				}
+			}
+		}
+		# Fenwick slots are one-based. The two tables share storage
+		# at offsets zero and node_count. A single chain needs neither.
+		var $earliest = if $second == 0 {
+			[]
+		} else {
+			List.repeat(node_count, 2 * node_count + 1)
+		}
+		var $accepted = List.with_capacity(rules.len())
+		var $index = 0.U64
+		for rule in rules {
+			from = forest.first.get(rule.before) ?? crash "precedence start"
+			to = forest.first.get(rule.after) ?? crash "precedence end"
+			before = forest.end.get(rule.before) ?? crash "precedence start"
+			after = forest.end.get(rule.after) ?? crash "precedence end"
+			$index = $index + 1
+			var $blocked = False
+			if before == after {
+				$blocked = $index > required and to <= from
+			} else {
+				read = if after == first_chain {
+					0
+				} else {
+					node_count
+				}
+				if $index > required {
+					var $slot = node_count - to
+					while !$blocked and $slot > 0 {
+						$blocked = ($earliest.get(read + $slot) ?? node_count) <= from
+						$slot = $slot - PrefixCounts.low_bit($slot)
+					}
+				}
+				if !$blocked {
+					# An earlier crossing already recorded here also
+					# reached every ancestor slot, so stop at the first equal or earlier destination.
+					write = node_count - read
+					var $slot = node_count - from
+					while $slot <= node_count and to < ($earliest.get(write + $slot) ?? node_count) {
+						$earliest = $earliest.set(write + $slot, to) ?? []
+						$slot = $slot + PrefixCounts.low_bit($slot)
+					}
+				}
+			}
+			if !$blocked {
+				$accepted = $accepted.append(rule)
+			}
+		}
+		Some($accepted)
+	}
+
 	## Each preferred chain follows one layer's hinted order. Without
 	## hard rules the chains are disjoint. Otherwise append each preference
 	## only if it cannot reach back to its start through accepted rules.
@@ -305,74 +419,131 @@ LayeredInternals :: {}.{
 		# Cross-layer attachment rules can form a cycle globally, in
 		# which case all nodes share one position and we search freely.
 		edges = hard.map(|rule| { from: rule.before, to: rule.after })
-		positions = match EdgeIndex.topological_order(node_count, edges, EdgeIndex.build(node_count, edges, True)) {
-			Ok(order) => LayeredPlace.positions(node_count, [order]).pos
+		outgoing = EdgeIndex.build(node_count, edges, True)
+		sorted = EdgeIndex.topological_order(node_count, edges, outgoing)
+		forest = LayeredInternals.precedence_forest(
+			node_count,
+			match sorted {
+				Ok(nodes) => nodes
+				Err(Cyclic) => LayeredInternals.indices_up_to(node_count)
+			},
+			outgoing,
+			edges,
+		)
+		rules = hard.concat(preferred)
+		var $positions = match sorted {
+			Ok(order) => match LayeredInternals.chain_precedences(node_count, forest, rules, hard.len()) {
+				Some(accepted) => {
+					return accepted
+				}
+				None => LayeredPlace.positions(node_count, [order]).pos
+			}
 			Err(Cyclic) => List.repeat(0, node_count)
 		}
-		# A backward link joins the intervals it spans. Every accepted
-		# edge stays within its interval or points to a later one.
-		# Links to larger positions lead to the rightmost member.
-		var $end = LayeredInternals.indices_up_to(node_count)
-		rules = hard.concat(preferred)
-		# Each head and link is a one-based index into the accepted rules.
-		# Reuse the queue and visit marks between reachability queries.
-		var $heads = List.repeat(0.U64, node_count)
+		# Every accepted rule points to an equal or larger position.
+		# A conflict needs a return path within the two positions.
+		# Search both ways, marking disjoint sets in the same queue.
+		# When either side runs out we can accept the rule and move
+		# that side alone to the opposite endpoint's position.
+		var $outgoing_heads = List.repeat(0.U64, node_count)
+		var $incoming_heads = List.repeat(0.U64, node_count)
 		var $links = List.with_capacity(rules.len())
 		var $accepted = List.with_capacity(rules.len())
 		var $seen = List.repeat(0.U64, node_count)
 		var $queue = List.repeat(0.U64, node_count)
-		var $stamp = 0.U64
+		var $index = 0.U64
 		for rule in rules {
+			# Look for a path in the opposite direction to this candidate.
 			source = rule.after
-			$stamp = $stamp + 1
-			stamp = $stamp
+			target = rule.before
+			$index = $index + 1
 			var $blocked = False
-			if stamp > hard.len() {
-				from = positions.get(rule.before) ?? crash "precedence start"
-				to = positions.get(source) ?? crash "precedence end"
-				var $limit = from
-				while ($end.get($limit) ?? 0) > $limit {
-					$limit = $end.get($limit) ?? crash "interval end"
-				}
-				$end = $end.set(from, $limit) ?? []
-				$blocked = source == rule.before
-				if to <= $limit and ($heads.get(source) ?? 0) != 0 {
+			if $index > hard.len() {
+				from = $positions.get(target) ?? crash "precedence start"
+				to = $positions.get(source) ?? crash "precedence end"
+				start = forest.first.get(source) ?? crash "precedence end"
+				end = forest.end.get(source) ?? crash "precedence end"
+				goal = forest.first.get(target) ?? crash "precedence start"
+				$blocked = source == target
+				if !$blocked and to <= from {
+					# A node enters at most one queue. The two marks for
+					# each rule keep old visits distinct without a reset.
+					front = 2 * $index
+					back = front + 1
 					$queue = $queue.set(0, source) ?? []
-					$seen = $seen.set(source, stamp) ?? []
-					var $head = 0.U64
-					var $tail = 1.U64
-					while !$blocked and $head < $tail {
-						v = $queue.get($head) ?? crash "precedence queue"
-						$head = $head + 1
-						var $next = $heads.get(v) ?? 0
+					$queue = $queue.set(node_count - 1, target) ?? []
+					$seen = $seen.set(source, front) ?? []
+					$seen = $seen.set(target, back) ?? []
+					var $left = 1.U64
+					var $right = node_count - 1
+					var $count = 0.U64
+					while !$blocked and $count < $left and $count < node_count - $right {
+						v = $queue.get($count) ?? crash "precedence queue"
+						u = $queue.get(node_count - 1 - $count) ?? crash "precedence queue"
+						$count = $count + 1
+						# Either frontier can reach the other endpoint
+						# through hard rules alone.
+						ancestor = forest.first.get(u) ?? crash "precedence ancestor"
+						$blocked = (start <= ancestor and ancestor < end)
+							or ((forest.first.get(v) ?? node_count) <= goal and goal < (forest.end.get(v) ?? 0))
+						var $next = $outgoing_heads.get(v) ?? 0
 						while !$blocked and $next != 0 {
 							w = ($accepted.get($next - 1) ?? crash "precedence index").after
-							$next = $links.get($next - 1) ?? 0
-							if w == rule.before {
+							$next = ($links.get($next - 1) ?? crash "precedence link").outgoing
+							mark = $seen.get(w) ?? 0
+							if mark == back {
 								$blocked = True
-							} else if ($seen.get(w) ?? 0) != stamp and (positions.get(w) ?? 0) <= $limit {
-								$seen = $seen.set(w, stamp) ?? []
-								$queue = $queue.set($tail, w) ?? []
-								$tail = $tail + 1
+							} else if mark != front and ($positions.get(w) ?? 0) <= from {
+								$seen = $seen.set(w, front) ?? []
+								$queue = $queue.set($left, w) ?? []
+								$left = $left + 1
+							}
+						}
+						$next = if $count == $left {
+							0
+						} else {
+							$incoming_heads.get(u) ?? 0
+						}
+						while !$blocked and $next != 0 {
+							w = ($accepted.get($next - 1) ?? crash "precedence index").before
+							$next = ($links.get($next - 1) ?? crash "precedence link").incoming
+							mark = $seen.get(w) ?? 0
+							if mark == front {
+								$blocked = True
+							} else if mark != back and ($positions.get(w) ?? 0) >= to {
+								$seen = $seen.set(w, back) ?? []
+								$right = $right - 1
+								$queue = $queue.set($right, w) ?? []
 							}
 						}
 					}
-				}
-				if !$blocked {
-					# Join each intervening root once. Follow old links
-					# to skip intervals merged by earlier preferences.
-					var $i = to
-					while $i < $limit {
-						next = $end.get($i) ?? crash "interval member"
-						$end = $end.set($i, $limit) ?? []
-						$i = next.max($i + 1)
+					if !$blocked and from != to {
+						# Moving forward-reachable nodes up to `from`
+						# preserves order because any successor left out
+						# already lies later. The reverse case is symmetric.
+						forward = $count == $left
+						first = if forward {
+							0
+						} else {
+							$right
+						}
+						pos = if forward {
+							from
+						} else {
+							to
+						}
+						for i in first..<(first + $count) {
+							w = $queue.get(i) ?? crash "precedence queue"
+							$positions = $positions.set(w, pos) ?? []
+						}
 					}
 				}
 			}
 			if !$blocked {
-				$links = $links.append($heads.get(rule.before) ?? 0)
+				$links = $links.append({ outgoing: $outgoing_heads.get(target) ?? 0, incoming: $incoming_heads.get(source) ?? 0 })
 				$accepted = $accepted.append(rule)
-				$heads = $heads.set(rule.before, $accepted.len()) ?? []
+				$outgoing_heads = $outgoing_heads.set(target, $accepted.len()) ?? []
+				$incoming_heads = $incoming_heads.set(source, $accepted.len()) ?? []
 			}
 		}
 		$accepted
@@ -3885,4 +4056,51 @@ expect {
 	accepted = LayeredInternals.compatible_precedences(4, hard, preferred)
 	accepted == hard.append({ before: 0, after: 3 }) and
 		LayeredInternals.enforce_precedences([[3, 0, 2], [1]], accepted) == [[0, 3, 2], [1]]
+}
+
+## A zigzag crosses both arms of the diamond. A preference may close a
+## cycle through either arm, even when the forest follows the other.
+expect {
+	hard = [
+		{ before: 0, after: 1 },
+		{ before: 0, after: 2 },
+		{ before: 1, after: 3 },
+		{ before: 2, after: 3 },
+		{ before: 3, after: 4 },
+		{ before: 3, after: 5 },
+		{ before: 4, after: 6 },
+		{ before: 5, after: 6 },
+	]
+	preferred = [
+		{ before: 6, after: 0 },
+		{ before: 0, after: 5 },
+		{ before: 5, after: 1 },
+		{ before: 1, after: 4 },
+		{ before: 4, after: 2 },
+		{ before: 2, after: 3 },
+	]
+	LayeredInternals.compatible_precedences(7, hard, preferred) == hard.concat([
+		{ before: 0, after: 5 },
+		{ before: 1, after: 4 },
+		{ before: 2, after: 3 },
+	])
+}
+
+## Two independent chains are joined by a preference. The next preference
+## back across the chains would close a cycle through the first.
+expect {
+	hard = [
+		{ before: 0, after: 2 },
+		{ before: 2, after: 4 },
+		{ before: 1, after: 3 },
+		{ before: 3, after: 5 },
+	]
+	preferred = [
+		{ before: 4, after: 1 },
+		{ before: 1, after: 5 },
+		{ before: 5, after: 0 },
+		{ before: 0, after: 2 },
+		{ before: 2, after: 3 },
+	]
+	LayeredInternals.compatible_precedences(6, hard, preferred) == hard.concat(preferred.take_first(2)).concat(preferred.drop_first(3))
 }
