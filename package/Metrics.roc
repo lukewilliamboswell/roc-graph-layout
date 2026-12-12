@@ -730,9 +730,8 @@ MetricsInternals :: {}.{
 
 	# Thread the positioned nodes of each component in source order so the
 	# sum visits precisely the same pairs, in the same floating-point order.
-	successors : Paths.Adjacency, U64 -> List(U64)
-	successors = |adj, count| {
-		components = Paths.components(adj)
+	successors : { labels : List(U64), count : U64 }, U64 -> List(U64)
+	successors = |components, count| {
 		var $heads = List.repeat(count, components.count)
 		var $next = List.repeat(count, count)
 		for offset in 0..<count {
@@ -1193,8 +1192,10 @@ Metrics :: {}.{
 	## `unit`. A score of zero means every measured pair has its ideal length.
 	## Missing positions, invalid edge references and nonpositive or nonfinite
 	## ideal lengths contribute nothing. Paths can pass through unpositioned
-	## nodes. Each component takes O(n * (n + m)) time for n nodes and m
-	## edges. The traversal uses linear space across the whole graph.
+	## nodes. The traversal uses linear space. Dense components can skip
+	## deeper searches when all remaining distances must be two hops.
+	## Worst-case time for a component with n nodes and m edges is
+	## O(n * (n + m)).
 	stress : { nodes : List({ width : F64, height : F64 }), edges : List({ from : U64, to : U64 }) }, List({ x : F64, y : F64 }), F64 -> F64
 	stress = |graph, positions, unit| {
 		n = graph.nodes.len()
@@ -1202,8 +1203,28 @@ Metrics :: {}.{
 		if count < 2 or unit <= 0 or !F64.is_finite(unit) {
 			return 0
 		}
-		adj = Paths.adjacency(n, graph.edges)
-		next = MetricsInternals.successors(adj, count)
+		# Sparse inputs pay little for rescanning edges. With more
+		# edges than nodes, remove repeats and check whether one
+		# expansion from a source proves every remaining distance.
+		raw = Paths.adjacency(n, graph.edges)
+		index = raw.neighbors.len() > 2 * n
+		adj = if index {
+			Paths.distinct_neighbors(raw)
+		} else {
+			raw
+		}
+		components = Paths.components(adj)
+		next = MetricsInternals.successors(components, count)
+		labels = if index {
+			components.labels
+		} else {
+			[]
+		}
+		bounds = if index {
+			Paths.hop_bounds(adj, components)
+		} else {
+			[]
+		}
 		# The source index marks entries visited in this search. Each node
 		# enters the queue at most once, so every write is in bounds.
 		var $visits = List.repeat({ source: n, hops: 0.U64 }, n)
@@ -1216,12 +1237,20 @@ Metrics :: {}.{
 				$visits = $visits.set(source, { source, hops: 0 }) ?? []
 				var $head = 0.U64
 				var $tail = 1.U64
-				while $head < $tail {
+				limit = if index {
+					Paths.search_limit(adj, { bounds, labels, source })
+				} else {
+					n
+				}
+				while $head < $tail and $head < limit {
 					u = $queue.get($head) ?? crash "stress queue is shorter than its tail"
 					$head = $head + 1
 					hops = ($visits.get(u) ?? crash "stress queue contains an invalid node").hops + 1
-					for slot in (adj.offsets.get(u) ?? 0)..<(adj.offsets.get(u + 1) ?? 0) {
-						v = adj.neighbors.get(slot) ?? crash "stress adjacency offset exceeds its table"
+					var $slot = adj.offsets.get(u) ?? 0
+					stop = adj.offsets.get(u + 1) ?? 0
+					while $slot < stop {
+						v = adj.neighbors.get($slot) ?? crash "stress adjacency offset exceeds its table"
+						$slot = $slot + 1
 						if ($visits.get(v) ?? crash "stress adjacency contains an invalid node").source != source {
 							$visits = $visits.set(v, { source, hops }) ?? []
 							$queue = $queue.set($tail, v) ?? []
@@ -1231,7 +1260,14 @@ Metrics :: {}.{
 				}
 				a = positions.get(source) ?? crash "stress source is outside the positioned prefix"
 				while $target < count {
-					hops = ($visits.get($target) ?? crash "stress target exceeds node count").hops
+					visit = $visits.get($target) ?? crash "stress target exceeds node count"
+					hops = if visit.source == source {
+						visit.hops
+					} else if limit == 1 {
+						2
+					} else {
+						crash "unreachable component member"
+					}
 					ideal = hops.to_f64() * unit
 					if F64.is_finite(ideal) and ideal > 0 {
 						b = positions.get($target) ?? crash "stress target is outside the positioned prefix"
@@ -1614,4 +1650,13 @@ expect {
 expect {
 	positions = List.repeat(Geom.point(-1, 0), 60).concat(List.repeat(Geom.point(1, 0), 60))
 	Metrics.separation_violations(positions, List.repeat({ width: 2, height: 2 }, 120), 0) == 60 * 59
+}
+
+## Neither endpoint can reach the other directly. Five repeated
+## edges to the same neighbor cannot turn a three-hop path into two.
+## The intermediate vertices have no positions.
+expect {
+	nodes = List.repeat({ width: 1.F64, height: 1.F64 }, 4)
+	edges = List.repeat({ from: 0.U64, to: 2.U64 }, 5).concat([{ from: 2, to: 3 }, { from: 3, to: 1 }])
+	Metrics.stress({ nodes, edges }, [Geom.point(0, 0), Geom.point(6, 0)], 1) == 1
 }

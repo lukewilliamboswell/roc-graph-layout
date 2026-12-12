@@ -3,6 +3,7 @@ app [target] { star: platform "https://github.com/lukewilliamboswell/roc-star/re
 import star.Fuzz
 import Geom
 import Metrics
+import Paths
 
 byte_at = |bytes, i| bytes.get(i) ?? 0
 
@@ -157,7 +158,38 @@ check_boxes = |bytes| {
 	Metrics.separation_violations(points, sizes, gap) == $count
 }
 
+# Compare with a fresh unrestricted search from each positioned
+# source. Include duplicate edges, invalid references and paths
+# through vertices without positions.
+check_stress : List(U8) -> Bool
+check_stress = |bytes| {
+	n = 4 + (byte_at(bytes, 0) % 10).to_u64()
+	count = n - (byte_at(bytes, 1) % 4).to_u64()
+	nodes = List.repeat({ width: 1.F64, height: 1.F64 }, n)
+	positions = Paths.indices_up_to(count).map(|i| Geom.point(i.to_f64(), byte_at(bytes, i + 2).to_f64()))
+	edges = Paths.indices_up_to(n).join_map(|i| Paths.indices_up_to(i).keep_if(|j| byte_at(bytes, i * (i + 1) // 2 + j + 1) % 4 != 1).map(|j| { from: i, to: j }))
+	all_edges = edges.concat(edges.keep_if(|e| e.from % 3 == 0)).append({ from: 0, to: n })
+	adj = Paths.adjacency(n, all_edges)
+	var $sum = 0.F64
+	for i in 0..<count {
+		distances = Paths.bfs_distances(adj, i)
+		a = positions.get(i) ?? crash "missing position"
+		for j in (i + 1)..<count {
+			ideal = (distances.get(j) ?? F64.infinity) * 0.25
+			if F64.is_finite(ideal) {
+				b = positions.get(j) ?? crash "missing position"
+				error = (Geom.hypot(b.x - a.x, b.y - a.y) - ideal) / ideal
+				$sum = $sum + error * error
+			}
+		}
+	}
+	Metrics.stress({ nodes, edges: all_edges }, positions, 0.25).to_bits() == $sum.to_bits()
+}
+
 test = |bytes| {
+	if !check_stress(bytes) {
+		crash "stress differs from unrestricted graph distances"
+	}
 	if !check_ports(bytes) {
 		crash "strip crossings disagree with strict endpoint inversions"
 	}

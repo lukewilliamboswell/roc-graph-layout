@@ -57,6 +57,79 @@ Paths :: {}.{
 		{ offsets: $offsets, neighbors: $neighbors }
 	}
 
+	# Parallel edges affect the physical unit, which the caller has
+	# already computed. For hop distances a neighbor is needed only
+	# once. Avoid allocating another graph when all neighbors differ.
+	distinct_neighbors : Paths.Adjacency -> Paths.Adjacency
+	distinct_neighbors = |adj| {
+		n = Paths.node_count_of(adj)
+		var $seen = List.repeat(n, n)
+		var $count = 0.U64
+		for i in 0..<n {
+			start = adj.offsets.get(i) ?? 0
+			stop = adj.offsets.get(i + 1) ?? 0
+			for k in start..<stop {
+				j = adj.neighbors.get(k) ?? crash "missing neighbor"
+				if $seen.get(j) != Ok(i) {
+					$seen = $seen.set(j, i) ?? []
+					$count = $count + 1
+				}
+			}
+		}
+		if $count == adj.neighbors.len() {
+			return adj
+		}
+		# Use a fresh generation for each row. All neighbors are
+		# valid source indices, so every marker has an allocated slot.
+		var $offsets = List.with_capacity(n + 1)
+		var $neighbors = List.with_capacity($count)
+		for i in 0..<n {
+			$offsets = $offsets.append($neighbors.len())
+			start = adj.offsets.get(i) ?? 0
+			stop = adj.offsets.get(i + 1) ?? 0
+			for k in start..<stop {
+				j = adj.neighbors.get(k) ?? crash "missing neighbor"
+				if $seen.get(j) != Ok(n + 1 + i) {
+					$seen = $seen.set(j, n + 1 + i) ?? []
+					$neighbors = $neighbors.append(j)
+				}
+			}
+		}
+		{ offsets: $offsets.append($neighbors.len()), neighbors: $neighbors }
+	}
+
+	# Count every vertex, even when a caller only measures distances
+	# between some of them. The index must have distinct neighbors.
+	HopBound : { count : U64, minimum : U64 }
+	hop_bounds : Adjacency, { labels : List(U64), count : U64 } -> List(HopBound)
+	hop_bounds = |adj, parts| {
+		n = parts.labels.len()
+		var $bounds = List.repeat({ count: 0.U64, minimum: n }, parts.count)
+		for i in 0..<n {
+			c = parts.labels.get(i) ?? crash "missing component"
+			bound = $bounds.get(c) ?? crash "missing component bound"
+			degree = (adj.offsets.get(i + 1) ?? 0) - (adj.offsets.get(i) ?? 0)
+			$bounds = $bounds.set(c, { count: bound.count + 1, minimum: bound.minimum.min(degree) }) ?? []
+		}
+		$bounds
+	}
+
+	# Two nonadjacent vertices can only have neighbors among the
+	# other count-2 vertices. If their degrees sum to more, they
+	# share a neighbor. Visiting just the source then suffices:
+	# every other member still unseen is exactly two hops away.
+	search_limit : Adjacency, { bounds : List(HopBound), labels : List(U64), source : U64 } -> U64
+	search_limit = |adj, { bounds, labels, source }| {
+		c = labels.get(source) ?? crash "missing component"
+		bound = bounds.get(c) ?? crash "missing component bound"
+		degree = (adj.offsets.get(source + 1) ?? 0) - (adj.offsets.get(source) ?? 0)
+		if degree + bound.minimum >= bound.count - 1 {
+			1
+		} else {
+			bound.count
+		}
+	}
+
 	## Node count recovered from the offsets list, tolerating an empty list.
 	node_count_of : Paths.Adjacency -> U64
 	node_count_of = |adj| {

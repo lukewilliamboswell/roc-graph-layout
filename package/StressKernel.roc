@@ -305,47 +305,6 @@ StressKernel :: {}.{
 		}
 	}
 
-	# Parallel edges affect the physical unit, which the caller has
-	# already computed. For hop distances a neighbor is needed only
-	# once. Avoid allocating another graph when all neighbors differ.
-	distinct_neighbors : Paths.Adjacency -> Paths.Adjacency
-	distinct_neighbors = |adj| {
-		n = Paths.node_count_of(adj)
-		var $seen = List.repeat(n, n)
-		var $count = 0.U64
-		for i in 0..<n {
-			start = adj.offsets.get(i) ?? 0
-			stop = adj.offsets.get(i + 1) ?? 0
-			for k in start..<stop {
-				j = adj.neighbors.get(k) ?? crash "missing neighbor"
-				if $seen.get(j) != Ok(i) {
-					$seen = $seen.set(j, i) ?? []
-					$count = $count + 1
-				}
-			}
-		}
-		if $count == adj.neighbors.len() {
-			return adj
-		}
-		# Use a fresh generation for each row. All neighbors are
-		# valid source indices, so every marker has an allocated slot.
-		var $offsets = List.with_capacity(n + 1)
-		var $neighbors = List.with_capacity($count)
-		for i in 0..<n {
-			$offsets = $offsets.append($neighbors.len())
-			start = adj.offsets.get(i) ?? 0
-			stop = adj.offsets.get(i + 1) ?? 0
-			for k in start..<stop {
-				j = adj.neighbors.get(k) ?? crash "missing neighbor"
-				if $seen.get(j) != Ok(n + 1 + i) {
-					$seen = $seen.set(j, n + 1 + i) ?? []
-					$neighbors = $neighbors.append(j)
-				}
-			}
-		}
-		{ offsets: $offsets.append($neighbors.len()), neighbors: $neighbors }
-	}
-
 	## Group members once, preserving source order within each component.
 	## Rows stay indexed by source even when components are interleaved.
 	exact_table : Paths.Adjacency, F64, { labels : List(U64), count : U64 } -> ExactTable
@@ -364,7 +323,7 @@ StressKernel :: {}.{
 		ends = $ends
 		original = StressKernel.classify(raw, components, ends)
 		adj = if original.any(|part| part.shape == General) {
-			StressKernel.distinct_neighbors(raw)
+			Paths.distinct_neighbors(raw)
 		} else {
 			raw
 		}
@@ -484,15 +443,7 @@ StressKernel :: {}.{
 		if $pairs == 0 {
 			return { rows, members, unit, forest, values: [], terms: $terms }
 		}
-		# A nonadjacent pair can only have neighbors among the other
-		# count-2 vertices. If the degrees sum to more, they share a
-		# neighbor. Counting distinct neighbors makes this a proof even
-		# when the input contains parallel edges in either direction.
-		var $minimum = List.repeat(n, components.count)
-		for i in 0..<n {
-			c = components.labels.get(i) ?? crash "missing component"
-			$minimum = $minimum.set(c, ($minimum.get(c) ?? n).min(StressKernel.degree(adj, i))) ?? []
-		}
+		bounds = Paths.hop_bounds(adj, components)
 		# Mark on enqueue. The source doubles as a generation number so
 		# a short traversal never has to clear a graph-sized array.
 		var $visits = List.repeat({ source: n, hops: 0.F64 }, n)
@@ -506,13 +457,7 @@ StressKernel :: {}.{
 				$queue = $queue.set(0, i) ?? []
 				$visits = $visits.set(i, { source: i, hops: 0 }) ?? []
 				count = row.stop - row.start
-				c = components.labels.get(i) ?? crash "missing component"
-				two_hops = StressKernel.degree(adj, i) + ($minimum.get(c) ?? 0) >= count - 1
-				limit = if two_hops {
-					1
-				} else {
-					count
-				}
+				limit = Paths.search_limit(adj, { bounds, labels: components.labels, source: i })
 				while $head < $tail and $head < limit and $tail < count {
 					node = $queue.get($head) ?? crash "missing queued node"
 					$head = $head + 1
@@ -535,7 +480,7 @@ StressKernel :: {}.{
 					d = (
 						if visit.source == i {
 							visit.hops
-						} else if two_hops {
+						} else if limit == 1 {
 							2.F64
 						} else {
 							crash "component member unreachable"
