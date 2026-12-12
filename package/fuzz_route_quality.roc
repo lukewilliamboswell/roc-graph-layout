@@ -10,6 +10,8 @@ import Route
 ## can meet the same length, bend and clearance requirements.
 target = Fuzz.target_with({
 	examples: [
+		Fuzz.example({ name: "one detour around four walls", revision: "1", make: || [192, 16, 0, 0, 0, 0] }),
+		Fuzz.example({ name: "zigzag between four walls", revision: "1", make: || [192, 47, 240, 240, 240, 240] }),
 		Fuzz.example({ name: "wall beyond both search windows", revision: "1", make: || [0, 32, 32, 24, 1] }),
 		Fuzz.example({ name: "blocked corridor", revision: "1", make: || [0, 32, 32, 16] }),
 		Fuzz.example({ name: "parallel crossings", revision: "1", make: || [1, 1, 0] }),
@@ -41,6 +43,10 @@ test = |bytes| {
 		1 => check_parallel(2 + (a % 4).to_u64(), b, [])
 		2 => check_loop(a, b.to_f64())
 		_ => check_reversed_ports((1 + a % 3).to_f64() / 8)
+	}
+	# Keep the original four checks for every existing corpus input.
+	if (bytes.first() ?? 0) >= 192 {
+		check_walls(a, bytes.drop_first(2))
 	}
 	Fuzz.keep
 }
@@ -142,6 +148,174 @@ check_corridor = |scene| {
 		crash "check_corridor expected length ${(span - 20 + vertical).to_str()} and ${bends.to_str()} bends in ${Str.inspect(points)}"
 	}
 	{}
+}
+
+Wall : { x : F64, top : F64, bottom : F64 }
+
+# Each wall blocks the port row. Give the closer side 8 to 23 units
+# of clearance from that row and the farther side 36 to 111. Swap
+# sides at every wall. Dimensions here include the obstacle gap.
+walls_for : U8, List(U8) -> List(Wall)
+walls_for = |flags, heights| List.repeat({}, 2 + (flags // 8 % 3).to_u64()).map_with_index(
+	|_, i| {
+		value = heights.get(i) ?? 0
+		near = 8 + (value % 16).to_f64()
+		far = 36 + (value // 16).to_f64() * 5
+		above = (i + (flags % 2).to_u64()) % 2 == 0
+		{
+			x: 72 * (i + 1).to_f64(),
+			top: if above {
+				0 - near
+			} else {
+				0 - far
+			},
+			bottom: if above {
+				far
+			} else {
+				near
+			},
+		}
+	},
+)
+
+# The walls have disjoint x ranges. Cross each on one clear row and
+# change rows in the gaps. Any route must cross the walls in order,
+# and a row change between horizontal legs costs two turns. A run
+# can slide to a wall boundary or the port row without increasing
+# its cost. Try every such row without using the router's grid.
+wall_cost : List(Wall), F64 -> F64
+wall_cost = |walls, penalty| {
+	rows = walls.map(|wall| [wall.top, wall.bottom]).join()
+	change = |from, to| if from == to {
+		0.F64
+	} else {
+		(from - to).abs() + 2 * penalty
+	}
+	var $states = [{ y: 0.F64, cost: 0.F64 }]
+	for wall in walls {
+		previous = $states
+		$states = rows.keep_if(|y| y <= wall.top or y >= wall.bottom).map(
+			|y| {
+				cost = previous.fold(F64.infinity, |best, p| best.min(p.cost + change(p.y, y)))
+				{ y, cost }
+			},
+		)
+	}
+	$states.fold(F64.infinity, |best, p| best.min(p.cost + change(p.y, 0)))
+}
+
+check_walls : U8, List(U8) -> {}
+check_walls = |flags, heights| {
+	walls = walls_for(flags, heights)
+	span = 72 * (walls.len() + 1).to_f64()
+	gap = Route.default_settings.obstacle_gap
+	# Generate clearances in the horizontal frame. Reflect the direction
+	# and transpose both the ports and the boxes, then undo this on output.
+	flip = flags // 2 % 2 == 1
+	transpose = flags // 4 % 2 == 1
+	sign = if flip {
+		-1.F64
+	} else {
+		1.F64
+	}
+	point = |x, y| if transpose {
+		Geom.point(y, sign * x)
+	} else {
+		Geom.point(sign * x, y)
+	}
+	(start, end) = if transpose {
+		if flip {
+			(Top, Bottom)
+		} else {
+			(Bottom, Top)
+		}
+	} else if flip {
+		(Left, Right)
+	} else {
+		(Right, Left)
+	}
+	ordered = if flags // 24 % 2 == 0 {
+		walls
+	} else {
+		walls.rev()
+	}
+	node = { width: 20.F64, height: 20.F64 }
+	boxes = ordered.map(
+		|wall| {
+			h = wall.bottom - wall.top - 2 * gap
+			if transpose {
+				{ width: h, height: 20.F64 }
+			} else {
+				{ width: 20.F64, height: h }
+			}
+		},
+	)
+	centers = ordered.map(|wall| point(wall.x, (wall.top + wall.bottom) / 2))
+	routes = routes_for({
+		..Route.default_input,
+		graph: { nodes: [node, node].concat(boxes), edges: [{ from: 0, to: 1 }] },
+		positions: [point(0, 0), point(span, 0)].concat(centers),
+		attachments: [
+			{ edge: 0, endpoint: From, attachment: Fixed({ side: start, offset: 0.5 }) },
+			{ edge: 0, endpoint: To, attachment: Fixed({ side: end, offset: 0.5 }) },
+		],
+	})
+	points = points_of(routes.first() ?? crash "missing multi-wall route").map(
+		|p| if transpose {
+			Geom.point(sign * p.y, p.x)
+		} else {
+			Geom.point(sign * p.x, p.y)
+		},
+	)
+	if points.first() != Ok(Geom.point(10, 0)) or points.last() != Ok(Geom.point(span - 10, 0)) {
+		crash "moved multi-wall port"
+	}
+	var $length = 0.F64
+	var $bends = 0.U64
+	var $horizontal = True
+	for (a, b) in segments(points) {
+		for wall in walls {
+			if a.x.min(b.x) < wall.x + 10 + gap and a.x.max(b.x) > wall.x - 10 - gap and a.y.min(b.y) < wall.bottom and a.y.max(b.y) > wall.top {
+				crash "route through wall ${Str.inspect(wall)} in ${Str.inspect(points)}"
+			}
+		}
+		if a.x > b.x or (a.x == b.x and (a.x < 10 + gap or a.x > span - 10 - gap)) {
+			crash "multi-wall route doubles back or clips terminal clearance in ${Str.inspect(points)}"
+		}
+		if $horizontal != (a.y == b.y) {
+			$bends = $bends + 1
+			$horizontal = a.y == b.y
+		}
+		$length = $length + (b.x - a.x).abs() + (b.y - a.y).abs()
+	}
+	penalty = Route.default_settings.bend_penalty
+	expected = span - 20 + wall_cost(walls, penalty)
+	if $length + $bends.to_f64() * penalty != expected or Metrics.bends(routes) != $bends {
+		crash "expected cost ${expected.to_str()} for ${Str.inspect(walls)}, got ${$length.to_str()} with ${$bends.to_str()} bends in ${Str.inspect(points)}"
+	}
+	{}
+}
+
+## Check the reference calculation against three optimal paths. A
+## single detour goes 36 units out and back. The mixed path changes
+## rows once, from -8 to 36. The zigzag alternates between -8 and 8.
+expect {
+	wall_cost(walls_for(16, [0, 0, 0, 0]), 16) == 72 + 4 * 16
+		and wall_cost(walls_for(16, [240, 240, 0, 0]), 16) == 88 + 6 * 16
+		and wall_cost(walls_for(16, [240, 240, 240, 240]), 16) == 64 + 10 * 16
+}
+
+## Reverse the input order of the four walls independently of rotation
+## and reflection. Either side is fine when two choices cost the same.
+expect {
+	for orientation in 0..<8 {
+		for flags in [orientation + 16, orientation + 40] {
+			check_walls(flags.to_u8_wrap(), [0, 0, 0, 0])
+			check_walls(flags.to_u8_wrap(), [240, 240, 0, 0])
+			check_walls(flags.to_u8_wrap(), [240, 240, 240, 240])
+		}
+	}
+	True
 }
 
 ## In an open channel, parallel edges can all take two turns without
