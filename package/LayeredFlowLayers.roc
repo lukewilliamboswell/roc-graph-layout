@@ -318,7 +318,14 @@ LayeredFlowLayers :: {}.{
 		var $m = m0
 		var $kept = []
 		var $hidden = []
-		# 0 none, 1 first separate, 2 last separate, 3 both.
+		# Use graph-local indices for small groups and direct node
+		# indices otherwise. Allocate only when a free node is touched.
+		local = graph.nodes.len() <= 32 and graph.nodes.len() * 4 < m0.nodes.len()
+		size = if local {
+			graph.nodes.len()
+		} else {
+			m0.nodes.len()
+		}
 		var $connections = []
 		for n in graph.nodes {
 			node = LayeredFlowGraph.node($m, n)
@@ -336,16 +343,24 @@ LayeredFlowLayers :: {}.{
 						if on.layer_constraint == Free {
 							bit : U64
 							bit = if (node.layer_constraint == FirstSeparate) 1 else 2
-							# Count a free node's incident ends once, including
-							# the end just removed. Each later detachment removes
-							# one more until the node is isolated.
-							old = match $connections.find_first(|c| c.node == opposite) {
-								Ok(c) => c
-								Err(_) => { node: opposite, value: 0.U64, remaining: on.ports.fold(1.U64, |deg, p| deg + LayeredFlowGraph.degree(LayeredFlowGraph.port($m, p))) }
+							if $connections.is_empty() {
+								$connections = List.repeat({ value: 0.U64, remaining: 0.U64 }, size)
+							}
+							i = if local {
+								graph.nodes.find_first_index(|id| id == opposite) ?? crash "free node in graph"
+							} else {
+								opposite
+							}
+							old = $connections.get(i) ?? crash "free node index"
+							# Count remaining ends after the first detachment.
+							# Subsequent detachments each remove exactly one.
+							remaining = if old.value == 0 {
+								on.ports.fold(0.U64, |deg, p| deg + LayeredFlowGraph.degree(LayeredFlowGraph.port($m, p)))
+							} else {
+								old.remaining - 1
 							}
 							value = old.value.bitwise_or(bit)
-							remaining = old.remaining - 1
-							$connections = $connections.drop_if(|c| c.node == opposite).append({ node: opposite, value, remaining })
+							$connections = $connections.set(i, { value, remaining }) ?? []
 							if remaining == 0 {
 								if value == 1 {
 									$m = LayeredFlowGraph.set_node($m, opposite, { ..on, layer_constraint: First })
@@ -1563,3 +1578,31 @@ expect {
 		},
 	)
 }
+
+## Several separate nodes can share one neighbor. A node with only
+## first (or last) connections follows them. A mixed or still-connected
+## neighbor stays free. Exercise both direct and group-local lookups.
+expect [6.U64, 80].all(
+	|count| {
+		graph = { ..LayeredFlowGraph.blank_graph, nodes: [0, 1, 2, 3, 4, 5] }
+		blank = { ..LayeredFlowGraph.blank_node, graph: 0 }
+		nodes = List.repeat(blank, count).map_with_index(
+			|n, i| if i == 0 {
+				{ ..n, layer_constraint: FirstSeparate }
+			} else if i == 1 {
+				{ ..n, layer_constraint: LastSeparate }
+			} else {
+				n
+			},
+		)
+		var $m = { graphs: [graph], nodes, ports: [], edges: [], loops: [] }
+		for (source, target) in [(0, 2), (0, 2), (3, 1), (0, 4), (4, 1), (0, 5), (5, 5)] {
+			(a, p) = LayeredFlowGraph.add_port($m, source, East)
+			(b, q) = LayeredFlowGraph.add_port(a, target, West)
+			(c, _) = LayeredFlowGraph.add_edge(b, { ..LayeredFlowGraph.blank_edge, source: p, target: q })
+			$m = c
+		}
+		after = LayeredFlowLayers.hide_separate($m, 0)
+		after.nodes.take_first(6).map(|node| node.layer_constraint) == [FirstSeparate, LastSeparate, First, Last, Free, Free]
+	},
+)
