@@ -26,6 +26,13 @@ sizes in its series. The command fails if any sample fails. `compare` uses the l
 shared case, so review the median results in `summary.csv` or `summary.md`
 as well.
 
+Use paired fixtures to distinguish phases. For example, compare
+`grouped-labels` against `grouped-control` to see what endpoint labels
+add. Compare `constrained-ordered` and `constrained-reverse` for the same
+separations in opposite orders. Both start with tied positions and zero
+stress iterations, so projection has to do the work. The
+`constrained-pivots` ladder uses 16 representatives and one iteration.
+
 Compare at least three increasing sizes and include a control that isolates
 the suspected phase. Track edges and intermediate points alongside the
 node count. Read four measurements separately.

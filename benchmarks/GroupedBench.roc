@@ -33,7 +33,7 @@ GroupedBench :: {}.{
 			} else {
 				[]
 			},
-			root: if fixture == "star" {
+			root: if operation == "end_labels" or operation == "no_labels" {
 				Layered.group({ ..Layered.default_group_options, children: members })
 			} else if witness {
 				witness_root

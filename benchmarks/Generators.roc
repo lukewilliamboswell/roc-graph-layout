@@ -71,6 +71,13 @@ Generators := [].{
 		} else if name == "deep" {
 			# A chain with a skip edge every node: long edges and many layers.
 			Generators.indices(n - 1).map(|i| { from: i, to: i + 1 }).concat(Generators.indices(n).keep_if(|i| i + 5 < n).map(|i| { from: i, to: i + 5 }))
+		} else if name == "grid_dag" {
+			# The scale cases are square. A partial last row is valid too.
+			width = n.to_f64().sqrt().to_u64_wrap().max(1)
+			ids = Generators.indices(n)
+			right = ids.keep_if(|i| i % width + 1 < width and i + 1 < n).map(|i| { from: i, to: i + 1 })
+			down = ids.keep_if(|i| i + width < n).map(|i| { from: i, to: i + width })
+			right.concat(down)
 		} else if name == "wide" {
 			# One root fanning out to every other node, which all join one sink.
 			Generators.indices(n - 2).map(|i| { from: 0, to: i + 1 }).concat(Generators.indices(n - 2).map(|i| { from: i + 1, to: n - 1 }))
@@ -139,9 +146,29 @@ Generators := [].{
 		)
 	}
 
+	## Tied starting positions force the rule solver to merge each pair.
+	## Reverse the rules without changing the requested geometry.
+	separations = |n, reversed| {
+		constraints = Generators.indices(n).drop_first(1).map(
+			|j| {
+				left = if reversed {
+					n - 1 - j
+				} else {
+					j - 1
+				}
+				Separate({ axis: X, first: left, second: left + 1, gap: 1.F64 })
+			},
+		)
+		{ graph: { nodes: List.repeat({ width: 24.F64, height: 16.F64 }, n), edges: [] }, constraints }
+	}
+
 	positions : Str, U64 -> List({ x : F64, y : F64 })
 	positions = |name, n| Generators.indices(n).map(
-		|i| if name == "pileup" {
+		|i| if name == "column" {
+			Geom.point(0, i.to_f64() * 20)
+		} else if name == "grid" {
+			Geom.point((i % 32).to_f64() * 30, (i // 32).to_f64() * 20)
+		} else if name == "pileup" {
 			Geom.point(0, 0)
 		} else {
 			Geom.point((i % 100).to_f64() * 40, (i / 100).to_f64() * 30)
@@ -159,3 +186,7 @@ Generators := [].{
 		},
 	)
 }
+
+expect Generators.graph("grid_dag", 16, 0).edges.len() == 24
+
+expect Generators.graph("grid_dag", 17, 0).edges.all(|e| e.from < e.to and e.to < 17)

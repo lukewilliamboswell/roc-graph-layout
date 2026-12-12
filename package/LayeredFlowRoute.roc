@@ -425,11 +425,13 @@ LayeredFlowRoute :: {}.{
 		$out
 	}
 
-	## An ordered fan has strictly increasing starts and ends. Within each
+	## An ordered fan has nondecreasing starts and ends. Within each
 	## run, adjacent spans overlap and point the same way. Each overlap
 	## forces the same lane order because the outer ends are farther apart
 	## than both conflict thresholds. Nonadjacent dependencies are therefore
-	## transitive. The runs meet across a gap with no dependency.
+	## transitive. If one endpoint ties, the opposite order still costs
+	## one extra crossing. Identical spans need the full tie-breaking pass.
+	## The runs meet across a gap with no dependency.
 	##
 	## Keep only the adjacent dependencies. This acyclic graph has the
 	## same longest paths and needs no random tie breaks.
@@ -448,7 +450,7 @@ LayeredFlowRoute :: {}.{
 				match $previous {
 					None => {}
 					Some(prev) => {
-						if s.start <= prev.start or s.end <= prev.end {
+						if s.start < prev.start or s.end < prev.end or (s.start == prev.start and s.end == prev.end) {
 							return None
 						}
 						if rising == prev.rising {
@@ -1320,7 +1322,8 @@ expect {
 	segment = |a, b| LayeredFlowRoute.with_extent({ ..LayeredFlowRoute.no_segment, incoming: [a], outgoing: [b] })
 	upper = [segment(30, 0), segment(31, 10), segment(32, 20)]
 	lower = [segment(33, 45), segment(34, 55), segment(35, 65)]
-	runs = [upper, lower, upper.concat(lower), upper.append(segment(32.5, 32.5)).concat(lower), [segment(0, 10), segment(10, 20), segment(20, 30)]]
+	tied = [segment(30, 0), segment(30, 10), segment(30, 20), segment(34, 45), segment(34, 55), segment(34, 65)]
+	runs = [upper, lower, tied, [segment(0, 30), segment(10, 30), segment(20, 30)], [segment(30, 0), segment(35, 0)], upper.concat(lower), upper.append(segment(32.5, 32.5)).concat(lower), [segment(0, 10), segment(10, 20), segment(20, 30)]]
 	seed = LayeredFlowRandom.from_seed(1)
 	runs.all(
 		|segs| match LayeredFlowRoute.fan_dependencies(segs, 1, 4) {
@@ -1330,5 +1333,5 @@ expect {
 				LayeredFlowRoute.detect_cycles(full, True, seed) == (seed, []) and LayeredFlowRoute.detect_cycles(full, False, seed) == (seed, []) and LayeredFlowRoute.number(segs, fan.deps) == LayeredFlowRoute.number(segs, full.deps)
 			}
 		},
-	) and [upper.rev(), [segment(30, 0), segment(30, 10)], [segment(0, 20), segment(30, 10)], [segment(1, 2)]].all(|segs| LayeredFlowRoute.fan_dependencies(segs, 1, 4) == None)
+	) and [upper.rev(), [segment(30, 0), segment(30, 0)], [segment(0, 20), segment(30, 10)], [segment(1, 2)]].all(|segs| LayeredFlowRoute.fan_dependencies(segs, 1, 4) == None)
 }

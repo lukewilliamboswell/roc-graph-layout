@@ -158,6 +158,17 @@ run_case! = |family, operation, source, fixture, n, seed| {
 			Err(problems) => List.len(problems)
 		}
 		Measure.finish!(observation)
+	} else if family == "constrained" and operation == "project" {
+		input = Generators.separations(n, fixture == "reverse")
+		settings = { ..Constrained.default_settings, mode: Pivots(1), max_iterations: 0 }
+		args = { seed: 0, hints: List.repeat({ x: 0, y: 0 }, n) }
+		_ = Measure.start!({})
+		result = Constrained.layout(input, settings, args)
+		observation = match result {
+			Ok(value) if value.unsatisfied.is_empty() => value.layout.positions.len()
+			_ => crash "invalid rule projection"
+		}
+		Measure.finish!(observation)
 	} else if family == "constrained" {
 		input = { graph, constraints: [] }
 		settings = { ..Constrained.default_settings, mode: if (operation == "pivots") Pivots(16) else Exact, max_iterations: 1 }
@@ -225,7 +236,9 @@ main! = |args| {
 	n = parse_u64(arg_at(args, 5, "1"), 1)
 	seed = parse_u64(arg_at(args, 6, "0"), 0)
 	telemetry = run_case!(family, operation, source, fixture, n, seed)
-	m = if family == "route" {
+	m = if family == "constrained" and operation == "project" {
+		0
+	} else if family == "route" {
 		n
 	} else if family == "tree_tidy" or family == "tree_radial" {
 		if n > 0 {
