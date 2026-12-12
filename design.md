@@ -162,7 +162,10 @@ distance tables across runs with different seeds.
 ### The constrained class
 
 `Constrained.layout` alternates stress reduction with projection onto the
-rules. Solve separations, alignment, containment and pins together on each
+rules. Reuse the distance tables and updates from graph stress. The default
+`Exact` stores all pairs. With `Pivots(k)`, distance preparation takes
+O(k(n + m)) time and the distance terms take O(kn) per step. These bounds
+exclude rule analysis and projection. Solve separations, alignment, containment and pins together on each
 axis. Solving each kind in sequence can undo an earlier correction.
 Disconnected components may share rules, so packing them independently
 could invalidate a result. Report conflicts found during preparation

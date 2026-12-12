@@ -215,6 +215,7 @@ orient = |shape, cases| Bench.workload({ name: "orient ${shape}", max_growth: NL
 rank : Str, List(U64) -> Target
 rank = |shape, cases| Bench.workload({
 	name: "rank ${shape}",
+	max_growth: if (shape == "grid" or shape == "tree") Linear else Unlimited,
 	cases,
 	setup: |n| {
 		g = graph(shape, n)

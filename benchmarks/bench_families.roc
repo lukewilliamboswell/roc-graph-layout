@@ -44,7 +44,18 @@ target = Star.suite([
 		},
 	}),
 	Bench.workload({
+		name: "constrained path, 16 pivots",
+		max_growth: Linear,
+		cases: small,
+		setup: |n| { graph: Generators.graph("path", n, 0), constraints: [] },
+		run: |input| match Constrained.layout(input, { ..Constrained.default_settings, mode: Pivots(16), max_iterations: 1 }, Constrained.default_run) {
+			Ok(value) => value.layout.positions.len()
+			Err(_) => crash "invalid constrained benchmark input"
+		},
+	}),
+	Bench.workload({
 		name: "compound rows",
+		max_growth: Linear,
 		cases: small,
 		setup: |n| {
 			children = Generators.indices(n).map(|i| Node(i))

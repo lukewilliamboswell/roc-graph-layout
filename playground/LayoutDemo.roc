@@ -37,17 +37,17 @@ LayoutDemo := [].{
 
 	validate : Doc -> List(Str)
 	validate = |doc| {
-		problems = if doc.graph.nodes.len() > 1000 ["The playground supports at most 1,000 nodes."] else []
-		with_edges = if doc.graph.edges.len() > 5000 problems.append("The playground supports at most 5,000 edges.") else problems
-		if doc.labels.len() != doc.graph.nodes.len() with_edges.append("Labels must contain exactly one item per node.") else with_edges
+		problems = if (doc.graph.nodes.len() > 1000) ["The playground supports at most 1,000 nodes."] else []
+		with_edges = if (doc.graph.edges.len() > 5000) problems.append("The playground supports at most 5,000 edges.") else problems
+		if (doc.labels.len() != doc.graph.nodes.len()) with_edges.append("Labels must contain exactly one item per node.") else with_edges
 	}
 
 	run_layout : Mode, Str, Config -> Try(Drawing, List(Str))
 	run_layout = |mode, draft, config| {
 		doc = parse_doc(draft)?
 		problems = validate(doc)
-		if !problems.is_empty() return Err(problems)
-		if config.iterations > 2000 or config.sweeps > 2000 return Err(["The playground limits layouts to 2,000 iterative steps."])
+		if (!problems.is_empty()) return Err(problems)
+		if (config.iterations > 2000 or config.sweeps > 2000) return Err(["The playground limits layouts to 2,000 iterative steps."])
 		match mode {
 			LayeredMode => run_layered(doc, config)
 			TreeMode => run_tree(doc, config, Bool.False)
@@ -151,7 +151,7 @@ LayoutDemo := [].{
 		for offset in 0..<node_count {
 			index = node_count - offset - 1
 			base = $specs.get(index) ?? { width: 0, height: 0, children: [] }
-			children = tree_edges(doc).keep_oks(|edge| if edge.from == index $specs.get(edge.to).map_err(|_| Skip) else Err(Skip))
+			children = tree_edges(doc).keep_oks(|edge| if (edge.from == index) $specs.get(edge.to).map_err(|_| Skip) else Err(Skip))
 			$specs = $specs.set(index, { ..base, children }) ?? []
 		}
 		$specs.get(0) ?? { width: 0, height: 0, children: [] }
@@ -160,11 +160,11 @@ LayoutDemo := [].{
 	run_tree : Doc, Config, Bool -> Try(Drawing, List(Str))
 	run_tree = |doc, config, radial| {
 		problems = tree_problems(doc)
-		if !problems.is_empty() return Err(problems)
-		if doc.graph.nodes.is_empty() return Ok(make_drawing(doc, { positions: [], routes: [], bounds: { x: 0, y: 0, width: 0, height: 0 } }, []))
+		if (!problems.is_empty()) return Err(problems)
+		if (doc.graph.nodes.is_empty()) return Ok(make_drawing(doc, { positions: [], routes: [], bounds: { x: 0, y: 0, width: 0, height: 0 } }, []))
 		spec = tree_spec(doc)
 		if radial {
-			settings = { sibling_gap: 12, subtree_gap: 24, ring_gap: config.ring_gap, start_angle: config.start_angle, winding: if config.clockwise Clockwise else CounterClockwise }
+			settings = { sibling_gap: 12, subtree_gap: 24, ring_gap: config.ring_gap, start_angle: config.start_angle, winding: if (config.clockwise) Clockwise else CounterClockwise }
 			match Tree.layout_radial(spec, settings) {
 				Err(errors) => layout_error(errors)
 				Ok(result) => Ok(make_drawing(doc, tree_geometry(doc, result.layout), []))
@@ -181,7 +181,7 @@ LayoutDemo := [].{
 	run_graph : Doc, Config, Mode -> Try(Drawing, List(Str))
 	run_graph = |doc, config, mode| match mode {
 		CircularMode => {
-			settings = { node_gap: config.node_gap, start_angle: config.start_angle, winding: if config.clockwise Clockwise else CounterClockwise }
+			settings = { node_gap: config.node_gap, start_angle: config.start_angle, winding: if (config.clockwise) Clockwise else CounterClockwise }
 			match Graph.layout_circular(doc.graph, settings) {
 				Err(errors) => layout_error(errors)
 				Ok(result) => Ok(make_drawing(doc, result.layout, []))
@@ -195,14 +195,14 @@ LayoutDemo := [].{
 			}
 		}
 		StressMode => {
-			settings = { node_gap: config.node_gap, mode: if config.exact Exact else Pivots(8), max_iterations: config.iterations, tolerance: config.tolerance, pins: [] }
+			settings = { node_gap: config.node_gap, mode: if (config.exact) Exact else Pivots(8), max_iterations: config.iterations, tolerance: config.tolerance, pins: [] }
 			match Graph.layout_stress(doc.graph, settings, { seed: config.seed, hints: [] }) {
 				Err(errors) => layout_error(errors)
 				Ok(result) => Ok(make_drawing(doc, result.layout, []))
 			}
 		}
 		RadialMode => {
-			settings = { root: Auto, ring_gap: config.ring_gap, node_gap: config.node_gap, start_angle: config.start_angle, winding: if config.clockwise Clockwise else CounterClockwise }
+			settings = { root: Auto, ring_gap: config.ring_gap, node_gap: config.node_gap, start_angle: config.start_angle, winding: if (config.clockwise) Clockwise else CounterClockwise }
 			match Graph.layout_radial(doc.graph, settings) {
 				Err(errors) => layout_error(errors)
 				Ok(result) => Ok(make_drawing(doc, result.layout, []))
@@ -214,7 +214,7 @@ LayoutDemo := [].{
 	run_constrained : Doc, Config -> Try(Drawing, List(Str))
 	run_constrained = |doc, config| {
 		constraints = [Align({ axis: Y, nodes: [0, 1] }), Separate({ axis: X, first: 0, second: 1, gap: 140 }), Align({ axis: Y, nodes: [2, 3] }), Separate({ axis: X, first: 2, second: 3, gap: 140 })]
-		settings = { node_gap: config.node_gap, max_iterations: config.iterations, tolerance: config.tolerance, pins: [] }
+		settings = { mode: Exact, node_gap: config.node_gap, max_iterations: config.iterations, tolerance: config.tolerance, pins: [] }
 		match Constrained.layout({ graph: doc.graph, constraints }, settings, { seed: config.seed, hints: [] }) {
 			Err(errors) => layout_error(errors)
 			Ok(result) => Ok(make_drawing(doc, result.layout, []))

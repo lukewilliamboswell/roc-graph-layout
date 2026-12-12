@@ -94,35 +94,31 @@ Paths :: {}.{
 	bfs_distances : Paths.Adjacency, U64 -> List(F64)
 	bfs_distances = |adj, source| {
 		node_count = Paths.node_count_of(adj)
-		unreached = List.repeat(F64.infinity, node_count)
+		var $distances = List.repeat(F64.infinity, node_count)
 		if source >= node_count {
-			unreached
-		} else {
-			sentinel = node_count
-			entries0 = List.repeat({ distance: F64.infinity, next: sentinel }, node_count)
-			var $entries = entries0.set(source, { distance: 0, next: sentinel }) ?? []
-			var $current = source
-			var $tail = source
-			var $done = False
-			for _ in Paths.indices_up_to(node_count) {
-				if $done == False {
-					node = $current
-					level = ($entries.get(node) ?? { distance: 0, next: sentinel }).distance + 1
-					for neighbor in Paths.neighbors_of(adj, node) {
-						if ($entries.get(neighbor) ?? { distance: 0, next: sentinel }).distance == F64.infinity {
-							$entries = $entries.set(neighbor, { distance: level, next: sentinel }) ?? []
-							tail_entry = $entries.get($tail) ?? { distance: 0, next: sentinel }
-							$entries = $entries.set($tail, { ..tail_entry, next: neighbor }) ?? []
-							$tail = neighbor
-						}
-					}
-					next = ($entries.get(node) ?? { distance: 0, next: sentinel }).next
-					$current = next
-					$done = next == sentinel
+			return $distances
+		}
+		# Mark on enqueue. Every neighbor in the adjacency is a node
+		# index and enters the queue at most once.
+		var $queue = List.with_capacity(node_count)
+		$queue = $queue.append(source)
+		$distances = $distances.set(source, 0) ?? []
+		var $cursor = 0.U64
+		while $cursor < $queue.len() {
+			node = $queue.get($cursor) ?? crash "missing queued node"
+			$cursor = $cursor + 1
+			level = ($distances.get(node) ?? crash "missing queue distance") + 1
+			start = adj.offsets.get(node) ?? crash "missing neighbor start"
+			end = adj.offsets.get(node + 1) ?? crash "missing neighbor end"
+			for i in start..<end {
+				neighbor = adj.neighbors.get(i) ?? crash "missing neighbor"
+				if $distances.get(neighbor) == Ok(F64.infinity) {
+					$distances = $distances.set(neighbor, level) ?? []
+					$queue = $queue.append(neighbor)
 				}
 			}
-			$entries.map(|entry| entry.distance)
 		}
+		$distances
 	}
 
 	## Connected components in order of the first node in each component.
@@ -166,46 +162,33 @@ Paths :: {}.{
 	## BFS distance to all chosen pivots, ties broken toward the lowest
 	## index. Unreachable (infinite) distances count as farthest, so later
 	## pivots reach into disconnected components.
-	pivots : Paths.Adjacency, U64 -> List(U64)
-	pivots = |adj, k| {
-		node_count = Paths.node_count_of(adj)
-		target = if k < node_count {
-			k
-		} else {
-			node_count
+	## Keep each traversal for the solver. Choosing the next pivot needs
+	## the unscaled distances even when the drawing has a zero unit length.
+	pivot_rows : Paths.Adjacency, U64 -> { nodes : List(U64), hops : List(List(F64)) }
+	pivot_rows = |adj, k| {
+		n = Paths.node_count_of(adj)
+		count = k.min(n)
+		var $nodes = List.with_capacity(count)
+		var $rows = List.with_capacity(count)
+		var $nearest = List.repeat(F64.infinity, n)
+		var $source = 0.U64
+		for i in 0..<count {
+			row = Paths.bfs_distances(adj, $source)
+			$nodes = $nodes.append($source)
+			$rows = $rows.append(row)
+			if i + 1 < count {
+				var $best = 0 - 1.F64
+				for j in 0..<n {
+					d = ($nearest.get(j) ?? F64.infinity).min(row.get(j) ?? F64.infinity)
+					$nearest = $nearest.set(j, d) ?? []
+					if d > $best {
+						$best = d
+						$source = j
+					}
+				}
+			}
 		}
-		if target == 0 {
-			[]
-		} else {
-			result = Paths.indices_up_to(target - 1).fold(
-				{ chosen: [0], min_distances: Paths.bfs_distances(adj, 0) },
-				|state, _| {
-					best = state.min_distances.fold_with_index(
-						{ index: 0, value: 0 - 1.0 },
-						|acc, distance, index| {
-							if distance > acc.value {
-								{ index: index, value: distance }
-							} else {
-								acc
-							}
-						},
-					)
-					fresh = Paths.bfs_distances(adj, best.index)
-					merged = state.min_distances.map_with_index(
-						|distance, index| {
-							alternative = fresh.get(index) ?? F64.infinity
-							if alternative < distance {
-								alternative
-							} else {
-								distance
-							}
-						},
-					)
-					{ chosen: state.chosen.append(best.index), min_distances: merged }
-				},
-			)
-			result.chosen
-		}
+		{ nodes: $nodes, hops: $rows }
 	}
 }
 
@@ -237,7 +220,7 @@ expect {
 		and adj.neighbors == []
 		and Paths.bfs_distances(adj, 0) == []
 		and Paths.components(adj) == { labels: [], count: 0 }
-		and Paths.pivots(adj, 3) == []
+		and Paths.pivot_rows(adj, 3).nodes == []
 }
 
 ## BFS on a path graph counts hops from the source.
@@ -285,29 +268,29 @@ expect {
 ## Farthest-point sampling on a path graph picks the far end second.
 expect {
 	adj = Paths.adjacency(5, [{ from: 0, to: 1 }, { from: 1, to: 2 }, { from: 2, to: 3 }, { from: 3, to: 4 }])
-	Paths.pivots(adj, 2) == [0, 4]
+	Paths.pivot_rows(adj, 2).nodes == [0, 4]
 }
 
 ## Requesting more pivots than nodes returns one pivot per node, and zero
 ## pivots returns none.
 expect {
 	adj = Paths.adjacency(3, [{ from: 0, to: 1 }, { from: 1, to: 2 }])
-	Paths.pivots(adj, 10).len() == 3
-		and Paths.pivots(adj, 0) == []
+	Paths.pivot_rows(adj, 10).nodes.len() == 3
+		and Paths.pivot_rows(adj, 0).nodes == []
 }
 
 ## On a disconnected graph the second pivot lands in the unreachable
 ## component, because infinite min-distance counts as farthest.
 expect {
 	adj = Paths.adjacency(4, [{ from: 0, to: 1 }, { from: 2, to: 3 }])
-	Paths.pivots(adj, 2) == [0, 2]
+	Paths.pivot_rows(adj, 2).nodes == [0, 2]
 }
 
 ## Pivot selection is deterministic, with ties toward the lowest index.
 expect {
 	adj = Paths.adjacency(3, [{ from: 0, to: 1 }, { from: 0, to: 2 }])
-	Paths.pivots(adj, 2) == Paths.pivots(adj, 2)
-		and Paths.pivots(adj, 2) == [0, 1]
+	Paths.pivot_rows(adj, 2).nodes == Paths.pivot_rows(adj, 2).nodes
+		and Paths.pivot_rows(adj, 2).nodes == [0, 1]
 }
 
 ## Skipping a node already in the queue preserves component numbering.

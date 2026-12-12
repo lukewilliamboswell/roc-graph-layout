@@ -919,7 +919,7 @@ CompoundInternals :: {}.{
 				}
 			}
 			ConstrainedStress(payload) => {
-				settings = { node_gap: payload.settings.node_gap, max_iterations: payload.settings.max_iterations, tolerance: payload.settings.tolerance, pins }
+				settings = { mode: Exact, node_gap: payload.settings.node_gap, max_iterations: payload.settings.max_iterations, tolerance: payload.settings.tolerance, pins }
 				match Constrained.layout({ graph: { nodes, edges }, constraints }, settings, { seed, hints }) {
 					Ok(result) => { positions: result.layout.positions, valid: True }
 					Err(_) => { positions: fallback(False), valid: False }

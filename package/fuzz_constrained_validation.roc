@@ -44,7 +44,13 @@ test = |bytes| {
 	} else {
 		[Align({ axis: X, nodes: [0, 1] }), Separate({ axis: X, first: 0, second: 1, gap })]
 	}
-	settings = { ..Constrained.default_settings, max_iterations: 32 }
+	sample = byte_at(bytes, 4)
+	mode = if sample % 2 == 0 {
+		Exact
+	} else {
+		Pivots(1 + (sample % 8).to_u64())
+	}
+	settings = { ..Constrained.default_settings, mode, max_iterations: 32 }
 	args = { ..Constrained.default_run, seed: byte_at(bytes, 3).to_u32() }
 
 	match Constrained.prepare({ graph: { nodes, edges }, constraints: infeasible }, settings) {
@@ -66,7 +72,9 @@ test = |bytes| {
 					acc
 				},
 			)
-			if result.unsatisfied != expected {
+			if result.layout.positions.len() != count or result.layout.routes.len() != edges.len() or result != Constrained.layout_prepared(prepared, args) {
+				crash "constrained result lost source alignment or determinism"
+			} else if result.unsatisfied != expected {
 				crash "constrained unsatisfied indices disagree with independent rule checks"
 			} else if Constrained.layout(input, settings, args) != Ok(result) {
 				crash "constrained one-call layout differs from prepared layout"

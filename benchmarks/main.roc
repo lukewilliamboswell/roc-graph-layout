@@ -160,7 +160,7 @@ run_case! = |family, operation, source, fixture, n, seed| {
 		Measure.finish!(observation)
 	} else if family == "constrained" {
 		input = { graph, constraints: [] }
-		settings = { ..Constrained.default_settings, max_iterations: 1 }
+		settings = { ..Constrained.default_settings, mode: if (operation == "pivots") Pivots(16) else Exact, max_iterations: 1 }
 		_ = Measure.start!({})
 		result = Constrained.layout(input, settings, { ..Constrained.default_run, seed: seed.to_u32_wrap() })
 		observation = match result {

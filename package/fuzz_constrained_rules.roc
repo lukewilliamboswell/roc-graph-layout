@@ -27,7 +27,13 @@ test = |bytes| {
 		),
 	)
 	input = { graph: { nodes, edges }, constraints }
-	settings = { ..Constrained.default_settings, max_iterations: 40 }
+	sample = byte_at(bytes, 4)
+	mode = if sample % 2 == 0 {
+		Exact
+	} else {
+		Pivots(1 + (sample % 8).to_u64())
+	}
+	settings = { ..Constrained.default_settings, mode, max_iterations: 40 }
 	args = { ..Constrained.default_run, seed: byte_at(bytes, 2 + node_count * 2).to_u32() }
 
 	match Constrained.layout(input, settings, args) {

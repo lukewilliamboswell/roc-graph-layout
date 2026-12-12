@@ -59,6 +59,11 @@ Use `Constrained.layout` to keep nodes aligned, require a minimum distance
 along an axis or keep nodes in bands. Check `unsatisfied` for the indices
 of rules the result still violates.
 
+For larger inputs, try `{ ..Constrained.default_settings, mode: Pivots(16) }`.
+This limits the distance table to 16 rows. Every rule still applies, but a
+component without a selected node relies on its starting positions and
+rules alone. Keep `Exact` when all connected pairs should contribute.
+
 Use `Compound.layout` when each group arranges its own children and the
 parent needs the finished child boxes. Edges can cross group boundaries.
 See the https://github.com/lukewilliamboswell/roc-graph-layout/blob/main/examples/cloud_deployment/main.roc[cloud deployment example].
