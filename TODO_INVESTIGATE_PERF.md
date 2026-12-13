@@ -20,7 +20,7 @@ All 650 growth checks passed across 4,348 cases. The instruction limits
 cover 641 linear, seven n log n and two quadratic workloads.
 The ceilings apply to the listed fixtures and ranges. They do not prove
 worst-case complexity. A separate [grid alignment check](benchmarks/README.md#check-grid-alignment)
-exceeded the linear limit on three of seven mixed-span patterns.
+now passes all seven mixed-span patterns on complete rectangles.
 Shuffled tree searches in isolation also exceeded the linear limit.
 
 The first five `constrained gap_first` sizes gave different fits
@@ -699,9 +699,8 @@ requests from 1.74 MB to 145 kB and peak memory from 1.14 MB to 97 kB.
 When all horizontal edges across the first row need more space, the
 solver can move several columns together. This works for rectangular
 meshes with unit weights and the same unused distance in each column
-below the first row. Check the edge order before combining moves so
-ties produce the same ranks. The general solver still handles other
-orders, unequal weights and partial refinement.
+below the first row. This linear shortcut checks edge order before
+combining the moves.
 
 At 4,096 nodes, `rank grid row span` exceeded its linear limit on
 `e0bd736`. Combining the moves reduced instructions from 13.54 million
@@ -711,41 +710,39 @@ Requests fell from 1.7 MiB to 32.5 KiB and peak memory from 955 to
 The first-edge and mixed controls stayed near 13 million instructions.
 All 10,000 comparisons with the previous solver matched.
 
-For meshes with varying minimum spans, index the cuts using the faces
-between edges. If the embedding passes the cycle checks, a dynamic tree
-finds the next entering edge without scanning the entire cut. At 4,096
-nodes with every seventh span doubled, this cut 1.46 billion instructions
-to 37.83 million and 79.40 ms to 2.80 ms against `d5d7d42`. Calls fell
-from 87 to 55, requests from 3.63 to 2.93 MB and peak memory from 2.31
-to 1.65 MB. At 45 × 45 the cost fell from 277 to 23 million instructions.
-
-To isolate the cost of weights, double the first minimum span and
-keep all remaining spans at one. Test squares of widths 16, 32, 64
-and 128. At 16,384 nodes, compare with `4f29679`. Times are in ms
-and memory is in MiB. The 8.10 s reference is a single run.
-
-| Weights | Million instructions | Time | Calls | Requested | Peak |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| One | 50.20 → 51.30 | 3.08 → 3.30 | 31 | 6.8 | 3.8 |
-| One half | 588.83 → 51.13 | 29.68 → 3.25 | 32 → 31 | 6.6 → 6.8 | 3.8 |
-| Alternating halves and ones | 451.52 → 51.24 | 25.64 → 3.30 | 32 → 31 | 6.6 → 6.8 | 3.8 |
-| One tenth | 589.09 → 56.53 | 29.77 → 3.89 | 32 | 6.6 | 3.8 |
-| 10⁻²⁹⁹ | 165,440 → 56.56 | 8,100 → 3.65 | 48 → 32 | 4.7 → 6.6 | 1.9 → 3.8 |
-
-If the sum of absolute weights fits in 53 bits of the smallest
-weight unit, every cut sum is exact. Otherwise a scaled sum can
-still resolve the sign. These two changes alone brought the tiny
-case down to 589 million instructions. Tenths still cost about as
-much. When the sign remains uncertain, follow the two paths between
-faces to find the crossing edges. Add their weights in input order.
-Both compilers matched all ranks on 20,000 generated meshes each,
-including partial searches, missing edges and subnormal weights.
-
 The [grid alignment check](benchmarks/README.md#check-grid-alignment)
-still exceeded the linear limit for three mixed patterns. The fits
-were 1.14, 1.46 and 1.25. At width 353, mixed spans cost 4.12 billion
-instructions, up from 3.96 billion on `4f29679`. The first-span
-control rose from 391 to 393 million.
+varies which edges need two layers. On a complete rectangle with one
+positive weight, use [boundary paths](design.md#the-layered-class) to
+minimize total span. Check each rectangular component independently.
+Shuffling node IDs or permuting the edges does not change the bound.
+
+On Roc `nightly-2026-12-13-baadc6a` with speed optimization, all seven
+mixed patterns and all seven first-span controls passed their linear
+instruction limits over eight sizes each. The mixed exponents ranged
+from 1.015 to 1.039. The worst-case time bound still includes a log
+factor. The table compares medians at width 353 with `70ac560`.
+Memory figures use decimal MB.
+
+| Doubled spans | Million instructions | Time (ms) | Calls | Requested | Peak |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Every seventh | 4,013 → 159 | 332.73 → 8.72 | 37 → 16 | 54.14 → 14.22 | 30.10 → 10.10 |
+| First only | 371 → 125 | 29.23 → 6.96 | 31 → 16 | 54.13 → 14.22 | 30.10 → 10.10 |
+
+The old solver made 874,041 tree exchanges at width 353. Only 221
+changed a rank. Changing the order of edges moved the expensive
+pattern to another width. Of 63 tested widths through 447, the new
+ranks matched at 18, chose different ties at 44 and reduced total
+span from 561,766 to 561,536 at width 444. Check all ranks and each minimum
+span in the benchmark tests. The fuzz target proves the bound independently by following
+only tight edges from each boundary start.
+
+Recognition costs an extra scan on some rejected inputs. At 65,536
+nodes a chain with a shortcut from first to last rose from 39.98 to
+41.02 million instructions and 1.92 to 2.02 ms. It took nine calls
+instead of seven and requested 5.83 MB instead of 4.19 MB. Peak
+memory stayed the same. Check both successors of the source before
+following either side. Traversing the full chain first took 48.6
+million instructions.
 
 For a corner shortcut or a diagonal in each grid cell, include the
 extra directions in the cyclic order around each node. Use the index
@@ -764,205 +761,11 @@ The shortcut and diagonal workloads met the linear limit through 4,096
 nodes. On the larger grids with widths 129, 178, 248 and 353, doubling
 every seventh span still exceeded that limit. At width 353 the shortcut
 took 4.07 billion instructions and the diagonals took 4.29 billion.
-The same grid with no extra edges took 3.85 billion.
-
-Grid width changes which edges need two layers. The doubling series
-through 4,096 nodes passes the linear instruction limit. To keep the
-pattern aligned, add the same remainder from 0 through 6 to widths
-21, 35, 56, 84, 126, 175, 245 and 350, then square each width for the
-input size.
-
-All seven first-span controls passed. Doubling every seventh span
-exceeded the linear limit at remainders 2, 3 and 4. Their fitted
-instruction exponents were 1.137, 1.411 and 1.190. Remainder 5 passed
-at 1.083.
-
-Changing the input order can shift the cost to another pattern.
-Put vertical edges first, keeping each minimum span with its edge.
-At width 353 on `13a532a`, instructions fell from 4.23 billion to 554 million.
-At width 355 it rose from 697 million to 2.04 billion. Both orders
-reached the minimum total span on all 56 grids, but gave different
-ranks on 40. At width 353 alone, 9,475 interior nodes each have slack
-on both outgoing edges. Raising any subset by one preserves feasibility
-and the total span. Checking the objective alone misses such changes.
-
-On the steepest pattern, the number of tree exchanges grew faster than
-the grid. Most exchanges leave all ranks unchanged. The average number
-of path links visited per exchange fell from 10.8 at width 178 to 10.3 at
-width 353. The growing number of exchanges dominates the remaining cost.
-
-| Width | Nodes | Tree exchanges | Exchanges changing a rank | Instructions (millions) |
-|---:|---:|---:|---:|---:|
-| 129 | 16,641 | 20,153 | 73 | 132 |
-| 178 | 31,684 | 44,214 | 100 | 274 |
-| 248 | 61,504 | 196,267 | 143 | 1,027 |
-| 353 | 124,609 | 874,041 | 221 | 4,123 |
-
-For two disconnected grids, alternating the node indices removes
-the unit stride along a row. Compare the two neighbors on either
-side of each index to recover their cyclic order. Check that the
-faces form a valid dual tree before using it for ranking.
-
-At 8,192 nodes, changing only that order brought the first long
-span case from 3.43 billion to 46.37 million instructions and
-274.52 to 2.99 ms. Lengthening every seventh edge went from
-2.76 billion to 50.05 million and 216.48 to 3.53 ms. The contiguous
-controls stayed within 0.1 million instructions. Requests fell from
-6.1–6.2 to 3.9–4.0 MiB and peak memory from 4.5 to 1.9 MiB.
-The first case added three calls and the mixed case four. On each
-compiler, all 10,000 generated comparisons matched the reference,
-including grids with holes and reversed edges. The exchange counts
-on single grids still depend on width.
-
-A grid with scrambled node indices can hide both axes. Two walks
-from corners recover the directions. Use them only if the faces pass
-the same forest check. At 4,096 nodes with one longer edge, shuffled
-ranking fell from 1.65 billion to 17.85 million instructions and from
-89.17 to 1.15 ms against `486191d`. Calls rose from 28 to 35. Requests
-fell from 2.8 to 1.9 MiB and peak memory from 2.2 MiB to 955 KiB.
-With alternating row directions and mixed spans, instructions fell
-from 1.33 billion to 18.85 million. The ordinary mixed grid stayed
-near 13 million. All 10,000 comparisons per compiler matched, including
-partial refinement. Width 353 still took 4.12 billion instructions.
-
-Reuse outgoing edges when growing and refining the forest. A tree
-exchange stays in one connected component, so the same labels serve
-to shift each component to rank zero. At width 353, compared with
-`13a532a`, this cut instructions from 4.24 to 4.12 billion, calls from
-66 to 37 and requests from 63.7 to 51.6 MiB. Peak memory was 28.7 MiB.
-Paired times were 492 and 494 ms. Every exchange matched. At 112,000
-nodes in disconnected groups, instructions fell from 348 to 234 million,
-time from 25.39 to 14.82 ms, calls from 208,000 to 96,000 and requests
-from 37.8 to 27.4 MiB. Peak memory stayed at 10.4 MiB.
-
-Two short walks save work near the edge entering the tree. Look for
-a common ancestor within six links before writing traversal marks.
-Keep the first eight links on each side separate when updating cuts.
-Otherwise the next exchange can split a run as soon as it forms.
-
-In the isolated benchmark, keeping those links separate reduced the
-number of folds at width 353 from 2,333,739 to 612,591. At widths 178,
-248 and 353, instructions fell from 322 million, 1.20 billion and
-4.86 billion to 310 million, 1.13 billion and 4.43 billion. At width
-353, time fell from 415 to 342 ms and calls from 67 to 66. Requests
-stayed at 63.7 MiB and peak memory at 28.7 MiB. The first-span and
-uniform controls stayed near 497 and 56 million instructions.
-All 874,041 exchanges and their cuts matched. The ranks matched on
-100,000 generated grids and 17 larger cases through width 563.
-
-Update the first eight links directly and save a midpoint on the
-stack only when expanding another one first. Compared with `1de4ea6`,
-the same three widths took 298 million, 1.08 billion and 4.23 billion
-instructions. At 353 the paired times were 379 and 360 ms. Allocation
-counts and sizes stayed the same. Every exchange, cut and rank still
-matched. Replaying the leaving edges without maintaining the set of
-pending edges still took 4.15 billion instructions on the earlier
-build. Eliminating that bookkeeping alone would save about 6%.
-
-The last rank change leaves only six exchanges. Stopping once the
-ranks are optimal would save little here. Caching paths between
-faces also raised the cost to 7.10 billion instructions because
-changing the tree invalidates parts of those paths.
-
-At width 353, the trace contains only 68,545 distinct pairs of
-leaving and entering edges. Repeated exchanges still change which
-edges belong to the tree. For example, take runs of at least eight
-zero-slack exchanges in which both edges fall in the first 55% of
-the horizontal edges. These runs account for 694,881 exchanges.
-None restored its starting tree. A shortcut must reproduce the
-changes to the tree even when every rank stays fixed.
-
-Contracting tree edges with indices of 65,527 or higher exposes
-300,940 repeated exchanges in runs of at least 32. The remaining
-tree, partition of endpoints and net demand in each part match at
-the start of each repetition. Another 103,729 exchanges have two
-different demands, which can change a cut’s sign. Reusing a block
-would require updating the surrounding tree and respecting the
-exchange limit even if it falls in the middle of a block. For example,
-exchange 350,751 between two runs of 346 reversals moves seven endpoints
-between parts and changes two demands by 134.
-
-To test a shortcut, contract edges numbered 42,979 and above at
-zero-based exchanges 59,910 and 60,194. The smaller tree and the
-partition agree but two demands differ by seven. After 13 matching
-exchanges the leaving edges differ, 37,359 versus 19,013. Matching
-the tree alone would replay the wrong exchange. Checking earlier
-runs with matching or bracketing demands identified 372,178 exchanges
-offline. Those checks took 6.27 seconds, compared with 347 ms for
-the whole native ranking.
-
-Every dual path in this trace meets at the outer face. Exposing
-its two branches independently increased instructions from 5.48 to
-6.62 billion. Using 32-bit face indices and simplifying updates for
-a single child reduced peak memory from 28.7 to 24.9 MiB and requests
-from 63.7 to 59.9 MiB. Calls stayed at 67 and time rose from 400 to
-404 ms. Neither change addressed the growth in exchange count.
-
-Caching segments of the dual paths reproduced all 874,041 choices but
-took 5.52 billion instructions. To isolate the remaining cost, record the
-entering edges before measurement and replay them, checking the leaving
-edge at each exchange. This drops the dual tree work and still takes
-3.06 billion instructions at width 353. Replaying the ancestor lookups
-too leaves 171 million, 548 million and 2.01 billion instructions at
-widths 178, 248 and 353. The remaining tree updates alone still grow
-faster than the graph.
-
-A reversal can reuse the previous choice when no intervening
-exchange changed the ranks or introduced an eligible edge with
-a lower index. An experimental check for an intact branch let
-161,899 reversals skip the search and rotations. All 874,041
-exchanges matched. At width 353, instructions fell from 4.12 to
-3.78 billion and time from 482 to 457 ms. The first-span control
-fell from 396 to 393 million instructions. Both mixed runs used
-37 calls, 51.6 MiB requested and 28.7 MiB peak memory.
-
-At widths 352 and 355, the extra checks raised instructions from
-886 to 904 million and 597 to 608 million. All three patterns still
-exceeded the linear limit. The default solver keeps the full search.
-
-The bottom-right rank can hide changes elsewhere. The grid tests
-check every minimum span, sum all spans and fingerprint all ranks
-in node order. At the eight tested widths with remainder 3, the
-measured totals match independent lower bounds. Sum the rank
-differences across each row and down each column. Interior terms
-cancel. Pair the remaining starts on the left and top borders with
-ends on the bottom and right borders, in order from bottom left to
-top right. Each pair has a directed path whose edges all meet their
-minimum spans. No feasible ranking can shorten any of these paths.
-
-Beyond those widths the exchange limit can stop the search early.
-At width 444, raising the multiplier from 4 to 16 in a separate
-experiment reduced the total span from 561,766 to 561,536. The
-bottom-right rank stayed at 1,266 while 3,629 other ranks changed.
-Keep the same exchange limit and tie order for speed comparisons.
-
-Consecutive links carrying the same flow can share an update even
-when their edges point in opposite directions. Track the lowest edge
-index in each direction so a sign change can transfer the pending
-cut to the right edge. Split a run when a path enters its middle or
-an edge leaves the tree. In the tree of faces, expose both paths at
-their common ancestor. Only the detached part needs to reverse.
-
-At 178 × 178, these changes reduced 518 million instructions at
-`173c7ae` to 350 million and 39.39 ms to 25.12 ms. Calls rose from
-60 to 63. Requests stayed at 16.26 MiB and peak memory at 7.28 MiB.
-The first-span control fell from 154 to 128 million instructions.
-With no exchanges, the cost rose from 46.79 to 47.15 million.
-All 215,769 exchanges matched across the seven patterns at seven
-widths each, including the smaller base width of 14. Ranks matched
-on 100,000 generated meshes and 30,000 cases near the packing limit
-with both partial and full exchange limits.
-
-When a path already has the required child, it can keep that child
-without moving it again. The common ancestor also needs no combined
-minimum when the search only reads its two branches. Against `b6f7c5f`,
-these changes saved 2.3–7.3% of instructions in all 112 grid cases.
-The sequence of 874,041 exchanges matched exactly. At width 353,
-mixed spans fell from 4.12 to 3.85 billion instructions and 325 to
-318 ms. The first-span control fell from 393 to 365 million instructions
-and 27.56 to 27.07 ms. The mixed case kept 37 calls, 51.6 MiB requested
-and 28.7 MiB peak. Widths with remainder 2, 3 or 4 modulo 7 still
-exceeded the linear limit, with fitted exponents of 1.14, 1.41 and 1.19.
+These extra edges invalidate the rectangular grid certificate. The
+general solver also handles unequal weights and incomplete grids.
+For partial refinement, check the exchange order against recomputing
+the cuts in full. Even a run of exchanges that leaves every rank
+unchanged can alter the next cut.
 
 Compare `order neighbors two` with `order neighbors one` and
 `order neighbors parallel` to isolate the cost of a second neighbor.

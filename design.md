@@ -146,6 +146,23 @@ and routes edges. These phases optimize different parts of the drawing.
    Keep `layer_points` in source-to-target order. Straight connections
    pass through these points. The orthogonal router treats them as guides.
 
+For directed rectangular grids with equal positive edge weights,
+[LayeredGrid](package/LayeredGrid.roc) can certify the minimum sum of
+edge spans. Sum the rank differences across each row and down each
+column. The interior terms cancel. Pair the remaining starts and ends
+in boundary order. Each pair contributes at least the longest path
+between its endpoints. A tight path for every pair proves optimality.
+
+The construction uses the [Monge property of planar boundary distances](https://jeffe.cs.illinois.edu/teaching/comptop/2020/notes/15-shortest-paths.html#monge-arrays-and-smawk).
+Negate the minimum spans to read longest paths as shortest paths in
+an acyclic graph. Paths connecting out-of-order pairs must intersect
+and can exchange tails. Find the middle path first and search only
+the strip on each side for the remaining pairs. For a grid of width
+`w` and height `h`, this takes O(wh log(w + h)) time and O(wh) space.
+Use the general ranker if recognition, integer bounds or the final
+certificate fails. This result concerns ranks before layer rules.
+It gives no crossing guarantee.
+
 `Layered.layout_exact` changes the ordering phase. Branch and bound searches
 permutations for the fewest crossings between adjacent layers at fixed
 ranks. Search can grow exponentially with layer width. The effort cap

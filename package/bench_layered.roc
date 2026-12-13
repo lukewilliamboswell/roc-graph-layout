@@ -482,14 +482,15 @@ renumbered_grid = |numbering, kind| Bench.workload({
 # opposite sides. The fingerprint also fixes which ties the solver chose.
 expect {
 	[
-		(24, 1556, 0x588EDD015604F580),
-		(38, 3982, 0xA49C19AF89E36FA1),
-		(59, 9721, 0x0F7F9E562D0EBEDB),
-		(87, 21293, 0x3406FD3C5B2511CB),
-		(129, 47051, 0x1F705CE6052C3950),
-		(178, 89842, 0x3437AD844297F683),
-		(248, 174772, 0x46C75398A138B2AD),
-		(353, 354667, 0x2BEC596A311F7F98),
+		(24, 1556, 0xA7D35DA43ED4F6FC),
+		(38, 3982, 0xB883BDE7316411CA),
+		(59, 9721, 0x9FF9B5E649F45E1B),
+		(87, 21293, 0xEB7430A4D51677E3),
+		(129, 47051, 0x1B478802380A7CC6),
+		(178, 89842, 0xACCDB28CCC1D9AE9),
+		(248, 174772, 0xE4218078DC1A7024),
+		(353, 354667, 0xD98429A027F2D3D0),
+		(444, 561536, 0x6A7FF40071725E02),
 	].all(
 		|(width, cost, fingerprint)| {
 			{ g, spans } = grid_input("grid", "mixed", width * width)

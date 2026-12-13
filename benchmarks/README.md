@@ -375,7 +375,7 @@ sizes and shapes. They do not prove a bound on other inputs.
 ### Check grid alignment
 
 Run `roc test package/bench_layered.roc --opt=dev` to check the
-mixed-span rankings at widths 24, 38, 59, 87, 129, 178, 248 and 353.
+mixed-span rankings at widths 24, 38, 59, 87, 129, 178, 248, 353 and 444.
 The test checks each minimum span, the total span and a fingerprint
 of all ranks in node order. It runs outside the timed benchmark.
 

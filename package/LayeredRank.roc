@@ -1,11 +1,14 @@
 import EdgeIndex
+import LayeredGrid
 import NetworkSimplex
 import SlotSet
 
-## Internal layer assignment for the layered family: cycle breaking by a
-## greedy vertex ordering, then weighted ranking by bounded network simplex.
+## Internal layer assignment for the layered family. Break cycles by a
+## greedy vertex ordering, then minimize weighted edge spans.
 ##
-## Stable source indices break ties. Ranking skips exchanges when every
+## Directed rectangular grids with equal positive weights use the least
+## optimum when their spans fit the integer distance tables. The general
+## network simplex solver breaks ties by edge index. It skips exchanges when every
 ## edge is already tight and updates cuts on the exchanged path.
 ## For fractional weights, sum in source order when rounding could
 ## change the sign of a cut.
@@ -2536,6 +2539,10 @@ LayeredRank :: {}.{
 					None => {}
 				}
 			}
+			match LayeredGrid.rank(node_count, edges, weights, spans) {
+				Some(ranks) => return ranks
+				None => {}
+			}
 			outgoing = LayeredRank.adjacency(node_count, edges, True)
 			init = LayeredRank.longest_paths(node_count, edges, spans, outgoing)
 			# With every edge tight, all forest exchanges have zero slack.
@@ -2844,7 +2851,8 @@ expect {
 ## 4 to 14 and 1 to 11 cost at least 5 each, and 0 to 15 costs
 ## at least 8 twice. Only node 5 can vary at the minimum of 30.
 ## With rightward edges first, the first exchange uses the
-## entire one-step budget without moving any node.
+## entire one-step budget without moving any node. The grid solver
+## selects the least optimum for both edge orders.
 expect {
 	ids = List.repeat(0, 16).map_with_index(|_, i| i)
 	right = ids.keep_if(|i| i % 4 != 3).map(|i| { from: i, to: i + 1 })
@@ -2859,7 +2867,8 @@ expect {
 	swapped = down.concat(right)
 	solve(1) == initial
 		and solve(2) == optimum(4).map(|r| r.to_i64_wrap())
-		and LayeredRank.rank(16, edges, [], spans) == optimum(4)
+		and LayeredGrid.rank(16, edges, [], spans) == Some(optimum(3))
+		and LayeredRank.rank(16, edges, [], spans) == optimum(3)
 		and LayeredRank.rank(16, swapped, [], minimums(swapped)) == optimum(3)
 }
 
@@ -3129,7 +3138,7 @@ expect {
 			initial = LayeredRank.initial_ranks(n, edges, spans)
 			forest = LayeredRank.tight_forest(n, edges, spans, initial.map(|r| r.to_i64_wrap()))
 			expected = LayeredRank.normalize(n, edges, LayeredRank.improve(n, edges, [], spans, forest.ranks, forest.tree))
-			LayeredRank.mesh_prefix_ranks(n, edges, spans) == Some(expected) and LayeredRank.rank(n, edges, [], spans) == expected
+			LayeredRank.mesh_prefix_ranks(n, edges, spans) == Some(expected) and LayeredGrid.rank(n, edges, [], spans) == Some(expected) and LayeredRank.rank(n, edges, [], spans) == expected
 		},
 	)
 }
