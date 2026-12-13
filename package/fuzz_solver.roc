@@ -58,6 +58,11 @@ test = |bytes| {
 	check(tied, indices.map(|i| { left: i, right: i - 1, gap }))
 	check(tied, indices.map(|i| { left: i - 1, right: i, gap }))
 	check(tied, indices.map(|i| { left: i, right: 0, gap: i.to_f64() / 2 }))
+	# Force varied gaps through the independent member-by-member path.
+	amount = |i| (1 + (bytes.get(i) ?? 0).to_f64()) / 100
+	check(tied, indices.map(|i| { left: i, right: i - 1, gap: amount(i) }))
+	check(tied, indices.map(|i| { left: i, right: 0, gap: amount(i) }))
+	check(vars, indices.map(|i| { left: i - 1, right: i, gap: amount(i) }))
 	Fuzz.keep
 }
 
@@ -67,6 +72,7 @@ target = Fuzz.target_with({
 	test,
 	show: Str.inspect,
 	examples: [
+		Fuzz.example({ name: "varying gaps at a hub", revision: "1", make: || [12, 121, 130, 119, 154, 139, 220, 185, 211, 199, 251, 250] }),
 		Fuzz.example({ name: "fractional chain", revision: "1", make: || [15, 0, 8, 2, 5, 0, 3] }),
 		Fuzz.example({ name: "overlapping merge boundaries", revision: "1", make: || [10, 9, 8, 6, 5, 3, 4, 7, 2, 1, 0, 55, 53, 74, 82, 48] }),
 		Fuzz.example({ name: "empty", revision: "1", make: || [] }),

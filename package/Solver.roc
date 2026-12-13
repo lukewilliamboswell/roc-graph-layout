@@ -25,9 +25,124 @@ Solver :: {}.{
 		}
 	}
 
-	# A uniform chain can merge in a single sweep, from either end.
+	# Sum every suffix of a list of positive gaps, adding from left to
+	# right in each suffix. Reassociating these sums would move nodes.
+	# Earlier suffixes stay at least as large as later ones. At a given
+	# exponent they enter and leave in order, once each. Within that
+	# range the floats are equally spaced, so an addition translates the
+	# whole queue by one integer distance, except for ties to even.
+	suffix_sums : List(F64) -> List(F64)
+	suffix_sums = |gaps| {
+		n = gaps.len()
+		# In a short repeating pattern, suffixes starting in the same
+		# phase share their entire prefix of rounded sums.
+		if n >= 16 {
+			for period in 1..<9.U64 {
+				var $same = True
+				for j in period..<n {
+					if gaps.get(j) != gaps.get(j - period) {
+						$same = False
+						break
+					}
+				}
+				if $same {
+					var $totals = List.repeat(0.F64, n)
+					for phase in 0..<period {
+						var $sum = 0.F64
+						var $slot = phase + (n - 1 - phase) // period * period
+						for j in phase..<n {
+							$sum = $sum + (gaps.get(j) ?? 0)
+							if j - phase + 1 == n - $slot {
+								$totals = $totals.set($slot, $sum) ?? []
+								if $slot < period {
+									break
+								}
+								$slot = $slot - period
+							}
+						}
+					}
+					return $totals
+				}
+			}
+		}
+		var $rows = gaps.map_with_index(|gap, i| { bits: gap.to_bits(), at: i + 1 })
+		width = 4503599627370496.U64
+		# The least unfinished exponent increases on every pass.
+		for _ in 0..<2047.U64 {
+			var $low = F64.infinity.to_bits()
+			for row in $rows {
+				if row.at < n {
+					$low = $low.min(row.bits)
+				}
+			}
+			if $low == F64.infinity.to_bits() {
+				break
+			}
+			start = $low.shr_zf_wrap(52) * width
+			stop = start + width
+			var $head = 0.U64
+			var $end = 0.U64
+			var $tied = 0.U64
+			var $shift = 0.U64
+			var $j = 0.U64
+			while $head < n {
+				while $head == $end and $head < n {
+					row = $rows.get($head) ?? crash "missing suffix"
+					if row.bits >= stop or row.at == n {
+						$head = $head + 1
+						$end = $head
+					} else {
+						$j = row.at
+						$shift = 0
+						break
+					}
+				}
+				# Store queue entries relative to the current translation.
+				while $end < n {
+					row = $rows.get($end) ?? crash "missing incoming suffix"
+					if $j == n or row.at != $j or row.bits >= stop {
+						break
+					}
+					$rows = $rows.set($end, { bits: row.bits.minus_wrap($shift), at: row.at }) ?? []
+					$end = $end + 1
+				}
+				gap = gaps.get($j) ?? 0.F64
+				while $head < $end {
+					row = $rows.get($head) ?? crash "missing active suffix"
+					before = row.bits.plus_wrap($shift)
+					after = (F64.from_bits(before) + gap).to_bits()
+					if after >= stop or $j == n {
+						# Crossing a power of two changes the spacing. Use the
+						# rounded addition itself, then resume at the next gap.
+						$rows = $rows.set($head, { bits: after, at: ($j + 1).min(n) }) ?? []
+						$head = $head + 1
+					} else {
+						change = after - before
+						$shift = $shift.plus_wrap(change)
+						# At a tie all older entries already have the same
+						# parity. Correct only arrivals since the last tie.
+						other = before.bitwise_xor(1)
+						if (F64.from_bits(other) + gap).to_bits() != other + change {
+							for k in $tied.max($head)..<$end {
+								item = $rows.get(k) ?? crash "missing rounded suffix"
+								old = item.bits.plus_wrap($shift).minus_wrap(change)
+								value = (F64.from_bits(old) + gap).to_bits()
+								$rows = $rows.set(k, { bits: value.minus_wrap($shift), at: item.at }) ?? []
+							}
+							$tied = $end
+						}
+						break
+					}
+				}
+				$j = $j + 1
+			}
+		}
+		$rows.map(|r| F64.from_bits(r.bits))
+	}
+
+	# A chain can merge in a single sweep, from either end.
 	# Verify every merge in solver order before committing. In a reverse
-	# chain each merge adds the same gap to all existing offsets. Compute
+	# chain each merge adds its gap to all existing offsets. Compute
 	# those sums just once, in the same order, even for fractional gaps.
 	chain : List({ position : F64, weight : F64 }), List(Constraint), List(F64) -> [Merged(List(F64)), General]
 	chain = |variables, rules, desired| {
@@ -47,6 +162,7 @@ Solver :: {}.{
 		if !F64.is_finite(gap) or gap <= 0 {
 			return General
 		}
+		var $uniform = True
 		var $end = root
 		var $weight = seed.weight
 		var $weighted = seed.weight * seed.position
@@ -54,7 +170,7 @@ Solver :: {}.{
 		var $distance = 0.F64
 		for rule in rules {
 			# Strictly monotone indices prove the next variable is new.
-			if rule.gap != gap or rule.left == rule.right or (rule.left < rule.right) != (first.left < first.right) {
+			if rule.gap <= 0 or !F64.is_finite(rule.gap) or rule.left == rule.right or (rule.left < rule.right) != (first.left < first.right) {
 				return General
 			}
 			current = if backward {
@@ -76,14 +192,15 @@ Solver :: {}.{
 			} else {
 				next.position - $position
 			}
-			if !(separation < gap) {
+			if !(separation < rule.gap) {
 				return General
 			}
+			$uniform = $uniform and rule.gap == gap
 			w = next.position * next.weight
 			if backward {
-				$weighted = w + $weighted - gap * $weight
+				$weighted = w + $weighted - rule.gap * $weight
 			} else {
-				$distance = $distance + gap
+				$distance = $distance + rule.gap
 				$weighted = $weighted + w - $distance * next.weight
 			}
 			$weight = $weight + next.weight
@@ -96,6 +213,14 @@ Solver :: {}.{
 			root
 		}
 		var $result = desired.set(start, base + 0.F64) ?? []
+		if backward and !$uniform {
+			offsets = Solver.suffix_sums(rules.map(|r| r.gap))
+			for j in 0..<rules.len() {
+				rule = rules.get(j) ?? crash "chain rule"
+				$result = $result.set(rule.right, base + (offsets.get(j) ?? 0)) ?? []
+			}
+			return Merged($result)
+		}
 		$distance = 0
 		for i in 0..<rules.len() {
 			index = if backward {
@@ -104,8 +229,97 @@ Solver :: {}.{
 				i
 			}
 			rule = rules.get(index) ?? crash "chain rule"
-			$distance = $distance + gap
+			$distance = $distance + rule.gap
 			$result = $result.set(rule.right, base + $distance) ?? []
+		}
+		Merged($result)
+	}
+
+	# Each rule brings a new leaf to the same center. Only the center's
+	# position is needed to test the next rule. Defer moving the leaves.
+	# A satisfied rule can stay out if it also holds after the sweep.
+	inward : List({ position : F64, weight : F64 }), List(Constraint), List(F64) -> [Merged(List(F64)), General]
+	inward = |variables, rules, desired| {
+		if rules.len() < 2 or rules.len() >= variables.len() {
+			return General
+		}
+		center = (rules.first() ?? crash "first rule").right
+		if (rules.get(1) ?? crash "second rule").right != center {
+			return General
+		}
+		hub = variables.get(center) ?? return General
+		var $weight = hub.weight
+		var $weighted = hub.weight * hub.position
+		var $position = hub.position
+		var $offset = 0.F64
+		var $smallest = F64.highest
+		var $largest = 0.F64
+		var $next = 0.U64
+		var $shifts = List.with_capacity(rules.len())
+		var $active = List.with_capacity(rules.len())
+		for rule in rules {
+			if rule.right != center or rule.left == center or rule.left < $next or rule.gap <= 0 or !F64.is_finite(rule.gap) {
+				return General
+			}
+			leaf = variables.get(rule.left) ?? return General
+			$next = rule.left + 1
+			if $position - leaf.position < rule.gap {
+				$smallest = $smallest.min(rule.gap)
+				$largest = $largest.max(rule.gap)
+				delta = rule.gap - $offset
+				if !F64.is_finite(delta) {
+					return General
+				}
+				$weighted = leaf.position * leaf.weight + $weighted - delta * $weight
+				$weight = leaf.weight + $weight
+				$offset = $offset + delta
+				$position = $weighted / $weight + $offset
+				if delta != 0 {
+					$shifts = $shifts.append(delta)
+				}
+				$active = $active.append($shifts.len())
+			} else {
+				$active = $active.append(0)
+			}
+		}
+		shifts = $shifts
+		# Each leaf needs only the shifts after its own merge. A
+		# constant gap usually leaves no such shifts. For mixed signs,
+		# bound the cost of replaying each distinct suffix directly.
+		tail = shifts.drop_first(1)
+		# If the merged gaps differ by at most a factor of two,
+		# Sterbenz's lemma makes every difference exact. The center
+		# takes each gap exactly and each leaf keeps the difference
+		# between the current gap and the gap at its own merge.
+		exact = $largest <= 2 * $smallest
+		offsets = if exact {
+			[]
+		} else if tail.all(|x| x > 0) {
+			Solver.suffix_sums(tail)
+		} else if tail.all(|x| x < 0) {
+			Solver.suffix_sums(tail.map(|x| 0 - x)).map(|x| 0 - x)
+		} else if tail.len() <= 32 * rules.len() // tail.len() {
+			tail.map_with_index(|_, i| tail.drop_first(i).fold(0.F64, |sum, x| sum + x))
+		} else {
+			return General
+		}
+		base = $weighted / $weight
+		var $result = desired.set(center, $position) ?? []
+		for i in 0..<rules.len() {
+			rule = rules.get(i) ?? crash "missing hub rule"
+			at = $active.get(i) ?? crash "missing leaf"
+			if at == 0 {
+				if $position - (desired.get(rule.left) ?? 0) < rule.gap {
+					return General
+				}
+			} else {
+				shift = if exact {
+					$offset - rule.gap
+				} else {
+					offsets.get(at - 1) ?? 0
+				}
+				$result = $result.set(rule.left, base + shift) ?? []
+			}
 		}
 		Merged($result)
 	}
@@ -334,6 +548,10 @@ Solver :: {}.{
 		}
 		ordered = Solver.order_constraints(constraints, desired)
 		match Solver.chain(variables, ordered, desired) {
+			Merged(result) => return result
+			General => {}
+		}
+		match Solver.inward(variables, ordered, desired) {
 			Merged(result) => return result
 			General => {}
 		}
@@ -758,4 +976,53 @@ expect {
 	shuffled = ids.map(|i| expected.get((157 * i) % 384) ?? crash "shuffled rule")
 	Solver.order_constraints(swapped, positions) == expected
 		and Solver.order_constraints(shuffled, positions) == expected
+}
+
+## A smaller gap can already be satisfied after earlier merges.
+## A self-pair forces the general solver to check each rule again.
+expect {
+	variables = [{ position: 0.F64, weight: 17.F64 }, { position: 0.2, weight: 8 }, { position: 0.4, weight: 23 / 3 }, { position: 0.6, weight: 16 }]
+	rules = [{ left: 0.U64, right: 1.U64, gap: 0.3.F64 }, { left: 1, right: 2, gap: 0.2 }, { left: 2, right: 3, gap: 0.1 }]
+	bits = |rs| Solver.project(variables, rs).map(|x| x.to_bits())
+	bits(rules) == bits(rules.append({ left: 0, right: 0, gap: 0.1 }))
+}
+
+## Keep both parities on ties and carry each suffix across changes
+## of exponent, including the transition from subnormal to normal.
+expect {
+	tiny = F64.from_bits(1)
+	half = F64.from_bits((970.U64).shl_wrap(52))
+	ids = List.repeat({}, 83).map_with_index(|_, i| i)
+	mixed = ids.map(|i| (i * 37 % 239 + 1).to_f64() / 100)
+	cases = [
+		[tiny, F64.from_bits(4503599627370495), tiny, tiny],
+		[half, half, 1, half, half, 0.5, 0.5, 2, half, half],
+		[F64.highest, F64.highest, 1, 1],
+		mixed,
+		ids.map(|i| (1 + i % 7).to_f64() / 10),
+	]
+	cases.all(
+		|gaps| {
+			sums = Solver.suffix_sums(gaps)
+			expected = gaps.map_with_index(|_, k| gaps.drop_first(k).fold(0.F64, |acc, x| acc + x))
+			sums.map(|x| x.to_bits()) == expected.map(|x| x.to_bits())
+		},
+	)
+}
+
+## Changed gaps at one center can move older leaves repeatedly.
+## Compare every position, including leaves that never joined.
+expect {
+	ids = List.repeat({}, 240).map_with_index(|_, i| i)
+	vars = List.repeat({ position: 0.F64, weight: 1.F64 }, 241)
+	[ids.map(|i| i.to_f64() / 10 + 0.1), ids.map(|i| (240 - i).to_f64() / 10), ids.map(|i| (100 + i * 37 % 100).to_f64() / 10)].all(
+		|gaps| {
+			rules = gaps.map_with_index(|gap, i| { left: i + 1, right: 0.U64, gap })
+			ref = Solver.project(vars, rules.append({ left: 0, right: 0, gap: 0.1 }))
+			match Solver.inward(vars, rules, List.repeat(0, vars.len())) {
+				Merged(actual) => actual.map(|x| x.to_bits()) == ref.map(|x| x.to_bits())
+				General => False
+			}
+		},
+	)
 }
