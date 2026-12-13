@@ -7,6 +7,7 @@ import LayeredFlow
 import LabelStrip
 import LayeredFlowImport
 import LayeredFlowInput
+import LayeredFlowRandom
 import LayeredFlowRoute
 import LayeredFlowLayers
 import LayeredFlowLabels
@@ -72,6 +73,8 @@ target = Star.suite(
 		["ordered", "reverse", "ties", "mixed", "ports", "disjoint", "nested", "shuffled", "opposed", "alternating", "crossing", "irregular", "interleaved", "clusters", "islands", "crowded", "bundles", "conflict", "branches"].map(lane_order),
 	).concat(
 		["partial", "touch", "unequal", "unbalanced", "critical", "dense", "dense bundles"].map(advancing_lanes),
+	).concat(
+		["bands", "opposing", "asymmetric", "separate", "staggered", "reversed"].map(mixed_lanes),
 	).concat(["ordered", "reverse", "ties", "equal", "mixed"].map(port_positions)).append(
 		Bench.workload({
 			name: "place and route independent copies",
@@ -354,6 +357,59 @@ lane_order = |kind| Bench.workload({
 	run: |segments| match LayeredFlowRoute.fan_dependencies(segments, 0.2, 4) {
 		Some(gap) => gap.deps.len()
 		None => LayeredFlowRoute.dependencies(segments, 0.2, 4).gap.deps.len()
+	},
+})
+
+# Give opposite directions different counts at the two ends.
+# The 157 stride permutes each power-of-two ladder in source order.
+mixed_lanes : Str -> Target
+mixed_lanes = |kind| Bench.workload({
+	name: "lane dependencies mixed ${kind}",
+	max_growth: Linear,
+	cases: [512.U64, 1024, 2048, 4096, 8192, 16384],
+	setup: |n| LayeredFlowRoute.upto(n).map(
+		|i| {
+			x = 157 * i % n
+			a = (8 * x).to_f64()
+			y = if kind == "reversed" {
+				n - 1 - x
+			} else {
+				x
+			}
+			b = (16 * n + 8 * y).to_f64()
+			rising = if kind == "separate" {
+				x >= n // 2
+			} else {
+				x % 2 == 1
+			}
+			(left, right) = match kind {
+				"bands" => (x % 2 == 1, x % 2 == 1)
+				"asymmetric" => (False, True)
+				"staggered" => (x % 2 == 1, x % 2 == 0)
+				_ => (x % 3 == 1, x % 3 == 1)
+			}
+			low = if left {
+				[a, a + 1]
+			} else {
+				[a]
+			}
+			high = if right {
+				[b - 1, b]
+			} else {
+				[b]
+			}
+			LayeredFlowRoute.with_extent(
+				if rising {
+					{ ..LayeredFlowRoute.no_segment, incoming: low, outgoing: high }
+				} else {
+					{ ..LayeredFlowRoute.no_segment, incoming: high, outgoing: low }
+				},
+			)
+		},
+	),
+	run: |segs| match LayeredFlowRoute.lane_dependencies(segs, 0.2, 4, LayeredFlowRandom.from_seed(1)) {
+		Some(done) => done.gap.deps.len()
+		None => crash "mixed port benchmark fell back to pair scoring"
 	},
 })
 

@@ -72,7 +72,7 @@ check_port_groups : List(U8) -> {}
 check_port_groups = |bytes| {
 	byte = |i| (bytes.get(i) ?? 0).to_u64()
 	n = 3 + byte(0) % 10
-	mode = byte(1) % 12
+	mode = byte(1) % 16
 	segs = LayeredFlowRoute.upto(n).map(
 		|i| {
 			stride = if mode == 0 {
@@ -82,12 +82,14 @@ check_port_groups = |bytes| {
 			}
 			a = if mode == 9 {
 				i.to_f64() / 8
-			} else if mode >= 7 {
+			} else if mode >= 7 and mode < 12 {
 				(2 * i).to_f64()
 			} else {
 				(stride * i).to_f64()
 			}
-			j = if mode == 0 or mode >= 5 {
+			j = if mode == 13 {
+				n - 1 - i
+			} else if mode == 0 or (mode >= 5 and mode != 15) {
 				i
 			} else {
 				(i + byte(2 + i)) % n
@@ -102,17 +104,21 @@ check_port_groups = |bytes| {
 			} else {
 				1.F64
 			}
-			low = if mode == 2 or (mode >= 5 and mode != 8 and mode != 11) {
+			low = if mode >= 12 {
+				List.repeat({}, 1 + byte(2 + i) % 3).map_with_index(|_, k| a + k.to_f64())
+			} else if mode == 2 or (mode >= 5 and mode != 8 and mode != 11) {
 				[a]
 			} else {
 				[a, a + width]
 			}
-			high = if mode == 3 or (mode >= 5 and mode != 8 and mode != 11) {
+			high = if mode >= 12 {
+				List.repeat({}, 1 + byte(26 + i) % 3).map_with_index(|_, k| b - k.to_f64()).rev()
+			} else if mode == 3 or (mode >= 5 and mode != 8 and mode != 11) {
 				[b]
 			} else {
 				[b - width, b]
 			}
-			opposed = mode == 1 or mode >= 4
+			opposed = mode == 1 or (mode >= 4 and mode != 14)
 			LayeredFlowRoute.with_extent(
 				if opposed and byte(14 + i) % 2 == 1 {
 					{ ..LayeredFlowRoute.no_segment, incoming: low, outgoing: high }
@@ -122,21 +128,31 @@ check_port_groups = |bytes| {
 			)
 		},
 	)
-	threshold = if mode >= 10 {
+	threshold = if mode >= 10 and mode < 12 {
 		n.to_f64() / 3
 	} else if mode == 4 {
 		8.F64
 	} else {
 		4.F64
 	}
-	match LayeredFlowRoute.fan_dependencies(segs, 0.2, threshold) {
+	seed = LayeredFlowRandom.from_seed(byte(41).to_i64_wrap() - 127)
+	match LayeredFlowRoute.lane_dependencies(segs, 0.2, threshold, seed) {
 		None => {}
-		Some(fan) => {
-			full = LayeredFlowRoute.dependencies(segs, 0.2, threshold)
-			seed = LayeredFlowRandom.from_seed(1)
-			(random, removed) = LayeredFlowRoute.detect_cycles(full.gap, False, seed)
-			kept = LayeredFlowRoute.upto(full.gap.deps.len()).keep_if(|i| !removed.contains(i)).map(|i| full.gap.deps.get(i) ?? crash "missing dependency")
-			if LayeredFlowRoute.detect_cycles(full.gap, True, seed) != (seed, []) or random != seed or LayeredFlowRoute.number(segs, fan.deps) != LayeredFlowRoute.number(segs, kept) {
+		Some(done) => {
+			full = LayeredFlowRoute.dependencies(segs, 0.2, threshold).gap
+			(random, removed) = LayeredFlowRoute.detect_cycles(full, False, seed)
+			var $deps = full.deps
+			for k in removed {
+				d = $deps.get(k) ?? crash "missing reversed dependency"
+				fixed = if d.weight == 0 {
+					{ ..d, alive: False }
+				} else {
+					{ ..d, source: d.target, target: d.source }
+				}
+				$deps = $deps.set(k, fixed) ?? []
+			}
+			expected = LayeredFlowRoute.number(segs, $deps.keep_if(|d| d.alive))
+			if LayeredFlowRoute.detect_cycles(full, True, seed) != (seed, []) or random != done.random or LayeredFlowRoute.detect_cycles(done.gap, False, random) != (random, []) or LayeredFlowRoute.number(segs, done.gap.deps) != expected {
 				crash "condensed dependencies changed a lane or the random state"
 			}
 			{}
@@ -177,6 +193,7 @@ test! = |bytes| {
 
 target = Fuzz.target_with!({
 	examples: [
+		Fuzz.example({ name: "opposing mixed port counts", revision: "1", make: || [5, 12, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 1, 0, 1, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 1] }),
 		Fuzz.example({ name: "crowded groups on both sides", revision: "1", make: || [5, 0] }),
 		Fuzz.example({ name: "opposing multi-port lanes", revision: "1", make: || [3, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 1] }),
 		Fuzz.example({ name: "nested branches", revision: "1", make: || [2, 2, 4, 2, 0, 3, 1] }),

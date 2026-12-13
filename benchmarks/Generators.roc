@@ -767,6 +767,8 @@ Generators := [].{
 							},
 						}
 					}
+					"pile_mixed_nine" => { width: 12 + (i % 9).to_f64(), height: 20 - (i % 9).to_f64() }
+					"pile_mixed_fifteen" => { width: 12 + (i % 15).to_f64(), height: 26 - (i % 15).to_f64() }
 					"pile_mixed" => { width: 12 + (i % 7).to_f64(), height: 18 - (i % 7).to_f64() }
 					"pile_alternating" => if i % 2 == 0 {
 						{ width: 12, height: 18 }
