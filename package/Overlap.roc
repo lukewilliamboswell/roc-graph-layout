@@ -1503,15 +1503,11 @@ Nearby :: {}.{
 		var $result = List.with_capacity(n)
 		var $offsets = List.repeat(0.F64, n)
 		var $start = 0.U64
-		var $previous = 0 - F64.infinity
-		var $earlier = $previous
+		var $peak = 0 - F64.infinity
+		var $budget = 16 * n
 		while $start < n {
 			var $end = $start + 1
 			var $sum = at($start).y
-			var $low = $sum
-			var $high = $sum
-			var $rest = F64.infinity
-			var $before = $earlier
 			var $left = $start
 			while $left < $end {
 				var $looking = True
@@ -1523,11 +1519,11 @@ Nearby :: {}.{
 						$sum / weight + ($offsets.get($left) ?? 0)
 					}
 					next = at($end).y
-					if next - value < step($left, $end) {
+					if next - value < step($left, $end) and linked($left, $end) {
 						last = $end - 1
 						# The triggering pair and the pair determining
 						# the offset must both have vertical rules.
-						if !linked($left, $end) or !linked(last, $end) {
+						if !linked(last, $end) {
 							return General
 						}
 						delta = ($offsets.get(last) ?? 0) + step(last, $end)
@@ -1541,33 +1537,22 @@ Nearby :: {}.{
 						if !F64.is_finite(base) or !F64.is_finite(base + delta) {
 							return General
 						}
-						$low = $low.min(base)
-						$rest = $rest.min(next).min(base + ($offsets.get($start + 1) ?? 0))
-						$before = $before.max($high).max(base + ($offsets.get(last) ?? 0))
-						$high = $high.max(next).max(base + delta)
 						$end = $end + 1
 					} else {
-						# No farther singleton can merge on this row.
-						if $end + 1 < n and at($end + 1).y - value < bound {
-							return General
+						# The next singleton can be in another column.
+						# Check every farther singleton still in reach.
+						var $j = $end + 1
+						while $j < n and at($j).y - value < bound {
+							if $budget == 0 or (linked($left, $j) and at($j).y - value < step($left, $j)) {
+								return General
+							}
+							$budget = $budget - 1
+							$j = $j + 1
 						}
 						$looking = False
 					}
 				}
 				$left = $left + 1
-			}
-			# Every intermediate position must clear the previous
-			# block, including the final forward correction.
-			# At a cut, the closest two centers can need less
-			# room than the tallest pair. All other pairs still
-			# have to clear the full bound.
-			if $start > 0 {
-				adjacent = step($start - 1, $start)
-				if $low - $previous < adjacent or $low <= $previous + adjacent
-					or $low - $earlier < bound or $low <= $earlier + bound
-					or $rest - $previous < bound or $rest <= $previous + bound {
-					return General
-				}
 			}
 			base = $sum / ($end - $start).to_f64()
 			var $older = 0 - F64.infinity
@@ -1577,20 +1562,45 @@ Nearby :: {}.{
 				var $y = point.y
 				if $end > $start + 1 {
 					$y = base + ($offsets.get(i) ?? 0)
-					if i > $start {
-						required = $last + step(i - 1, i)
-						if $older + bound > required {
+				}
+				# In the first sweep every rule from an earlier block
+				# was checked against this box as a singleton. Those
+				# rules are next visited with both blocks complete.
+				# Compare the new position with corrected predecessors,
+				# which also bound their uncorrected positions.
+				var $j = $start
+				while $j > 0 {
+					$j = $j - 1
+					previous = $offsets.get($j) ?? crash "prior maximum"
+					if $y - previous >= bound and $y > previous + bound {
+						break
+					}
+					if $budget == 0 {
+						return General
+					}
+					$budget = $budget - 1
+					if linked($j, i) {
+						p = $result.get($j) ?? crash "earlier column point"
+						distance = step($j, i)
+						if $y - p.y < distance or $y <= p.y + distance {
 							return General
 						}
-						$y = $y.max(required)
 					}
 				}
+				if i > $start {
+					required = $last + step(i - 1, i)
+					if $older + bound > required {
+						return General
+					}
+					$y = $y.max(required)
+				}
+				# Reuse finished offsets for prefix maxima.
+				$peak = $peak.max($y)
+				$offsets = $offsets.set(i, $peak) ?? []
 				$older = $last
 				$last = $y
 				$result = $result.append({ ..point, y: $y })
 			}
-			$earlier = $before.max($older).max($previous)
-			$previous = $high.max($last)
 			$start = $end
 		}
 		Projected($result)
@@ -2365,10 +2375,11 @@ Sparse :: {}.{
 			}
 		}
 		# Charge each scan of targets, offsets and corrections
-		# to the same linear budget. Negative offsets denote
-		# singletons. All accepted offsets start at zero or more.
+		# to the same linear budget. A singleton has no offset.
+		# A merged member can fall on either side of the origin.
 		var $budget = 32 * n
-		var $offsets = List.repeat(-1.F64, n).set(0, 0) ?? []
+		missing = 0 - F64.infinity
+		var $offsets = List.repeat(missing, n).set(0, 0) ?? []
 		var $prefix = List.repeat(0.F64, n)
 		var $count = 1.U64
 		var $sum = at(0).y
@@ -2381,13 +2392,12 @@ Sparse :: {}.{
 			}
 			var $left = $offsets.get(i) ?? crash "band left"
 			var $next = $first
-			if $left < 0 {
+			if $left == missing {
 				if $last <= i {
 					return General
 				}
 				# This left singleton must join the existing block
-				# before reaching any other singleton. Accept only
-				# an unchanged origin for the previous offsets.
+				# before reaching any other singleton.
 				var $delta = 0 - F64.infinity
 				var $hit = n
 				for k in (i + 1)..<($last + 1) {
@@ -2397,7 +2407,7 @@ Sparse :: {}.{
 					$budget = $budget - 1
 					if linked(i, k) {
 						t = $offsets.get(k) ?? crash "band target"
-						if t < 0 {
+						if t == missing {
 							if $hit == n {
 								return General
 							}
@@ -2409,10 +2419,31 @@ Sparse :: {}.{
 						}
 					}
 				}
-				if $hit == n or $delta != 0 {
+				if $hit == n {
 					return General
 				}
-				$sum = at(i).y + $sum
+				# When the singleton becomes the new origin, add the
+				# shift to each member separately to preserve rounding.
+				# The prefix maxima stop just before this singleton.
+				if $delta != 0 {
+					if $last + 1 > $budget {
+						return General
+					}
+					$budget = $budget - ($last + 1)
+					var $peak = missing
+					for k in 0..<($last + 1) {
+						offset = $offsets.get(k) ?? crash "band member"
+						if offset != missing {
+							shifted = offset + $delta
+							$offsets = $offsets.set(k, shifted) ?? []
+							if k < i {
+								$peak = $peak.max(shifted)
+								$prefix = $prefix.set(k, $peak) ?? []
+							}
+						}
+					}
+				}
+				$sum = at(i).y + $sum - $delta * $count.to_f64()
 				$count = $count + 1
 				$left = 0
 				$offsets = $offsets.set(i, 0) ?? []
@@ -2428,7 +2459,7 @@ Sparse :: {}.{
 				if at(j).y - ($sum / $count.to_f64() + $left) >= step {
 					break
 				}
-				if ($offsets.get(j) ?? 0) < 0 and linked(i, j) {
+				if ($offsets.get(j) ?? missing) == missing and linked(i, j) {
 					$violated = $violated or at(j).y - at(i).y < step - tolerance
 					var $before = j
 					var $best = 0 - F64.infinity
@@ -2442,7 +2473,7 @@ Sparse :: {}.{
 							break
 						}
 						v = $offsets.get($before) ?? crash "earlier offset"
-						if v >= 0 and linked($before, j) {
+						if v != missing and linked($before, j) {
 							$best = $best.max(v)
 						}
 					}
@@ -2453,7 +2484,7 @@ Sparse :: {}.{
 					$last = $last.max(j)
 				}
 			}
-			while $first < n and ($offsets.get($first) ?? -1) >= 0 {
+			while $first < n and ($offsets.get($first) ?? missing) != missing {
 				value = ($prefix.get($first - 1) ?? 0).max($offsets.get($first) ?? 0)
 				$prefix = $prefix.set($first, value) ?? []
 				$first = $first + 1
@@ -3894,4 +3925,47 @@ expect {
 	Sparse.staggered(moved, sizes, 1, 1e-9) == Projected(expected)
 		and Overlap.remove(points, sizes, 1) == expected
 		and Sparse.staggered(moved.rev(), sizes, 1, 1e-9) == General
+}
+
+## A single band can produce several blocks with overlapping
+## vertical spans. Tighter spacing can join them into one block
+## whose origin changes twice. Compare both paths with every rule.
+expect {
+	ids = List.repeat(0, 60).map_with_index(|_, i| i)
+	sizes = List.repeat({ width: 24.F64, height: 16.F64 }, ids.len())
+	bits = |ps| ps.map(|p| (p.x.to_bits(), p.y.to_bits()))
+	[(3.U64, 10.1.F64, 1.F64, True), (3, 10.1, 0.9, True), (4, 10.1, 1, False), (3, 11.4, 1, False)].all(
+		|(columns, spacing, gap, staggered)| {
+			points = ids.map(|i| { x: (i % columns).to_f64() * 15, y: i.to_f64() * spacing - 23.1 })
+			var $rules = []
+			for i in ids {
+				x = (points.get(i) ?? crash "left member").x
+				for j in ids.drop_first(i + 1) {
+					other = points.get(j) ?? crash "right member"
+					if (other.x - x).abs() < 24 + gap - 1e-9 {
+						$rules = $rules.append({ left: i, right: j, gap: 16 + gap })
+					}
+				}
+			}
+			expected = bits(Nearby.vertical(points, $rules, ids))
+			result = if staggered {
+				Sparse.staggered(points, sizes, gap, 1e-9)
+			} else {
+				Nearby.ordered(points, sizes, gap, 1e-9)
+			}
+			match result {
+				Projected(actual) => bits(actual) == expected and bits(Overlap.remove(points, sizes, gap)) == expected
+				General => False
+			}
+		},
+	)
+}
+
+## The second pair can push the third box into the first pair.
+## Leave that merge for the next sweep of the general solver.
+expect {
+	points = [0.F64, 9, 20, 25].map(|y| { x: 0.F64, y })
+	sizes = List.repeat({ width: 20.F64, height: 10.F64 }, points.len())
+	Nearby.ordered(points, sizes, 0, 1e-9) == General
+		and Overlap.remove(points, sizes, 0).map(|p| p.y) == [-1.5, 8.5, 18.5, 28.5]
 }
