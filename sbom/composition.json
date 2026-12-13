@@ -1,0 +1,189 @@
+{
+  "profile": "blueprint-spdx-3.0-v2",
+  "contact": "https://github.com/lukewilliamboswell/roc-graph-layout/issues",
+  "inputs": {
+    "program:roc-stable:x86_64-linux": "Runs the packaging scripts.",
+    "program:roc-stable:aarch64-linux": "Release builds run on x86_64-linux.",
+    "program:roc-stable:aarch64-darwin": "Release builds run on x86_64-linux.",
+    "program:zig:x86_64-linux": "Builds the benchmark host only.",
+    "program:zig:aarch64-linux": "Release builds run on x86_64-linux.",
+    "program:zig:aarch64-darwin": "Release builds run on x86_64-linux.",
+    "program:roc-docs:x86_64-linux": "Only the PDF uses this renderer.",
+    "program:roc-docs:aarch64-linux": "Release builds run on x86_64-linux.",
+    "program:roc-docs:aarch64-darwin": "Release builds run on x86_64-linux.",
+    "program:roc-policy:x86_64-linux": "Checks repository policy only.",
+    "program:roc-policy:aarch64-linux": "Release builds run on x86_64-linux.",
+    "program:roc-policy:aarch64-darwin": "Release builds run on x86_64-linux.",
+    "roc-package:7brgwR8YUqfeGrkdfF1V4GPPN7DnP7ftqub9KcrTEZtr": "Provides the platform used by the packaging scripts.",
+    "build-source:roc-7brgwR8YUqfeGrkdfF1V4GPPN7DnP7ftqub9KcrTEZtr": "Provides the platform used by the packaging scripts.",
+    "task:check": "This task does not supply release artifact contents.",
+    "task:policy": "This task does not supply release artifact contents.",
+    "task:star": "This task does not supply release artifact contents.",
+    "task:examples": "This task does not supply release artifact contents.",
+    "task:check-version": "This task does not supply release artifact contents.",
+    "task:bundle": "The task invokes the reviewed packaging tools.",
+    "task:package-examples": "The task invokes the reviewed packaging tools.",
+    "task:test-bundle": "This task does not supply release artifact contents.",
+    "task:package-docs": "The task invokes the reviewed packaging tools.",
+    "task:release-notes": "This task does not supply release artifact contents.",
+    "task:site": "This task does not supply release artifact contents.",
+    "task:serve": "This task does not supply release artifact contents.",
+    "task:bench": "This task does not supply release artifact contents.",
+    "task:editor-e2e": "This task does not supply release artifact contents.",
+    "task:tooling-version": "This task does not supply release artifact contents."
+  },
+  "components": {
+    "stable": {
+      "name": "Roc",
+      "version": "0.1.0",
+      "license": "UPL-1.0",
+      "origin": "program:roc-stable:x86_64-linux",
+      "kind": "application",
+      "gap": "Roc 0.1.0 releases provide no supplier SBOM for the Linux compiler archive.",
+      "contact": "https://github.com/roc-lang/roc/issues",
+      "producer": "Organization: Roc"
+    },
+    "basic-cli": {
+      "name": "basic-cli",
+      "version": "0.28.1",
+      "license": "UPL-1.0",
+      "download": "https://github.com/roc-lang/basic-cli/releases/download/0.28.1/7brgwR8YUqfeGrkdfF1V4GPPN7DnP7ftqub9KcrTEZtr.tar.zst",
+      "sha256": "aabb4b24baca04f86607b644be9f4ec8ff373de131b9aea909e2ec722e908356",
+      "gap": "The platform bundle includes native host code without a reviewed transitive inventory.",
+      "producer": "Organization: Roc"
+    },
+    "legacy-http": {
+      "name": "http",
+      "version": "1.0.0",
+      "download": "https://github.com/roc-lang/http/releases/download/1.0.0/6ZUwqYhCS8PU9Mo6MF7oV82ET2o7KYb57CLKDq4cq4sS.tar.zst",
+      "sha256": "e9efaa950e72f6f76cdf6eaf00424572fa69b04ba612732357ac0453678f02b4",
+      "producer": "Organization: Roc"
+    },
+    "nightly": {
+      "name": "Roc nightly",
+      "kind": "application",
+      "target": "x86_64-linux",
+      "license": "UPL-1.0",
+      "gap": "The nightly compiler archive has no reviewed inventory of embedded libraries.",
+      "producer": "Organization: Roc"
+    },
+    "roc-docs": {
+      "name": "roc-docs",
+      "version": "tools-0.14.0",
+      "license": "UPL-1.0",
+      "origin": "program:roc-docs:x86_64-linux",
+      "kind": "application",
+      "gap": "The tools-0.14.0 release provides no supplier SBOM for this renderer executable.",
+      "contact": "https://github.com/lukewilliamboswell/roc-automation/issues",
+      "producer": "Person: Luke Boswell"
+    },
+    "layout": {
+      "name": "roc-graph-layout",
+      "license": "UPL-1.0",
+      "producer": "Person: Luke Boswell",
+      "copyright": "Copyright \u00a9 2026 Luke Boswell and subsequent roc-graph-layout authors <https://github.com/lukewilliamboswell/roc-graph-layout/graphs/contributors>"
+    },
+    "mermaid": {
+      "name": "roc-graph-layout Mermaid",
+      "license": "UPL-1.0",
+      "producer": "Person: Luke Boswell",
+      "copyright": "Copyright \u00a9 2026 Luke Boswell and subsequent roc-graph-layout authors <https://github.com/lukewilliamboswell/roc-graph-layout/graphs/contributors>"
+    },
+    "roc-font": {
+      "name": "roc-font",
+      "version": "0.3.0",
+      "license": "UPL-1.0 AND OFL-1.1 AND Unicode-3.0",
+      "download": "https://github.com/lukewilliamboswell/roc-font/releases/download/0.3.0/2ofTgesjS6payq9QQBJF3azSxoDW4EEjmvLVYDC8xJN8.tar.zst",
+      "sha256": "7f007de06031413bb02f1fb33b50f1c3d80fe29611827e1976899fbfca95fdcc",
+      "gap": "The bundle includes typefaces and Unicode data without a reviewed component inventory.",
+      "producer": "Person: Luke Boswell"
+    },
+    "inter-regular": {
+      "name": "Inter Regular",
+      "kind": "file",
+      "version": "v4.1",
+      "license": "OFL-1.1",
+      "copyright": "Copyright (c) 2016 The Inter Project Authors (https://github.com/rsms/inter)",
+      "modified": "PDF font subset embedded by roc-docs from the roc-font 0.2.2 distribution.",
+      "identity": "urn:roc-graph-layout:manual:subset:inter-regular:40d692fce188e4471e2b3cba937be967878f631ad3ebbbdcd587687c7ebe0c82",
+      "download": "NOASSERTION",
+      "source_refs": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/rsms/inter/tree/e3a3d4c57d5ecc01453a575621882a384c1995a3"
+        },
+        {
+          "type": "source-distribution",
+          "url": "https://github.com/lukewilliamboswell/roc-font/releases/download/0.2.2/ANMZU7M32nj7s2pKZnbjHpzsJjJSMFNoYMdEFa6KYo8Z.tar.zst"
+        }
+      ]
+    },
+    "inter-bold": {
+      "name": "Inter Bold",
+      "kind": "file",
+      "version": "v4.1",
+      "license": "OFL-1.1",
+      "copyright": "Copyright (c) 2016 The Inter Project Authors (https://github.com/rsms/inter)",
+      "modified": "PDF font subset embedded by roc-docs from the roc-font 0.2.2 distribution.",
+      "identity": "urn:roc-graph-layout:manual:subset:inter-bold:288316099b1e0a47a4716d159098005eef7c0066921f34e3200393dbdb01947f",
+      "download": "NOASSERTION",
+      "source_refs": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/rsms/inter/tree/e3a3d4c57d5ecc01453a575621882a384c1995a3"
+        },
+        {
+          "type": "source-distribution",
+          "url": "https://github.com/lukewilliamboswell/roc-font/releases/download/0.2.2/ANMZU7M32nj7s2pKZnbjHpzsJjJSMFNoYMdEFa6KYo8Z.tar.zst"
+        }
+      ]
+    },
+    "merriweather-bold": {
+      "name": "Merriweather Bold",
+      "kind": "file",
+      "version": "4.009",
+      "license": "OFL-1.1",
+      "copyright": "Copyright 2020 The Merriweather Project Authors (https://github.com/EbenSorkin/Merriweather4) with Reserved Font Name \"Merriweather\".",
+      "modified": "PDF font subset embedded by roc-docs from the roc-font 0.2.2 distribution.",
+      "identity": "urn:roc-graph-layout:manual:subset:merriweather-bold:0fc19159c0884ae7798e829db374c3c3e6089088add6d4dcf7b1cd3f2be025b0",
+      "download": "NOASSERTION",
+      "source_refs": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/EbenSorkin/Merriweather4/tree/e586023aa0fe1dba9a7d4ec80fa8b9e546cb7ecf"
+        },
+        {
+          "type": "source-distribution",
+          "url": "https://github.com/lukewilliamboswell/roc-font/releases/download/0.2.2/ANMZU7M32nj7s2pKZnbjHpzsJjJSMFNoYMdEFa6KYo8Z.tar.zst"
+        }
+      ]
+    },
+    "fira-code-regular": {
+      "name": "Fira Code Regular",
+      "kind": "file",
+      "version": "6.2",
+      "license": "OFL-1.1",
+      "copyright": "Copyright (c) 2014, The Fira Code Project Authors (https://github.com/tonsky/FiraCode)",
+      "modified": "PDF font subset embedded by roc-docs from the roc-font 0.2.2 distribution.",
+      "identity": "urn:roc-graph-layout:manual:subset:fira-code-regular:5992ab9640e2df491b2f609467b1de60e8bc39b2c28db184342a0592d98f6117",
+      "download": "NOASSERTION",
+      "source_refs": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/tonsky/FiraCode/tree/eee6db993696aba61ff4eef03698e2987d79910c"
+        },
+        {
+          "type": "source-distribution",
+          "url": "https://github.com/lukewilliamboswell/roc-font/releases/download/0.2.2/ANMZU7M32nj7s2pKZnbjHpzsJjJSMFNoYMdEFa6KYo8Z.tar.zst"
+        }
+      ]
+    }
+  },
+  "platform_dependencies": {
+    "legacy-http": "The verified basic-cli platform declares this HTTP package."
+  },
+  "dependencies": {
+    "stable": "Roc 0.1.0 runs the packaging scripts.",
+    "basic-cli": "The packaging scripts use basic-cli as their platform."
+  }
+}

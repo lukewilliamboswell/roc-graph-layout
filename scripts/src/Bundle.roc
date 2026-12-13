@@ -53,7 +53,7 @@ Bundle := [].{
 				main = Path.join(staged, "main.roc")
 				Path.write_utf8!(main, Headers.with_dependency(Path.read_utf8!(main)?, Release.shorthand, layout_url)?)?
 				cache = Path.join(temporary, "cache")
-				admit_example_sources!(cache)?
+				admit_sources!(cache, Packages)?
 				server = Loopback.start!([layout], version)?
 				served = Loopback.url(server, layout)?
 				Script.info!("SERVE", "${served} in place of ${layout_url}")?
@@ -199,8 +199,9 @@ bundle! = |roc, directory, output, kind|
 	)
 
 check_pair_and_examples! = |roc, bundles, unpacked, server, probe, cache| {
-	admit_example_sources!(cache)?
-	layout = ["--replace-dep", OsStr.from_str(unpacked.urls.layout), OsStr.from_str(Loopback.url(server, bundles.layout)?)]
+	admit_sources!(cache, Examples)?
+	# Check each consumer from source, as the archive launcher does.
+	layout = ["--no-cache", "--replace-dep", OsStr.from_str(unpacked.urls.layout), OsStr.from_str(Loopback.url(server, bundles.layout)?)]
 	mermaid = ["--replace-dep", OsStr.from_str(unpacked.urls.mermaid), OsStr.from_str(Loopback.url(server, bundles.mermaid)?)]
 	Script.info!("SERVE", "${server.base} in place of ${unpacked.urls.layout} and ${unpacked.urls.mermaid}")?
 	# Roc must fetch both candidate bundles from the server into this fresh cache.
@@ -255,7 +256,7 @@ check_conflict_control! = |roc, bundles, urls, version, probe, temporary| {
 	}
 	aliases = $aliases
 	cache = Path.join(temporary, "conflict-cache")
-	admit_example_sources!(cache)?
+	admit_sources!(cache, Packages)?
 	server = Loopback.start!(aliases.map(|(file, _)| file), version)?
 	var $replacements = []
 	for (file, url) in aliases {
@@ -276,7 +277,12 @@ entry_point! = |bundle| {
 	Str.from_utf8(bytes).map_err(|_| BundleEntryPointNotUtf8(Path.display(bundle)))
 }
 
-# Each deliberately fresh cache admits the unchanged example dependencies from
-# verified raw archives. No source tree, .deps sidecar or compiled state is copied.
-admit_example_sources! = |cache|
-	Script.command("python3").run!(["scripts/admit_release_sources.py", "seed", "--source", "font", "--source", "basic-cli", "--source", "legacy-http", "--cache-root", Path.to_os_str(cache)])
+# Mermaid depends on the font package. Only executable examples also
+# need the CLI platform and its HTTP dependency in their fresh cache.
+admit_sources! = |cache, consumer| {
+	sources = match consumer {
+		Packages => ["--source", "font"]
+		Examples => ["--source", "font", "--source", "basic-cli", "--source", "legacy-http"]
+	}
+	Script.command("python3").run!(["scripts/admit_release_sources.py", "seed"].concat(sources).concat(["--cache-root", Path.to_os_str(cache)]))
+}

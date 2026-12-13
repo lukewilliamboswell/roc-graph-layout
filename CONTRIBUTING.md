@@ -74,6 +74,22 @@ The script checks Font, basic-cli and the HTTP dependency declared by the
 verified basic-cli archive. Roc verifies bundle names and paths when
 unpacking. A changed archive or inventory fails the check.
 
+## Check release inventories
+
+Each bundle, ZIP and PDF has its own software bill of materials. Update
+[the components](sbom/composition.json) when dependencies change and
+[each file's relationships](sbom/subjects.json) when packaging changes.
+Run `python3 -m unittest discover -s tests -p test_release_sbom.py` with
+Python 3.11 or later, Bash and jq. In a release dry run, inspect the candidate's
+`.sbom-manifest.json` files and the coverage gaps in its inventories.
+Compiler and platform internals and embedded PDF subsets have incomplete
+coverage.
+
+The shared actions bind each inventory to the finished file. The archive
+test and publisher verify the same files against the producing commit and
+build attempt. Only publication requests GitHub attestations. The transfer
+record `dist/sbom-evidence.json` stays in the workflow artifact.
+
 ## Reuse verified tooling
 
 Hosted jobs verify the compiler archive and Blueprint tools before reuse.
