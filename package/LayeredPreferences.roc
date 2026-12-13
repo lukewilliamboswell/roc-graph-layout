@@ -15,8 +15,10 @@ LayeredPreferences :: {}.{
 		var $end = List.repeat(node_count, node_count)
 		var $stack = List.with_capacity(node_count)
 		var $count = 0.U64
+		var $roots = 0.U64
 		for root in order {
 			if ($first.get(root) ?? 0) == node_count {
+				$roots = $roots + 1
 				$stack = $stack.append(Visit(root))
 				while !$stack.is_empty() {
 					frame = $stack.last() ?? crash "precedence forest"
@@ -39,7 +41,7 @@ LayeredPreferences :: {}.{
 				}
 			}
 		}
-		{ first: $first, end: $end }
+		{ first: $first, end: $end, roots: $roots }
 	}
 
 	## Nodes with the same DFS subtree end form a chain. With at
@@ -481,25 +483,25 @@ LayeredPreferences :: {}.{
 					return accepted
 				}
 				None => {
-					# A subtree covering one more node than there are
-					# hard rules uses all of them as discovery edges.
-					# With a single preferred path, defer untouched branches.
-					# Otherwise keep branches together in discovery order.
-					# Keep independent trees in topological queue order
-					# to avoid repeatedly moving entire runs of pairs.
-					one_tree = hard.any(
+					# Each DFS root accounts for one vertex and every
+					# other vertex has one discovery edge. When these
+					# account for all hard rules, every component is a
+					# directed tree and we can defer untouched branches.
+					if path and forest.roots + hard.len() == node_count {
+						$defer_children = True
+						List.repeat({ pos: preferred.len() + 1, seen: 0.U64 }, node_count)
+					} else if !path and hard.any(
 						|e| {
 							start = forest.first.get(e.before) ?? crash "missing subtree"
 							end = forest.end.get(e.before) ?? crash "missing subtree"
 							end - start == hard.len() + 1
 						},
-					)
-					if one_tree and path {
-						$defer_children = True
-						List.repeat({ pos: preferred.len() + 1, seen: 0.U64 }, node_count)
-					} else if one_tree {
+					) {
+						# One subtree uses every hard rule. Keep its branches together.
 						forest.first.map(|i| { pos: i * stride + preferred.len(), seen: 0.U64 })
 					} else {
+						# Keep independent trees in topological queue order
+						# to avoid repeatedly moving entire runs of pairs.
 						var $initial = List.repeat({ pos: 0.U64, seen: 0.U64 }, node_count)
 						for i in 0..<order.len() {
 							v = order.get(i) ?? crash "missing vertex"
@@ -616,28 +618,38 @@ LayeredPreferences :: {}.{
 					var $left = 1.U64
 					var $right = node_count - 1
 					var $forward_count = 0.U64
-					# Take two forward steps per reverse step. The new
-					# endpoint often has few successors, while the previous
-					# one has accumulated a long run of predecessors.
+					# For short lists take two forward steps per reverse
+					# step. The new endpoint often has few successors but
+					# the previous one has accumulated many predecessors.
 					var $reverse_count = 0.U64
 					# Track the nearest successors and predecessors outside
 					# the search. Leave one step for each later preference.
 					remaining = rules.len() - $index
 					var $ceiling = U64.highest - remaining
 					var $floor = remaining
+					# A hub can have thousands of neighbors. Give the
+					# opposite search a turn after a bounded number of
+					# links, even if the current vertex has more. Only
+					# count completed vertices when moving either side.
+					batch = 16.U64
+					var $front_link = 0.U64
+					var $back_link = 0.U64
 					while !$blocked and $forward_count < $left and $reverse_count < node_count - $right {
-						v = $queue.get($forward_count) ?? crash "precedence queue"
-						u = $queue.get(node_count - 1 - $reverse_count) ?? crash "precedence queue"
-						$forward_count = $forward_count + 1
-						var $next = $outgoing_heads.get(v) ?? 0
-						while !$blocked and $next != 0 {
-							w = ($links.get($next - 1) ?? crash "precedence link").after
-							$next = ($links.get($next - 1) ?? crash "precedence link").outgoing
+						if $front_link == 0 {
+							v = $queue.get($forward_count) ?? crash "precedence queue"
+							$front_link = $outgoing_heads.get(v) ?? 0
+						}
+						var $checked = 0.U64
+						while !$blocked and $front_link != 0 and $checked < batch {
+							$checked = $checked + 1
+							link = $links.get($front_link - 1) ?? crash "precedence link"
+							w = link.after
+							$front_link = link.outgoing
 							entry = $positions.get(w) ?? crash "missing vertex"
 							mark = entry.seen
 							if mark == back {
 								$blocked = True
-								if $forward_count > 256 + sample_step * $sample and $sample < 64 {
+								if $forward_count >= 256 + sample_step * $sample and $sample < 64 {
 									$meeting = w
 								}
 							} else if entry.pos > from {
@@ -648,31 +660,43 @@ LayeredPreferences :: {}.{
 								$left = $left + 1
 							}
 						}
-						$next = if $forward_count == $left or $forward_count % 2 != 0 {
-							0
-						} else {
-							$reverse_count = $reverse_count + 1
-							$incoming_heads.get(u) ?? 0
+
+						if $front_link == 0 {
+							$forward_count = $forward_count + 1
 						}
-						while !$blocked and $next != 0 {
-							w = ($links.get($next - 1) ?? crash "precedence link").before
-							$next = ($links.get($next - 1) ?? crash "precedence link").incoming
-							entry = $positions.get(w) ?? crash "missing vertex"
-							mark = entry.seen
-							if mark == front {
-								$blocked = True
-								if $forward_count > 256 + sample_step * $sample and $sample < 64 {
-									$meeting = w
+						if $forward_count < $left and ($front_link != 0 or $forward_count % 2 == 0) {
+							if $back_link == 0 {
+								u = $queue.get(node_count - 1 - $reverse_count) ?? crash "precedence queue"
+								$back_link = $incoming_heads.get(u) ?? 0
+							}
+							$checked = 0
+							while !$blocked and $back_link != 0 and $checked < batch {
+								$checked = $checked + 1
+								link = $links.get($back_link - 1) ?? crash "precedence link"
+								w = link.before
+								$back_link = link.incoming
+								entry = $positions.get(w) ?? crash "missing vertex"
+								mark = entry.seen
+								if mark == front {
+									$blocked = True
+									if $forward_count > 256 + sample_step * $sample and $sample < 64 {
+										$meeting = w
+									}
+								} else if entry.pos < to {
+									$floor = $floor.max(entry.pos)
+								} else if mark != back {
+									$positions = $positions.set(w, { ..entry, seen: back }) ?? []
+									$right = $right - 1
+									$queue = $queue.set($right, w) ?? []
 								}
-							} else if entry.pos < to {
-								$floor = $floor.max(entry.pos)
-							} else if mark != back {
-								$positions = $positions.set(w, { ..entry, seen: back }) ?? []
-								$right = $right - 1
-								$queue = $queue.set($right, w) ?? []
+							}
+
+							if $back_link == 0 {
+								$reverse_count = $reverse_count + 1
 							}
 						}
 					}
+
 					if !$blocked {
 						# Leave room for later insertions before moving a
 						# large group again. Keep small forward moves close
@@ -1059,4 +1083,29 @@ expect {
 	LayeredPreferences.accept(5, hard, path) == hard.concat([{ before: 0, after: 1 }, { before: 2, after: 3 }])
 		and LayeredPreferences.accept(5, hard, path.drop_first(1)) == hard.concat(path.drop_first(1))
 		and LayeredPreferences.accept(5, hard, path.take_first(1)) == hard.concat(path.take_first(1))
+}
+
+## The hub and its first destination both have long lists of neighbors.
+## Node 0 discovers the destination before the hub, so the search for
+## 1 → 128 → 129 needs to resume at least one of those lists.
+expect {
+	fan = Paths.indices_up_to(126)
+	hard = [{ before: 0, after: 129 }, { before: 1, after: 128 }, { before: 128, after: 129 }]
+		.concat(fan.map(|i| { before: 2 + i, after: 129 }))
+		.concat(fan.map(|i| { before: 128, after: 130 + i }))
+	first = { before: 129, after: 256 }
+	hints = [{ before: 129, after: 1 }, first, { before: 256, after: 1 }]
+	LayeredPreferences.accept(257, hard, hints) == hard.append(first)
+		and LayeredPreferences.accept(257, hard.rev(), hints) == hard.rev().append(first)
+}
+
+## One hinted path joins two independent trees. Keep the accepted link
+## 2 → 1 when a later preference first activates 1's child 3. Those
+## links lead from 0 to 3 and block 3 → 0.
+expect {
+	hard = Paths.indices_up_to(130).map(|i| { before: i % 2, after: i + 2 })
+	first = { before: 2, after: 1 }
+	second = { before: 1, after: 3 }
+	hints = [first, second, { before: 3, after: 0 }]
+	LayeredPreferences.accept(132, hard, hints) == hard.concat([first, second])
 }
