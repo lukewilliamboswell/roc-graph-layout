@@ -443,6 +443,32 @@ MetricsInternals :: {}.{
 			Count(total) => return total
 			General => {}
 		}
+		# If every row spans every column and vice versa, no order
+		# is needed. Strict bounds exclude contacts at either end.
+		spans = |lines, points, axis| {
+			var $lo = 0 - F64.highest
+			var $hi = F64.highest
+			for i in lines {
+				s = at(i)
+				a = axis(s.a)
+				b = axis(s.b)
+				$lo = $lo.max(a.min(b))
+				$hi = $hi.min(a.max(b))
+				if $lo >= $hi {
+					return False
+				}
+			}
+			for i in points {
+				p = axis(at(i).a)
+				if p <= $lo or p >= $hi {
+					return False
+				}
+			}
+			True
+		}
+		if spans(horizontal, vertical, |p| p.x) and spans(vertical, horizontal, |p| p.y) {
+			return horizontal.len() * vertical.len()
+		}
 		segment_at = |i| at(horizontal.get(i) ?? crash "row order indexes horizontal segments")
 		order = RouteSort.by(horizontal.len(), |i, j| segment_at(i).a.y < segment_at(j).a.y)
 		row_at = |i| segment_at(order.get(i) ?? crash "events index sorted horizontal segments")
@@ -703,6 +729,60 @@ MetricsInternals :: {}.{
 		$total
 	}
 
+	# On the exact grid, split into parallel families. For each pair,
+	# the signed areas relative to their two lines give independent
+	# coordinates. Each line of the first family has constant y and
+	# each of the second constant x. The areas are exact by the same
+	# bound as the crossing test, so touching endpoints remain ties.
+	# Limit this to four directions (at most six sweeps).
+	bundle_crossings : List(Segment) -> [General, Count(U64)]
+	bundle_crossings = |segments| {
+		var $directions = List.with_capacity(4)
+		for s in segments {
+			if s.a.x != s.b.x or s.a.y != s.b.y {
+				dx = s.b.x - s.a.x
+				dy = s.b.y - s.a.y
+				var $known = False
+				for d in $directions {
+					if dx * (d.b.y - d.a.y) == dy * (d.b.x - d.a.x) {
+						$known = True
+						break
+					}
+				}
+				if !$known {
+					if $directions.len() == 4 {
+						return General
+					}
+					$directions = $directions.append(s)
+				}
+			}
+		}
+		directions = $directions
+		var $total = 0.U64
+		for i in 0..<directions.len() {
+			h = directions.get(i) ?? crash "missing horizontal direction"
+			for j in (i + 1)..<directions.len() {
+				v = directions.get(j) ?? crash "missing vertical direction"
+				project = |p| { x: MetricsInternals.orient(v.a, v.b, p), y: MetricsInternals.orient(h.a, h.b, p) }
+				var $pair = List.with_capacity(segments.len())
+				for s in segments {
+					a = project(s.a)
+					b = project(s.b)
+					if (a.x == b.x) != (a.y == b.y) {
+						$pair = $pair.append({ route: s.route, a, b })
+					}
+				}
+				match MetricsInternals.orthogonal_crossings($pair) {
+					Count(n) => {
+						$total = $total + n
+					}
+					General => return General
+				}
+			}
+		}
+		Count($total)
+	}
+
 	diagonal_crossings : List(Segment) -> [General, Count(U64)]
 	diagonal_crossings = |segments| {
 		# On a 1/256-unit grid with scaled magnitudes below 2^25, the
@@ -734,7 +814,10 @@ MetricsInternals :: {}.{
 		}
 		# No two boxes can be pruned if they all cover a common area.
 		if $exact and $shared.min_x < $shared.max_x and $shared.min_y < $shared.max_y {
-			return MetricsInternals.convex_crossings(segments, span)
+			match MetricsInternals.bundle_crossings(segments) {
+				Count(total) => return Count(total)
+				General => return MetricsInternals.convex_crossings(segments, span)
+			}
 		}
 		by_x = $extent.max_x - $extent.min_x >= $extent.max_y - $extent.min_y
 		low = |s| if by_x {
@@ -781,6 +864,10 @@ MetricsInternals :: {}.{
 			}
 			if $i == segments.len() {
 				return Count($count)
+			}
+			match MetricsInternals.bundle_crossings(segments) {
+				Count(total) => return Count(total)
+				General => {}
 			}
 			match MetricsInternals.convex_crossings(segments, span) {
 				Count(total) => return Count(total)
@@ -1394,6 +1481,9 @@ Metrics :: {}.{
 	## For one segment per route, when all distinct endpoints form a
 	## strictly convex polygon and the turns are clear of rounding
 	## error, counting by perimeter order takes at most O(n log n).
+	## Segments in up to four directions also take at most O(n log n)
+	## on a 1/256-unit grid with coordinates below 131072 in magnitude.
+	## Opposite directions count as one.
 	## Other drawings use segment bounds to skip distant groups.
 	## Storage is linear. Overlapping bounds, nearly collinear routes
 	## and extreme coordinates can still require quadratic time.
@@ -1745,6 +1835,53 @@ expect {
 		},
 	)
 	Metrics.crossings(routes) == 3 * 33 * 16
+}
+
+## Four directions with mixed spans, repeated points and a path that
+## crosses itself. Compare the projected sweeps with strict pair tests.
+expect {
+	p = Geom.point
+	lines = List.repeat({}, 44).map_with_index(
+		|_, i| {
+			y = ((i * 37) % 11).to_f64() - 5
+			match i % 4 {
+				0 => Line(p(-8, y - 4), p(8, y + 4))
+				1 => Line(p(8, y - 4), p(-8, y + 4))
+				2 => Line(p(y, -4), p(y, 4))
+				_ => Line(p(-4, y), p(4, y))
+			}
+		},
+	)
+	path = Polyline([p(-8, -4), p(8, 4), p(8, 4), p(-8, 4), p(8, -4)])
+	routes = lines.append(path)
+	segments = MetricsInternals.flatten(routes)
+	var $expected = 0.U64
+	for a in segments {
+		for b in segments {
+			if a.route < b.route and MetricsInternals.proper_crossing(a.a, a.b, b.a, b.b) {
+				$expected = $expected + 1
+			}
+		}
+	}
+	Metrics.crossings(routes) == $expected and Metrics.crossings(routes.rev()) == $expected
+}
+
+## Every ascending line meets every descending line. A final short
+## segment touches the first line and misses the others.
+expect {
+	p = Geom.point
+	lines = List.repeat({}, 48).map_with_index(
+		|_, i| {
+			x = ((i * 37) % 48).to_f64() / 256
+			if i % 2 == 0 {
+				Line(p(x, 2 * x), p(1 + x, 1 + 2 * x))
+			} else {
+				Line(p(x, 1), p(1 + x, 0))
+			}
+		},
+	)
+	contact = Line(p(0.5, 0.5), p(1, 0))
+	Metrics.crossings(lines) == 24 * 24 and Metrics.crossings(lines.append(contact)) == 24 * 24
 }
 
 ## No routes means no crossings.
