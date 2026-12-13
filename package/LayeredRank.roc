@@ -1624,7 +1624,12 @@ LayeredRank :: {}.{
 							outgoing: dir == 0,
 							cut: 0 - delta,
 						}
+						# Repeated exchanges near the entering edge can
+						# split a fold as soon as it forms. Keep a short
+						# prefix explicit on each side of the cycle.
+						var $hops = 0.U64
 						while $v != meet {
+							$hops = $hops + 1
 							# The skipped climb can enter a folded run from a
 							# side branch. Split it before reading its cut. The
 							# part already reversed lies below that junction.
@@ -1643,7 +1648,7 @@ LayeredRank :: {}.{
 							# a single long path cannot build a chain
 							# of nested folds in one exchange. Keep the
 							# leaving edge separate in both directions.
-							if compact and $edge != out and $next != meet {
+							if compact and $hops > 8 and $edge != out and $next != meet {
 								following = $parent.get($next) ?? crash "next link"
 								opposite = following.outgoing != link.outgoing
 								aligned = if opposite {
@@ -2363,9 +2368,6 @@ expect {
 	right = ids.keep_if(|i| i % 9 != 8).map(|i| { from: i, to: i + 1 })
 	down = ids.take_first(72).map(|i| { from: i, to: i + 9 })
 	grid = right.concat(down)
-	# The last pattern reaches a folded midpoint on the detached
-	# path during exchange 12. Its stored cut matches the preceding
-	# link by coincidence and cannot be used to fold another pair.
 	[(grid, 7.U64, 0.U64), (grid.rev(), 7, 0), (grid, 10, 5)].all(
 		|(edges, period, offset)| {
 			spans = edges.map_with_index(|_, i| if (i % period == offset) 2.U64 else 1)
@@ -2385,6 +2387,21 @@ expect {
 			)
 		},
 	)
+}
+
+## Exchange 132 reaches a hidden midpoint beyond the explicit
+## prefix. Its stored cut happens to match the preceding link.
+## Folding the pair again would break the detached path.
+expect {
+	ids = List.repeat(0, 529).map_with_index(|_, i| i)
+	right = ids.keep_if(|i| i % 23 != 22).map(|i| { from: i, to: i + 1 })
+	down = ids.take_first(506).map(|i| { from: i, to: i + 23 })
+	edges = right.concat(down)
+	spans = edges.map_with_index(|_, i| if (i % 13 == 9) 2.U64 else 1)
+	init = LayeredRank.initial_ranks(529, edges, spans)
+	forest = LayeredRank.tight_forest(529, edges, spans, init.map(|r| r.to_i64_wrap()))
+	solve = |budget| LayeredRank.incremental(529, edges, [], spans, forest.ranks, forest.tree, 132, budget)
+	solve(4 * edges.len()) == solve(0)
 }
 
 ## The four upward edges tie on slack. Choose the first input edge
