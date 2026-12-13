@@ -88,10 +88,36 @@ LayeredOrder :: {}.{
 	sort_values = |values| {
 		ascending = values.fold_with_index(True, |ok, v, i| ok and (i == 0 or (values.get(i - 1) ?? 0) <= v))
 		if ascending {
-			values
-		} else {
-			LayeredOrder.sort_by(values, |a, b| a < b)
+			return values
 		}
+		if values.len() < 32 {
+			return LayeredOrder.sort_by(values, |a, b| a < b)
+		}
+
+		# Parallel edges can repeat a handful of positions thousands of
+		# times. Bound the histogram by the number of neighbors even
+		# when they occupy a small window far along a wide layer.
+		var $low = U64.highest
+		var $high = 0.U64
+		for v in values {
+			$low = $low.min(v)
+			$high = $high.max(v)
+		}
+		if $high - $low < values.len() {
+			var $counts = List.repeat(0.U64, $high - $low + 1)
+			for v in values {
+				at = v - $low
+				$counts = $counts.set(at, ($counts.get(at) ?? crash "missing position") + 1) ?? []
+			}
+			var $out = List.with_capacity(values.len())
+			for i in 0..<$counts.len() {
+				for _ in 0..<($counts.get(i) ?? crash "missing count") {
+					$out = $out.append(i + $low)
+				}
+			}
+			return $out
+		}
+		LayeredOrder.sort_by(values, |a, b| a < b)
 	}
 
 	## Node indices grouped by rank: ascending rank, then ascending index.
@@ -828,6 +854,12 @@ LayeredOrder :: {}.{
 expect LayeredOrder.sort_by([5, 3, 9, 1, 3], |a, b| a < b) == [1, 3, 3, 5, 9]
 expect LayeredOrder.sort_values([4, 1, 4, 0, 2, 7, 1]) == [0, 1, 1, 2, 4, 4, 7]
 expect LayeredOrder.sort_values([]) == []
+expect {
+	top = U64.highest
+	low = top - 1
+	values = List.repeat([top, low], 32).join_map(|pair| pair)
+	LayeredOrder.sort_values(values) == List.repeat(low, 32).concat(List.repeat(top, 32))
+}
 
 ## Stability: equal keys keep their input order.
 expect {

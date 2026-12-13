@@ -727,49 +727,6 @@ LayeredInternals :: {}.{
 		$ordered
 	}
 
-	## Position of every node inside one layer, or `None` for nodes that live
-	## elsewhere — the lookup table the crossing counter needs.
-	layer_positions : U64, List(U64) -> List([Some(U64), None])
-	layer_positions = |node_total, layer| {
-		base = List.repeat(None, node_total)
-		layer.fold_with_index(base, |acc, node, pos| acc.set(node, Some(pos)) ?? acc)
-	}
-
-	## Counts edge crossings between one adjacent layer pair: two edges from
-	## `upper` to `lower` cross exactly when their endpoint orders invert.
-	## O(e^2) over the bilayer's edges — deterministic and cheap at this scale.
-	crossings_between : U64, List(U64), List(U64), List({ from : U64, to : U64 }) -> U64
-	crossings_between = |node_total, upper, lower, unit_edges| {
-		upper_pos = LayeredInternals.layer_positions(node_total, upper)
-		lower_pos = LayeredInternals.layer_positions(node_total, lower)
-
-		pairs = unit_edges.fold(
-			[],
-			|acc, edge|
-				match upper_pos.get(edge.from) ?? None {
-					None => acc
-					Some(a) =>
-						match lower_pos.get(edge.to) ?? None {
-							None => acc
-							Some(b) => acc.append({ a, b })
-						}
-				},
-		)
-
-		pairs.fold_with_index(
-			0,
-			|acc, p, i|
-				pairs.drop_first(i + 1).fold(
-					acc,
-					|inner, q| if (p.a < q.a and p.b > q.b) or (p.a > q.a and p.b < q.b) {
-						inner + 1
-					} else {
-						inner
-					},
-				),
-		)
-	}
-
 	## Total crossings of a complete ordering — the score the ordering phase
 	## minimizes and reports its best against. Nodes at or beyond
 	## `node_total` belong to no layer.
@@ -790,21 +747,6 @@ LayeredInternals :: {}.{
 	order_layers_by : List(List(U64)), List({ from : U64, to : U64 }), U64, [Median, Average] -> List(List(U64))
 	order_layers_by = |layers, unit_edges, rounds, method| LayeredOrder.order(layers, unit_edges, rounds, method)
 
-	## Deterministic ascending copy of one layer's node indices — the
-	## canonical first permutation, so the exact search below enumerates each
-	## layer's orderings in lexicographic index order.
-	ascending_indices : List(U64) -> List(U64)
-	ascending_indices = |values|
-		values.sort_with(
-			|a, b| if a < b {
-				Before
-			} else if a > b {
-				After
-			} else {
-				Same
-			},
-		)
-
 	## Exact crossing minimization by branch and bound: minimizes the total
 	## number of edge crossings between adjacent layers over every per-layer
 	## ordering. The scored sweep above provides the incumbent ordering and
@@ -821,89 +763,99 @@ LayeredInternals :: {}.{
 	## deterministic.
 	exact_order_layers : List(List(U64)), List({ from : U64, to : U64 }), U64 -> { layers : List(List(U64)), proven_optimal : Bool }
 	exact_order_layers = |layers, unit_edges, effort_cap| {
-		node_total = layers.fold(0, |acc, layer| acc + layer.len())
 		incumbent = LayeredInternals.order_layers(layers, unit_edges, 4)
-		incumbent_cost = LayeredInternals.total_crossings(node_total, incumbent, unit_edges)
-
-		searched = LayeredInternals.search_layer(
-			node_total,
-			unit_edges,
-			layers,
-			0,
-			[],
-			0,
-			{ effort_left: effort_cap, capped: False, best_layers: incumbent, best_cost: incumbent_cost },
-		)
-
-		{ layers: searched.best_layers, proven_optimal: searched.best_cost == 0 or !searched.capped }
-	}
-
-	## One layer of the branch-and-bound search: abandon the branch when the
-	## budget is already spent, the incumbent is already perfect, or the fixed
-	## pairs' crossings reach the incumbent's count; adopt a completed
-	## ordering (all layers fixed) as the new incumbent; otherwise permute the
-	## next layer's nodes.
-	search_layer : U64, List({ from : U64, to : U64 }), List(List(U64)), U64, List(List(U64)), U64, { effort_left : U64, capped : Bool, best_layers : List(List(U64)), best_cost : U64 } -> { effort_left : U64, capped : Bool, best_layers : List(List(U64)), best_cost : U64 }
-	search_layer = |node_total, unit_edges, layers, depth, fixed, cost, state| {
-		if state.capped or state.best_cost == 0 or cost >= state.best_cost {
-			state
-		} else if depth == layers.len() {
-			{ ..state, best_layers: fixed, best_cost: cost }
-		} else {
-			LayeredInternals.search_permutations(
-				node_total,
-				unit_edges,
-				layers,
-				depth,
-				fixed,
-				cost,
-				[],
-				LayeredInternals.ascending_indices(layers.get(depth) ?? []),
-				state,
-			)
+		initial = LayeredOrder.flatten(incumbent, unit_edges)
+		shape = initial.shape
+		outgoing = LayeredRank.adjacency(shape.size, unit_edges, True)
+		var $best = initial.order.flat
+		var $least = LayeredOrder.total_flat(shape, initial.order, outgoing, unit_edges)
+		if $least == 0 or effort_cap == 0 {
+			return { layers: incumbent, proven_optimal: $least == 0 }
 		}
-	}
 
-	## Lexicographic permutation enumeration for one layer, recursing on the
-	## list of remaining choices: each choice expanded spends one unit of
-	## effort (checked before every expansion, so exhaustion stops the search
-	## mid-layer), and a finished permutation adds its crossings against the
-	## layer fixed above it before the search descends to the next layer.
-	search_permutations : U64, List({ from : U64, to : U64 }), List(List(U64)), U64, List(List(U64)), U64, List(U64), List(U64), { effort_left : U64, capped : Bool, best_layers : List(List(U64)), best_cost : U64 } -> { effort_left : U64, capped : Bool, best_layers : List(List(U64)), best_cost : U64 }
-	search_permutations = |node_total, unit_edges, layers, depth, fixed, cost, prefix, remaining, state| {
-		if state.capped or state.best_cost == 0 {
-			state
-		} else if remaining.is_empty() {
-			pair_cost = if depth == 0 {
-				0
-			} else {
-				LayeredInternals.crossings_between(node_total, fixed.get(depth - 1) ?? [], prefix, unit_edges)
+		# Each layer has a circular list of unused nodes, with a sentinel
+		# after the node IDs. Append in ID order for lexicographic search.
+		# A removed node keeps its two links until we undo its choice.
+		n = initial.order.flat.len()
+		var $next = LayeredOrder.indices(shape.size + layers.len())
+		var $prev = LayeredOrder.indices(shape.size + layers.len())
+		for v in 0..<shape.size {
+			layer = shape.layer_of.get(v) ?? crash "missing node layer"
+			if layer < layers.len() {
+				head = shape.size + layer
+				tail = $prev.get(head) ?? crash "missing layer sentinel"
+				$next = $next.set(tail, v) ?? []
+				$prev = $prev.set(v, tail) ?? []
+				$next = $next.set(v, head) ?? []
+				$prev = $prev.set(head, v) ?? []
 			}
-			LayeredInternals.search_layer(node_total, unit_edges, layers, depth + 1, fixed.append(prefix), cost + pair_cost, state)
-		} else {
-			remaining.fold_with_index(
-				state,
-				|acc, choice, i| {
-					if acc.capped or acc.best_cost == 0 {
-						acc
-					} else if acc.effort_left == 0 {
-						{ ..acc, capped: True }
-					} else {
-						LayeredInternals.search_permutations(
-							node_total,
-							unit_edges,
-							layers,
-							depth,
-							fixed,
-							cost,
-							prefix.append(choice),
-							remaining.take_first(i).concat(remaining.drop_first(i + 1)),
-							{ ..acc, effort_left: acc.effort_left - 1 },
-						)
-					}
-				},
-			)
 		}
+
+		# The first depth entries hold the chosen prefix. A full layer
+		# fixes the next gap, so score just its outgoing edges with the
+		# same strict inversion counter used by the sweep.
+		var $flat = List.repeat(0.U64, n)
+		var $pos = List.repeat(0.U64, shape.size)
+		var $cost = List.repeat(0.U64, n + 1)
+		var $depth = 0.U64
+		var $left = effort_cap
+		first = initial.order.flat.first() ?? crash "a crossing requires nodes"
+		var $cursor = $next.get(shape.size + (shape.layer_of.get(first) ?? crash "missing first layer")) ?? crash "missing first choice"
+		while $least != 0 {
+			if $cursor >= shape.size {
+				# No more siblings. Restore the parent and resume at its
+				# successor. Backtracking never consumes effort.
+				if $depth == 0 {
+					break
+				}
+				$depth = $depth - 1
+				v = $flat.get($depth) ?? crash "missing previous choice"
+				a = $prev.get(v) ?? crash "missing predecessor"
+				b = $next.get(v) ?? crash "missing successor"
+				$next = $next.set(a, v) ?? []
+				$prev = $prev.set(b, v) ?? []
+				$cursor = b
+			} else {
+				if $left == 0 {
+					return { layers: LayeredOrder.unflatten(shape, $best), proven_optimal: False }
+				}
+				$left = $left - 1
+				v = $cursor
+				a = $prev.get(v) ?? crash "missing predecessor"
+				b = $next.get(v) ?? crash "missing successor"
+				$next = $next.set(a, b) ?? []
+				$prev = $prev.set(b, a) ?? []
+				layer = shape.layer_of.get(v) ?? crash "missing layer"
+				start = shape.starts.get(layer) ?? crash "missing layer start"
+				end = shape.starts.get(layer + 1) ?? crash "missing layer end"
+				$flat = $flat.set($depth, v) ?? []
+				$pos = $pos.set(v, $depth - start) ?? []
+				prefix = $cost.get($depth) ?? crash "missing prefix cost"
+				$depth = $depth + 1
+				complete = $depth == end
+				added = if complete and layer > 0 {
+					LayeredOrder.gap_crossings(shape, { flat: $flat, pos: $pos }, outgoing, unit_edges, layer - 1)
+				} else {
+					0
+				}
+				total = prefix + added
+				$cost = $cost.set($depth, total) ?? []
+				if $depth == n {
+					if total < $least {
+						$least = total
+						$best = $flat
+					}
+					$cursor = shape.size
+				} else if complete and total >= $least {
+					$cursor = shape.size
+				} else {
+					node = initial.order.flat.get($depth) ?? crash "missing layer slot"
+					row = shape.layer_of.get(node) ?? crash "missing slot layer"
+					$cursor = $next.get(shape.size + row) ?? crash "missing layer choice"
+				}
+			}
+		}
+		{ layers: LayeredOrder.unflatten(shape, $best), proven_optimal: True }
 	}
 
 	## One median sweep: reorders every layer but the first by the median
@@ -1865,53 +1817,6 @@ LayeredInternals :: {}.{
 			Some(b) => { x: b.min_x, y: b.min_y, width: Geom.saturate(b.max_x - b.min_x), height: Geom.saturate(b.max_y - b.min_y) }
 		}
 		{ layout: { positions, routes, bounds }, label_anchors: anchors, attachments: [], layer_points }
-	}
-
-	attachment_order_violations = |input, positions| {
-		input.graph.nodes.fold_with_index(
-			[],
-			|all, _node, node_index| {
-				incident = input.attachments.keep_if(
-					|rule| match input.graph.edges.get(rule.edge) {
-						Ok(edge) => match rule.endpoint {
-							From => edge.from == node_index
-							To => edge.to == node_index
-						}
-						Err(_) => False
-					},
-				)
-				if incident.len() < 2 {
-					all
-				} else {
-					LayeredInternals.indices_up_to(incident.len() - 1).fold(
-						all,
-						|acc, i| {
-							a = incident.get(i) ?? { edge: 0, endpoint: From, attachment: Automatic }
-							b = incident.get(i + 1) ?? a
-							ea = input.graph.edges.get(a.edge) ?? { from: 0, to: 0 }
-							eb = input.graph.edges.get(b.edge) ?? { from: 0, to: 0 }
-							oa = if ea.from == node_index {
-								ea.to
-							} else {
-								ea.from
-							}
-							ob = if eb.from == node_index {
-								eb.to
-							} else {
-								eb.from
-							}
-							pa = positions.get(oa) ?? Geom.point(0, 0)
-							pb = positions.get(ob) ?? Geom.point(0, 0)
-							if pa.x > pb.x {
-								acc.append({ node: node_index, before_edge: a.edge, after_edge: b.edge })
-							} else {
-								acc
-							}
-						},
-					)
-				}
-			},
-		)
 	}
 
 	label_anchors = |labels, routes| labels.map(
@@ -3159,8 +3064,8 @@ expect LayeredInternals.group_by_rank([0, 1, 1, 2]) == [[0], [1, 2], [3]]
 ## (non-inverting) edges count none.
 expect {
 	x_layers = [[0, 1], [2, 3]]
-	crossed = LayeredInternals.crossings_between(4, [0, 1], [2, 3], [{ from: 0, to: 3 }, { from: 1, to: 2 }])
-	parallel = LayeredInternals.crossings_between(4, [0, 1], [2, 3], [{ from: 0, to: 2 }, { from: 1, to: 3 }])
+	crossed = LayeredOrder.total_crossings(x_layers, [{ from: 0, to: 3 }, { from: 1, to: 2 }])
+	parallel = LayeredOrder.total_crossings(x_layers, [{ from: 0, to: 2 }, { from: 1, to: 3 }])
 	total = LayeredInternals.total_crossings(4, x_layers, [{ from: 0, to: 3 }, { from: 1, to: 2 }])
 	crossed == 1 and parallel == 0 and total == 1
 }
@@ -3839,6 +3744,16 @@ expect {
 	layers = LayeredInternals.group_by_rank(LayeredInternals.rank_nodes(4, edges))
 	searched = LayeredInternals.exact_order_layers(layers, edges, 100_000)
 	LayeredInternals.total_crossings(4, searched.layers, edges) == 1 and searched.proven_optimal
+}
+
+## With two nodes in each layer, expanding every permutation takes
+## twelve choices. The last one proves the unavoidable crossing.
+expect {
+	edges = List.repeat([{ from: 0.U64, to: 2.U64 }, { from: 0, to: 3 }, { from: 1, to: 2 }, { from: 1, to: 3 }], 32).join_map(|gap| gap)
+	layers = [[1.U64, 0], [3, 2]]
+	partial = LayeredInternals.exact_order_layers(layers, edges, 11)
+	full = LayeredInternals.exact_order_layers(layers, edges, 12)
+	!partial.proven_optimal and full.proven_optimal and partial.layers == full.layers and LayeredOrder.total_crossings(full.layers, edges) == 1024
 }
 
 ## Exact and sweep share every phase but ordering: on a cycle both report the
