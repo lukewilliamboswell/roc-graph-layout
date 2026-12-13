@@ -755,6 +755,64 @@ LayeredInternals :: {}.{
 		{ known: $known, queue: $queue }
 	}
 
+	# Try a single preferred path whose hard rules all point in one
+	# direction along it. No other vertex may participate in a rule.
+	monotone_preferences = |node_count, hard, preferred| {
+		if preferred.len() >= node_count {
+			return None
+		}
+		first = (preferred.first() ?? crash "missing preference").before
+		var $at = List.repeat(0.U64, node_count).set(first, 1) ?? []
+		var $last = first
+		var $step = 1.U64
+		for rule in preferred {
+			if rule.before != $last or ($at.get(rule.after) ?? 0) != 0 {
+				return None
+			}
+			$step = $step + 1
+			$at = $at.set(rule.after, $step) ?? []
+			$last = rule.after
+		}
+		var $forward = False
+		var $backward = False
+		for rule in hard {
+			a = $at.get(rule.before) ?? 0
+			b = $at.get(rule.after) ?? 0
+			if a == 0 or b == 0 or a == b {
+				return None
+			}
+			$forward = $forward or a < b
+			$backward = $backward or b < a
+			if $forward and $backward {
+				return None
+			}
+		}
+		if !$backward {
+			return Some(hard.concat(preferred))
+		}
+		# A hard edge landing anywhere in the current run reaches
+		# its last vertex along accepted preferences. An edge landing
+		# earlier cannot re-enter the run. Every hard edge goes back
+		# and the only preference crossing that boundary was rejected.
+		var $furthest = List.repeat(0.U64, node_count)
+		for rule in hard {
+			end = $at.get(rule.after) ?? 0
+			if end > ($furthest.get(rule.before) ?? 0) {
+				$furthest = $furthest.set(rule.before, end) ?? []
+			}
+		}
+		var $start = 1.U64
+		var $accepted = hard
+		for rule in preferred {
+			if ($furthest.get(rule.after) ?? 0) >= $start {
+				$start = $at.get(rule.after) ?? crash "missing preference end"
+			} else {
+				$accepted = $accepted.append(rule)
+			}
+		}
+		Some($accepted)
+	}
+
 	## Each preferred chain follows one layer's hinted order. Without
 	## hard rules the chains are disjoint. Otherwise append each preference
 	## only if it cannot reach back to its start through accepted rules.
@@ -764,6 +822,10 @@ LayeredInternals :: {}.{
 		}
 		if hard.is_empty() {
 			return preferred
+		}
+		match LayeredInternals.monotone_preferences(node_count, hard, preferred) {
+			Some(accepted) => return accepted
+			None => {}
 		}
 		# Start with a topological order of the hard rules. A path
 		# back to a candidate's start cannot run past its interval.
@@ -845,10 +907,12 @@ LayeredInternals :: {}.{
 			if $index > hard.len() {
 				from = $positions.get(target) ?? crash "precedence start"
 				to = $positions.get(source) ?? crash "precedence end"
+				# Check the two endpoints once. Any other hard edge is
+				# already covered by the two adjacency lists below.
 				start = forest.first.get(source) ?? crash "precedence end"
 				end = forest.end.get(source) ?? crash "precedence end"
 				goal = forest.first.get(target) ?? crash "precedence start"
-				$blocked = source == target or ($downstream.get(source) ?? 0.U64).bitwise_and($upstream.get(target) ?? 0) != 0
+				$blocked = (start <= goal and goal < end) or ($downstream.get(source) ?? 0.U64).bitwise_and($upstream.get(target) ?? 0) != 0
 				if !$blocked and to <= from {
 					# A node enters at most one queue. The two marks for
 					# each rule keep old visits distinct without a reset.
@@ -865,11 +929,6 @@ LayeredInternals :: {}.{
 						v = $queue.get($count) ?? crash "precedence queue"
 						u = $queue.get(node_count - 1 - $count) ?? crash "precedence queue"
 						$count = $count + 1
-						# Either frontier can reach the other endpoint
-						# through hard rules alone.
-						ancestor = forest.first.get(u) ?? crash "precedence ancestor"
-						$blocked = (start <= ancestor and ancestor < end)
-							or ((forest.first.get(v) ?? node_count) <= goal and goal < (forest.end.get(v) ?? 0))
 						var $next = $outgoing_heads.get(v) ?? 0
 						while !$blocked and $next != 0 {
 							w = ($links.get($next - 1) ?? crash "precedence link").after
@@ -4438,6 +4497,19 @@ expect {
 			Err(_) => False
 		},
 	)
+}
+
+## A forward path accepts every preference. Reversing it starts
+## a new run at each conflict. The hard edge 3 → 0 crosses the
+## rejected link 1 → 2 and cannot block the preference 2 → 3.
+## Both outgoing rules at 4 still apply, in either source order.
+expect {
+	hard = [{ before: 4, after: 0 }, { before: 2, after: 1 }, { before: 3, after: 0 }, { before: 4, after: 3 }]
+	path = [{ before: 0, after: 1 }, { before: 1, after: 2 }, { before: 2, after: 3 }, { before: 3, after: 4 }]
+	reverse = path.rev().map(|e| { before: e.after, after: e.before })
+	LayeredInternals.compatible_precedences(5, hard, path) == hard.concat([{ before: 0, after: 1 }, { before: 2, after: 3 }])
+		and LayeredInternals.compatible_precedences(5, hard.rev(), path) == hard.rev().concat([{ before: 0, after: 1 }, { before: 2, after: 3 }])
+		and LayeredInternals.compatible_precedences(5, hard, reverse) == hard.concat(reverse)
 }
 
 ## A preferred chain can close a cycle through hard rules. Reject only
