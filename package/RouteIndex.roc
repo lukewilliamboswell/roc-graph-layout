@@ -1,3 +1,5 @@
+import RouteSort
+
 ## Internal spatial indices for the router. Fixed obstacle boxes use
 ## a uniform grid or a hierarchy when boxes cover many cells. Dynamic segments use grid cells for local connections
 ## or a hierarchy of bounds for drawings dominated by long connections.
@@ -116,26 +118,40 @@ RouteIndex :: {}.{
 
 	# ---- Fixed boxes ----
 
-	Boxes : { grid : Grid, lookup : Grid, offsets : List(U64), entries : List(U64), boxes : List(Bounds), ranges : List(Bounds) }
+	Boxes : { grid : Grid, lookup : Grid, offsets : List(U64), entries : List(U64), boxes : List(Bounds), ranges : List(Bounds), leaves : List(U64) }
 
 	# A long leg through empty space can pass hundreds of occupied cells.
 	# Store the union of each pair of children in a binary heap. Internal
 	# nodes occupy 1..<n, leaves n..<2*n read the original boxes directly.
 	bound_at : List(Bounds), List(Bounds), U64 -> Bounds
-	bound_at = |items, ranges, at| if at < items.len() {
+	bound_at = |items, ranges, at| RouteIndex.ordered_bound(items, ranges, [], at)
+
+	# An empty permutation keeps the original order.
+	leaf_id : List(U64), U64 -> U64
+	leaf_id = |leaves, slot| if leaves.is_empty() {
+		slot
+	} else {
+		leaves.get(slot) ?? crash "missing obstacle ID"
+	}
+
+	ordered_bound : List(Bounds), List(Bounds), List(U64), U64 -> Bounds
+	ordered_bound = |items, ranges, leaves, at| if at < items.len() {
 		ranges.get(at) ?? crash "missing obstacle range"
 	} else {
-		items.get(at - items.len()) ?? crash "missing obstacle"
+		items.get(RouteIndex.leaf_id(leaves, at - items.len())) ?? crash "missing obstacle"
 	}
 
 	ranges_for : List(Bounds) -> List(Bounds)
-	ranges_for = |items| {
+	ranges_for = |items| RouteIndex.ordered_ranges(items, [])
+
+	ordered_ranges : List(Bounds), List(U64) -> List(Bounds)
+	ordered_ranges = |items, leaves| {
 		var $ranges = List.repeat({ min_x: 0.F64, min_y: 0.F64, max_x: 0.F64, max_y: 0.F64 }, items.len())
 		var $at = items.len()
 		while $at > 1 {
 			$at = $at - 1
-			a = RouteIndex.bound_at(items, $ranges, 2 * $at)
-			b = RouteIndex.bound_at(items, $ranges, 2 * $at + 1)
+			a = RouteIndex.ordered_bound(items, $ranges, leaves, 2 * $at)
+			b = RouteIndex.ordered_bound(items, $ranges, leaves, 2 * $at + 1)
 			$ranges = $ranges.set($at, RouteIndex.enclose(a, b)) ?? []
 		}
 		$ranges
@@ -143,6 +159,16 @@ RouteIndex :: {}.{
 
 	enclose : Bounds, Bounds -> Bounds
 	enclose = |a, b| { min_x: a.min_x.min(b.min_x), min_y: a.min_y.min(b.min_y), max_x: a.max_x.max(b.max_x), max_y: a.max_y.max(b.max_y) }
+
+	# Interleave the column and row bits to put nearby cells in Morton
+	# order. Each coordinate contributes its 16 most significant bits.
+	spread_bits : U64 -> U64
+	spread_bits = |x| {
+		a = x.bitwise_or(x.shl_wrap(8)).bitwise_and(0x00ff00ff)
+		b = a.bitwise_or(a.shl_wrap(4)).bitwise_and(0x0f0f0f0f)
+		c = b.bitwise_or(b.shl_wrap(2)).bitwise_and(0x33333333)
+		c.bitwise_or(c.shl_wrap(1)).bitwise_and(0x55555555)
+	}
 
 	boxes : List(Bounds) -> Boxes
 	boxes = |items| {
@@ -157,7 +183,7 @@ RouteIndex :: {}.{
 		for span in spans {
 			$visits = $visits + (span.c1 + 1 - span.c0) * (span.r1 + 1 - span.r0)
 			if $visits > 8 * items.len() {
-				return { grid: original, lookup: original, offsets: [], entries: [], boxes: items, ranges: RouteIndex.ranges_for(items) }
+				return { grid: original, lookup: original, offsets: [], entries: [], boxes: items, ranges: RouteIndex.ranges_for(items), leaves: [] }
 			}
 			for row in span.r0..=span.r1 {
 				for column in span.c0..=span.c1 {
@@ -187,14 +213,31 @@ RouteIndex :: {}.{
 				}
 			}
 		}
+		# The tree can group nearby cells without changing the grid order
+		# used for routing ties. Retain original box IDs for exclusions.
+		long = grid.columns > 8 or grid.rows > 8
+		leaves = if long and grid.columns > 1 and grid.rows > 1 {
+			RouteSort.by_value(
+				spans.map(
+					|span| {
+						x = RouteIndex.spread_bits(span.c0 * 65536 // grid.columns)
+						y = RouteIndex.spread_bits(span.r0 * 65536 // grid.rows)
+						(x + 2 * y).to_f64()
+					},
+				),
+			)
+		} else {
+			[]
+		}
 		{
 			grid: original,
 			lookup: grid,
 			offsets,
 			entries: $entries,
 			boxes: items,
-			ranges: if grid.columns > 8 or grid.rows > 8 {
-				RouteIndex.ranges_for(items)
+			leaves,
+			ranges: if long {
+				RouteIndex.ordered_ranges(items, leaves)
 			} else {
 				[]
 			},
@@ -252,18 +295,19 @@ RouteIndex :: {}.{
 		$found
 	}
 
-	range_blocked : List(Bounds), List(Bounds), Point, Point, (U64 -> Bool), U64 -> Try(Bool, [UseGrid])
-	range_blocked = |items, ranges, a, b, skip, span| {
+	range_blocked : Boxes, Point, Point, (U64 -> Bool), U64 -> Try(Bool, [UseGrid])
+	range_blocked = |index, a, b, skip, span| {
+		items = index.boxes
 		var $at = 1.U64
 		var $fuel = span * 2
 		while $at != 0 and $fuel > 0 {
 			$fuel = $fuel - 1
-			box = RouteIndex.bound_at(items, ranges, $at)
+			box = RouteIndex.ordered_bound(items, index.ranges, index.leaves, $at)
 			hit = RouteIndex.segment_hits(a, b, box)
 			if hit and $at < items.len() {
 				$at = $at * 2
 			} else {
-				if hit and !skip($at - items.len()) {
+				if hit and !skip(RouteIndex.leaf_id(index.leaves, $at - items.len())) {
 					return Ok(True)
 				}
 				# Skip this subtree. Climb past right children, then
@@ -288,7 +332,7 @@ RouteIndex :: {}.{
 	segment_blocked = |index, a, b, skip| {
 		if index.offsets.is_empty() {
 			# The hierarchy has at most 2n - 1 nodes.
-			return RouteIndex.range_blocked(index.boxes, index.ranges, a, b, skip, index.boxes.len()) ?? crash "incomplete range query"
+			return RouteIndex.range_blocked(index, a, b, skip, index.boxes.len()) ?? crash "incomplete range query"
 		}
 		grid = index.lookup
 		query = RouteIndex.segment_extent(a, b)
@@ -297,11 +341,11 @@ RouteIndex :: {}.{
 		r0 = RouteIndex.row_of(grid, query.min_y)
 		r1 = RouteIndex.row_of(grid, query.max_y)
 		# Use the grid directly for short legs. For long ones, try
-		# pruning whole ranges first. If input order gives poor bounds,
+		# pruning whole ranges first. If the bounds overlap too much,
 		# cap the search by the grid distance and resume on the grid.
 		span = (c1 - c0).max(r1 - r0)
 		if span >= 8 {
-			match RouteIndex.range_blocked(index.boxes, index.ranges, a, b, skip, span) {
+			match RouteIndex.range_blocked(index, a, b, skip, span) {
 				Ok(blocked) => return blocked
 				Err(_) => {}
 			}
@@ -1042,4 +1086,25 @@ expect {
 	wide.columns == 4096 and wide.cell_width == 4 and wide.rows == grid.rows
 		and RouteIndex.stretch(thin, 8192) == thin
 		and RouteIndex.stretch(grid, 1024) == grid
+}
+
+## Alternate between two rows. A query down a column can skip either
+## endpoint by its original ID even when the hierarchy stores rows together.
+expect {
+	ids = List.repeat({}, 256).map_with_index(|_, i| i)
+	boxes = ids.map(
+		|i| {
+			x = (i // 2).to_f64() * 10
+			y = (i % 2).to_f64() * 1000
+			{ min_x: x - 1, max_x: x + 1, min_y: y - 1, max_y: y + 1 }
+		},
+	)
+	index = RouteIndex.boxes(boxes)
+	a = { x: 90.F64, y: 0.F64 }
+	b = { x: 90.F64, y: 1000.F64 }
+	index.leaves != ids and index.leaves.len() == ids.len()
+		and RouteIndex.segment_blocked(index, a, b, |i| i == 18)
+		and RouteIndex.segment_blocked(index, a, b, |i| i == 19)
+		and !RouteIndex.segment_blocked(index, a, b, |i| i == 18 or i == 19)
+		and RouteIndex.range_blocked(index, { x: 0, y: 500 }, { x: 1270, y: 500 }, |_| False, 32) == Ok(False)
 }
