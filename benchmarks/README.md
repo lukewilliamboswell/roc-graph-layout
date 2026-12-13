@@ -251,6 +251,12 @@ Use `transpose fan` to exercise a hub that moves across an entire layer
 through adjacent swaps. In `transpose fan_control` the hub starts at the
 other end. Size counts nodes per layer for these two workloads.
 
+Use `order neighbors one` to reverse a layer. Compare `order neighbors
+two` with `order neighbors parallel` to add a second neighbor or a
+second edge to the same neighbor. The `average` case orders the same
+two neighbors by mean position and skips adjacent swaps. Size counts
+nodes in each layer.
+
 The first four targets support `bench`. Phase workloads build
 earlier phases in `setup`. Read `.roc-star/bench/bench.json` for case
 measurements and profiles. `--agent` compares medians with the preceding
@@ -271,7 +277,7 @@ without instruction counters.
 failed=0
 for remainder in 0 1 2 3 4 5 6; do
   sizes=
-  for base in 21 35 56 84 126 175; do
+  for base in 21 35 56 84 126 175 245 350; do
     width=$((base + remainder))
     sizes="${sizes:+$sizes,}$((width * width))"
   done

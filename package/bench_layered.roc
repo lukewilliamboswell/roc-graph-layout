@@ -95,6 +95,10 @@ target = Star.suite([
 	one_round("dag"),
 	one_round("dense"),
 	order("wide", doubling),
+	pair_order("one"),
+	pair_order("two"),
+	pair_order("parallel"),
+	pair_order("average"),
 	crossings("grid", doubling),
 	crossings("dense", doubling),
 	repeated_targets(False),
@@ -418,6 +422,37 @@ one_round = |shape| Bench.workload({
 
 order : Str, List(U64) -> Target
 order = |shape, cases| Bench.workload({ name: "order ${shape}", max_growth: Linear, cases, setup: |n| stage(graph(shape, n)), run: |s| LayeredOrder.order(s.layers, s.unit_edges, 4, Median).len() })
+
+# Reverse the layer, then add a second neighbor or repeat the
+# first. Size counts nodes per layer, including positions above 63.
+pair_order : Str -> Target
+pair_order = |kind| Bench.workload({
+	name: "order neighbors ${kind}",
+	max_growth: Linear,
+	cases: [512.U64, 1024, 2048, 4096, 8192, 16384],
+	setup: |n| {
+		top = LayeredOrder.indices(n)
+		lower = top.map(|i| n + i)
+		first = top.map(|i| { from: i, to: 2 * n - 1 - i })
+		other = top.map(|i| { from: i, to: n + (n - i) % n })
+		edges = match kind {
+			"one" => first
+			"parallel" => first.concat(first)
+			_ => first.concat(other)
+		}
+		{ layers: [top, lower], edges }
+	},
+	run: |s| LayeredOrder.order(
+		s.layers,
+		s.edges,
+		1,
+		if kind == "average" {
+			Average
+		} else {
+			Median
+		},
+	).len(),
+})
 
 crossings : Str, List(U64) -> Target
 crossings = |shape, cases| Bench.workload({ name: "crossings ${shape}", max_growth: Linear, cases, setup: |n| stage(graph(shape, n)), run: |s| LayeredOrder.total_crossings(s.layers, s.unit_edges) })

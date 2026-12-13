@@ -369,6 +369,7 @@ LayeredOrder :: {}.{
 	median_key : Positions, U64 -> U64
 	median_key = |positions, fallback| match positions {
 		One(f) => 2 * f
+		Pair(x, y) => x + y
 		Mask(bits) => {
 			# Remove positions below the lower median. The next
 			# one or two set bits determine the doubled key.
@@ -473,6 +474,7 @@ LayeredOrder :: {}.{
 						neighbors = LayeredOrder.positions_in(shape, $pos, adjacency, edges, v, j, direction == Down, None)
 						key = match neighbors {
 							One(f) => f.to_f64()
+							Pair(x, y) => (x.to_f64() + y.to_f64()) / 2
 							Mask(bits) => {
 								var $sum = 0.U64
 								var $rest = bits
@@ -514,24 +516,43 @@ LayeredOrder :: {}.{
 		LayeredOrder.unflatten(start.shape, LayeredOrder.sweep(start.shape, start.order, outgoing, incoming, edges, direction, Median).flat)
 	}
 
-	## Keep a single position inline. Up to 64 distinct positions in
-	## the first 64 slots fit one word in sorted order. Repeated
-	## neighbors need a list so parallel edges retain their weight.
-	Positions : [One(U64), Mask(U64), Many(List(U64))]
+	## Keep one or two positions inline, including repeated neighbors.
+	## Larger sets of distinct positions in the first 64 slots fit one
+	## word. Otherwise retain the entire list, including duplicates.
+	Positions : [One(U64), Pair(U64, U64), Mask(U64), Many(List(U64))]
 	positions_in : Shape, List(U64), LayeredRank.Adjacency, List({ from : U64, to : U64 }), U64, U64, Bool, [Some(U64), None] -> Positions
 	positions_in = |shape, pos, adjacency, edges, v, j, use_from, median_limit| {
 		first_edge = adjacency.offsets.get(v) ?? 0
 		stop = adjacency.offsets.get(v + 1) ?? first_edge
-		if stop - first_edge == 1 {
-			e = adjacency.items.get(first_edge) ?? crash "missing neighbor edge"
-			edge = edges.get(e) ?? crash "missing neighbor edge"
-			u = if (use_from) edge.from else edge.to
-			if (shape.layer_of.get(u) ?? 0) == j {
-				return One(pos.get(u) ?? 0)
+		if stop - first_edge <= 2 {
+			# Two neighbors are common in grids. Both positions
+			# fit inline even in a wide layer or on parallel edges.
+			position = |slot| {
+				e = adjacency.items.get(slot) ?? crash "missing neighbor edge"
+				edge = edges.get(e) ?? crash "missing neighbor edge"
+				u = if (use_from) edge.from else edge.to
+				if (shape.layer_of.get(u) ?? 0) == j {
+					Some(pos.get(u) ?? 0)
+				} else {
+					match median_limit {
+						Some(limit) if u <= limit => Some(0)
+						_ => None
+					}
+				}
 			}
-			return match median_limit {
-				Some(limit) if u <= limit => One(0)
-				_ => Many([])
+			if stop == first_edge {
+				return Many([])
+			}
+			if stop == first_edge + 1 {
+				return match position(first_edge) {
+					Some(x) => One(x)
+					None => Many([])
+				}
+			}
+			return match (position(first_edge), position(first_edge + 1)) {
+				(Some(x), Some(y)) => Pair(x, y)
+				(Some(x), None) | (None, Some(x)) => One(x)
+				(None, None) => Many([])
 			}
 		}
 		var $mask = 0.U64
@@ -573,7 +594,7 @@ LayeredOrder :: {}.{
 
 	sorted_neighbors : Positions -> Positions
 	sorted_neighbors = |positions| match positions {
-		One(_) => positions
+		One(_) | Pair(_, _) => positions
 		Mask(_) => positions
 		Many(values) => Many(LayeredOrder.sort_values(values))
 	}
@@ -607,23 +628,41 @@ LayeredOrder :: {}.{
 		{ before: $before, after: $after }
 	}
 
+	around : Positions, U64 -> { before : U64, after : U64 }
+	around = |positions, key| match positions {
+		One(y) => { before: if (key > y) 1 else 0, after: if (key < y) 1 else 0 }
+		Pair(x, y) => {
+			before: (if (key > x) 1 else 0) + (if (key > y) 1 else 0),
+			after: (if (key < x) 1 else 0) + (if (key < y) 1 else 0),
+		}
+		Mask(bits) => LayeredOrder.around_mask(bits, key)
+		Many(xs) => LayeredOrder.count_around(xs, key)
+	}
+
+	two_around : Positions, U64, U64 -> { before : U64, after : U64 }
+	two_around = |positions, x, y| {
+		left = LayeredOrder.around(positions, x)
+		right = LayeredOrder.around(positions, y)
+		{ before: left.before + right.before, after: left.after + right.after }
+	}
+
 	changes : Positions, Positions -> { before : U64, after : U64 }
 	changes = |a, b| match (a, b) {
 		(One(x), One(y)) => { before: if (x > y) 1 else 0, after: if (x < y) 1 else 0 }
-		(One(x), Mask(ys)) => LayeredOrder.around_mask(ys, x)
-		(Mask(xs), One(y)) => {
-			pairs = LayeredOrder.around_mask(xs, y)
+		(One(x), _) => LayeredOrder.around(b, x)
+		(_, One(y)) => {
+			pairs = LayeredOrder.around(a, y)
+			{ before: pairs.after, after: pairs.before }
+		}
+		(Pair(x, y), _) => LayeredOrder.two_around(b, x, y)
+		(_, Pair(x, y)) => {
+			pairs = LayeredOrder.two_around(a, x, y)
 			{ before: pairs.after, after: pairs.before }
 		}
 		(Mask(xs), Mask(ys)) => LayeredOrder.mask_pairs(xs, Mask(ys))
 		(Mask(xs), Many(ys)) => LayeredOrder.mask_pairs(xs, Many(ys))
 		(Many(xs), Mask(ys)) => {
 			pairs = LayeredOrder.mask_pairs(ys, Many(xs))
-			{ before: pairs.after, after: pairs.before }
-		}
-		(One(x), Many(ys)) => LayeredOrder.count_around(ys, x)
-		(Many(xs), One(y)) => {
-			pairs = LayeredOrder.count_around(xs, y)
 			{ before: pairs.after, after: pairs.before }
 		}
 		(Many(xs), Many(ys)) => LayeredOrder.pair_order(xs, ys)
@@ -904,4 +943,19 @@ expect {
 	moved = LayeredOrder.transpose(initial.shape, initial.order, outgoing, incoming, edges)
 	expected = LayeredOrder.flatten([upper.drop_first(1).append(0), lower], edges)
 	moved == expected.order
+}
+
+## Paired neighbors retain both copies of a parallel edge, on either
+## side of a swap and beyond the first 64 positions of a wide layer.
+expect {
+	samples : List({ values : List(U64), positions : LayeredOrder.Positions })
+	samples = [
+		{ values: [], positions: Many([]) },
+		{ values: [64], positions: One(64) },
+		{ values: [0, 63], positions: Mask(9223372036854775809) },
+		{ values: [63, 64], positions: Pair(64, 63) },
+		{ values: [71, 71], positions: Pair(71, 71) },
+		{ values: [0, 64, 64, 71, 72], positions: Many([0, 64, 64, 71, 72]) },
+	]
+	samples.all(|a| samples.all(|b| LayeredOrder.changes(a.positions, b.positions) == LayeredOrder.pair_order(a.values, b.values))) and LayeredOrder.median_key(Pair(71, 71), 5) == 142
 }
