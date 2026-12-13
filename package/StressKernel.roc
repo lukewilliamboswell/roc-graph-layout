@@ -1,6 +1,7 @@
 import Geom
 import Paths
 import EdgeRoutes
+import RouteSort
 
 ## Shared distance tables and simultaneous stress updates. Constraints and
 ## component packing belong to the callers.
@@ -19,7 +20,7 @@ StressKernel :: {}.{
 	## `AllPairs` represents all distances within each component.
 	## Each node's update visits its component in global source order.
 	##
-	## `PivotRows` is the k-pivot approximation: the pivot node indices in
+	## `PivotRows` is the k-pivot approximation. It stores the pivots in reverse
 	## selection order, one scaled BFS distance row per pivot and each
 	## pivot's region size. Ties go to the earlier pivot. The
 	## region size adapts the weights so each pivot stands in for the
@@ -29,7 +30,10 @@ StressKernel :: {}.{
 		PivotRows(PivotTable),
 	]
 
-	PivotTable : { pivot_nodes : List(U64), rows : List(List(F64)), region_sizes : List(U64) }
+	# Each row holds only its component. Follow the links in selection
+	# order so skipping unreachable pivots preserves the sum exactly.
+	PivotRow : { node : U64, values : List(F64), size : F64, next : U64 }
+	PivotTable : { rows : List(PivotRow), index : List({ first : U64, slot : U64 }) }
 
 	## Per-node pin slot: a pinned node keeps its pin through every phase.
 	PinSlot : [Pin({ x : F64, y : F64 }), Free]
@@ -62,19 +66,6 @@ StressKernel :: {}.{
 			}
 		}
 	}
-
-	## Hop counts scaled to drawing units. Infinite hops stay exactly
-	## infinite — never multiplied, so a zero unit length cannot produce NaN.
-	scale_row : List(F64), F64 -> List(F64)
-	scale_row = |hops, unit|
-		hops.map(
-			|h|
-				if F64.is_finite(h) {
-					h * unit
-				} else {
-					F64.infinity
-				},
-		)
 
 	## No distances contribute when there are no iterations or no pairs.
 	empty_table : ExactTable
@@ -301,12 +292,12 @@ StressKernel :: {}.{
 		x.depth + y.depth - 2 * ($low - 1)
 	}
 
-	Workspace : { queue : List(U64), visits : List({ source : U64, hops : F64 }) }
+	Workspace : { found : U64, queue : List(U64), visits : List({ source : U64, hops : F64 }) }
 
 	workspace : Paths.Adjacency -> Workspace
 	workspace = |adj| {
 		n = Paths.node_count_of(adj)
-		{ queue: List.repeat(0.U64, n), visits: List.repeat({ source: n, hops: 0.F64 }, n) }
+		{ found: 0, queue: List.repeat(0.U64, n), visits: List.repeat({ source: n, hops: 0.F64 }, n) }
 	}
 
 	# A pass visits each source once. Use that index as the generation
@@ -334,7 +325,7 @@ StressKernel :: {}.{
 				$slot = $slot + 1
 			}
 		}
-		{ queue: $queue, visits: $visits }
+		{ found: $tail, queue: $queue, visits: $visits }
 	}
 
 	load_row : ExactTable, Workspace, Row, U64 -> Workspace
@@ -668,24 +659,116 @@ StressKernel :: {}.{
 		{ corridors, junction_hops, rows, members, unit, forest, sparse, values: $values, terms: $terms }
 	}
 
-	## Each node's closest pivot (as an index into `rows`), ties toward the
-	## earlier pivot; `rows.len()` when no pivot is reachable from the node.
-	closest_pivots : List(List(F64)), U64 -> List(U64)
-	closest_pivots = |rows, node_count|
-		Paths.indices_up_to(node_count).map(
-			|i|
-				rows.fold_with_index(
-					{ best: rows.len(), dist: F64.infinity },
-					|acc, row, pi| {
-						d = row.get(i) ?? F64.infinity
-						if d < acc.dist {
-							{ best: pi, dist: d }
+	# Reuse the list when sorting short runs. A long path may have
+	# thousands of buckets with only one or two candidates each.
+	pivot_order : List(U64) -> List(U64)
+	pivot_order = |ids| {
+		if ids.len() > 16 {
+			order = RouteSort.by_value(ids.map(|id| id.to_f64()))
+			return order.map(|i| ids.get(i) ?? crash "missing pivot candidate")
+		}
+		var $out = ids
+		var $i = 1.U64
+		while $i < $out.len() {
+			node = $out.get($i) ?? crash "missing pivot candidate"
+			var $j = $i
+			while $j > 0 and ($out.get($j - 1) ?? 0) > node {
+				$out = $out.set($j, $out.get($j - 1) ?? 0) ?? []
+				$j = $j - 1
+			}
+			$out = $out.set($j, node) ?? []
+			$i = $i + 1
+		}
+		$out
+	}
+
+	# Distances to the nearest pivot only decrease. Visit buckets of
+	# candidate nodes from largest to smallest distance, with n standing
+	# for unreachable. A stale candidate moves to its new bucket. Charge
+	# that move to the search that reduced its distance. A pivot can
+	# only move another candidate to a later bucket, so process each tie
+	# once in ascending source order.
+	pivot_table : Paths.Adjacency, F64, U64 -> PivotTable
+	pivot_table = |adj, unit, count| {
+		n = Paths.node_count_of(adj)
+		var $work = StressKernel.workspace(adj)
+		var $heads = List.repeat(n, n)
+		var $links = List.repeat(n, n)
+		var $nearest = List.repeat(n, n)
+		var $region = List.repeat(count, n)
+		var $location = Paths.indices_up_to(n).map(|root| { root, slot: 0.U64 })
+		var $samples = List.with_capacity(count)
+		var $distance = n
+		var $ids = Paths.indices_up_to(n)
+		while $samples.len() < count and $distance > 0 {
+			if $distance < n {
+				$ids = $ids.drop_last($ids.len())
+				var $id = $heads.get($distance) ?? n
+				while $id < n {
+					$ids = $ids.append($id)
+					$id = $links.get($id) ?? n
+				}
+				$ids = StressKernel.pivot_order($ids)
+			}
+			for source in $ids {
+				if $samples.len() == count {
+					break
+				}
+				hops = $nearest.get(source) ?? n
+				if hops < $distance {
+					# Every node is queued once per bucket and each lower
+					# distance is an index into the bucket heads.
+					$links = $links.set(source, $heads.get(hops) ?? n) ?? []
+					$heads = $heads.set(hops, source) ?? []
+				} else {
+					$work = StressKernel.search(adj, $work, source, n, n)
+					var $values = List.repeat(0.F64, $work.found)
+					for k in 0..<$work.found {
+						node = $work.queue.get(k) ?? crash "missing pivot member"
+						# The first search numbers its component once. Later
+						# searches visit exactly the same nodes in any order.
+						location = if $distance == n {
+							entry = { root: source, slot: k }
+							$location = $location.set(node, entry) ?? []
+							entry
 						} else {
-							acc
+							$location.get(node) ?? crash "missing pivot slot"
 						}
-					},
-				).best,
-		)
+						d = ($work.visits.get(node) ?? crash "missing pivot distance").hops
+						value = d * unit
+						$values = $values.set(location.slot, value) ?? []
+						old = $nearest.get(node) ?? n
+						if d < old.to_f64() {
+							$nearest = $nearest.set(node, d.to_u64_wrap()) ?? []
+							# Select pivots in hops, but assign regions using
+							# scaled distance, preserving ties and overflow.
+							if F64.is_finite(value) and (old == n or value < old.to_f64() * unit) {
+								$region = $region.set(node, $samples.len()) ?? []
+							}
+						}
+					}
+					$samples = $samples.append({ node: source, values: $values })
+				}
+			}
+			$distance = $distance - 1
+		}
+		# Every unselected node has positive distance or is unreachable.
+		# Prepending each row in reverse restores selection order.
+		sizes = StressKernel.region_sizes_of($region, count)
+		var $first = List.repeat(count, n)
+		var $rows = List.with_capacity(count)
+		for k in 0..<count {
+			i = count - 1 - k
+			sample = $samples.get(i) ?? crash "missing pivot"
+			root = ($location.get(sample.node) ?? crash "missing pivot component").root
+			size = (sizes.get(i) ?? 1).to_f64()
+			$rows = $rows.append({ node: sample.node, values: sample.values, size, next: $first.get(root) ?? count })
+			$first = $first.set(root, k) ?? []
+		}
+		first = $first
+		index = $location.map(|loc| { first: first.get(loc.root) ?? count, slot: loc.slot })
+		{ rows: $rows, index }
+	}
 
 	## How many nodes each pivot is closest to. Every pivot covers at least
 	## itself (its own distance is zero), so no region is empty.
@@ -827,21 +910,21 @@ StressKernel :: {}.{
 		|at, i| match pin_at.get(i) ?? Free {
 			Pin(pin) => pin
 			Free => {
-				sums = data.pivot_nodes.fold_with_index(
-					{ x: 0.0, y: 0.0, weight: 0.0 },
-					|acc, p_node, pi| {
-						d = (data.rows.get(pi) ?? []).get(i) ?? F64.infinity
-						if p_node == i or !F64.is_finite(d) or d <= 0 {
-							acc
-						} else {
-							w = (data.region_sizes.get(pi) ?? 1).to_f64() / (d * d)
-							other = positions.get(p_node) ?? at
-							t = StressKernel.pulled_target(at, other, d, i, p_node)
-							{ x: acc.x + w * t.x, y: acc.y + w * t.y, weight: acc.weight + w }
-						}
-					},
-				)
-				StressKernel.position_of(sums, { at, pin: Free })
+				local = data.index.get(i) ?? crash "missing pivot index"
+				var $pi = local.first
+				var $sums = { x: 0.F64, y: 0.F64, weight: 0.F64 }
+				while $pi < data.rows.len() {
+					row = data.rows.get($pi) ?? crash "missing pivot row"
+					d = row.values.get(local.slot) ?? F64.infinity
+					if row.node != i and F64.is_finite(d) and d > 0 {
+						w = row.size / (d * d)
+						other = positions.get(row.node) ?? at
+						t = StressKernel.pulled_target(at, other, d, i, row.node)
+						$sums = { x: $sums.x + w * t.x, y: $sums.y + w * t.y, weight: $sums.weight + w }
+					}
+					$pi = row.next
+				}
+				StressKernel.position_of($sums, { at, pin: Free })
 			}
 		},
 	)
@@ -917,24 +1000,25 @@ StressKernel :: {}.{
 				$sum
 			}
 
-			PivotRows(data) =>
-				positions.fold_with_index(
-					0.0,
-					|acc, at, i|
-						data.pivot_nodes.fold_with_index(
-							acc,
-							|inner, p_node, pi| {
-								d = (data.rows.get(pi) ?? []).get(i) ?? F64.infinity
-								if p_node == i or !F64.is_finite(d) or d <= 0 {
-									inner
-								} else {
-									other = positions.get(p_node) ?? at
-									err = Geom.hypot(at.x - other.x, at.y - other.y) - d
-									inner + (data.region_sizes.get(pi) ?? 1).to_f64() * err * err / (d * d)
-								}
-							},
-						),
-				)
+			PivotRows(data) => {
+				var $sum = 0.F64
+				for i in 0..<positions.len() {
+					at = positions.get(i) ?? crash "missing stress position"
+					local = data.index.get(i) ?? crash "missing pivot index"
+					var $pi = local.first
+					while $pi < data.rows.len() {
+						row = data.rows.get($pi) ?? crash "missing pivot row"
+						d = row.values.get(local.slot) ?? F64.infinity
+						if row.node != i and F64.is_finite(d) and d > 0 {
+							other = positions.get(row.node) ?? at
+							err = Geom.hypot(at.x - other.x, at.y - other.y) - d
+							$sum = $sum + row.size * err * err / (d * d)
+						}
+						$pi = row.next
+					}
+				}
+				$sum
+			}
 		}
 	}
 
@@ -946,22 +1030,22 @@ StressKernel :: {}.{
 	stress_terms_of = |distances, node_count| {
 		total = match distances {
 			AllPairs(data) => data.terms
-			PivotRows(data) =>
-				Paths.indices_up_to(node_count).fold(
-					0.F64,
-					|acc, i|
-						data.pivot_nodes.fold_with_index(
-							acc,
-							|inner, p_node, pi| {
-								d = (data.rows.get(pi) ?? []).get(i) ?? F64.infinity
-								if p_node == i or !F64.is_finite(d) or d <= 0 {
-									inner
-								} else {
-									inner + (data.region_sizes.get(pi) ?? 1).to_f64()
-								}
-							},
-						),
-				)
+			PivotRows(data) => {
+				var $terms = 0.F64
+				for i in 0..<node_count {
+					local = data.index.get(i) ?? crash "missing pivot index"
+					var $pi = local.first
+					while $pi < data.rows.len() {
+						row = data.rows.get($pi) ?? crash "missing pivot row"
+						d = row.values.get(local.slot) ?? F64.infinity
+						if row.node != i and F64.is_finite(d) and d > 0 {
+							$terms = $terms + row.size
+						}
+						$pi = row.next
+					}
+				}
+				$terms
+			}
 		}
 		total.max(1)
 	}
@@ -970,18 +1054,42 @@ StressKernel :: {}.{
 	build_distances = |adj, unit, mode| {
 		node_count = Paths.node_count_of(adj)
 		match mode {
-			Exact if unit == 0 or adj.neighbors.is_empty() => AllPairs(StressKernel.empty_table)
+			_ if unit == 0 or adj.neighbors.is_empty() => AllPairs(StressKernel.empty_table)
 			Exact => AllPairs(StressKernel.exact_table(adj, unit, Paths.components(adj)))
-			Pivots(k) => {
-				sample = Paths.pivot_rows(adj, k)
-				pivot_nodes = sample.nodes
-				rows = sample.hops.map(|row| StressKernel.scale_row(row, unit))
-				region_of = StressKernel.closest_pivots(rows, node_count)
-				region_sizes = StressKernel.region_sizes_of(region_of, pivot_nodes.len())
-				PivotRows({ pivot_nodes, rows, region_sizes })
-			}
+			Pivots(k) => PivotRows(StressKernel.pivot_table(adj, unit, k.min(node_count)))
 		}
 	}
+}
+
+## Interleaved components can tie at several distances. Chosen nodes
+## agree with a dense scan, while each stored row covers just one path.
+expect {
+	edges = Paths.indices_up_to(72).map(|i| { from: i, to: i + 24 })
+	adj = Paths.adjacency(97, edges)
+	[1.U64, 17, 24, 25, 47, 49, 75, 97].all(
+		|count| {
+			table = StressKernel.pivot_table(adj, 1, count)
+			expected = Paths.pivot_rows(adj, count)
+			table.rows.rev().map(|row| row.node) == expected.nodes and
+				table.rows.all(|row| row.values.len() == (if (row.node == 96) 1 else 4))
+		},
+	)
+}
+
+## The nearest pivot wins a tie by selection order. Unreachable rows
+## contribute nothing, including when the scaled distance overflows.
+expect {
+	edges = Paths.indices_up_to(6).map(|i| { from: i, to: i + 2 })
+	adj = Paths.adjacency(9, edges)
+	normal = StressKernel.pivot_table(adj, 0.1, 4)
+	large = StressKernel.pivot_table(adj, F64.highest, 4)
+	root = normal.index.get(0) ?? crash "missing first pivot"
+	first = normal.rows.get(root.first) ?? crash "missing first row"
+	last = normal.rows.get(first.next) ?? crash "missing second row"
+	normal.rows.rev().map(|row| (row.node, row.size)) == [(0, 2), (1, 4), (8, 1), (6, 2)] and
+		large.rows.rev().map(|row| (row.node, row.size)) == [(0, 2), (1, 2), (8, 1), (6, 2)] and
+			first.node == 0 and last.node == 6 and last.next == normal.rows.len() and
+				StressKernel.stress_terms_of(PivotRows(large), 9) == 6
 }
 
 ## A parallel edge leaves the first component's hop distances
