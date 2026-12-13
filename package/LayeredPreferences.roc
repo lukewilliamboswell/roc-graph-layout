@@ -56,11 +56,11 @@ LayeredPreferences :: {}.{
 		if ($count == node_count) Some((Directed($leaves), { first: $first, end: $end })) else None
 	}
 
-	# A single preference path can activate directed trees lazily.
+	# Disjoint preference paths can activate directed trees lazily.
 	# Otherwise keep the topological order for positioning. Cross-layer
 	# attachments may contain cycles, so retain the unordered fallback.
-	search_order = |node_count, hard, path| {
-		if path and hard.len() < node_count {
+	search_order = |node_count, hard, disjoint| {
+		if disjoint and hard.len() < node_count {
 			match LayeredPreferences.directed_forest(node_count, hard) {
 				Some(result) => return result
 				None => {}
@@ -445,9 +445,31 @@ LayeredPreferences :: {}.{
 		{ known: $known, queue: $queue }
 	}
 
-	# Try a single preferred path whose hard rules all point in one
-	# direction along it. Keep the simple path certificate even when
-	# a hard rule leaves that path or points against another rule.
+	# Label every path with its first node. Unhinted nodes get a
+	# separate label. If no hard rule crosses labels, a search from
+	# one path cannot reach a vertex of any other path.
+	independent_paths = |node_count, hard, preferred| {
+		var $owner = List.repeat(node_count, node_count)
+		for link in preferred {
+			first = $owner.get(link.before) ?? crash "missing path start"
+			head = if (first == node_count) link.before else first
+			if first == node_count {
+				$owner = $owner.set(head, head) ?? []
+			}
+			$owner = $owner.set(link.after, head) ?? []
+		}
+		for edge in hard {
+			if $owner.get(edge.before) != $owner.get(edge.after) {
+				return False
+			}
+		}
+		True
+	}
+
+	# Number nodes along the preferred paths in input order. The paths
+	# need not cover every node. A break can start a new layer only
+	# at an unseen node. A repeated node requires the general search.
+	# If every hard rule advances in this order, no cycle can form.
 	monotone_preferences = |node_count, hard, preferred| {
 		if preferred.len() >= node_count {
 			return None
@@ -457,18 +479,25 @@ LayeredPreferences :: {}.{
 		var $last = first
 		var $step = 1.U64
 		for rule in preferred {
-			if rule.before != $last or ($at.get(rule.after) ?? 0) != 0 {
+			if rule.before != $last {
+				if ($at.get(rule.before) ?? 0) != 0 {
+					return None
+				}
+				$step = $step + 1
+				$at = $at.set(rule.before, $step) ?? []
+			}
+			if ($at.get(rule.after) ?? 0) != 0 {
 				return None
 			}
 			$step = $step + 1
 			$at = $at.set(rule.after, $step) ?? []
 			$last = rule.after
 		}
-		# With a single hard predecessor, only the preference entering
-		# that node can close a cycle. The entire earlier path reaches
-		# it on acceptance. Check whether it reaches back to that path.
+		# On one path with one hard predecessor, only the preference
+		# entering that node can close a cycle. Across multiple paths an
+		# earlier child might belong to a different path.
 		parent = (hard.first() ?? crash "missing hard rule").before
-		if hard.all(|rule| rule.before == parent) {
+		if $step == preferred.len() + 1 and hard.all(|rule| rule.before == parent) {
 			position = $at.get(parent) ?? 0
 			if position > 1 and hard.any(
 				|rule| {
@@ -486,13 +515,13 @@ LayeredPreferences :: {}.{
 		for rule in hard {
 			a = $at.get(rule.before) ?? 0
 			b = $at.get(rule.after) ?? 0
-			if a == 0 or b == 0 or a == b {
-				return MixedPath
-			}
 			$forward = $forward or a < b
 			$backward = $backward or b < a
-			if $forward and $backward {
-				return MixedPath
+			if a == 0 or b == 0 or a == b or ($forward and $backward) {
+				if $step == preferred.len() + 1 {
+					return MixedPaths
+				}
+				return if (LayeredPreferences.independent_paths(node_count, hard, preferred)) Independent else MixedPaths
 			}
 		}
 		if !$backward {
@@ -501,7 +530,7 @@ LayeredPreferences :: {}.{
 		# A hard edge landing anywhere in the current run reaches
 		# its last vertex along accepted preferences. An edge landing
 		# earlier cannot re-enter the run. Every hard edge goes back
-		# and the only preference crossing that boundary was rejected.
+		# and no accepted preference crosses a break between runs.
 		var $furthest = List.repeat(0.U64, node_count)
 		for rule in hard {
 			end = $at.get(rule.after) ?? 0
@@ -511,7 +540,12 @@ LayeredPreferences :: {}.{
 		}
 		var $start = 1.U64
 		var $accepted = hard
+		$last = first
 		for rule in preferred {
+			if rule.before != $last {
+				$start = $at.get(rule.before) ?? crash "missing preference start"
+			}
+			$last = rule.after
 			if ($furthest.get(rule.after) ?? 0) >= $start {
 				$start = $at.get(rule.after) ?? crash "missing preference end"
 			} else {
@@ -532,12 +566,13 @@ LayeredPreferences :: {}.{
 		if hard.is_empty() {
 			return preferred
 		}
-		path = match LayeredPreferences.monotone_preferences(node_count, hard, preferred) {
+		(disjoint, independent) = match LayeredPreferences.monotone_preferences(node_count, hard, preferred) {
 			Some(accepted) => return accepted
-			MixedPath => True
-			None => False
+			MixedPaths => (True, False)
+			Independent => (True, True)
+			None => (False, False)
 		}
-		(mode, forest) = LayeredPreferences.search_order(node_count, hard, path)
+		(mode, forest) = LayeredPreferences.search_order(node_count, hard, disjoint)
 		# Each non-isolated leaf occurs in a rule and has its own
 		# subtree end. Skip the 64-bit chain index when those leaves
 		# alone would exhaust it.
@@ -564,7 +599,7 @@ LayeredPreferences :: {}.{
 		}
 		var $positions = match mode {
 			Directed(_) => List.repeat({ pos: preferred.len() + 1, seen: 0.U64 }, node_count)
-			Ordered(order) => if !path and hard.any(
+			Ordered(order) => if !disjoint and hard.any(
 				|e| {
 					start = forest.first.get(e.before) ?? crash "missing subtree"
 					end = forest.end.get(e.before) ?? crash "missing subtree"
@@ -604,13 +639,14 @@ LayeredPreferences :: {}.{
 		# longer search. Common paths can already use earlier bits.
 		var $samples = []
 		var $queue = List.repeat(0.U64, node_count)
-		# A subtree untouched by the preferred path has no way back to
+		# A subtree untouched by the paths has no way back to
 		# an earlier endpoint. Keep its links out of both searches and
-		# mask updates until the path first enters it. Each non-root
+		# mask updates until a path first enters it. Each non-root
 		# has one parent. Store that parent in the unused visit mark.
 		# Zero denotes an inactive position. Active positions start
 		# above the number of possible decrements.
 		var $pending = List.repeat(0.U64, if (defer_children) node_count else 0)
+		var $last = node_count
 		var $index = 0.U64
 		if defer_children {
 			for rule in hard {
@@ -633,13 +669,20 @@ LayeredPreferences :: {}.{
 			$index = $index + 1
 			var $meeting = node_count
 			var $blocked = False
+			# Reuse the sample bits across independent paths. The masks
+			# on this path are still zero because no earlier traversal
+			# could have entered it. Keep both node-sized arrays.
+			if independent and $index > hard.len() and target != $last {
+				$samples = []
+			}
 			if defer_children {
-				# After the first rule, the start is already active.
+				# At a path boundary, activate both endpoints. Within a
+				# path the previous endpoint is already active.
 				# Walk up to the closest active ancestor, then add the
 				# branches parent first. Each link enters the queue once
 				# here. A new child inherits its parent's position and
 				# upstream mask and cannot reach any sampled vertex yet.
-				for side in (if ($index == hard.len() + 1) 0.U64 else 1)..<2 {
+				for side in (if (target == $last) 1.U64 else 0)..<2 {
 					var $v = if (side == 0) target else source
 					var $depth = 0.U64
 					var $entry = $positions.get($v) ?? crash "missing endpoint"
@@ -666,6 +709,7 @@ LayeredPreferences :: {}.{
 					}
 				}
 			}
+			$last = source
 			if $index > hard.len() {
 				from = ($positions.get(target) ?? crash "missing vertex").pos
 				to = ($positions.get(source) ?? crash "missing vertex").pos
@@ -792,7 +836,7 @@ LayeredPreferences :: {}.{
 			# At most 64 samples fit in the two masks per vertex.
 			if $meeting != node_count or (!$blocked and !$samples.is_empty()) {
 				sampling = $meeting != node_count
-				if $samples.is_empty() {
+				if $upstream.is_empty() {
 					$samples = List.with_capacity(64)
 					$upstream = List.repeat(0.U64, node_count)
 					$downstream = List.repeat(0.U64, node_count)
@@ -844,7 +888,7 @@ LayeredPreferences :: {}.{
 				}
 			}
 			if $blocked {
-				# A deferred tree follows a simple path. Once the path
+				# The paths are disjoint. Once a path
 				# leaves a sink with no pending children, no later rule
 				# can use it. Unlink it where the parent's first link
 				# leads to it. Never scan the parent's other children.
@@ -863,11 +907,11 @@ LayeredPreferences :: {}.{
 				incoming = $incoming_heads.get(source) ?? 0
 				out_head = $outgoing_heads.get(target) ?? 0
 				first = $incoming_heads.get(target) ?? 0
-				# A simple path never names this start vertex again. Leave
+				# No later path can name this start vertex again. Leave
 				# its rule in the result but bypass it in future searches
 				# when redirecting a bounded number of links suffices.
 				# Keep the parent available until all children are linked.
-				finished = path and $index > hard.len() and ($pending.get(target) ?? 0) == 0
+				finished = disjoint and $index > hard.len() and ($pending.get(target) ?? 0) == 0
 				var $replaced = False
 				# With one parent, redirect that parent's link to the new
 				# endpoint and give it all the former children as well.
@@ -1208,4 +1252,18 @@ expect {
 	upstream = [0.U64, 0, 3, 7, 0, 1, 16, 11]
 	common = |bits| LayeredPreferences.common_ancestors(bits, samples, upstream)
 	common(4) == 7 and common(12) == 3 and common(28) == 0
+}
+
+## The second path starts at a child of 4. Its final preference
+## cannot enter 4, even though 4 was absent from the first path.
+## The earlier child of 3 belongs to another path and cannot
+## reach back to 2 across the break.
+expect {
+	paths = [{ before: 0, after: 1 }, { before: 2, after: 3 }, { before: 3, after: 4 }]
+	back = [{ before: 3, after: 0 }, { before: 4, after: 2 }]
+	hub = [{ before: 3, after: 0 }, { before: 3, after: 1 }]
+	mixed = back.append({ before: 0, after: 1 })
+	LayeredPreferences.accept(5, back, paths) == back.concat(paths.take_first(2))
+		and LayeredPreferences.accept(5, hub, paths) == hub.concat(paths)
+		and LayeredPreferences.accept(5, mixed, paths) == mixed.concat(paths.take_first(2))
 }

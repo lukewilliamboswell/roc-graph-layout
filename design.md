@@ -109,6 +109,19 @@ most k − 1 rounds because a return to a chain can only reach a later
 position. Use the general search if more than 64 chains participate or
 the index would require more than eight entries per node on average.
 
+Each layer contributes at most one preferred path. When the paths
+are disjoint, activate the required ancestors of both endpoints at
+the start of each path. Only the new endpoint needs activation on
+later steps. If all required edges go backward in the concatenated
+order, start a new run at every break as well as every rejected
+preference. No edge can lead from an earlier run back into this one.
+
+For mixed directions, label each vertex with its path's first node.
+Unhinted vertices share a separate label. If every required edge
+stays within one label, a search cannot enter a later path. Reuse the
+64 sample bits at each path boundary. The later vertices still have
+empty masks. If any edge crosses labels, keep the samples across paths.
+
 For a proposed order `a → b`, search forward from `b` and backward
 from `a`. Alternate one link at a time so a large fan on one side
 cannot delay a short proof on the other. Meeting at any vertex gives
@@ -320,7 +333,22 @@ is proportional to the width of one cell. The widths double, giving
 O(n) total work. At angle zero the table needs up to n entries at
 each of log₂ n levels, giving O(n log n) work. Two buffers suffice in
 both cases. These bounds cover the repulsion queries on that grid.
-Other positions and uneven splits still use individual or paired walks.
+For unequal splits at angle zero, reuse only subtrees with the same
+ordered child shapes. Two such subtrees have the same sum at a given
+displacement from their first leaf. Compute each shape once per
+displacement, from −(n − 1) to n − 1. If the left subtree has h
+points, the right subtree contributes its sum from h steps earlier.
+A circular buffer stores those delayed values. Adding the two children
+in order preserves the rounding of the original tree walk.
+
+At a level with k cells there are at most k shapes. A cell also has
+O(n/k) possible split boundaries over all deeper levels. As its origin
+moves by one grid step, each boundary passes at most one point. This
+gives O(min(k, n/k)) shapes on that level and O(√n) over the whole
+tree. The exact queries take O(n√n) time. The buffers hold at most n
+values per level, O(n log n) in total. The exact grid check limits the
+tree to 27 levels. Other positions and uneven splits at positive angles
+still use individual or paired walks.
 
 `Graph.layout_stress` reduces weighted error between drawn distances and
 scaled graph distances. The simultaneous update reads the same previous
@@ -384,8 +412,9 @@ input order. When only some distances fit, keep a cursor at the first
 unreachable position for each start in interval order. Because the
 rightmost neighbor never moves left, neither does the cursor.
 
-Each exact step visits unordered pairs once to compute both endpoint
-updates and the current error. Keep each node's sums in source order.
+Each exact step accounts for each unordered pair once when computing
+both endpoint updates and the current error. Keep each node's sums
+in source order.
 Check the error again after the last update.
 
 When every edge between distinct nodes has both endpoints pinned, each
@@ -393,6 +422,17 @@ reachable pair stays fixed. Skip the distance table if the coordinate
 and unit bounds guarantee a finite objective. A free isolated node can
 still follow its constraints. For extreme values, evaluate the objective
 because overflow can prevent convergence.
+
+For a partially fixed component, index consecutive runs of vertices
+fixed at the same point. Include a band of zero width on each axis
+only when no separation can change the projection. When both endpoints
+stay fixed and coincide, their proposed movements cannot affect the
+result. For bounded distance units each pair adds exactly one to the
+error. Add a run of ones up to the next power of two at a time so
+rounding occurs at the same boundaries as for individual additions.
+On a path with one free endpoint and all other vertices fixed together,
+the free endpoint still needs its entire row. Each remaining row skips
+its fixed suffix. With all vertices free the pair count stays quadratic.
 
 Pivot mode stores rows from selected nodes and adjusts their weights to
 represent nearby nodes. Reuse the distance tables across runs with
@@ -1298,14 +1338,14 @@ P unordered pairs of nodes that can reach each other.
 | Tree placement and radial projection | O(n) |
 | Applying layer rules to initial ranks | O(n + m + number of rules) |
 | Layered ranking, ordering and coordinates | Near-linear per sweep in the expanded graph, with capped sweeps |
-| Force iteration | O((n + m) log n) |
+| Force iteration | Target O((n + m) log n) with approximation. At angle zero allow O(n² + m), or O(n√n + m) on an exact regular line. |
 | Stress iteration | O(nk) with k pivots, O(n + P) with exact distances |
 | Overlap removal | O((n + C) log n) |
 | Component packing | O(c log c) |
 | Orthogonal routing | One interval sweep per directed bundle and axis, O(k log k) for k unresolved channel turns, plus visibility searches and bounded refinement for other paths |
 
 Target O(n + m) working memory for sparse phases, including O(n) for the
-quadtree. Account separately for intermediate layer points, generated
+quadtree. Account separately for exact force buffers, intermediate layer points, generated
 constraints, routing structures, returned geometry and stress distance
 tables. For example, a long edge can cross many layers, and storing all
 pair distances can take quadratic space. Doubling nodes in a dense graph

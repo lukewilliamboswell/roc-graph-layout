@@ -879,7 +879,26 @@ ConstrainedPrepared := {
 				distances = if skip_distances {
 					AllPairs(StressKernel.empty_table)
 				} else {
-					StressKernel.build_distances(Paths.adjacency(node_count, edges), unit, settings.mode)
+					table = StressKernel.build_distances(Paths.adjacency(node_count, edges), unit, settings.mode)
+					# Without separations, each point interval clamps its
+					# whole alignment group independent of the proposed move.
+					clamped = !analysis_x.intervals.is_empty() and !analysis_y.intervals.is_empty() and analysis_x.separations.is_empty() and analysis_y.separations.is_empty()
+					if clamped or !pin_at.is_empty() {
+						bounds = |axis, i| axis.intervals.get(axis.root_of.get(i) ?? crash "missing alignment root") ?? crash "missing interval"
+						StressKernel.with_runs(
+							table,
+							|i| match pin_at.get(i) ?? Free {
+								Free if clamped => {
+									x = bounds(analysis_x, i)
+									y = bounds(analysis_y, i)
+									if x.lo == x.hi and y.lo == y.hi {
+										Pin({ x: x.lo, y: y.lo })
+									} else Free
+								}
+								pin => pin
+							},
+						)
+					} else table
 				}
 
 				rules = {
@@ -1036,7 +1055,7 @@ Constrained := [].{
 	## `max_iterations`. Pinned nodes keep exactly the given position; a
 	## node pinned twice keeps the last pin in the list.
 	##
-	## When nodes can move, the default `Exact` visits every pair in
+	## When nodes can move, the default `Exact` accounts for every pair in
 	## each connected component on every iteration. Components with at most
 	## eight distinct neighbors per node on average use linear space
 	## for distances. Some recompute distances on each pass to save
@@ -1943,4 +1962,26 @@ expect {
 		X,
 	)
 	axis.problems.is_empty() and !ConstrainedInternals.is_fixed_axis(axis)
+}
+
+## A partially clamped component still pulls the free node. Compare
+## the coordinate bands with explicit pins through several iterations.
+expect {
+	ids = Paths.indices_up_to(9)
+	graph = { nodes: List.repeat({ width: 4.F64, height: 3.F64 }, 9), edges: ids.drop_first(1).map(|i| { from: i - 1, to: i }) }
+	fixed = ids.keep_if(|i| i != 3)
+	rules = [Inside({ axis: X, nodes: fixed, low: 7.F64, high: 7.F64 }), Inside({ axis: Y, nodes: fixed, low: 3.F64, high: 3.F64 })]
+	pins = fixed.map(|node| { node, x: 7.F64, y: 3.F64 })
+	settings = { ..Constrained.default_settings, max_iterations: 4 }
+	args = { ..Constrained.default_run, hints: List.repeat({ x: 7.F64, y: 3.F64 }, 9) }
+	match (Constrained.prepare({ graph, constraints: rules }, settings), Constrained.layout({ graph, constraints: [] }, { ..settings, pins }, args)) {
+		(Ok(prepared), Ok(reference)) => {
+			actual = prepared.run(args)
+			match prepared.distances {
+				AllPairs(data) => !data.runs.is_empty() and actual.convergence == reference.convergence and actual.layout.positions == reference.layout.positions and actual.unsatisfied.is_empty()
+				_ => False
+			}
+		}
+		_ => False
+	}
 }

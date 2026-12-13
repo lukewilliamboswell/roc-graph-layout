@@ -287,7 +287,7 @@ StressPrepared := {
 
 	## `node_gap` sets the per-hop unit distance: the mean over edges of the
 	## endpoint diagonals' average plus the gap (the gap alone if edgeless).
-	## `Exact` visits every pair in each connected component per iteration.
+	## `Exact` accounts for every pair in each connected component per iteration.
 	## Components with at most
 	## eight distinct neighbors per node on average use linear space
 	## for distances. Some recompute distances on each pass to save
@@ -357,7 +357,12 @@ StressPrepared := {
 				AllPairs(StressKernel.empty_table)
 			} else {
 				match settings.mode {
-					Exact => AllPairs(StressKernel.exact_table(adj, unit, comps))
+					Exact => {
+						table = AllPairs(StressKernel.exact_table(adj, unit, comps))
+						if settings.pins.is_empty() {
+							table
+						} else StressKernel.with_runs(table, |i| pin_at.get(i) ?? Free)
+					}
 					Pivots(_) => StressKernel.build_distances(adj, unit, settings.mode)
 				}
 			}

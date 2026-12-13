@@ -16,7 +16,8 @@ StressKernel :: {}.{
 	# left and right locate junction rows. forward and back give the
 	# number of hops to the corresponding exits along this path.
 	CorridorPosition : { leader : U64, left : U64, right : U64, forward : F64, back : F64 }
-	ExactTable : { intervals : List(IntervalLabel), corridors : List(CorridorPosition), junction_hops : List(F64), rows : List(Row), members : List(U64), values : List(F64), sparse : Paths.Adjacency, forest : Forest, unit : F64, terms : F64 }
+	Runs : List({ fixed : Bool, stop : U64 })
+	ExactTable : { runs : Runs, intervals : List(IntervalLabel), corridors : List(CorridorPosition), junction_hops : List(F64), rows : List(Row), members : List(U64), values : List(F64), sparse : Paths.Adjacency, forest : Forest, unit : F64, terms : F64 }
 
 	## `AllPairs` represents all distances within each component.
 	## Each node's update visits its component in global source order.
@@ -96,7 +97,7 @@ StressKernel :: {}.{
 
 	## No distances are needed if the objective is constant and finite.
 	empty_table : ExactTable
-	empty_table = { intervals: [], corridors: [], junction_hops: [], rows: [], members: [], values: [], sparse: { offsets: [], neighbors: [] }, forest: empty_forest, unit: 0, terms: 0 }
+	empty_table = { runs: [], intervals: [], corridors: [], junction_hops: [], rows: [], members: [], values: [], sparse: { offsets: [], neighbors: [] }, forest: empty_forest, unit: 0, terms: 0 }
 
 	# A connected undirected graph with maximum degree two is a
 	# path (including one isolated vertex) or a cycle. Parallel
@@ -886,7 +887,7 @@ StressKernel :: {}.{
 		rows = $rows
 		members = $members
 		if $pairs == 0 and !$count_stream {
-			return { intervals, corridors, junction_hops, rows, members, unit, forest, sparse, values: [], terms: $terms }
+			return { runs: [], intervals, corridors, junction_hops, rows, members, unit, forest, sparse, values: [], terms: $terms }
 		}
 		bounds = Paths.hop_bounds(adj, components)
 		var $work = StressKernel.workspace(adj)
@@ -919,7 +920,7 @@ StressKernel :: {}.{
 				}
 			}
 		}
-		{ intervals, corridors, junction_hops, rows, members, unit, forest, sparse, values: $values, terms: $terms }
+		{ runs: [], intervals, corridors, junction_hops, rows, members, unit, forest, sparse, values: $values, terms: $terms }
 	}
 
 	# Reuse the list when sorting short runs. A long path may have
@@ -1104,12 +1105,88 @@ StressKernel :: {}.{
 		}
 	}
 
-	# Visit each pair once. When row i starts, earlier rows have
+	# In a fixed run the endpoints coincide and neither proposed move
+	# affects the next projection. For bounded units every nonzero hop
+	# distance d has a finite, nonzero square. Each such pair therefore
+	# contributes exactly (0 - d)^2 / d^2 = 1 in the objective.
+	with_runs : Distances, (U64 -> PinSlot) -> Distances
+	with_runs = |distances, fixed_at| {
+		data = match distances {
+			AllPairs(table) if StressKernel.is_bounded_unit(table.unit) => table
+			_ => return distances
+		}
+		var $runs = List.with_capacity(data.members.len())
+		var $repeat = False
+		var $start = 0.U64
+		member = |k| data.members.get(k) ?? crash "missing run member"
+		while $start < data.members.len() {
+			i = member($start)
+			limit = (data.rows.get(i) ?? crash "missing run row").stop
+			pin = fixed_at(i)
+			var $stop = $start + 1
+			while $stop < limit and fixed_at(member($stop)) == pin {
+				$stop = $stop + 1
+			}
+			if pin != Free and $stop > $start + 1 {
+				$repeat = True
+			}
+			for _ in $start..<$stop {
+				$runs = $runs.append({ fixed: pin != Free, stop: $stop })
+			}
+			$start = $stop
+		}
+		if $repeat {
+			AllPairs({ ..data, runs: $runs })
+		} else distances
+	}
+
+	# Adding a block of ones in one operation could round differently.
+	# Below 2^53 every unit step is exact up to the next power of two.
+	# Include that boundary step to round once at the new spacing.
+	# At and above 2^53 one step either stays put or reaches an even
+	# significand, after which further additions have no effect.
+	add_ones : F64, U64 -> F64
+	add_ones = |total, count| {
+		var $sum = total
+		var $left = count
+		while $left > 0 {
+			if !($sum < 9007199254740992) {
+				return $sum + 1
+			}
+			integer = $sum.to_u64_wrap()
+			if integer.to_f64() == $sum {
+				return ($sum + $left.to_f64()).min(9007199254740992)
+			}
+			next = (1.U64).shl_wrap(64 - integer.count_leading_zero_bits())
+			step = $left.min(next - integer)
+			$sum = $sum + step.to_f64()
+			$left = $left - step
+		}
+		$sum
+	}
+
+	# A free row can traverse every remaining member at once. A
+	# fixed row can also skip coincident runs after a free member.
+	run_at : ExactTable, List(Point), { fixed : Bool, at : Point, start : U64, stop : U64 } -> { stop : U64, skip : Bool }
+	run_at = |data, positions, { fixed, at, start, stop }| {
+		if !fixed {
+			return { stop, skip: False }
+		}
+		run = data.runs.get(start) ?? crash "missing run"
+		j = data.members.get(start) ?? crash "missing member"
+		{ stop: run.stop, skip: run.fixed and positions.get(j) == Ok(at) }
+	}
+
+	# Visit each active pair once. When row i starts, earlier rows have
 	# already contributed to i in source order. Add the later members
 	# in that same order, then finish i. Only old positions affect
-	# the pulls. Accumulate the objective in the order of stress_of.
+	# the pulls. Reuse this traversal for the convergence check so
+	# both passes always accumulate the objective in the same order.
 	exact_step : List(Point), { data : ExactTable, pin_at : List(PinSlot) } -> { next : List(Point), stress : F64 }
-	exact_step = |positions, { data, pin_at }| {
+	exact_step = |positions, { data, pin_at }| StressKernel.exact_pass(positions, data, pin_at, True)
+
+	exact_pass : List(Point), ExactTable, List(PinSlot), Bool -> { next : List(Point), stress : F64 }
+	exact_pass = |positions, data, pin_at, update| {
 		if data.rows.is_empty() {
 			return {
 				next: positions.map_with_index(
@@ -1121,49 +1198,70 @@ StressKernel :: {}.{
 				stress: 0,
 			}
 		}
-		var $sums = List.repeat({ x: 0.F64, y: 0.F64, weight: 0.F64 }, positions.len())
-		var $next = List.with_capacity(positions.len())
+		n = if (update) positions.len() else 0
+		zero = { x: 0.F64, y: 0.F64, weight: 0.F64 }
+		var $sums = List.repeat(zero, n)
+		var $next = List.with_capacity(n)
 		var $stress = 0.F64
 		var $work = StressKernel.workspace(data.sparse)
 		for i in 0..<positions.len() {
 			row = data.rows.get(i) ?? crash "missing exact update row"
 			at = positions.get(i) ?? crash "missing stress position"
-			var $sum = $sums.get(i) ?? crash "missing update sum"
-			if row.here + 1 < row.stop {
-				$work = StressKernel.load_row(data, $work, row, i)
+			var $sum = $sums.get(i) ?? zero
+			fixed = match data.runs.get(row.here) {
+				Ok(run) => run.fixed
+				Err(_) => False
 			}
-			for k in (row.here + 1)..<row.stop {
-				j = data.members.get(k) ?? crash "missing update member"
-				d = StressKernel.distance(data, $work, row, k, j)
-				if F64.is_finite(d) and d > 0 {
-					other = positions.get(j) ?? crash "missing pair position"
-					dx = at.x - other.x
-					dy = at.y - other.y
-					length = Geom.hypot(dx, dy)
-					err = length - d
-					$stress = $stress + err * err / (d * d)
-					w = 1.0 / (d * d)
-					# A nonzero difference reverses exactly under negation.
-					# Subtract again for zero to preserve its sign.
-					{ forward, back } = if length > 0 {
-						dir = { x: dx / length, y: dy / length }
-						reverse = if dx != 0 and dy != 0 {
-							{ x: -dir.x, y: -dir.y }
-						} else {
-							{ x: (other.x - at.x) / length, y: (other.y - at.y) / length }
-						}
-						{ forward: dir, back: reverse }
-					} else {
-						dir = StressKernel.fallback_dir(i, j)
-						{ forward: dir, back: dir }
+			var $loaded = False
+			var $start = row.here + 1
+			while $start < row.stop {
+				chunk = StressKernel.run_at(data, positions, { fixed, at, start: $start, stop: row.stop })
+				if chunk.skip {
+					$stress = StressKernel.add_ones($stress, chunk.stop - $start)
+				} else {
+					if !$loaded {
+						$loaded = True
+						$work = StressKernel.load_row(data, $work, row, i)
 					}
-					$sum = { x: $sum.x + w * (other.x + d * forward.x), y: $sum.y + w * (other.y + d * forward.y), weight: $sum.weight + w }
-					r = $sums.get(j) ?? crash "missing later sum"
-					# Members are source indices into both positions and sums.
-					$sums = $sums.set(j, { x: r.x + w * (at.x + d * back.x), y: r.y + w * (at.y + d * back.y), weight: r.weight + w }) ?? []
+					for k in $start..<chunk.stop {
+						j = data.members.get(k) ?? crash "missing update member"
+						d = StressKernel.distance(data, $work, row, k, j)
+						if F64.is_finite(d) and d > 0 {
+							other = positions.get(j) ?? crash "missing pair position"
+							dx = at.x - other.x
+							dy = at.y - other.y
+							length = Geom.hypot(dx, dy)
+							err = length - d
+							$stress = $stress + err * err / (d * d)
+							if update {
+								w = 1.0 / (d * d)
+								# A nonzero difference reverses exactly under negation.
+								# Subtract again for zero to preserve its sign.
+								{ forward, back } = if length > 0 {
+									dir = { x: dx / length, y: dy / length }
+									reverse = if dx != 0 and dy != 0 {
+										{ x: -dir.x, y: -dir.y }
+									} else {
+										{ x: (other.x - at.x) / length, y: (other.y - at.y) / length }
+									}
+									{ forward: dir, back: reverse }
+								} else {
+									dir = StressKernel.fallback_dir(i, j)
+									{ forward: dir, back: dir }
+								}
+								$sum = { x: $sum.x + w * (other.x + d * forward.x), y: $sum.y + w * (other.y + d * forward.y), weight: $sum.weight + w }
+								r = $sums.get(j) ?? crash "missing later sum"
+								# Members are source indices into both positions and sums.
+								$sums = $sums.set(j, { x: r.x + w * (at.x + d * back.x), y: r.y + w * (at.y + d * back.y), weight: r.weight + w }) ?? []
+							}
+						}
+					}
 				}
+				$start = chunk.stop
 			}
-			$next = $next.append(StressKernel.position_of($sum, { at, pin: pin_at.get(i) ?? Free }))
+			if update {
+				$next = $next.append(StressKernel.position_of($sum, { at, pin: pin_at.get(i) ?? Free }))
+			}
 		}
 		{ next: $next, stress: $stress }
 	}
@@ -1284,28 +1382,7 @@ StressKernel :: {}.{
 	stress_of : List({ x : F64, y : F64 }), StressKernel.Distances -> F64
 	stress_of = |positions, distances| {
 		match distances {
-			AllPairs(data) => {
-				var $sum = 0.F64
-				var $work = StressKernel.workspace(data.sparse)
-				for i in 0..<data.rows.len() {
-					row = data.rows.get(i) ?? crash "missing exact stress row"
-					at = positions.get(i) ?? crash "missing stress position"
-					if row.here + 1 < row.stop {
-						$work = StressKernel.load_row(data, $work, row, i)
-					}
-					for k in (row.here + 1)..<row.stop {
-						j = data.members.get(k) ?? crash "missing stress member"
-						d = StressKernel.distance(data, $work, row, k, j)
-						if F64.is_finite(d) and d > 0 {
-							other = positions.get(j) ?? at
-							err = Geom.hypot(at.x - other.x, at.y - other.y) - d
-							$sum = $sum + err * err / (d * d)
-						}
-					}
-				}
-				$sum
-			}
-
+			AllPairs(data) => if (data.rows.is_empty()) 0 else StressKernel.exact_pass(positions, data, [], False).stress
 			PivotRows(data) => {
 				var $sum = 0.F64
 				for i in 0..<positions.len() {
@@ -1768,4 +1845,52 @@ expect {
 		}
 	}
 	$same and table.values.is_empty() and table.terms == 64 * 63 and large.terms == $terms
+}
+
+## A non-integral prefix can round at several powers of two. Compare
+## with one addition per pair, including the points where an increment
+## rounds forward or disappears.
+expect {
+	for initial in [0.F64, F64.from_bits(1), 0.1, 0.625, F64.from_bits((1.F64).to_bits() - 1), 8.25, 2251799813685247.5, 9007199254740991, 9007199254740994, F64.infinity] {
+		var $total = initial
+		for count in 0.U64..<100 {
+			if StressKernel.add_ones(initial, count).to_bits() != $total.to_bits() {
+				crash "unit terms changed the rounding of the objective"
+			}
+			$total = $total + 1
+		}
+	}
+	StressKernel.add_ones(0, U64.highest) == 9007199254740992
+}
+
+## A moving point interrupts a run of coincident pins. The fixed pairs
+## still count in the objective on both sides of the moving point.
+## A free point at the same location still needs its coincident pull.
+expect {
+	ids = Paths.indices_up_to(12)
+	edges = ids.drop_first(2).map(|i| { from: i - 2, to: i })
+	adj = Paths.adjacency(12, edges)
+	pair = |unit| StressKernel.exact_table(adj, unit, Paths.components(adj))
+	table = pair(0.1)
+	same = Geom.point(7, 3)
+	pins = ids.map(|i| if (i == 0 or i == 6 or i == 9) Free else Pin(same))
+	pinned = |i| pins.get(i) ?? Free
+	match (StressKernel.with_runs(AllPairs(table), pinned), StressKernel.with_runs(AllPairs(pair(F64.highest)), pinned)) {
+		(AllPairs(data), AllPairs(overflow)) => {
+			if data.runs.is_empty() or !overflow.runs.is_empty() {
+				crash "only bounded units admit unit errors"
+			}
+			for x in [7.F64, 0.625, 1e30] {
+				points = ids.map(|i| if (i == 6 or i == 9) Geom.point(x, 3) else same)
+				plain = StressKernel.exact_step(points, { data: table, pin_at: pins })
+				fast = StressKernel.exact_step(points, { data, pin_at: pins })
+				bits = |p| [p.x.to_bits(), p.y.to_bits()]
+				if plain.next.map(bits) != fast.next.map(bits) or plain.stress.to_bits() != fast.stress.to_bits() or StressKernel.stress_of(points, AllPairs(data)).to_bits() != plain.stress.to_bits() {
+					crash "skipping fixed pulls changed the update"
+				}
+			}
+			True
+		}
+		_ => False
+	}
 }

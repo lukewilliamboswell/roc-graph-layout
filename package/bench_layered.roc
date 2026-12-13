@@ -140,6 +140,10 @@ target = Star.suite([
 	preferences(BinaryForward),
 	preferences(BinaryShuffled),
 	preferences(FiveShuffled),
+	layer_paths(Forward),
+	layer_paths(Backward),
+	layer_paths(Paired),
+	layer_paths(Shuffled),
 	pair_order("one"),
 	pair_order("two"),
 	pair_order("parallel"),
@@ -731,6 +735,50 @@ expect {
 			},
 		)
 }
+
+# Restart the preferred path on each layer. The two orders of
+# binary trees give simple controls. With shuffled pairs the short
+# runs vary with the permutation. Measure the large runs here and
+# retain the smaller sizes in the full layout scale cases.
+layer_paths : [Forward, Backward, Paired, Shuffled] -> Target
+layer_paths = |kind| Bench.workload({
+	name: match kind {
+		Forward => "order two layers forward"
+		Backward => "order two layers backward"
+		Paired => "order two layers shuffled pairs"
+		Shuffled => "order sixteen layers shuffled trees"
+	},
+	max_growth: if (kind == Shuffled) NLogN else Linear,
+	cases: match kind {
+		Paired => [16384.U64, 32768, 65536, 131072, 262144, 524288]
+		Shuffled => [1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144, 524288]
+		_ => [1024, 2048, 4096, 8192, 16384, 32768, 65536]
+	},
+	setup: |n| {
+		count = if (kind == Shuffled) 16.U64 else 2
+		width = n // count
+		key = |i| i.times_wrap(11400714819323198485)
+		path = match kind {
+			Forward => indices(width)
+			Backward => indices(width).rev()
+			_ => LayeredOrder.sort_by(indices(width), |a, b| key(a) < key(b))
+		}
+		var $hard = []
+		var $preferred = []
+		for layer in 0..<count {
+			base = layer * width
+			for j in 1..<width.max(1) {
+				if kind != Paired or j % 2 == 1 {
+					parent = if (kind == Paired) j - 1 else (j - 1) // 2
+					$hard = $hard.append({ before: base + parent, after: base + j })
+				}
+				$preferred = $preferred.append({ before: base + (path.get(j - 1) ?? crash "missing earlier hint"), after: base + (path.get(j) ?? crash "missing later hint") })
+			}
+		}
+		{ n, hard: $hard, preferred: $preferred }
+	},
+	run: |s| LayeredPreferences.accept(s.n, s.hard, s.preferred).len(),
+})
 
 # Reverse the layer, then add a second neighbor or repeat the
 # first. Size counts nodes per layer, including positions above 63.

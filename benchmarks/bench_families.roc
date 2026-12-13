@@ -294,6 +294,7 @@ target = Star.suite([
 		},
 	}),
 	fixed_path("fixed_bands"),
+	fixed_path("fixed_except_one"),
 	fixed_path("fixed_pivots"),
 	fixed_path("fixed_aligned"),
 	Bench.workload({
@@ -374,6 +375,7 @@ target = Star.suite([
 	force_hints("star", "hinted_neighbors"),
 	force_hints("star", "hinted_close_pairs"),
 	force_hints("star", "hinted_distinct"),
+	force_hints("star", "hinted_distinct_exact"),
 	force_hints("star", "hinted_complete"),
 	force_hints("star", "hinted_complete_exact"),
 	force_hints("star", "hinted_repeated"),
@@ -1160,7 +1162,9 @@ long_force_series = |operation| operation.starts_with("hinted_repeated") or oper
 force_hints : Str, Str -> Target
 force_hints = |fixture, operation| Bench.workload({
 	name: "force ${fixture} ${operation}",
-	max_growth: if fixture == "edgeless" or operation == "hinted_outlier" or operation == "hinted_complete" or long_force_series(operation) {
+	max_growth: if operation == "hinted_distinct_exact" {
+		Power(1.5)
+	} else if fixture == "edgeless" or operation == "hinted_outlier" or operation == "hinted_complete" or long_force_series(operation) {
 		Linear
 	} else {
 		NLogN
@@ -1169,6 +1173,8 @@ force_hints = |fixture, operation| Bench.workload({
 		[500, 1000, 2000, 4000, 8000]
 	} else if operation == "hinted_complete" {
 		[2048, 4096, 8192, 16384, 32768, 65536]
+	} else if operation == "hinted_distinct_exact" {
+		[250, 500, 1000, 2000, 4000, 8000, 16000]
 	} else if operation == "hinted_complete_exact" {
 		[256, 512, 1024, 2048, 4096, 8192]
 	} else if long_force_series(operation) or operation == "hinted_close_pairs" or operation == "hinted_distinct" {

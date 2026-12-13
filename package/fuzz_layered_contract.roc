@@ -68,6 +68,35 @@ check_rules = |bytes| {
 # A small transitive closure checks whether each preferred neighbor
 # can follow the previous one. A new link lets every predecessor
 # of its start reach every successor of its end.
+check_links : List(U64), List(LayeredPreferences.Rule), List(LayeredPreferences.Rule) -> List(LayeredPreferences.Rule)
+check_links = |ids, hard, links| {
+	n = ids.len()
+	bit = |i| (1.U64).shl_wrap(i.to_u8_wrap())
+	var $reach = ids.map(bit)
+	var $accepted = []
+	for edge in hard.concat(links) {
+		from = bit(edge.before)
+		dest = $reach.get(edge.after) ?? crash "missing destination"
+		if dest.bitwise_and(from) == 0 {
+			$accepted = $accepted.append(edge)
+			for i in ids {
+				reachable = $reach.get(i) ?? crash "missing source"
+				if reachable.bitwise_and(from) != 0 {
+					$reach = $reach.set(i, reachable.bitwise_or(dest)) ?? []
+				}
+			}
+		}
+	}
+	# A disjoint star has more leaves than the chain index can hold.
+	# Its edges cannot change which hints the small graph accepts.
+	# Compare every accepted link in order, including redundant ones.
+	star_edges = List.repeat({}, 65).map_with_index(|_, i| { before: n, after: n + 1 + i })
+	if LayeredPreferences.accept(n, hard, links) != $accepted or LayeredPreferences.accept(n + 66, star_edges.concat(hard), links) != star_edges.concat($accepted) {
+		crash "preference search differs from transitive closure"
+	}
+	$accepted
+}
+
 check_preferences : List(U8) -> {}
 check_preferences = |bytes| {
 	count = 3 + (byte_at(bytes, 0) % 6).to_u64()
@@ -90,29 +119,11 @@ check_preferences = |bytes| {
 		},
 	)
 	links = order.drop_first(1).map_with_index(|after, i| { before: order.get(i) ?? crash "missing predecessor", after })
-	bit = |i| (1.U64).shl_wrap(i.to_u8_wrap())
-	var $reach = ids.map(bit)
-	var $accepted = []
-	for edge in hard.concat(links) {
-		from = bit(edge.before)
-		dest = $reach.get(edge.after) ?? crash "missing destination"
-		if dest.bitwise_and(from) == 0 {
-			$accepted = $accepted.append(edge)
-			for i in ids {
-				reachable = $reach.get(i) ?? crash "missing source"
-				if reachable.bitwise_and(from) != 0 {
-					$reach = $reach.set(i, reachable.bitwise_or(dest)) ?? []
-				}
-			}
-		}
-	}
-	# A disjoint star has more leaves than the chain index can hold.
-	# Its edges cannot change which hints the small graph accepts.
-	# Compare every accepted link in order, including redundant ones.
-	star_edges = List.repeat({}, 65).map_with_index(|_, i| { before: n, after: n + 1 + i })
-	if LayeredPreferences.accept(n + 66, star_edges.concat(hard), links) != star_edges.concat($accepted) {
-		crash "preference search differs from transitive closure"
-	}
+	accepted = check_links(ids, hard, links)
+	# Removing a link starts a new path. Hard rules can still cross
+	# the break and a later hint must respect any path back through it.
+	split = byte_at(bytes, n + 2).to_u64() % (n - 3) + 1
+	_ = check_links(ids, hard, links.take_first(split).concat(links.drop_first(split + 1)))
 	input = { ..Layered.default_input, graph: { nodes: List.repeat({ width: 10, height: 6 }, n), edges: [] }, order_constraints: hard }
 	hints = order.map_with_index(|node, i| { node, x: i.to_f64() * 50, y: 0.F64 })
 	draw = Layered.layout(input, { ..Layered.default_settings, routing: Straight }, { hints, stability: PreserveOrder })
@@ -120,7 +131,7 @@ check_preferences = |bytes| {
 		Err(_) => crash "valid order rejected"
 		Ok(r) => {
 			x = |i| (r.layout.positions.get(i) ?? crash "missing ordered node").x
-			for edge in $accepted {
+			for edge in accepted {
 				if x(edge.before) >= x(edge.after) {
 					crash "hinted order differs from transitive closure"
 				}

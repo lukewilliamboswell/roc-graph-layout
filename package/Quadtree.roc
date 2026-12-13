@@ -1,3 +1,4 @@
+import RouteSort
 import Geom
 
 ## Internal Barnes-Hut far-field aggregation for force layouts.
@@ -746,6 +747,105 @@ Quadtree :: {}.{
 		$out
 	}
 
+	# On an exact grid the leaves have one translation-invariant force.
+	# A split is determined by its two child shapes, with the right one
+	# translated by the number of leaves in the left one. Preserve the
+	# grouping of floating point additions by sharing only equal shapes.
+	# At a level with k cells each subtree has O(n/k) split boundaries.
+	# Each boundary crosses at most one point as the grid offset varies
+	# over one step. The grid bound makes the dyadic splits exact. Thus
+	# O(min(k, n/k)) shapes per level give O(sqrt(n)) shapes in total.
+	Join : { left : U64, right : U64, shift : U64, base : U64 }
+
+	joins : List(Cell), U64 -> { nodes : List(Join), size : U64 }
+	joins = |cells, n| {
+		# Leaves have index zero. The regular builder stores siblings
+		# consecutively in breadth-first order. Every level above the
+		# deepest internal nodes consists entirely of internal nodes.
+		var $width = 1.U64
+		while 2 * $width < n {
+			$width = 2 * $width
+		}
+		var $shapes = List.repeat(0.U64, 2 * $width - 1)
+		var $nodes = []
+		var $size = 0.U64
+		while $width > 0 {
+			first = $width - 1
+			var $keys = List.with_capacity($width)
+			for i in first..<(first + $width) {
+				child = (cells.get(i) ?? crash "missing parent").first_child
+				if child == Quadtree.no_index {
+					$keys = $keys.append(0.U64)
+				} else {
+					# The last level of leaves needs no entries.
+					left = $shapes.get(child) ?? 0
+					right = $shapes.get(child + 1) ?? 0
+					# Both IDs are below n. The grid check bounds
+					# n*(n-1)/2 below 2^52, so this key fits U64.
+					$keys = $keys.append(1 + left * n + right)
+				}
+			}
+			keys = $keys
+			at = |i| keys.get(i) ?? crash "missing key"
+			order = RouteSort.by($width, |i, j| at(i) < at(j))
+			var $previous = 0.U64
+			for i in order {
+				key = at(i)
+				if key > 0 {
+					if key != $previous {
+						parent = cells.get(first + i) ?? crash "missing join"
+						shift = (cells.get(parent.first_child) ?? crash "missing child").mass.to_u64_wrap()
+						$nodes = $nodes.append({ left: (key - 1) // n, right: (key - 1) % n, shift, base: $size })
+						$size = $size + shift
+						$previous = key
+					}
+					$shapes = $shapes.set(first + i, $nodes.len()) ?? []
+				}
+			}
+			$width = $width // 2
+		}
+		{ nodes: $nodes, size: $size }
+	}
+
+	# Sweep the displacement of the query from the leftmost leaf.
+	# At displacement d, the right child contributes its value from
+	# d - shift. Save those values in a circular buffer for each join.
+	# By d = 0 all delays on a path sum to at most n - 1, so every
+	# root result uses only real leaves. The grid check ensures exact
+	# differences, positive squares and finite contributions.
+	# Each of the O(sqrt(n)) shapes takes one addition per position.
+	# Delays on a level cover disjoint runs, at most n slots per level.
+	exact_line : Tree, { positions : List(Geom.Point), step : F64 } -> List(Geom.Point)
+	exact_line = |tree, { positions, step }| {
+		n = positions.len()
+		{ nodes, size } = Quadtree.joins(tree.cells, n)
+		var $history = List.repeat(0.F64, size)
+		var $sum = List.repeat(0.F64, nodes.len() + 1)
+		var $out = List.with_capacity(n)
+		row = tree.line == Row
+		for i in 0..<(2 * n - 1) {
+			delta = (i.to_f64() - (n - 1).to_f64()) * step
+			leaf = if (delta == 0) 0.F64 else delta * (1 / (delta * delta))
+			$sum = $sum.set(0, leaf) ?? []
+			var $index = 1.U64
+			for node in nodes {
+				slot = node.base + i % node.shift
+				left = $sum.get(node.left) ?? crash "missing left sum"
+				right = $history.get(slot) ?? crash "missing right sum"
+				$history = $history.set(slot, $sum.get(node.right) ?? crash "missing right child") ?? []
+				$sum = $sum.set($index, left + right) ?? []
+				$index = $index + 1
+			}
+			if i >= n - 1 {
+				x = $sum.last() ?? crash "missing root sum"
+				$out = $out.append(if (row) { x, y: 0.F64 } else { x: 0.F64, y: x })
+			}
+		}
+		first = positions.first() ?? crash "missing first point"
+		last = positions.last() ?? crash "missing last point"
+		if (if (row) first.x < last.x else first.y < last.y) $out else $out.rev()
+	}
+
 	# Pair consecutive runs of identical coordinates. The quadtree
 	# stores columns transposed, so exchange the axes at both ends.
 	# Pass a permutation of all indices or [] for input order. Return
@@ -780,6 +880,7 @@ Quadtree :: {}.{
 					},
 				)
 			}
+			Uniform(step) if theta == 0 => return Quadtree.exact_line(tree, { positions, step })
 			_ => {}
 		}
 		mirrored = Quadtree.mirrored_line(tree.cells, root, n, value)
@@ -1222,4 +1323,22 @@ expect {
 	tiny = 1.F64 / 4503599627370496
 	check(ids.map(|i| { x: i * tiny, y: 0.F64 }), tiny)
 		and check(ids.map(|i| { x: 8.F64, y: 8192 - i * 0.375 }), 0.375)
+}
+
+## Moving an uneven subtree by a grid interval must preserve its
+## exact summation order. Compare with direct insertion and the
+## four-child walk on both sides of a complete level.
+expect {
+	bits = |p| (p.x.to_bits(), p.y.to_bits())
+	[127.U64, 129, 192, 250].all(
+		|n| {
+			ids = List.repeat(0.U64, n).map_with_index(|_, i| n - i - 1)
+			points = ids.map(|i| { x: 8.F64, y: -32 + i.to_f64() * 0.375 })
+			tree = Quadtree.build(points)
+			full = Quadtree.build_tree(points, False)
+			forces = Quadtree.line_repulsions(tree, { positions: points, order: ids, theta: 0 })
+			tree.spacing == Uniform(0.375)
+				and forces.map(bits) == points.map(|p| bits(Quadtree.repulsion_at(full, p, 0)))
+		},
+	)
 }

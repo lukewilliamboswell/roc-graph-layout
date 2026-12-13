@@ -648,6 +648,31 @@ rose from 42.73 to 43.26–43.28 million instructions. Both shuffled
 searches still have n log n budgets. All 80,232 comparisons per
 compiler preserved the list of accepted preferences in order.
 
+#### Independent layers
+
+A second preferred path used to disable lazy activation for every
+layer. Compare `9e39082` with the [disjoint path search](package/LayeredPreferences.roc)
+at 65,536 total nodes. Both versions used optimized Roc 0.1.0 and
+roc-star 0.10.0 on Apple Silicon. The medians cover five to nine runs
+under build load. Both memory columns use MiB.
+
+| Required order and hints | Instructions (M) | Time (ms) | Calls | Requested | Peak |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Two forward trees | 60.20 → 5.34 | 8.77 → 0.52 | 18 → 2 | 17.0 → 2.5 | 12.0 → 2.0 |
+| Two reversed trees | 92.98 → 7.21 | 10.68 → 0.60 | 21 → 3 | 18.0 → 3.0 | 13.0 → 3.0 |
+| Two shuffled trees | 171.12 → 97.69 | 62.28 → 29.08 | 21 → 18 | 18.0 → 13.5 | 13.0 → 11.0 |
+| One shuffled tree | 101.66 → 103.52 | 27.29 → 36.17 | 15 | 13.0 | 11.0 |
+| Sixteen shuffled trees | 171.59 → 119.20 | 44.35 → 25.62 | 21 → 13 | 18.0 → 12.5 | 13.0 → 10.0 |
+| Two layers of shuffled pairs | 1,780 → 63.47 | 389.40 → 10.14 | 21 → 17 | 15.3 → 12.0 | 11.0 → 9.5 |
+
+With one set of 64 samples, sixteen shuffled trees at 524,288 nodes
+cost 2.09 billion instructions on nightly `baadc6a`. Reusing each bit
+on the next independent path reduced that to 654 million. For pairs
+the instruction count fluctuates at smaller sizes. Keep those sizes in
+the scale cases and measure the isolated search from 16,384 through
+524,288 nodes. Both compilers matched the previous accepted rules
+on 320,712 native comparisons each.
+
 #### Indexing chains
 
 Store prefix maxima in a Fenwick tree for each indexed chain pair.
@@ -2767,6 +2792,26 @@ memory from 1.6 to 2.0 MiB. The paired control fell from 99.63 to
 108.80 million. With distinct positions, exact forces can still take
 quadratic time.
 
+### Exact forces on uneven splits
+
+Compare `force-hints-distinct-exact` with the complete tree at angle
+zero. The [grid check](package/Quadtree.roc) certifies exact spacing.
+The count of distinct subtree shapes determines how many sums a
+displacement needs. These optimized nightly `baadc6a` runs compare
+with `9e39082` on Apple Silicon under concurrent load.
+
+| Points | Instructions (M) | Time (ms) | Calls | Requested | Peak |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 2,000 | 108.63 → 11.75 | 9.55 → 0.95 | 9 → 59 | 453 → 605 KiB | 422 → 474 KiB |
+| 4,000 | 432.74 → 34.02 | 39.76 → 2.79 | 9 → 64 | 906 KiB → 1.2 MiB | 844 → 955 KiB |
+| 8,000 | 1,730 → 97.61 | 175.60 → 8.28 | 9 → 69 | 1.8 → 2.4 MiB | 1.6 → 1.9 MiB |
+
+The instruction exponent fell from 1.99 to 1.45. The 64,000-point
+control with the default opening angle took 99.81 million instructions,
+down from 101.97 million. All 773,984 force vectors matched the direct
+tree walk bit for bit on each compiler, including reversed columns and
+coordinates near the exact grid limit.
+
 ## Graph indexing and exact distances
 
 ### Proper interval components
@@ -2937,7 +2982,7 @@ roc-star 0.10.0 runs against `1ab14d5`. Size counts nodes in a path.
 The first three rows fix every node with two zero-width bands.
 The pivot case requests one pivot per node. The alignment case fixes
 both coordinates through one pin. The last row leaves one coordinate
-free. Its exact iteration still visits every pair in the component.
+free. Both revisions in this comparison evaluated all pairs on that path.
 
 | Rules | Size | Instructions (M) | Time (µs) | Allocations | Requested | Peak live |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -2951,6 +2996,28 @@ free. Its exact iteration still visits every pair in the component.
 Native comparisons on 20,000 inputs per compiler preserved every
 coordinate bit, convergence result and unsatisfied rule on Roc 0.1.0
 and nightly `baadc6a`.
+
+### Fixed runs in a partially movable component
+
+For `constrained-fixed-except-one`, leave the first node free to move
+vertically. The remaining nodes share a position. Compare the full
+pair traversal on `9e39082` with the [run index](package/StressKernel.roc).
+Medians cover nine optimized Roc 0.1.0 runs with roc-star 0.10.0.
+Timing varied by 25% on the largest baseline under build load.
+
+| Nodes | Instructions (M) | Time (µs) | Added calls | Added requests and peak (KiB each) |
+| ---: | ---: | ---: | ---: | ---: |
+| 256 | 8.12 → 0.59 | 515 → 58 | 1 | 4 |
+| 512 | 31.58 → 1.16 | 2,990 → 104 | 1 | 8 |
+| 1,024 | 124.59 → 2.42 | 10,270 → 251 | 1 | 16 |
+
+At 1,024 vertices a free node in the middle took 2.61 million
+instructions. With all nodes free the two passes share a traversal
+implementation and still visit every pair. Instructions fell from
+136.74 to 109.04 million with 26 calls, 265 KiB requested and 108 KiB
+peak. The all-fixed control rose from 1.52 to 1.59 million. Native
+comparisons on 30,000 inputs per compiler preserved positions,
+convergence and the reported problems.
 
 ## Constraints and overlap
 

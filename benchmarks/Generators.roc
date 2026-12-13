@@ -328,6 +328,8 @@ Generators := [].{
 			} else if name == "grid_diagonals" {
 				links.concat(ids.keep_if(|i| i % width + 1 < width and i + width + 1 < n).map(|i| { from: i, to: i + width + 1 }))
 			} else links
+		} else if name == "two_layers" {
+			Generators.indices(n // 2).map(|i| { from: i, to: i + n // 2 })
 		} else if name == "wide" {
 			# One root fanning out to every other node, which all join one sink.
 			Generators.indices(n - 2).map(|i| { from: 0, to: i + 1 }).concat(Generators.indices(n - 2).map(|i| { from: i + 1, to: n - 1 }))
@@ -569,6 +571,7 @@ Generators := [].{
 				"hints_hard" => [{ before: 1, after: n - 2 }]
 				"hints_join" => Generators.indices(n - 3).map(|i| { before: i + 1, after: n - 2 })
 				"hints_fan" => Generators.indices(n - 3).map(|i| { before: 1, after: i + 2 })
+				"hints_shuffled_pairs" => Generators.indices(n // 2).map(|i| { before: 2 * i, after: 2 * i + 1 })
 				"hints_pairs" => Generators.indices((n - 2) // 2).map(|i| { before: i + 1, after: n - 2 - i })
 				"hints_aligned_tree" | "hints_opposed_tree" | "hints_shuffled_tree" => Generators.indices(n - 3).map(|i| { before: i // 2 + 1, after: i + 2 })
 				"hints_shuffled_chains" | "hints_skip" | "hints_shuffled_three" | "hints_shuffled_five" | "hints_shuffled_twelve" | "hints_shuffled_thirty_two" | "hints_shuffled_sixty_four" => {
@@ -614,6 +617,8 @@ Generators := [].{
 						}
 					} else if operation == "hints_tied" {
 						0
+					} else if operation == "hints_shuffled_pairs" {
+						(node % (n // 2).max(1)).times_wrap(11400714819323198485)
 					} else if operation.starts_with("hints_shuffled_") {
 						node.times_wrap(11400714819323198485)
 					} else if operation == "hints_zigzag" or operation == "hints_diamond" {
@@ -743,7 +748,7 @@ Generators := [].{
 					"hinted_neighbors" => (i // 2).to_f64()
 					"hinted_close_pairs" => (i // 2).to_f64() + (i % 2).to_f64() * 1e-8
 					"hinted_repeated" | "hinted_repeated_exact" | "hinted_signed" | "hinted_signed_exact" => (i % width).to_f64()
-					"hinted_distinct" | "hinted_complete" | "hinted_complete_exact" => i.to_f64()
+					"hinted_distinct" | "hinted_distinct_exact" | "hinted_complete" | "hinted_complete_exact" => i.to_f64()
 					"hinted_outlier" if i + 1 == n => 1
 					_ => 0
 				},
