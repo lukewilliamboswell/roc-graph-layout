@@ -369,6 +369,8 @@ run_case! = |family, operation, source, fixture, n, seed| {
 					RouteCases.check_groups(fixture, input, value)
 				} else if fixture == "loop_blocked" or fixture == "loop_clear" {
 					RouteCases.check_loops(input, value.layout.routes)
+				} else if fixture.starts_with("portal_align_") {
+					RouteCases.check_aligned(fixture, input, value)
 				} else if fixture.starts_with("jog_") {
 					RouteCases.check_jogs(input, value.layout.routes)
 				}

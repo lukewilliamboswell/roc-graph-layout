@@ -472,8 +472,53 @@ RouteCases := [].{
 		{}
 	}
 
+	## Each edge enters or leaves a separate group. Move the enclosed
+	## node away from the center and compare a chosen side with an
+	## explicit crossing at the same coordinate.
+	aligned : Str, U64 -> Route.Input
+	aligned = |kind, n| {
+		ids = List.repeat({}, n).map_with_index(|_, i| i)
+		nodes = List.repeat({ width: 40, height: 20 }, n * 2)
+		positions = ids.join_map(|i| [{ x: i.to_f64() * 200 + 20, y: 0 }, { x: i.to_f64() * 200 + (if (kind == "portal_align_center") 60 else 80), y: 150 }])
+		edges = ids.map(
+			|i| if kind == "portal_align_reverse" {
+				{ from: i * 2 + 1, to: i * 2 }
+			} else {
+				{ from: i * 2, to: i * 2 + 1 }
+			},
+		)
+		groups = ids.map(|i| { parent: Root, rect: { x: i.to_f64() * 200, y: 100, width: 120, height: 100 } })
+		memberships = ids.map(|i| { node: i * 2 + 1, group: i })
+		attachments = ids.map(|edge| { edge, endpoint: if (kind == "portal_align_reverse") From else To, attachment: Fixed({ side: Top, offset: 0.5 }) })
+		group_attachments = ids.map(|edge| { edge, group: edge, attachment: if (kind == "portal_align_fixed") Fixed({ side: Top, offset: 2.F64 / 3 }) else On(Top) })
+		{ ..Route.default_input, graph: { nodes, edges }, positions, groups, memberships, attachments, group_attachments }
+	}
+
+	check_aligned : Str, Route.Input, Route.Result -> {}
+	check_aligned = |kind, input, result| {
+		if result.group_crossings.len() != input.graph.edges.len() {
+			crash "missing group crossings"
+		}
+		for i in 0..<result.group_crossings.len() {
+			found = result.group_crossings.get(i) ?? crash "missing group crossings"
+			node = input.positions.get(2 * i + 1) ?? crash "missing inside node"
+			port = found.first() ?? crash "missing group crossing"
+			if found.len() != 1 or port.group != i or port.point != Geom.point(node.x, 100) {
+				crash "misaligned group crossing"
+			}
+			ends = result.attachments.get(i) ?? crash "missing attachment"
+			inner = if (kind == "portal_align_reverse") ends.from else ends.to
+			if inner.point != Geom.point(node.x, 140) {
+				crash "misaligned inner port"
+			}
+		}
+	}
+
 	make : Str, U64 -> Route.Input
 	make = |fixture, n| {
+		if fixture.starts_with("portal_align_") {
+			return RouteCases.aligned(fixture, n)
+		}
 		if fixture.starts_with("groups_") {
 			return RouteCases.group_rows(fixture, n)
 		}
@@ -756,6 +801,17 @@ expect {
 		match Route.layout(input, Route.default_settings) {
 			Ok(value) => RouteCases.check_jogs(input, value.layout.routes)
 			Err(_) => crash "invalid guide fixture"
+		}
+	}
+	True
+}
+
+expect {
+	for kind in ["portal_align_flex", "portal_align_center", "portal_align_fixed", "portal_align_reverse"] {
+		input = RouteCases.make(kind, 5)
+		match Route.layout(input, Route.default_settings) {
+			Ok(value) => RouteCases.check_aligned(kind, input, value)
+			Err(_) => crash "invalid group port fixture"
 		}
 	}
 	True
