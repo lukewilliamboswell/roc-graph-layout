@@ -3915,3 +3915,28 @@ expect {
 		},
 	)
 }
+
+## Two branches merge into one box. Automatic ports should leave
+## half the open layer gap at each end in every flow direction.
+expect {
+	graph = { nodes: List.repeat({ width: 90, height: 40 }, 3), edges: [{ from: 0, to: 2 }, { from: 1, to: 2 }] }
+	[Right, Left, Down, Up].all(
+		|direction| {
+			settings = { ..Layered.default_settings, direction, node_gap: 52, layer_gap: 74 }
+			along = |p| if direction == Right or direction == Left {
+				p.x
+			} else {
+				p.y
+			}
+			match Layered.layout({ ..Layered.default_input, graph }, settings, Layered.default_run) {
+				Err(_) => False
+				Ok(result) => result.layout.routes.len() == 2 and result.layout.routes.all(
+					|route| match route {
+						Polyline([a, b, c, d]) => along(b) == along(c) and (along(b) - along(a)).abs() == 37 and (along(d) - along(c)).abs() == 37
+						_ => False
+					},
+				)
+			}
+		},
+	)
+}

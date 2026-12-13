@@ -902,12 +902,22 @@ RouteIndex :: {}.{
 	# three-leg channel also uses the middle row and half of each
 	# vertical side. Keep separate counts to preserve the cost order.
 	direct_hits : Segments, { from : Point, to : Point, excluded : U64 } -> [Scan, Cached(DirectHits)]
-	direct_hits = |index, { from, to, excluded }| match index.mode {
+	direct_hits = |index, query| RouteIndex.channel_hits(index, query, False)
+
+	# For a left-right channel swap axes inside the cells only. The
+	# grid and the four outer sides remain in drawing coordinates.
+	channel_hits : Segments, { from : Point, to : Point, excluded : U64 }, Bool -> [Scan, Cached(DirectHits)]
+	channel_hits = |index, { from, to, excluded }, horizontal| match index.mode {
 		Hierarchy => Scan
 		Cells(grid) => {
 			rect = RouteIndex.segment_extent(from, to)
-			mid = (from.y + to.y) / 2
-			if !(mid >= rect.min_y and mid <= rect.max_y) {
+			mid = if horizontal {
+				from.x / 2 + to.x / 2
+			} else {
+				(from.y + to.y) / 2
+			}
+			axis = RouteIndex.along(rect, !horizontal)
+			if !(mid >= axis.min_y and mid <= axis.max_y) {
 				return Scan
 			}
 			width = RouteIndex.column_of(grid, rect.max_x) - RouteIndex.column_of(grid, rect.min_x)
@@ -916,13 +926,24 @@ RouteIndex :: {}.{
 			if width > 1 and height > 1 {
 				return Scan
 			}
-			result = RouteIndex.cell_hits(index, { grid, from, to, excluded, rect, sides: True })
-			Cached(result.direct_hits)
+			a = if horizontal {
+				{ x: from.y, y: from.x }
+			} else from
+			b = if horizontal {
+				{ x: to.y, y: to.x }
+			} else to
+			result = RouteIndex.cell_hits(index, { grid, from: a, to: b, excluded, rect, sides: True, horizontal })
+			hits = result.direct_hits
+			Cached(
+				if horizontal {
+					{ ..hits, from_x: hits.from_y, from_y: hits.from_x, to_x: hits.to_y, to_y: hits.to_x }
+				} else hits,
+			)
 		}
 	}
 
-	cell_hits : Segments, { grid : Grid, from : Point, to : Point, excluded : U64, rect : Bounds, sides : Bool } -> { total : U64, direct_hits : DirectHits }
-	cell_hits = |index, { grid, from, to, excluded, rect, sides }| {
+	cell_hits : Segments, { grid : Grid, from : Point, to : Point, excluded : U64, rect : Bounds, sides : Bool, horizontal : Bool } -> { total : U64, direct_hits : DirectHits }
+	cell_hits = |index, { grid, from, to, excluded, rect, sides, horizontal }| {
 		var $hits = 0.U64
 		var $from_x = 0.U64
 		var $from_y = 0.U64
@@ -931,7 +952,11 @@ RouteIndex :: {}.{
 		var $enter = 0.U64
 		var $leave = 0.U64
 		var $middle = 0.U64
-		mid = (from.y + to.y) / 2
+		mid = if horizontal {
+			from.y / 2 + to.y / 2
+		} else {
+			(from.y + to.y) / 2
+		}
 		c0 = RouteIndex.column_of(grid, rect.min_x)
 		r0 = RouteIndex.row_of(grid, rect.min_y)
 		c1 = RouteIndex.column_of(grid, rect.max_x)
@@ -947,25 +972,26 @@ RouteIndex :: {}.{
 						if (index.alive.get(id) ?? False) and (index.owners.get(id) ?? excluded) != excluded and RouteIndex.reported_here(grid, c0, r0, box, column, row) {
 							$hits = $hits + 1
 							if sides {
-								if from.x > box.min_x and from.x < box.max_x {
+								bounds = RouteIndex.along(box, !horizontal)
+								if from.x > bounds.min_x and from.x < bounds.max_x {
 									$from_x = $from_x + 1
-									if from.y.min(mid) < box.max_y and box.min_y < from.y.max(mid) {
+									if from.y.min(mid) < bounds.max_y and bounds.min_y < from.y.max(mid) {
 										$enter = $enter + 1
 									}
 								}
-								if from.y > box.min_y and from.y < box.max_y {
+								if from.y > bounds.min_y and from.y < bounds.max_y {
 									$from_y = $from_y + 1
 								}
-								if to.x > box.min_x and to.x < box.max_x {
+								if to.x > bounds.min_x and to.x < bounds.max_x {
 									$to_x = $to_x + 1
-									if to.y.min(mid) < box.max_y and box.min_y < to.y.max(mid) {
+									if to.y.min(mid) < bounds.max_y and bounds.min_y < to.y.max(mid) {
 										$leave = $leave + 1
 									}
 								}
-								if mid > box.min_y and mid < box.max_y {
+								if mid > bounds.min_y and mid < bounds.max_y {
 									$middle = $middle + 1
 								}
-								if to.y > box.min_y and to.y < box.max_y {
+								if to.y > bounds.min_y and to.y < bounds.max_y {
 									$to_y = $to_y + 1
 								}
 							}
@@ -988,7 +1014,7 @@ RouteIndex :: {}.{
 			Cells(grid) => {
 				# For an axis-aligned leg, strict overlap on both axes is
 				# exactly segment_hits, including when both ends coincide.
-				return RouteIndex.cell_hits(index, { grid, from: a, to: b, excluded, rect, sides: False }).total
+				return RouteIndex.cell_hits(index, { grid, from: a, to: b, excluded, rect, sides: False, horizontal: False }).total
 			}
 			Hierarchy => {}
 		}
@@ -1107,4 +1133,26 @@ expect {
 		and RouteIndex.segment_blocked(index, a, b, |i| i == 19)
 		and !RouteIndex.segment_blocked(index, a, b, |i| i == 18 or i == 19)
 		and RouteIndex.range_blocked(index, { x: 0, y: 500 }, { x: 1270, y: 500 }, |_| False, 32) == Ok(False)
+}
+
+## The left-right channel uses the middle column. Compare its three
+## contact counts and both alternative elbows with individual queries.
+expect {
+	p = |x, y| { x, y }
+	grid = { min_x: 0.F64, min_y: 0.F64, cell_width: 50.F64, cell_height: 50.F64, rows: 2.U64, columns: 2.U64 }
+	segments = RouteIndex.set_route(RouteIndex.empty(Cells(grid), 2), 0, [p(9, 1), p(9, 30), p(50, 30), p(50, 60), p(29, 60), p(29, 12)])
+	a = p(5, 5)
+	b = p(41, 47)
+	check = |from, to| match RouteIndex.channel_hits(segments, { from, to, excluded: 1 }, True) {
+		Scan => False
+		Cached(h) => {
+			hits = |u, v| RouteIndex.touching(segments, u, v, 1)
+			first = p(23, from.y)
+			last = p(23, to.y)
+			h.enter == hits(from, first) and h.middle == hits(first, last) and h.leave == hits(last, to)
+				and h.from_x == hits(from, p(from.x, to.y)) and h.to_y == hits(p(from.x, to.y), to)
+				and h.from_y == hits(from, p(to.x, from.y)) and h.to_x == hits(p(to.x, from.y), to)
+		}
+	}
+	check(a, b) and check(b, a)
 }

@@ -817,14 +817,20 @@ RouteInternals :: {}.{
 		}
 	}
 
-	## The Z-shaped path whose middle segment runs halfway between a bottom
-	## and a top port that face each other, when both escapes lead towards it:
-	## the channel between two rows of a top-down drawing.
+	## Try the middle of the channel between facing ports. A single
+	## turn at either escape gives one end only the obstacle gap.
 	channel_path = |a, b, ap, af, bf, bp| {
-		if a.outward.x == 0 and b.outward.x == 0 and a.outward.y != 0 and b.outward.y != 0 {
+		if a.outward.x != 0 and a.outward.x == 0 - b.outward.x and af.y != bf.y {
+			middle = af.x / 2 + bf.x / 2
+			if (middle - af.x) * a.outward.x > 0 and (middle - bf.x) * b.outward.x > 0 {
+				[a.point, ap, af, { x: middle, y: af.y }, { x: middle, y: bf.y }, bf, bp, b.point]
+			} else {
+				[]
+			}
+		} else if a.outward.x == 0 and b.outward.x == 0 and a.outward.y != 0 and b.outward.y != 0 {
 			middle = (af.y + bf.y) / 2
 			if (middle - af.y) * a.outward.y >= 0 and (middle - bf.y) * b.outward.y >= 0 and af.x != bf.x {
-				[[a.point, ap, af, { x: af.x, y: middle }, { x: bf.x, y: middle }, bf, bp, b.point]]
+				[a.point, ap, af, { x: af.x, y: middle }, { x: bf.x, y: middle }, bf, bp, b.point]
 			} else {
 				[]
 			}
@@ -2217,7 +2223,7 @@ RouteInternals :: {}.{
 	# The direct candidates all start and end with the same two legs.
 	# Count contacts on those legs once. Keep them in the sum in path
 	# order so fractional penalties still give the same tie breaks.
-	EndHits : { first : U64, second : U64, penultimate : U64, last : U64, direct_hits : [Scan, Cached(RouteIndex.DirectHits)] }
+	EndHits : { horizontal : Bool, first : U64, second : U64, penultimate : U64, last : U64, direct_hits : [Scan, Cached(RouteIndex.DirectHits)] }
 
 	hits : Geom.Point, Geom.Point, Prior, Route.Settings -> U64
 	hits = |a, b, prior, settings| if settings.shared_path_penalty == 0 {
@@ -2237,7 +2243,13 @@ RouteInternals :: {}.{
 					0
 				} else {
 					p = points.get(i - 1) ?? a
-					if (p.x == a.x) == (a.x == b.x) {
+					# The common legs include zero-length fan steps.
+					# Count them along the port normal in either orientation.
+					straight = match cached {
+						Ends(h) if h.horizontal => (p.y == a.y) == (a.y == b.y)
+						_ => (p.x == a.x) == (a.x == b.x)
+					}
+					if straight {
 						0
 					} else {
 						settings.bend_penalty
@@ -2599,7 +2611,15 @@ RouteInternals :: {}.{
 			}
 			hv = [a.point, ap, af, { x: bf.x, y: af.y }, bf, bp, b.point]
 			vh = [a.point, ap, af, { x: af.x, y: bf.y }, bf, bp, b.point]
-			z = RouteInternals.channel_path(a, b, ap, af, bf, bp)
+			# A large fan needs room to split into lanes. Forcing a
+			# midpoint here can put the whole bundle on one track,
+			# even when zero spacing hides the sideways fan step.
+			z = if a.outward.x != 0 and (endpoint_fan.from.count > 4 or endpoint_fan.to.count > 4) {
+				[]
+			} else {
+				RouteInternals.channel_path(a, b, ap, af, bf, bp)
+			}
+			horizontal = !z.is_empty() and a.outward.x != 0
 			# Check the common fan steps only once. A zero-length step
 			# lies on the adjacent segment, which is checked below.
 			skip = RouteInternals.skips(ctx, body)
@@ -2607,16 +2627,18 @@ RouteInternals :: {}.{
 			clear = |candidate| common_clear and RouteInternals.view_visible(ctx, body, candidate.drop_first(2).drop_last(2))
 			# Candidates in order of preference; a later one must be strictly
 			# cheaper to replace an earlier one.
-			candidates = z.concat([hv, vh]).keep_if(clear)
+			paths = if (z.is_empty()) [hv, vh] else [z, hv, vh]
+			candidates = paths.keep_if(clear)
 			chosen = match candidates.first() {
 				Ok(only) if candidates.len() == 1 => only
 				Ok(first) => {
 					direct_hits = if settings.shared_path_penalty != 0 and af.x != bf.x and af.y != bf.y {
-						RouteIndex.direct_hits(prior.segments, { from: af, to: bf, excluded: prior.excluded })
+						RouteIndex.channel_hits(prior.segments, { from: af, to: bf, excluded: prior.excluded }, horizontal)
 					} else {
 						Scan
 					}
 					cached = Ends({
+						horizontal,
 						direct_hits,
 						first: RouteInternals.hits(a.point, ap, prior, settings),
 						second: RouteInternals.hits(ap, af, prior, settings),

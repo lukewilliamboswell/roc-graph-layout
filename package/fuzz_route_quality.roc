@@ -206,9 +206,9 @@ expect {
 	True
 }
 
-# Two incoming edges meet one box. Reserving half the layer gap on
-# each side puts the bends halfway between adjacent layers.
-# Check both ends after port assignment and route refinement.
+# Two incoming edges meet one box. With free space between the
+# layers, the default clearance and a half-gap clearance should both
+# give the same balanced approaches after refinement.
 check_merge : U8, U8, U8 -> {}
 check_merge = |direction, clearance, spread| {
 	gap = 16 + (clearance % 32).to_f64()
@@ -225,28 +225,28 @@ check_merge = |direction, clearance, spread| {
 	along = |point| sign * if (horizontal) point.x else point.y
 	node = if (horizontal) { width: 90, height: 40 } else { width: 40, height: 90 }
 	edges = [{ from: 0, to: 2 }, { from: 1, to: 2 }]
-	routes = routes_with(
-		{
-			..Route.default_input,
-			graph: { nodes: List.repeat(node, 3), edges },
-			positions: [p(0, 0 - offset), p(0, offset), p(90 + 2 * gap, 0)],
-			attachments: edges.map_with_index(
-				|_, edge| [
-					{ edge, endpoint: From, attachment: On(start) },
-					{ edge, endpoint: To, attachment: On(end) },
-				],
-			).join(),
-		},
-		{ ..Route.default_settings, obstacle_gap: gap },
-	)
-	if Metrics.crossings(routes) != 0 or Metrics.bends(routes) != 4 {
-		crash "check_merge expected two turns per edge and no crossings in ${Str.inspect(routes)}"
+	input = {
+		..Route.default_input,
+		graph: { nodes: List.repeat(node, 3), edges },
+		positions: [p(0, 0 - offset), p(0, offset), p(90 + 2 * gap, 0)],
+		attachments: edges.map_with_index(
+			|_, edge| [
+				{ edge, endpoint: From, attachment: On(start) },
+				{ edge, endpoint: To, attachment: On(end) },
+			],
+		).join(),
 	}
-	for route in routes {
-		points = points_of(route)
-		match points {
-			[a, b, c, d] if along(b) - along(a) == gap and along(d) - along(c) == gap => {}
-			_ => crash "check_merge lost terminal clearance ${gap.to_str()} in ${Str.inspect(points)}"
+	for settings in [Route.default_settings, { ..Route.default_settings, obstacle_gap: gap }] {
+		routes = routes_with(input, settings)
+		if Metrics.crossings(routes) != 0 or Metrics.bends(routes) != 4 {
+			crash "check_merge expected two turns per edge and no crossings in ${Str.inspect(routes)}"
+		}
+		for route in routes {
+			points = points_of(route)
+			match points {
+				[a, b, c, d] if along(b) - along(a) == gap and along(d) - along(c) == gap => {}
+				_ => crash "check_merge lost terminal clearance ${gap.to_str()} in ${Str.inspect(points)}"
+			}
 		}
 	}
 }
