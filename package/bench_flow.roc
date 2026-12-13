@@ -72,6 +72,8 @@ target = Star.suite(
 	]).concat(["wide", "incoming", "reverse", "parallel"].map(port_order)).concat(
 		["ordered", "reverse", "ties", "mixed", "ports", "disjoint", "nested", "shuffled", "opposed", "alternating", "crossing", "irregular", "interleaved", "clusters", "islands", "crowded", "bundles", "conflict", "branches"].map(lane_order),
 	).concat(
+		["mixed", "reverse", "partial", "partial reverse", "balanced"].map(advancing_groups),
+	).concat(
 		["partial", "touch", "unequal", "unbalanced", "critical", "dense", "dense bundles"].map(advancing_lanes),
 	).concat(
 		["bands", "opposing", "asymmetric", "separate", "staggered", "reversed", "shuffle branches", "shuffle bands", "shuffle opposing", "shuffle separate", "shuffle staggered"].map(mixed_lanes),
@@ -622,5 +624,40 @@ advancing_lanes = |kind| Bench.workload({
 			Some(gap) => gap.deps.len()
 			None => LayeredFlowRoute.dependencies(segs, 0.2, distance).gap.deps.len()
 		}
+	},
+})
+
+# Both ends advance, but the neighboring port groups overlap.
+# The balanced control keeps two ports at each end.
+advancing_groups : Str -> Target
+advancing_groups = |kind| Bench.workload({
+	name: "lane dependencies advancing ${kind}",
+	max_growth: Linear,
+	cases: [256.U64, 512, 1024, 2048, 4096, 8192, 16384],
+	setup: |n| LayeredFlowRoute.upto(n).map(
+		|i| {
+			x = 157 * i % n
+			a = (4 * x).to_f64()
+			b = (if (kind.starts_with("partial")) (2 * n + 4 * x) else (16 * n + 4 * x)).to_f64()
+			low = [a, a + 5]
+			high = if kind == "balanced" {
+				[b - 5, b]
+			} else if x % 2 == 0 {
+				[b]
+			} else {
+				[b - 5, b - 1, b]
+			}
+			LayeredFlowRoute.with_extent(
+				if kind.ends_with("reverse") {
+					{ ..LayeredFlowRoute.no_segment, incoming: low, outgoing: high }
+				} else {
+					{ ..LayeredFlowRoute.no_segment, incoming: high, outgoing: low }
+				},
+			)
+		},
+	),
+	run: |segs| match LayeredFlowRoute.lane_dependencies(segs, 0.2, 4, LayeredFlowRandom.from_seed(1)) {
+		Some(done) => done.gap.deps.len()
+		None => crash "advancing lanes required pair scoring"
 	},
 })
