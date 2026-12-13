@@ -580,8 +580,8 @@ LayeredFlowRoute :: {}.{
 	# only arise between opposite directions at the same end. If the
 	# two penalties for each pair cancel, only crossings affect the
 	# result. A critical conflict still needs the full pass.
-	balanced_end : Gap, List(U64), Bool -> Bool
-	balanced_end = |gap, order, upper| {
+	end_penalties : Gap, List(U64), Bool -> [Some(List(Penalty)), None]
+	end_penalties = |gap, order, upper| {
 		groups = order.map(
 			|index| {
 				s = LayeredFlowRoute.seg(gap, index)
@@ -595,7 +595,64 @@ LayeredFlowRoute :: {}.{
 				{ index, start: ports.first() ?? crash "first port", end: ports.last() ?? crash "last port" }
 			},
 		)
-		LayeredFlowRoute.balanced_groups(gap, groups, False)
+		LayeredFlowRoute.penalties(gap, groups, if (upper) Upper else Lower)
+	}
+
+	Penalty : { a : U64, b : U64, delta : I64 }
+
+	nearby_penalties : Gap, List(U64), List(U64) -> [Some(List(Penalty)), None]
+	nearby_penalties = |gap, low, high| {
+		match LayeredFlowRoute.end_penalties(gap, low, False) {
+			None => None
+			Some(a) => match LayeredFlowRoute.end_penalties(gap, high, True) {
+				None => None
+				Some(b) => Some(a.concat(b))
+			}
+		}
+	}
+
+	# A nonzero penalty can break a tie in crossings. Record just
+	# those local changes in start order and preserve the weight of
+	# 16 per crossing used by the full dependency pass.
+	with_penalties : Gap, List(U64), List(U64), List(Penalty), LayeredFlowRandom.Random -> [Some({ gap : Gap, random : LayeredFlowRandom.Random }), None]
+	with_penalties = |gap, order, ranks, pairs, seed| {
+		n = order.len()
+		var $indices = List.repeat(n, gap.segs.len())
+		var $bands = List.with_capacity(n)
+		for i in 0..<n {
+			k = order.get(i) ?? crash "missing lane"
+			$indices = $indices.set(k, i) ?? []
+			s = LayeredFlowRoute.seg(gap, k)
+			# Allow both crossing counts, the conflict change and
+			# the full range of score bounds for every lane.
+			if s.incoming.len().max(s.outgoing.len()) > I64.highest.to_u64_wrap() // 256 // n {
+				return None
+			}
+			c = LayeredFlowRoute.signed_ports(s, (s.incoming.first() ?? 0) > (s.outgoing.first() ?? 0))
+			$bands = $bands.append({ low: 16 * c.low, high: 16 * c.high })
+		}
+		var $heads = List.repeat(0.U64, n)
+		var $links = List.with_capacity(2 * pairs.len())
+		var $limit = 0.I64
+		for pair in pairs {
+			# A smaller change cannot reverse or erase a nonzero edge.
+			if pair.delta.abs() >= 16 {
+				return None
+			}
+			$limit = $limit.max(pair.delta.abs())
+			a = $indices.get(pair.a) ?? crash "missing first lane"
+			b = $indices.get(pair.b) ?? crash "missing second lane"
+			# Offsets are one-based. A zero ends the incident list.
+			$links = $links.append({ other: b, delta: pair.delta, next: $heads.get(a) ?? crash "first head" })
+			$heads = $heads.set(a, $links.len()) ?? []
+			$links = $links.append({ other: a, delta: 0 - pair.delta, next: $heads.get(b) ?? crash "second head" })
+			$heads = $heads.set(b, $links.len()) ?? []
+		}
+		changes = { heads: $heads, links: $links, limit: $limit }
+		match LayeredFlowScores.varied(order, $bands, ranks, changes, seed) {
+			None => None
+			Some(done) => Some({ gap: LayeredFlowRoute.lane_chain(gap.segs, done.lanes, gap.critical_threshold, gap.conflict_threshold), random: done.random })
+		}
 	}
 
 	# Handle the common acyclic fan first. A mixed-size fan can
@@ -660,12 +717,15 @@ LayeredFlowRoute :: {}.{
 		if !separated($last_low, $first_high) {
 			return None
 		}
-		gap = { segs, deps: [], critical_threshold: critical, conflict_threshold: conflict }
-		if $near_low and !LayeredFlowRoute.balanced_end(gap, order, False) {
-			return None
-		}
-		if $near_high and !LayeredFlowRoute.balanced_end(gap, if (nested) order.rev() else order, True) {
-			return None
+		if $near_low or $near_high {
+			gap = { segs, deps: [], critical_threshold: critical, conflict_threshold: conflict }
+			low = if ($near_low) order else []
+			high = if ($near_high) (if (nested) order.rev() else order) else []
+			match LayeredFlowRoute.nearby_penalties(gap, low, high) {
+				None => return None
+				Some(pairs) if !pairs.is_empty() => return LayeredFlowRoute.with_penalties(gap, order, if (nested) LayeredFlowRoute.upto(n).rev() else [], pairs, seed)
+				Some(_) => {}
+			}
 		}
 		if nested {
 			# Each inner segment j compares its own incoming count
@@ -708,7 +768,7 @@ LayeredFlowRoute :: {}.{
 		solved = if groups.bands.is_empty() {
 			LayeredFlowRoute.mixed_order(order, groups.classes, groups.ids, $low_total, seed)
 		} else {
-			LayeredFlowScores.varied(order, groups.bands, [], seed)
+			LayeredFlowScores.varied(order, groups.bands, [], LayeredFlowScores.no_changes, seed)
 		}
 		match solved {
 			None => None
@@ -778,12 +838,15 @@ LayeredFlowRoute :: {}.{
 			$ranks = $ranks.set(k, y) ?? []
 			$last = at(k).end
 		}
-		gap = { segs, deps: [], critical_threshold: critical, conflict_threshold: conflict }
-		if $near_low and !LayeredFlowRoute.balanced_end(gap, order, False) {
-			return None
-		}
-		if $near_high and !LayeredFlowRoute.balanced_end(gap, ends.map(|k| order.get(k) ?? crash "upper port index"), True) {
-			return None
+		if $near_low or $near_high {
+			gap = { segs, deps: [], critical_threshold: critical, conflict_threshold: conflict }
+			low = if ($near_low) order else []
+			high = if ($near_high) (ends.map(|k| order.get(k) ?? crash "upper port index")) else []
+			match LayeredFlowRoute.nearby_penalties(gap, low, high) {
+				None => return None
+				Some(pairs) if !pairs.is_empty() => return LayeredFlowRoute.with_penalties(gap, order, $ranks, pairs, seed)
+				Some(_) => {}
+			}
 		}
 		groups = $groups
 		solved = if groups.bands.is_empty() {
@@ -794,7 +857,7 @@ LayeredFlowRoute :: {}.{
 			data = { order, ends, ranks: $ranks, classes: groups.classes, ids: groups.ids, base: $base }
 			LayeredFlowScores.resolve(data, seed)
 		} else {
-			LayeredFlowScores.varied(order, groups.bands, $ranks, seed)
+			LayeredFlowScores.varied(order, groups.bands, $ranks, LayeredFlowScores.no_changes, seed)
 		}
 		match solved {
 			None => None
@@ -1568,6 +1631,16 @@ LayeredFlowRoute :: {}.{
 	# it can visit. A large group can meet many small neighbors.
 	balanced_groups : Gap, List(Span), Bool -> Bool
 	balanced_groups = |gap, groups, one_way| {
+		match LayeredFlowRoute.penalties(gap, groups, if (one_way) Uniform else Balanced) {
+			None => False
+			Some(_) => True
+		}
+	}
+
+	penalties : Gap, List(Span), [Uniform, Balanced, Upper, Lower] -> [Some(List(Penalty)), None]
+	penalties = |gap, groups, mode| {
+		one_way = mode == Uniform
+		var $pairs = []
 		margin = gap.critical_threshold.max(gap.conflict_threshold)
 		var $budget = 0.U64
 		if !one_way {
@@ -1584,7 +1657,7 @@ LayeredFlowRoute :: {}.{
 				$previous = $previous - 1
 				prev = groups.get($previous) ?? crash "missing preceding group"
 				if prev.end >= group.start {
-					return False
+					return None
 				}
 				if one_way or (prev.end + margin <= group.start and group.start - margin >= prev.end) {
 					break
@@ -1592,18 +1665,32 @@ LayeredFlowRoute :: {}.{
 				a = LayeredFlowRoute.seg(gap, prev.index)
 				cost = a.incoming.len() + a.outgoing.len() + b.incoming.len() + b.outgoing.len()
 				if cost > $budget {
-					return False
+					return None
 				}
 				$budget = $budget - cost
 				c1 = LayeredFlowRoute.count_conflicts(gap, a.outgoing, b.incoming)
 				c2 = LayeredFlowRoute.count_conflicts(gap, b.outgoing, a.incoming)
-				if c1 < 0 or c1 != c2 {
-					return False
+				if c1 < 0 or c2 < 0 {
+					return None
+				}
+				if c1 != c2 {
+					if mode == Balanced {
+						return None
+					}
+					# Charge each pair once. The lower sweep saw it
+					# if the outgoing group there incurred any cost.
+					a_rises = (a.incoming.first() ?? 0) > (a.outgoing.first() ?? 0)
+					if mode == Lower or (if (a_rises) c1 else c2) == 0 {
+						$pairs = $pairs.append({ a: prev.index, b: group.index, delta: c2 - c1 })
+					}
+				}
+				if $pairs.len() > 4 * groups.len() {
+					return None
 				}
 			}
 			$k = $k + 1
 		}
-		True
+		Some($pairs)
 	}
 
 	## Multi-port lanes can share the same ordering as single ports.
@@ -3003,7 +3090,16 @@ expect {
 			if (i % 2 == 1) segment(high, low) else segment(low, high)
 		},
 	)
-	[(cycle, True), (cycle.rev(), True), (nested, False), (nested.rev(), False), (varied, True), (varied.rev(), True), (shuffled, True), (shuffled.rev(), True), (nearby, True), (nearby.rev(), True)].all(
+	# At the upper end alone, give each lane a second pattern
+	# of sizes. A penalty can break an otherwise exact tie.
+	unequal = LayeredFlowRoute.upto(10).map(
+		|i| {
+			low = LayeredFlowRoute.upto(1 + i % 5).map(|j| (5 * i + j).to_f64())
+			high = LayeredFlowRoute.upto(1 + (i + 1) % 5).map(|j| (100 + 5 * i + j).to_f64())
+			if (i % 2 == 1) segment(high, low) else segment(low, high)
+		},
+	)
+	[(cycle, True), (cycle.rev(), True), (nested, False), (nested.rev(), False), (varied, True), (varied.rev(), True), (shuffled, True), (shuffled.rev(), True), (nearby, True), (nearby.rev(), True), (unequal, True), (unequal.rev(), True)].all(
 		|(segs, draws)| {
 			full = LayeredFlowRoute.dependencies(segs, 1, 4).gap
 			[1, 4096, -9].all(

@@ -2,8 +2,9 @@ import LayeredFlowRandom
 import RouteSort
 
 # The full lane pass scores every pair. For a set of overlapping
-# spans whose port groups are separated at both ends, the score
-# depends only on two orders and the signed counts at each end.
+# spans whose port groups are disjoint at both ends, crossings
+# depend on two orders and the signed counts at each end. Adjust
+# the scores for nearby ports where conflict penalties differ.
 # Reproduce its two FIFO queues and its random choices on ties.
 LayeredFlowScores :: {}.{
 	Band : { low : I64, high : I64 }
@@ -412,13 +413,17 @@ LayeredFlowScores :: {}.{
 		{ slot: tree.len(), left: $left }
 	}
 
+	Changes : { heads : List(U64), links : List({ other : U64, delta : I64, next : U64 }), limit : I64 }
+	no_changes : Changes
+	no_changes = { heads: [], links: [], limit: 0 }
+
 	# When b leaves, the score of lane c can gain c.low or
 	# -b.low at the start and b.high or -c.high at the end.
 	# Store the maximum low and minimum high for each group.
 	# Split each direction by count to reduce unnecessary score
 	# checks. This costs four rows however many port counts occur.
-	varied : List(U64), List(Band), List(U64), LayeredFlowRandom.Random -> [Some({ lanes : List(U64), random : LayeredFlowRandom.Random }), None]
-	varied = |order, bands, ranks, seed| {
+	varied : List(U64), List(Band), List(U64), Changes, LayeredFlowRandom.Random -> [Some({ lanes : List(U64), random : LayeredFlowRandom.Random }), None]
+	varied = |order, bands, ranks, changes, seed| {
 		var $base = 1.U64
 		while $base < order.len() {
 			$base = $base * 2
@@ -444,7 +449,7 @@ LayeredFlowScores :: {}.{
 			$bounds = $bounds.set(g, { low: b.low.max(c.low), high: b.high.min(c.high) }) ?? []
 		}
 		data = { order, classes: $bounds, base: $base, ids: $groups, ranks, ends: [] }
-		LayeredFlowScores.rank_lanes(data, seed, 2 * $largest, bands)
+		LayeredFlowScores.rank_lanes(data, seed, 2 * $largest + changes.limit, bands, changes)
 	}
 
 	# The caller supplies one permutation of each endpoint order
@@ -455,14 +460,14 @@ LayeredFlowScores :: {}.{
 			Some(done) => return Some(done)
 			None => {}
 		}
-		LayeredFlowScores.rank_lanes(data, seed, 0, [])
+		LayeredFlowScores.rank_lanes(data, seed, 0, [], LayeredFlowScores.no_changes)
 	}
 
 	# For many port sizes the bands give each lane's signed port
 	# counts and classes give bounds on the gains. With a few
 	# sizes, classes already give the exact counts by group.
-	rank_lanes : Lanes, LayeredFlowRandom.Random, I64, List(Band) -> [Some({ lanes : List(U64), random : LayeredFlowRandom.Random }), None]
-	rank_lanes = |data, seed, weight_limit, bands| {
+	rank_lanes : Lanes, LayeredFlowRandom.Random, I64, List(Band), Changes -> [Some({ lanes : List(U64), random : LayeredFlowRandom.Random }), None]
+	rank_lanes = |data, seed, weight_limit, bands, changes| {
 		{ order, classes, ids, base, ranks, .. } = data
 		n = order.len()
 		wide = !bands.is_empty()
@@ -580,6 +585,17 @@ LayeredFlowScores :: {}.{
 			$rows = $rows.append({ base: $buckets.len(), limit: $limit, unit, first: 0.U64, count })
 			$buckets = $buckets.append($first).concat(List.repeat(n, count - 1))
 		}
+		var $extra = List.with_capacity(changes.heads.len())
+		for head in changes.heads {
+			var $at = head
+			var $sum = 0.I64
+			while $at > 0 {
+				link = changes.links.get($at - 1) ?? crash "missing change"
+				$sum = $sum + link.delta
+				$at = link.next
+			}
+			$extra = $extra.append($sum)
+		}
 		var $slot = 0.U64
 		var $wake = []
 		for step in 0..<n {
@@ -603,7 +619,7 @@ LayeredFlowScores :: {}.{
 					$links.get(slot) ?? crash "watch list"
 				}
 				if $state.get(i) == Ok(Pending) {
-					other = if ordered {
+					regular = if ordered {
 						LayeredFlowScores.watch_advancing(bands, $tree, base, i, slot % 2 == 0)
 					} else if wide {
 						hit = LayeredFlowScores.watch_varied(bands, $tree, base, ranks, i, slot % 2 == 0, $budget)
@@ -615,6 +631,33 @@ LayeredFlowScores :: {}.{
 					} else {
 						LayeredFlowScores.watch(data, $tree, i, slot % 2 == 0)
 					}
+					# A conflict can add a positive edge to a tied
+					# pair, but never reverse a positive edge. If
+					# the usual search found none, check these too.
+					var $other = regular
+					if regular == $tree.len() and changes.limit > 0 {
+						var $at = changes.heads.get(i) ?? crash "missing head"
+						while $at > 0 {
+							if $budget == 0 {
+								return None
+							}
+							$budget = $budget - 1
+							link = changes.links.get($at - 1) ?? crash "missing link"
+							if $state.get(link.other) != Ok(Gone) and (link.delta > 0) == (slot % 2 == 0) {
+								p = link.other
+								b = band(p)
+								c = band(i)
+								x = if (i < p) b.low else 0 - c.low
+								y = if (rank(i) < rank(p)) c.high else 0 - b.high
+								if x + y == 0 {
+									$other = base + p
+									break
+								}
+							}
+							$at = link.next
+						}
+					}
+					other = $other
 					if other == $tree.len() {
 						$state = $state.set(i, Queued) ?? []
 						$ready = $ready.append(slot)
@@ -675,7 +718,7 @@ LayeredFlowScores :: {}.{
 								y = if (ordered) { count: x.count, weight: 0.I64 } else LayeredFlowScores.before($hi, rank(p))
 								# The two prefix sums omit the current lane.
 								# Subtract its low count from the suffix too.
-								score = $low_total - x.weight - (x.count + 1) * c.low + ((n - step - 1).to_i64_wrap() - y.count) * c.high - y.weight
+								score = $low_total - x.weight - (x.count + 1) * c.low + ((n - step - 1).to_i64_wrap() - y.count) * c.high - y.weight + ($extra.get(p) ?? 0)
 								place = ((row.limit - score) // unit).to_u64_wrap()
 								$next = $next.set(p, $buckets.get(row.base + place) ?? crash "new bucket") ?? []
 								$buckets = $buckets.set(row.base + place, p) ?? []
@@ -733,8 +776,18 @@ LayeredFlowScores :: {}.{
 				} else {
 					b.low.max(0 - c.low) + c.high.max(0 - b.high)
 				}
-				limit = row.limit + gain
+				# A removed lane changes each neighbor by at most
+				# one additional penalty beyond the crossing gain.
+				limit = row.limit + gain + changes.limit
 				$rows = $rows.set(g, { ..row, limit }) ?? []
+			}
+			# A pair contributes opposite adjustments. Removing i
+			# adds i's adjustment back to its remaining neighbor.
+			var $at = changes.heads.get(i) ?? 0
+			while $at > 0 {
+				link = changes.links.get($at - 1) ?? crash "missing link"
+				$extra = $extra.set(link.other, ($extra.get(link.other) ?? 0) + link.delta) ?? []
+				$at = link.next
 			}
 			$low_total = $low_total - c.low
 			if ordered {
