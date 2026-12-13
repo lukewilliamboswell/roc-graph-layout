@@ -1458,6 +1458,37 @@ at 17.5 MiB. Without refinement the control stayed near 370 million
 instructions and 61.9 MiB requested. A shared segment alone can
 trigger the sweep even when no turns can exchange places.
 
+### Straightening a long guided path
+
+Give one edge alternating horizontal and vertical steps. Short steps
+trigger repeated shortcuts. Long steps and zero gap disable them.
+On Apple silicon with Roc 0.1.0 and speed optimization, the short
+case grew faster than quadratically. These are the reduced native
+workloads with centered side ports.
+
+| Steps | Scan | Instructions | Time | Allocations | Requested | Peak live |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 128 | Restart | 86.29 M | 7.61 ms | 3,869 | 3.9 MiB | 70.8 KiB |
+| 256 | Restart | 487.26 M | 40.81 ms | 8,396 | 15.9 MiB | 129.6 KiB |
+| 512 | Restart | 3.12 G | 263.80 ms | 18.6 k | 66.4 MiB | 272.9 KiB |
+| 128 | Local | 1.88 M | 0.109 ms | 252 | 203.6 KiB | 70.7 KiB |
+| 256 | Local | 3.63 M | 0.208 ms | 364 | 396.0 KiB | 125.1 KiB |
+| 512 | Local | 7.34 M | 0.431 ms | 584 | 874.6 KiB | 271.3 KiB |
+
+Skipping the edge's own segments removed the excess growth on both
+controls. The short case still used 575.54 million instructions and
+requested 66.4 MiB at 512 steps. Restarting the scan and rebuilding
+the path after every edit accounted for the remaining quadratic cost.
+The [local scan](design.md#straightening-a-monotone-path) reuses
+the space freed by each edit.
+
+Adding a disjoint second edge exposed the index cost again. Each
+grid cell now stores one extra word per link to skip a whole run of
+segments from the excluded edge. All five guided staircase workloads
+met the linear instruction budget from 16 to 512 steps. A dense cell
+can still contain many other edges. Paths that reverse direction still
+use the general scan.
+
 ### Ordering nested detours
 
 Do the repeated crossings at a shared node come from port order?

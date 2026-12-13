@@ -398,6 +398,8 @@ run_case! = |family, operation, source, fixture, n, seed| {
 					RouteCases.check_aligned(fixture, input, value)
 				} else if fixture.starts_with("jog_") {
 					RouteCases.check_jogs(input, value.layout.routes)
+				} else if fixture.starts_with("guided_staircase_") {
+					RouteCases.check_staircase(fixture, n, settings, value.layout.routes)
 				}
 				measured
 			}
@@ -435,6 +437,8 @@ main! = |args| {
 		} else {
 			1
 		}
+	} else if family == "route" and fixture.starts_with("guided_staircase_") {
+		if (fixture.ends_with("_neighbor")) 2 else 1
 	} else if family == "route" {
 		n
 	} else if family == "tree_tidy" or family == "tree_radial" {

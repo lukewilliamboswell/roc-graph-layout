@@ -8,6 +8,7 @@ import RouteApproach
 import RouteChannel
 import RouteNeighbors
 import RouteSeparation
+import RouteStaircase
 import RouteUncross
 
 ## Measure the finished drawing, including port assignment, lane separation
@@ -15,6 +16,7 @@ import RouteUncross
 ## can meet the same length, bend and clearance requirements.
 target = Fuzz.target_with({
 	examples: [
+		Fuzz.example({ name: "reconsider a short jog after a blocked turn", revision: "1", make: || [5, 13, 19, 4, 2, 28, 16, 11, 6] }),
 		Fuzz.example({ name: "two crossings between staggered turns", revision: "1", make: || [6, 0, 80, 0] }),
 		Fuzz.example({ name: "three tight gaps sharing the room after an arrow request", revision: "1", make: || [7, 0, 0, 0, 2] }),
 		Fuzz.example({ name: "approaches pushing in opposite directions", revision: "1", make: || [15, 24, 0, 1, 2, 3, 4, 5, 6, 7] }),
@@ -92,6 +94,9 @@ test = |bytes| {
 	}
 	if (bytes.first() ?? 0) >= 192 {
 		check_walls(a, bytes.drop_first(2))
+	}
+	if (bytes.first() ?? 0) % 16 == 5 {
+		check_staircase(a, b, bytes.drop_first(3))
 	}
 	if (bytes.first() ?? 0) % 16 == 6 {
 		check_uncross({ flags: a, extra: b, offset: bytes.get(3) ?? 0 })
@@ -379,6 +384,63 @@ expect {
 ## track a fraction beyond the upper wall.
 expect {
 	check_contacts({ flags: 185, size: 12, left: 254, right: 1 })
+	True
+}
+
+# Rebuild the entire path after each accepted move and start
+# again at the first bend. Vary which corners are unavailable
+# so the local scan must reconsider previously blocked windows.
+check_staircase : U8, U8, List(U8) -> {}
+check_staircase = |flags, size, lengths| {
+	var $points = [Geom.point(0, 0)]
+	for i in 0..<(4 + (size % 24).to_u64()) {
+		last = $points.last() ?? crash "missing starting point"
+		step = 1 + (lengths.get(i) ?? flags).to_f64() % 32
+		horizontal = i % 2 == (flags % 2).to_u64()
+		dx = if (flags % 4 < 2) step else -step
+		dy = if (flags % 8 < 4) step else -step
+		$points = $points.append(if (horizontal) Geom.point(last.x + dx, last.y) else Geom.point(last.x, last.y + dy))
+	}
+	points = $points
+	clear = |a, turn, b| (a.x + turn.y + b.x).abs() % 5 != (flags % 5).to_f64()
+	var $expected = points
+	for _ in 0..<points.len() {
+		ps = $expected
+		at = |i| ps.get(i) ?? crash "missing reference point"
+		var $changed = False
+		for j in 1..<(ps.len() - 2) {
+			if (at(j).x - at(j + 1).x).abs() + (at(j).y - at(j + 1).y).abs() < 18 {
+				for start in [j - 1, if (j > 1) j - 2 else ps.len()] {
+					if start + 4 < ps.len() {
+						a = at(start)
+						b = at(start + 4)
+						turn = if (at(start + 1).x == a.x) Geom.point(a.x, b.y) else Geom.point(b.x, a.y)
+						if clear(a, turn, b) {
+							$expected = ps.take_first(start + 1).append(turn).concat(ps.drop_first(start + 4))
+							$changed = True
+							break
+						}
+					}
+				}
+			}
+			if $changed {
+				break
+			}
+		}
+		if !$changed {
+			break
+		}
+	}
+	if !RouteStaircase.eligible(points) or RouteStaircase.reduce(points, 18, clear) != $expected {
+		crash "local jog scan differs from restarting the scan"
+	}
+	{}
+}
+
+expect {
+	for flags in 0.U8..<32 {
+		check_staircase(flags, 19, [4, 2, 28, 16, 11, 6])
+	}
 	True
 }
 

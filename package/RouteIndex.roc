@@ -527,7 +527,7 @@ RouteIndex :: {}.{
 
 	Segments : {
 		mode : Strategy,
-		links : List({ id : U64, next : U64 }),
+		links : List({ id : U64, next : U64, after : U64 }),
 		heads : List(U64),
 		trees : List(Tree),
 		leaves : List(U64),
@@ -765,7 +765,13 @@ RouteIndex :: {}.{
 									cell = row * grid.columns + col
 									next = $heads.get(cell) ?? RouteIndex.no_link
 									$heads = $heads.set(cell, $links.len()) ?? []
-									$links = $links.append({ id, next })
+									# An insertion adds a contiguous run to each
+									# cell. Every id in this insertion is >= first.
+									after = match $links.get(next) {
+										Ok(previous_link) if previous_link.id >= first => previous_link.after
+										_ => next
+									}
+									$links = $links.append({ id, next, after })
 								}
 							}
 						}
@@ -843,11 +849,12 @@ RouteIndex :: {}.{
 						var $slot = index.heads.get(row * grid.columns + column) ?? RouteIndex.no_link
 						while $slot != RouteIndex.no_link {
 							link = index.links.get($slot) ?? crash "missing segment link"
-							$slot = link.next
 							id = link.id
+							own = (index.owners.get(id) ?? excluded) == excluded
+							$slot = if (own) link.after else link.next
 							box = index.touch.get(id) ?? query
-							if RouteIndex.overlaps(query, box) {
-								if (index.alive.get(id) ?? False) and (index.owners.get(id) ?? excluded) != excluded and RouteIndex.reported_here(grid, c0, r0, box, column, row) {
+							if !own and RouteIndex.overlaps(query, box) {
+								if (index.alive.get(id) ?? False) and RouteIndex.reported_here(grid, c0, r0, box, column, row) {
 									$found = visit($found, id)
 									if done($found) {
 										return $found
@@ -965,11 +972,12 @@ RouteIndex :: {}.{
 				var $slot = index.heads.get(row * grid.columns + column) ?? RouteIndex.no_link
 				while $slot != RouteIndex.no_link {
 					link = index.links.get($slot) ?? crash "missing segment link"
-					$slot = link.next
 					id = link.id
+					own = (index.owners.get(id) ?? excluded) == excluded
+					$slot = if (own) link.after else link.next
 					box = index.touch.get(id) ?? crash "missing segment bounds"
 					if rect.min_x < box.max_x and box.min_x < rect.max_x and rect.min_y < box.max_y and box.min_y < rect.max_y {
-						if (index.alive.get(id) ?? False) and (index.owners.get(id) ?? excluded) != excluded and RouteIndex.reported_here(grid, c0, r0, box, column, row) {
+						if !own and (index.alive.get(id) ?? False) and RouteIndex.reported_here(grid, c0, r0, box, column, row) {
 							$hits = $hits + 1
 							if sides {
 								bounds = RouteIndex.along(box, !horizontal)
@@ -1133,6 +1141,20 @@ expect {
 		and RouteIndex.segment_blocked(index, a, b, |i| i == 19)
 		and !RouteIndex.segment_blocked(index, a, b, |i| i == 18 or i == 19)
 		and RouteIndex.range_blocked(index, { x: 0, y: 500 }, { x: 1270, y: 500 }, |_| False, 32) == Ok(False)
+}
+
+## A replacement leaves a dead run behind another edge. Excluding
+## either owner must still find every segment of the other edge once.
+expect {
+	p = |x, y| { x, y }
+	grid = { min_x: 0.F64, min_y: 0.F64, cell_width: 50.F64, cell_height: 50.F64, rows: 2.U64, columns: 2.U64 }
+	path = |y| [p(10, y), p(60, y), p(60, y + 10), p(20, y + 10)]
+	first = RouteIndex.set_route(RouteIndex.empty(Cells(grid), 2), 0, path(2))
+	both = RouteIndex.set_route(first, 1, path(22))
+	index = RouteIndex.set_route(both, 0, path(42))
+	all = RouteIndex.segment_extent(p(0, 0), p(99, 99))
+	hits = |edge| RouteIndex.segments_meeting(index, all, edge)
+	hits(0) == [5, 3, 4] and hits(1) == [6, 7, 8]
 }
 
 ## The left-right channel uses the middle column. Compare its three

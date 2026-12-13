@@ -1043,6 +1043,23 @@ point participates in at most one row and one column. Each intervening
 wall is visited at most once from each side. The extra work and space
 are linear after coordinate sorting.
 
+### Straightening a monotone path
+
+When a path alternates horizontal and vertical legs and never reverses
+either coordinate, a shortcut can only extend the two surviving legs.
+It preserves the port directions and cannot introduce a self-crossing.
+First check that the path clears the boxes and meets its ports. Then
+check only the two replacement segments for obstacles and, if the
+original path had enough clearance, for nearby edges.
+
+[RouteStaircase](package/RouteStaircase.roc) keeps the same first
+acceptable shortcut as a scan from the start. Each decision reads at
+most five consecutive points. After removing two bends, back up at
+most four positions to reconsider the windows touching the edit.
+This takes a linear number of local queries. Their cost depends on
+the spatial index and on nearby geometry. Paths that reverse direction
+still need a full check because a distant leg can cross a shortcut.
+
 ## Determinism and numerics
 
 The same version, input, settings and run arguments must produce identical

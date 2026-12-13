@@ -672,6 +672,80 @@ RouteCases := [].{
 		}
 	}
 
+	## Size counts steps on one path. The optional second edge stays
+	## clear so adding it changes only which segments must be checked.
+	staircase : Str, U64 -> Route.Input
+	staircase = |fixture, n| {
+		rise = match fixture {
+			"guided_staircase_short" | "guided_staircase_neighbor" => 4.F64
+			"guided_staircase_long" | "guided_staircase_long_neighbor" => 20.F64
+			_ => crash "unknown guided staircase"
+		}
+		end = Geom.point(40 * (n + 1).to_f64(), rise * n.to_f64())
+		var $points = List.with_capacity(2 * n)
+		for i in 0..<n {
+			x = 40 * (i + 1).to_f64()
+			y = rise * i.to_f64()
+			$points = $points.append(Geom.point(x, y)).append(Geom.point(x, y + rise))
+		}
+		neighbor = fixture.ends_with("_neighbor")
+		positions = if (neighbor) [Geom.point(0, 0), end, Geom.point(0, -50), Geom.point(120, -50)] else [Geom.point(0, 0), end]
+		edges = if (neighbor) [{ from: 0.U64, to: 1.U64 }, { from: 2, to: 3 }] else [{ from: 0.U64, to: 1.U64 }]
+		{
+			..Route.default_input,
+			graph: { nodes: List.repeat({ width: 10, height: 10 }, positions.len()), edges },
+			positions,
+			# Keep the ports centered even when the two faces overlap.
+			attachments: [{ edge: 0, endpoint: From, attachment: Fixed({ side: Right, offset: 0.5 }) }, { edge: 0, endpoint: To, attachment: Fixed({ side: Left, offset: 0.5 }) }],
+			guides: [{ edge: 0, points: $points }],
+		}
+	}
+
+	## Long rises and zero spacing retain every guide. Short rises
+	## can merge but the path must still move forward between its ports.
+	check_staircase : Str, U64, Route.Settings, List(Geom.Route) -> {}
+	check_staircase = |fixture, n, settings, routes| {
+		neighbor = fixture.ends_with("_neighbor")
+		if neighbor {
+			if routes.len() != 2 or routes.get(1) != Ok(Polyline([Geom.point(5, -50), Geom.point(115, -50)])) {
+				crash "changed staircase neighbor"
+			}
+		} else if routes.len() != 1 {
+			crash "unexpected staircase route count"
+		}
+		points = match routes.first() {
+			Ok(Polyline(ps)) => ps
+			_ => crash "missing guided staircase"
+		}
+		rise = if (fixture.starts_with("guided_staircase_long")) 20.F64 else 4.F64
+		end = Geom.point(40 * (n + 1).to_f64() - 5, rise * n.to_f64())
+		if points.first() != Ok(Geom.point(5, 0)) or points.last() != Ok(end) {
+			crash "guided staircase moved a port"
+		}
+		merge = rise < settings.edge_gap * 3 and n > 1
+		original = 2 * n + 2
+		if (merge and points.len() >= original) or (!merge and points.len() != original) {
+			crash "unexpected guided staircase bend count"
+		}
+		for i in 1..<points.len() {
+			a = points.get(i - 1) ?? crash "missing step"
+			b = points.get(i) ?? crash "missing step"
+			if i % 2 == 1 {
+				if a.x >= b.x or a.y != b.y {
+					crash "expected a forward staircase run"
+				}
+			} else {
+				if a.y >= b.y or a.x != b.x {
+					crash "expected a forward staircase rise"
+				}
+				step = (i // 2).to_f64()
+				if !merge and b != Geom.point(40 * step, rise * step) {
+					crash "moved a staircase guide"
+				}
+			}
+		}
+	}
+
 	make : Str, U64 -> Route.Input
 	make = |fixture, n| {
 		if fixture.starts_with("portal_align_") {
@@ -682,6 +756,9 @@ RouteCases := [].{
 		}
 		if fixture.starts_with("depth_") {
 			return RouteCases.depth(fixture, n)
+		}
+		if fixture.starts_with("guided_staircase_") {
+			return RouteCases.staircase(fixture, n)
 		}
 		if fixture.starts_with("jog_") {
 			ids = List.repeat(0, n).map_with_index(|_, i| i)
@@ -990,6 +1067,21 @@ expect {
 		match Route.layout(input, RouteCases.elbow_settings) {
 			Ok(value) => RouteCases.check_elbows(kind, input, value.layout.routes)
 			Err(_) => crash "invalid elbow fixture"
+		}
+	}
+	True
+}
+
+expect {
+	for n in [0.U64, 1, 2, 5, 6, 16] {
+		for fixture in ["guided_staircase_short", "guided_staircase_long", "guided_staircase_neighbor", "guided_staircase_long_neighbor"] {
+			input = RouteCases.make(fixture, n)
+			for settings in [Route.default_settings, { ..Route.default_settings, edge_gap: 0 }] {
+				match Route.layout(input, settings) {
+					Ok(value) => RouteCases.check_staircase(fixture, n, settings, value.layout.routes)
+					Err(_) => crash "invalid guided staircase"
+				}
+			}
 		}
 	}
 	True

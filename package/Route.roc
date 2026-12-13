@@ -9,6 +9,7 @@ import RouteIndex
 import RouteLanes
 import RoutePorts
 import RouteSort
+import RouteStaircase
 import RouteUncross
 
 ## Internal implementation for the placement-independent orthogonal router.
@@ -3466,6 +3467,33 @@ RouteInternals :: {}.{
 		b = ctx.to_terminals.get(edge_index) ?? nowhere
 		body = { from: edge.from, to: edge.to, endpoints: True, leg: Whole }
 		limit = ctx.settings.edge_gap * 3
+		if limit == 0 {
+			return route
+		}
+		if RouteStaircase.eligible(points) and RouteInternals.view_visible(ctx, body, points.drop_first(1).drop_last(1)) and RouteInternals.terminal_path_valid(ctx, points, edge, a, b) {
+			# Both ends of a shortcut can only extend. Check the
+			# replacement segments beyond the required port escapes.
+			skip = RouteInternals.skips(ctx, body)
+			from_escape = RouteInternals.escape_point(a, edge.from, ctx.input, ctx.settings.obstacle_gap)
+			to_escape = RouteInternals.escape_point(b, edge.to, ctx.input, ctx.settings.obstacle_gap)
+			original_crowded = RouteInternals.crowds(points, others, edge_index, ctx.settings.edge_gap)
+			clear = |start, corner, end| {
+				first = if (start == a.point) from_escape else start
+				last = if (end == b.point) to_escape else end
+				!RouteInternals.segment_blocked(ctx, body, first, corner, skip)
+					and !RouteInternals.segment_blocked(ctx, body, corner, last, skip)
+					and (original_crowded or !RouteInternals.crowds([start, corner, end], others, edge_index, ctx.settings.edge_gap))
+			}
+			return Polyline(RouteStaircase.reduce(points, limit, clear))
+		}
+		RouteInternals.straighten_general(ctx, points, edge_index, edge, others, a, b)
+	}
+
+	# A path that changes direction can cross itself after a local
+	# edit. Check the full candidate before accepting such a move.
+	straighten_general = |ctx, points, edge_index, edge, others, a, b| {
+		body = { from: edge.from, to: edge.to, endpoints: True, leg: Whole }
+		limit = ctx.settings.edge_gap * 3
 		acceptable = |candidate| RouteInternals.view_visible(ctx, body, candidate.drop_first(1).drop_last(1)) and RouteInternals.terminal_path_valid(ctx, candidate, edge, a, b) and (RouteInternals.crowds(points, others, edge_index, ctx.settings.edge_gap) or !RouteInternals.crowds(candidate, others, edge_index, ctx.settings.edge_gap))
 		var $points = points
 		var $changed = True
@@ -5818,4 +5846,58 @@ expect {
 		},
 	)
 	RouteInternals.nudge_routes(paths(0), input, Route.default_settings) == paths(Route.default_settings.edge_gap / 2)
+}
+
+## A monotone staircase may be reflected, transposed, blocked by
+## another box or crowded by another edge. Compare every accepted
+## corner against restarting the general scan at the first bend.
+expect {
+	check = |flags, bits| {
+		swap = flags % 2 == 1
+		sx = if (flags % 4 < 2) 1.F64 else -1.F64
+		sy = if (flags % 8 < 4) 1.F64 else -1.F64
+		p = |x, y| if (swap) Geom.point(sy * y, sx * x) else Geom.point(sx * x, sy * y)
+		east = if swap {
+			if (sx > 0) Bottom else Top
+		} else if (sx > 0) Right else Left
+		west = if swap {
+			if (sx > 0) Top else Bottom
+		} else if (sx > 0) Left else Right
+		var $ps = [p(0, 0)]
+		var $x = 0.F64
+		var $y = 0.F64
+		var $bits = bits
+		for i in 0..<6 {
+			$x = $x + (if (i < 2 or $bits % 4 < 2) 32 else 8)
+			$ps = $ps.append(p($x, $y))
+			$y = $y + (if (i == 0) 12 else if ($bits % 2 == 0) 4 else 24)
+			$ps = $ps.append(p($x, $y))
+			$bits = $bits // 2
+		}
+		ps = $ps.append(p($x + 32, $y))
+		box = if (flags % 16 < 8) p(48, 0) else p(48, -48)
+		edge = { from: 0.U64, to: 1.U64 }
+		input = {
+			..Route.default_input,
+			graph: { nodes: [{ width: 10, height: 10 }, { width: 10, height: 10 }, { width: 4, height: 4 }], edges: [edge] },
+			positions: [p(-5, 0), p($x + 37, $y), box],
+			attachments: [{ edge: 0, endpoint: From, attachment: Fixed({ side: east, offset: 0.5 }) }, { edge: 0, endpoint: To, attachment: Fixed({ side: west, offset: 0.5 }) }],
+		}
+		ctx = RouteInternals.prepare(input, Route.default_settings)
+		a = ctx.from_terminals.first() ?? crash "missing start"
+		b = ctx.to_terminals.first() ?? crash "missing end"
+		row = if (flags < 16) -48.F64 else -2
+		others = RouteIndex.set_route(RouteIndex.segments(2), 1, [p(42, row), p(52, row)])
+		expected = RouteInternals.straighten_general(ctx, ps, 0, edge, others, a, b)
+		actual = RouteInternals.straighten(ctx, Polyline(ps), 0, edge, others)
+		RouteStaircase.eligible(ps) and expected == actual and actual != Polyline(ps)
+	}
+	for flags in 0.U64..<32 {
+		for bits in [0.U64, 1, 5, 11, 20, 26, 31] {
+			if !check(flags, bits) {
+				crash "different shortcut at ${flags.to_str()}, ${bits.to_str()}"
+			}
+		}
+	}
+	True
 }

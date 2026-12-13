@@ -25,7 +25,8 @@ import RouteCases
 import CompoundCases
 
 ## Measure public layouts on generated inputs. Size counts nodes for graph
-## layouts, edges for routes and crossings, and boxes for packing.
+## layouts, steps for guided staircases, edges for other routes and
+## crossings, and boxes for packing.
 ## The constrained binary solve and exact stress placements on graphs
 ## with shortcuts count reachable pairs. Dense distance preparation
 ## counts edges, as doubling nodes quadruples the input.
@@ -589,6 +590,11 @@ target = Star.suite([
 	route("portal_align_reverse", [125, 250, 500, 1000, 2000]),
 	route("portal_align_center", [125, 250, 500, 1000, 2000]),
 	route("portal_align_fixed", [125, 250, 500, 1000, 2000]),
+	route("guided_staircase_short", [16, 32, 64, 128, 256, 512]),
+	route("guided_staircase_long", [16, 32, 64, 128, 256, 512]),
+	route_with("guided_staircase_short without gap", "guided_staircase_short", [16, 32, 64, 128, 256, 512], { ..Route.default_settings, edge_gap: 0 }),
+	route("guided_staircase_neighbor", [16, 32, 64, 128, 256, 512]),
+	route("guided_staircase_long_neighbor", [16, 32, 64, 128, 256, 512]),
 	route("jog_blocked", [32, 64, 128, 256]),
 	route("jog_clear", [32, 64, 128, 256]),
 	route("jog_unguided", [32, 64, 128, 256]),
