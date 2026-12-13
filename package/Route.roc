@@ -656,61 +656,19 @@ RouteInternals :: {}.{
 		}
 	}
 
-	portal_on_group = |rule, toward, input| {
-		group = input.groups.get(rule.group) ?? { rect: Geom.empty_bounds, parent: Root }
-		rect = group.rect
-		center = { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }
-		size = { width: rect.width, height: rect.height }
-		selected = match rule.attachment {
-			Fixed(payload) => RouteInternals.fixed_point(center, size, payload.side, payload.offset, Rectangle)
-			On(side) => RouteInternals.fixed_point(center, size, side, 0.5, Rectangle)
-			Automatic => {
-				point = Geom.clip_to_node(center, size, toward)
-				dx = point.x - center.x
-				dy = point.y - center.y
-				side = if dx.abs() >= dy.abs() {
-					if dx < 0 {
-						Left
-					} else {
-						Right
-					}
-				} else if dy < 0 {
-					Top
-				} else {
-					Bottom
-				}
-				outward = match side {
-					Top => { x: 0, y: 0 - 1.0 }
-					Right => { x: 1, y: 0 }
-					Bottom => { x: 0, y: 1 }
-					Left => { x: 0 - 1.0, y: 0 }
-				}
-				{ point, outward, side }
-			}
+	portal_side = |rule, toward, input| match rule.attachment {
+		Fixed(payload) => payload.side
+		On(side) => side
+		Automatic => {
+			rect = (input.groups.get(rule.group) ?? crash "missing crossed group").rect
+			center = { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }
+			point = Geom.clip_to_node(center, { width: rect.width, height: rect.height }, toward)
+			dx = point.x - center.x
+			dy = point.y - center.y
+			if dx.abs() >= dy.abs() {
+				if (dx < 0) Left else Right
+			} else if (dy < 0) Top else Bottom
 		}
-		offset = match selected.side {
-			Top => if rect.width == 0 {
-				0
-			} else {
-				(selected.point.x - rect.x) / rect.width
-			}
-			Bottom => if rect.width == 0 {
-				0
-			} else {
-				(selected.point.x - rect.x) / rect.width
-			}
-			Left => if rect.height == 0 {
-				0
-			} else {
-				(selected.point.y - rect.y) / rect.height
-			}
-			Right => if rect.height == 0 {
-				0
-			} else {
-				(selected.point.y - rect.y) / rect.height
-			}
-		}
-		{ group: rule.group, point: selected.point, outward: selected.outward, side: selected.side, offset }
 	}
 
 	coordinate_on = |point, side| match side {
@@ -1576,33 +1534,6 @@ RouteInternals :: {}.{
 		$path
 	}
 
-	# Resolved rules follow the crossing order established in
-	# resolve_group_attachments. Each boundary belongs to one end.
-	all_portals : Route.Input, GroupIndex -> List(List(Portal))
-	all_portals = |input, index| {
-		edge_count = input.graph.edges.len()
-		by_edge = RouteInternals.slot_lists(edge_count, input.group_attachments, |rule| rule.edge)
-		input.graph.edges.map_with_index(
-			|edge, edge_index| {
-				var $portals = []
-				for slot in (by_edge.offsets.get(edge_index) ?? 0)..<(by_edge.offsets.get(edge_index + 1) ?? 0) {
-					rule = input.group_attachments.get(by_edge.entries.get(slot) ?? 0) ?? crash "missing group attachment"
-					exiting = RouteInternals.contains_node(index, rule.group, edge.from)
-					toward = input.positions.get(
-						if exiting {
-							edge.to
-						} else {
-							edge.from
-						},
-					) ?? crash "missing endpoint"
-					portal = RouteInternals.portal_on_group(rule, toward, input)
-					$portals = $portals.append({ group: portal.group, point: portal.point, outward: portal.outward, side: portal.side, offset: portal.offset, leaving: exiting })
-				}
-				$portals
-			},
-		)
-	}
-
 	## Flexible node attachments become fixed ones. The ends on one node side
 	## are spread evenly along it in order of the opposite end's position
 	## along that side (then edge order), so neighbouring ends lead towards
@@ -1732,12 +1663,12 @@ RouteInternals :: {}.{
 		)
 	}
 
-	## Flexible group portals become fixed ones, spread along their side in
-	## order of the edges' endpoints.
-	resolve_group_attachments : Route.Input, Route.Settings, GroupIndex, { from : List(Terminal), to : List(Terminal) } -> List(Route.GroupAttachmentRule)
-	resolve_group_attachments = |input, settings, ancestry, selected| {
+	## Resolve each crossing once. Keep portals in traversal order
+	## and spread flexible crossings along the same side in port order.
+	resolve_portals : Route.Input, Route.Settings, GroupIndex, { from : List(Terminal), to : List(Terminal) } -> List(List(Portal))
+	resolve_portals = |input, settings, ancestry, selected| {
 		if input.groups.is_empty() {
-			return []
+			return List.repeat([], input.graph.edges.len())
 		}
 		# Rules for earlier edges may still occupy a slot. Check the
 		# edge as well as the group to reuse the table without clearing it.
@@ -1759,9 +1690,9 @@ RouteInternals :: {}.{
 					_ => { edge: edge_index, group, attachment: Automatic }
 				}
 				toward = input.positions.get(edge.to) ?? { x: 0, y: 0 }
-				portal = RouteInternals.portal_on_group(rule, toward, input)
-				key = RouteInternals.edge_order_key(edge, portal.side, input)
-				$uses = $uses.append({ edge: edge_index, role: group, group, side: portal.side, primary: key.primary, secondary: key.secondary, authored: rule.attachment })
+				side = RouteInternals.portal_side(rule, toward, input)
+				key = RouteInternals.edge_order_key(edge, side, input)
+				$uses = $uses.append({ edge: edge_index, role: group, group, side, primary: key.primary, secondary: key.secondary, authored: rule.attachment })
 			}
 		}
 		uses = $uses
@@ -1773,51 +1704,65 @@ RouteInternals :: {}.{
 			|a, b| (at(a)).group == (at(b)).group and (at(a)).side == (at(b)).side,
 			|a, b| RouteInternals.port_order(at(a), at(b)) == Before,
 		)
-		uses.map_with_index(
-			|use, i| {
-				offset = match use.authored {
-					Fixed(payload) => payload.offset
-					_ => {
-						place = places.get(i) ?? { rank: 0, count: 1 }
-						rect = (input.groups.get(use.group) ?? { rect: Geom.empty_bounds, parent: Root }).rect
-						length = match use.side {
-							Top | Bottom => rect.width
-							Left | Right => rect.height
+		edges = input.graph.edges
+		groups = input.groups
+		resolve = |use, place| {
+			edge = edges.get(use.edge) ?? crash "missing crossing edge"
+			group = use.group
+			leaving = RouteInternals.contains_node(ancestry, group, edge.from)
+			rect = (groups.get(group) ?? crash "missing crossed group").rect
+			(start, length) = match use.side {
+				Top | Bottom => (rect.x, rect.width)
+				Left | Right => (rect.y, rect.height)
+			}
+			# A lone crossing can line up with the enclosed port. Keep
+			# the coordinate itself. Reconstructing it from a rounded
+			# offset can introduce two extra turns just inside the group.
+			match use.authored {
+				On(side) if place.count == 1 and length > 0 => {
+					inside = if (leaving) selected.from else selected.to
+					port = inside.get(use.edge) ?? crash "missing inner port"
+					along = RouteInternals.coordinate_on(port.point, side) - start
+					if port.side == side and along >= settings.edge_gap and along <= length - settings.edge_gap {
+						point = match side {
+							Top => { x: port.point.x, y: rect.y }
+							Bottom => { x: port.point.x, y: rect.y + rect.height }
+							Left => { x: rect.x, y: port.point.y }
+							Right => { x: rect.x + rect.width, y: port.point.y }
 						}
-						# A lone crossing on a chosen side can follow the
-						# inner port straight through the boundary. Keep
-						# the usual spacing near corners and between ports.
-						fallback = RouteInternals.flex_offset_at(place.count, place.rank, length, settings.edge_gap)
-						match use.authored {
-							On(side) if place.count == 1 and length > 0 => {
-								edge = input.graph.edges.get(use.edge) ?? crash "missing crossing edge"
-								inside_port = if RouteInternals.contains_node(ancestry, use.group, edge.from) {
-									selected.from.get(use.edge)
-								} else {
-									selected.to.get(use.edge)
-								}
-								start = match side {
-									Top | Bottom => rect.x
-									Left | Right => rect.y
-								}
-								match inside_port {
-									Ok(port) if port.side == side => {
-										along = RouteInternals.coordinate_on(port.point, side) - start
-										if along >= settings.edge_gap and along <= length - settings.edge_gap {
-											along / length
-										}
-										else fallback
-									}
-									_ => fallback
-								}
-							}
-							_ => fallback
-						}
+						return { group, point, outward: port.outward, side, offset: along / length, leaving }
 					}
 				}
-				{ edge: use.edge, group: use.group, attachment: Fixed({ side: use.side, offset }) }
-			},
-		)
+				_ => {}
+			}
+			offset = match use.authored {
+				Fixed(payload) => payload.offset
+				_ => RouteInternals.flex_offset_at(place.count, place.rank, length, settings.edge_gap)
+			}
+			center = Geom.point(rect.x + rect.width / 2, rect.y + rect.height / 2)
+			size = { width: rect.width, height: rect.height }
+			{ point, side, outward } = RouteInternals.fixed_point(center, size, use.side, offset, Rectangle)
+			actual = if (length == 0) 0 else (RouteInternals.coordinate_on(point, side) - start) / length
+			{ group, point, outward, side, offset: actual, leaving }
+		}
+		# Uses were appended by edge, from the source group out to
+		# the common ancestor, then down to the target group.
+		var $by_edge = List.with_capacity(edges.len())
+		var $next = 0.U64
+		for edge in 0..<edges.len() {
+			var $portals = []
+			while $next < uses.len() {
+				use = uses.get($next) ?? crash "missing crossing"
+				if use.edge != edge {
+					break
+				}
+				place = places.get($next) ?? crash "missing crossing rank"
+				$portals = $portals.append(resolve(use, place))
+				$next = $next + 1
+			}
+			$by_edge = $by_edge.append($portals)
+		}
+		$by_edge
 	}
 
 	## For every edge end, its place among the ends that share its exact
@@ -1893,10 +1838,8 @@ RouteInternals :: {}.{
 
 	## Everything routing reads about the resolved input, computed once.
 	context : Route.Input, Route.Settings, GroupIndex -> Context
-	context = |input, settings, ancestry| RouteInternals.with_terminals(input, settings, ancestry, RouteInternals.terminals(input))
-
-	with_terminals : Route.Input, Route.Settings, GroupIndex, { from : List(Terminal), to : List(Terminal) } -> Context
-	with_terminals = |input, settings, ancestry, selected| {
+	context = |input, settings, ancestry| {
+		selected = RouteInternals.terminals(input)
 		node_boxes = RouteInternals.node_bounds(input, settings)
 		group_boxes = RouteInternals.group_bounds(input, settings)
 		obstacles = RouteIndex.boxes(node_boxes.concat(group_boxes))
@@ -1930,7 +1873,7 @@ RouteInternals :: {}.{
 					Err(_) => []
 				},
 			),
-			portals: RouteInternals.all_portals(input, ancestry),
+			portals: RouteInternals.resolve_portals(input, settings, ancestry, selected),
 			crosses_boundary: input.graph.edges.map(|edge| ancestry.members.get(edge.from) != ancestry.members.get(edge.to)),
 			node_boxes,
 			group_boxes,
@@ -3590,9 +3533,7 @@ RouteInternals :: {}.{
 		ancestry = RouteInternals.index_groups(original)
 		selected = RouteInternals.terminals(original)
 		nodes = { ..original, attachments: RouteInternals.resolve_node_attachments(original, settings, selected) }
-		resolved = RouteInternals.terminals(nodes)
-		input = { ..nodes, group_attachments: RouteInternals.resolve_group_attachments(nodes, settings, ancestry, resolved) }
-		RouteInternals.with_terminals(input, settings, ancestry, resolved)
+		RouteInternals.context(nodes, settings, ancestry)
 	}
 
 	## The length from `low` to `high`, rounded up where needed so that
@@ -4870,4 +4811,25 @@ expect {
 			}
 		},
 	)
+}
+
+## fuzz regression: multiplying 83 / 131 by 131 rounds below 83.
+## The branch can cross the boundary and reach the root in one run.
+expect {
+	input = {
+		..Route.default_input,
+		graph: { nodes: List.repeat({ width: 40, height: 20 }, 2), edges: [{ from: 0, to: 1 }] },
+		positions: [Geom.point(20, 0), Geom.point(83, 117)],
+		groups: [{ rect: { x: 0, y: 91, width: 131, height: 64 }, parent: Root }],
+		memberships: [{ node: 1, group: 0 }],
+		attachments: [{ edge: 0, endpoint: From, attachment: On(Bottom) }, { edge: 0, endpoint: To, attachment: On(Top) }],
+		group_attachments: [{ edge: 0, group: 0, attachment: On(Top) }],
+	}
+	match Route.layout(input, Route.default_settings) {
+		Ok(result) => match (result.group_crossings, result.layout.routes) {
+			([[crossing]], [route]) => crossing.point == Geom.point(83, 91) and RouteInternals.route_points(route).all(|p| p.y < 91 or p.x == 83)
+			_ => False
+		}
+		Err(_) => False
+	}
 }

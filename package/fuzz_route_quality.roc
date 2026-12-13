@@ -29,6 +29,9 @@ target = Fuzz.target_with({
 		Fuzz.example({ name: "loop through a waypoint", revision: "1", make: || [2, 19, 20] }),
 		Fuzz.example({ name: "opposite ports beside a node", revision: "1", make: || [128, 0, 9, 0] }),
 		Fuzz.example({ name: "reverse port order", revision: "1", make: || [3, 1] }),
+		Fuzz.example({ name: "off-center root inside a branch", revision: "1", make: || [8, 0, 48, 24] }),
+		Fuzz.example({ name: "leaving a branch through its side", revision: "1", make: || [24, 7, 0, 255] }),
+		Fuzz.example({ name: "branch offset rounds below its port", revision: "1", make: || [8, 24, 51, 0] }),
 	],
 	name: "graph-layout-route-quality",
 	generator: Fuzz.raw_bytes,
@@ -70,7 +73,84 @@ test = |bytes| {
 	if (bytes.first() ?? 0) >= 192 {
 		check_walls(a, bytes.drop_first(2))
 	}
+	if (bytes.first() ?? 0) % 16 == 8 {
+		check_branch(a, b, bytes.get(3) ?? 32)
+	}
 	Fuzz.keep
+}
+
+# A branch root sits off center in its group. With one crossing on
+# the facing side, every turn can happen outside the group. Measure in
+# a common frame from the outside node toward the root.
+check_branch : U8, U8, U8 -> {}
+check_branch = |flags, position, spacing| {
+	(start, end) = match flags % 4 {
+		0 => (Bottom, Top)
+		1 => (Top, Bottom)
+		2 => (Right, Left)
+		_ => (Left, Right)
+	}
+	reverse = flags // 4 % 2 == 1
+	vertical = flags % 4 < 2
+	sign = if (flags % 2 == 0) 1.F64 else -1.F64
+	point = |across, along| if (vertical) Geom.point(across, sign * along) else Geom.point(sign * along, across)
+	size = |w, h| if (vertical) { width: w, height: h } else { width: h, height: w }
+	width = 128 + (flags // 8).to_f64()
+	inset = 16 + spacing.to_f64() / 4
+	near = 72 + (position % 32).to_f64()
+	depth = inset + 48
+	corner = point(0, if (sign > 0) near else near + depth)
+	box = size(width, depth)
+	inside = 32 + (position % 65).to_f64()
+	outside = if (position < 128) 20.F64 else 108
+	edge = if (reverse) { from: 1, to: 0 } else { from: 0, to: 1 }
+	input = {
+		..Route.default_input,
+		graph: { nodes: List.repeat(size(40, 20), 2), edges: [edge] },
+		positions: [point(outside, 0), point(inside, near + inset + 10)],
+		groups: [{ rect: { x: corner.x, y: corner.y, width: box.width, height: box.height }, parent: Root }],
+		memberships: [{ node: 1, group: 0 }],
+		attachments: [
+			{ edge: 0, endpoint: if (reverse) To else From, attachment: On(start) },
+			{ edge: 0, endpoint: if (reverse) From else To, attachment: On(end) },
+		],
+		group_attachments: [{ edge: 0, group: 0, attachment: On(end) }],
+	}
+	result = match Route.layout(input, Route.default_settings) {
+		Ok(value) => value
+		Err(problems) => crash "branch rejected ${Str.inspect(problems)}"
+	}
+	ends = result.attachments.first() ?? crash "missing branch ports"
+	(outer, inner) = if (reverse) (ends.to, ends.from) else (ends.from, ends.to)
+	path = points_of(result.layout.routes.first() ?? crash "missing branch")
+	across = |p| if (vertical) p.x else p.y
+	along = |p| sign * if (vertical) p.y else p.x
+	match result.group_crossings {
+		[[crossing]] if crossing.group == 0 and crossing.side == end and crossing.point == point(across(inner.point), near) => {}
+		_ => crash "misaligned branch crossing ${Str.inspect({ flags, position, spacing, ends, path, crossings: result.group_crossings })}"
+	}
+	points = if (reverse) path.rev() else path
+	bends = if (across(outer.point) == across(inner.point)) 0.U64 else 2
+	if outer.side != start or inner.side != end or points.first() != Ok(outer.point) or points.last() != Ok(inner.point) or Metrics.bends(result.layout.routes) != bends {
+		crash "branch detour ${Str.inspect({ flags, position, spacing, ends, path })}"
+	}
+	gap = Route.default_settings.obstacle_gap
+	for (a, b) in segments(points) {
+		if along(a) > along(b) or (across(a) != across(b) and (along(a) < 10 + gap or along(a) > near - gap)) {
+			crash "branch lost clearance ${Str.inspect({ flags, position, spacing, ends, path })}"
+		}
+	}
+}
+
+## fuzz regression: the crossing at 83 in a 131-unit span used to
+## round down. Test that span in both directions on all four sides.
+expect {
+	for flags in 0..<8 {
+		check_branch((flags + 24).to_u8_wrap(), 51, 0)
+		check_branch(flags.to_u8_wrap(), 48, 0)
+		check_branch(flags.to_u8_wrap(), 255, 255)
+	}
+	True
 }
 
 # A guide through a previous leg should yield to the direct route.
