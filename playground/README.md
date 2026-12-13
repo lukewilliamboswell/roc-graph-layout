@@ -48,7 +48,9 @@ from the repository root. The test checks standalone and hosted copies,
 navigation during rendering, flags, seed wraparound, graph replay at
 different window sizes, and all 16 examples. It prints the crossing,
 shared track and bend totals for seeds 1–512 and fails if any total
-increases beyond its limit. The same totals can hide a worse drawing.
+increases beyond its limit. It also checks how many drawings each filter
+flags, including approaches of 12 units or less after the last bend.
+The same totals can hide a worse drawing.
 For seeds 3, 7, 9, 20, 22, 23, 144, 163, 185, 206 and 223 it also checks segments
 for crossings, touches and overlaps, and checks arrowhead clearance.
 

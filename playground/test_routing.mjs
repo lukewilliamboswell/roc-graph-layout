@@ -73,6 +73,28 @@ try {
       console.log('Routing v1 seeds 1–512', key, total);
       assert.ok(total <= limit, key + ' exceeded ' + limit + ' across seeds 1–512');
     }
+    // The same totals can spread across more drawings. Check what a reviewer sees.
+    const matches = {};
+    const limits = { cross: 49, shared: 38, tight: 230, risk: 264 };
+    for (const [filter, limit] of Object.entries(limits)) {
+      await page.selectOption('#filter', filter);
+      matches[filter] = await page
+        .locator('.tile:visible .preview')
+        .evaluateAll((links) => links.map((link) => link.hash));
+      console.log('Routing v1 drawings 1–512', filter, matches[filter].length);
+      assert.ok(matches[filter].length <= limit, filter + ' flagged more than ' + limit + ' drawings');
+    }
+    for (const [filter, key] of [
+      ['cross', 'crossings'],
+      ['shared', 'shared'],
+    ]) {
+      assert.deepEqual(matches[filter], batch.filter((card) => card[key] > 0).map((card) => card.seed));
+    }
+    assert.deepEqual(
+      new Set(matches.risk),
+      new Set([...matches.cross, ...matches.shared, ...matches.tight]),
+    );
+    await page.selectOption('#filter', 'all');
     // Crossing counts alone miss T-junctions and collinear overlaps.
     // Check every pair of segments in the reported graphs, fans and a feedback loop.
     for (const [seed, budget] of [
