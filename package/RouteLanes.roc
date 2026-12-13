@@ -241,37 +241,52 @@ RouteLanes :: {}.{
 
 	# Distances are measured away from the shared node. Near and
 	# far are the coordinates of its port and the leg after the turn.
-	Branch : { middle : U64, near : F64, far : F64, origin : F64, limit : F64, other : U64 }
+	Branch : { middle : U64, near : F64, far : F64, origin : F64, limit : F64, other : U64, detour : Bool, shared : Bool }
 
 	# Normalize both axes. The outside branch bends closest to
 	# the shared node, followed by progressively shorter branches.
-	fan : List(Branch), F64, F64, F64, List(F64) -> List(F64)
-	fan = |branches, sign, gap, clearance, coords| {
+	fan : List(Branch), F64, F64, F64, F64, List(F64) -> List(F64)
+	fan = |branches, sign, gap, clearance, limit, coords| {
+		if branches.len() < 2 {
+			return coords
+		}
+		origin = (branches.first() ?? crash "missing branch").origin
+		base = origin + clearance
+		room = limit - clearance - base
+		if room <= 0 or !room.is_finite() {
+			return coords
+		}
+		# Keep an existing separation when the full spacing would
+		# span more than the entire gap between faces, or a longer
+		# path can block the move at its other end.
+		shared = branches.any(|b| b.shared)
+		if shared and ((branches.len() - 1).to_f64() * gap > limit - origin or branches.any(|b| b.detour)) {
+			return coords
+		}
 		order = RouteSort.by_value(branches.map(|b| b.near))
 		at = |k| branches.get(order.get(k) ?? crash "missing rank") ?? crash "missing branch"
 		first = at(0)
-		base = first.origin + clearance
-		var $step = gap
 		var $prev = first
 		var $out_of_order = False
 		var $parallel = True
 		var $sum = 0.F64
+		var $last_start = F64.highest
+
 		# All tracks must overlap and both ends must advance in
 		# the same order. Leave parallel edges to ordinary spacing.
 		for k in 0..<order.len() {
 			b = at(k)
-			room = b.limit - clearance - base
-			if b.origin != first.origin or room <= 0 or !room.is_finite() {
+			$sum = $sum + (b.limit - clearance - base)
+			$last_start = $last_start.min(b.limit - clearance - k.to_f64() * gap)
+			if b.origin != first.origin {
 				return coords
 			}
-			$sum = $sum + room
+
 			if k > 0 {
 				if b.near <= $prev.near or b.far <= $prev.far or b.far >= first.near {
 					return coords
 				}
 				$parallel = $parallel and b.other == first.other
-				# Reserve half a step at each end of a narrow channel.
-				$step = $step.min(room / (k.to_f64() + 1))
 				here = coords.get(b.middle) ?? crash "missing lane"
 				before = coords.get($prev.middle) ?? crash "missing lane"
 				if sign * (here - before) <= 0 {
@@ -280,21 +295,26 @@ RouteLanes :: {}.{
 			}
 			$prev = b
 		}
-		if $parallel or !$out_of_order or $step <= 0 {
+		if $parallel or !$out_of_order {
 			return coords
 		}
-		# A track at rank k needs room for k earlier gaps. Center
-		# the lanes on the mean of the available channel midpoints,
-		# shifting them toward the hub if one branch has less room.
-		var $end = first.limit
-		for k in 0..<order.len() {
-			$end = $end.min(at(k).limit - clearance - k.to_f64() * $step)
+		# In an open channel, keep the tracks centered on the individual
+		# gaps. A tight fan needs the opening shared by both directions.
+		# Offset its middle track from the center so it does not land on
+		# an elbow still waiting to move.
+		count = order.len().to_f64()
+		open = !shared and room >= gap * count and $sum.is_finite()
+		step = if (open) gap else gap.min(room / (count + 1))
+		width = (count - 1) * step
+		start = if open {
+			(base + ($sum / count - width) / 2).max(base).min($last_start)
+		} else {
+			base + (room - width) / 3
 		}
-		start = (base + ($sum / order.len().to_f64() - (order.len() - 1).to_f64() * $step) / 2).max(base).min($end)
 		var $result = coords
 		for k in 0..<order.len() {
 			b = at(k)
-			lane = sign * (start + k.to_f64() * $step)
+			lane = sign * (start + k.to_f64() * step)
 			if lane.is_finite() {
 				$result = $result.set(b.middle, lane) ?? []
 			}
@@ -313,11 +333,20 @@ RouteLanes :: {}.{
 		# Link each terminal leg to the fan at its node. A two-bend
 		# route contributes the same middle track to both fans.
 		stop = segments.len()
-		var $heads = List.repeat(stop, graph.nodes.len())
+		var $heads = List.repeat({ head: stop, straight: stop }, graph.nodes.len())
 		var $links = List.repeat(stop, stop)
-		for i in 1..<(stop - 1) {
+		for i in 0..<stop {
 			m = segments.get(i) ?? crash "missing track"
-			if m.movable {
+			if m.index == 0 and (i + 1 == stop or (segments.get(i + 1) ?? m).edge != m.edge) {
+				# A straight branch can end on a wider box than either wing.
+				# Keep the last one as a bound. The router still checks
+				# each proposed move against all boxes.
+				edge = graph.edges.get(m.edge) ?? crash "missing edge"
+				a = $heads.get(edge.from) ?? crash "missing source"
+				b = $heads.get(edge.to) ?? crash "missing target"
+				$heads = $heads.set(edge.from, { ..a, straight: i }) ?? []
+				$heads = $heads.set(edge.to, { ..b, straight: i }) ?? []
+			} else if m.movable and i > 0 and i + 1 < stop {
 				a = segments.get(i - 1) ?? crash "missing start"
 				b = segments.get(i + 1) ?? crash "missing end"
 				# Include the first and last turns of longer detours.
@@ -327,26 +356,29 @@ RouteLanes :: {}.{
 				if terminal and facing and b.horizontal != m.horizontal and a.horizontal != m.horizontal {
 					edge = graph.edges.get(m.edge) ?? crash "missing edge"
 					if !a.movable {
-						$links = $links.set(i - 1, $heads.get(edge.from) ?? crash "missing source") ?? []
-						$heads = $heads.set(edge.from, i - 1) ?? []
+						entry = $heads.get(edge.from) ?? crash "missing source"
+						$links = $links.set(i - 1, entry.head) ?? []
+						$heads = $heads.set(edge.from, { ..entry, head: i - 1 }) ?? []
 					}
 					if !b.movable {
-						$links = $links.set(i + 1, $heads.get(edge.to) ?? crash "missing target") ?? []
-						$heads = $heads.set(edge.to, i + 1) ?? []
+						entry = $heads.get(edge.to) ?? crash "missing target"
+						$links = $links.set(i + 1, entry.head) ?? []
+						$heads = $heads.set(edge.to, { ..entry, head: i + 1 }) ?? []
 					}
 				}
 			}
 		}
-		for head in $heads {
-			# Take one side and turn direction at a time. Unrelated
-			# branches stay linked for at most seven further scans.
+		for { head, straight } in $heads {
+			# Take both turn directions on a side together. Unrelated
+			# branches stay linked for at most three further scans.
 			var $rest = head
 			while $rest < stop and ($links.get($rest) ?? stop) < stop {
 				var $slot = $rest
 				$rest = stop
-				var $branches = []
-				var $shared = False
-				var $side = (False, False, False)
+				var $decreasing = []
+				var $increasing = []
+				var $limit = F64.highest
+				var $side = (False, False)
 				while $slot < stop {
 					next = $links.get($slot) ?? crash "missing link"
 					a = segments.get($slot) ?? crash "missing branch"
@@ -355,37 +387,45 @@ RouteLanes :: {}.{
 					m = segments.get(middle) ?? crash "missing track"
 					b = segments.get(if (from) middle + 1 else middle - 1) ?? crash "missing opposite"
 					forward = a.high == m.coord
-					group = (a.horizontal, forward, a.coord > b.coord)
-					if $branches.is_empty() {
+					group = (a.horizontal, forward)
+					if $decreasing.is_empty() and $increasing.is_empty() {
 						$side = group
+						match segments.get(straight) {
+							Ok(d) if d.horizontal == a.horizontal and (if (forward) d.low == a.low else d.high == a.high) => {
+								$limit = if (forward) d.high else 0 - d.low
+							}
+							_ => {}
+						}
 					}
 					if group == $side {
-						if $coords.get(middle) != Ok(m.coord) {
-							$shared = True
-						}
+						$limit = $limit.min(if (forward) b.high else 0 - b.low)
 						edge = graph.edges.get(m.edge) ?? crash "missing edge"
 						outside = if (a.coord > b.coord) 1.F64 else -1.F64
-						$branches = $branches.append({
+						branch = {
+							detour: b.movable,
+							shared: $coords.get(middle) != Ok(m.coord),
 							middle,
 							origin: if (forward) a.low else 0 - a.high,
 							limit: if (forward) b.high else 0 - b.low,
 							near: outside * a.coord,
 							far: outside * b.coord,
 							other: if (from) edge.to else edge.from,
-						})
+						}
+						if a.coord > b.coord {
+							$decreasing = $decreasing.append(branch)
+						} else {
+							$increasing = $increasing.append(branch)
+						}
 					} else {
 						$links = $links.set($slot, $rest) ?? []
 						$rest = $slot
 					}
 					$slot = next
 				}
-				# Preserve an earlier separation. A blocked move could
-				# otherwise return just one branch to the shared track.
-				if !$shared and $branches.len() >= 2 {
-					(_, forward, _) = $side
-					sign = if (forward) 1.F64 else -1.F64
-					$coords = RouteLanes.fan($branches, sign, gap, clearance, $coords)
-				}
+				(_, forward) = $side
+				sign = if (forward) 1.F64 else -1.F64
+				$coords = RouteLanes.fan($decreasing, sign, gap, clearance, $limit, $coords)
+				$coords = RouteLanes.fan($increasing, sign, gap, clearance, $limit, $coords)
 			}
 		}
 		$coords

@@ -68,20 +68,25 @@ try {
     );
     for (const [i, card] of batch.entries()) assert.equal(card.seed, '#case/v1/' + (i + 1));
     // Allow improvements without updating a screenshot or blessing new totals.
-    for (const [key, limit] of Object.entries({ crossings: 167, shared: 72, bends: 6867 })) {
+    for (const [key, limit] of Object.entries({ crossings: 94, shared: 61, bends: 6867 })) {
       const total = batch.reduce((sum, card) => sum + card[key], 0);
       console.log('Routing v1 seeds 1–512', key, total);
       assert.ok(total <= limit, key + ' exceeded ' + limit + ' across seeds 1–512');
     }
     // Crossing counts alone miss T-junctions and collinear overlaps.
-    // Check every pair of segments in the reported graphs and a feedback loop.
+    // Check every pair of segments in the reported graphs, fans and a feedback loop.
     for (const [seed, budget] of [
       [3, 20],
       [7, 19],
       [9, 20],
       [20, 12],
+      [22, 12],
       [23, 12],
+      [144, 12],
       [163, 16],
+      [185, 12],
+      [206, 12],
+      [223, 12],
     ]) {
       await page.goto(base + '#case/v1/' + seed);
       await page.waitForFunction(
@@ -134,6 +139,18 @@ try {
           segments.push(box);
         }
       }
+    }
+    // Moving a fan can introduce crossings with an unrelated edge.
+    for (const [seed, limit] of [[2285, 4], [2816, 5]]) {
+      await page.goto(base + '#case/v1/' + seed);
+      await page.waitForFunction(
+        (n) =>
+          document.querySelector('#title').textContent === 'Seed ' + n &&
+          document.querySelector('#graph'),
+        seed,
+      );
+      const count = await page.locator('#stats b').first().textContent();
+      assert.ok(Number(count) <= limit, 'seed ' + seed + ' gained crossings');
     }
     await page.goto(grid);
     const target = page.locator('.tile').nth(121);

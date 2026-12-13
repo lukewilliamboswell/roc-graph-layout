@@ -1557,11 +1557,17 @@ RouteInternals :: {}.{
 		$table
 	}
 
+	normal_distance = |a, b, side| match side {
+		Top | Bottom => (a.y - b.y).abs()
+		Left | Right => (a.x - b.x).abs()
+	}
+
 	## Flexible node attachments become fixed ones. The ends on one node side
 	## are spread evenly along it in order of the nearest guide, or the
 	## opposite end if unguided. A guide can also select an automatic side.
 	## On those sides, compare directions to keep an outer bypass outside
-	## its nearer neighbours. Edge order resolves ties. An edge
+	## its nearer neighbours. When destinations line up, turn toward
+	## the nearer ones first. Edge order resolves remaining ties. An edge
 	## that is alone on two facing sides whose spans overlap gets one shared
 	## coordinate at both ends, so it is drawn as a straight line.
 	resolve_node_attachments : Route.Input, List(List(Geom.Point)), { from : List(Terminal), to : List(Terminal) } -> List(Route.AttachmentRule)
@@ -1636,11 +1642,31 @@ RouteInternals :: {}.{
 			},
 		)
 		key = |i| along.get(i) ?? 0
+		# When the far ends line up, the shorter path needs the port
+		# closest to them. Mirror the order across the node center.
+		tie = |a, b| {
+			p = at(a)
+			q = at(b)
+			if p.toward == q.toward or (aimed.get(p.slot) ?? False) {
+				return a < b
+			}
+			center = input.positions.get(p.node) ?? nowhere.point
+			origin = RouteInternals.coordinate_on(center, p.side)
+			da = RouteInternals.normal_distance(center, p.toward, p.side)
+			db = RouteInternals.normal_distance(center, q.toward, p.side)
+			if da == db or key(a) == origin {
+				a < b
+			} else if key(a) < origin {
+				da < db
+			} else {
+				da > db
+			}
+		}
 		places = RoutePorts.ranks(
 			uses.len(),
 			|a, b| (at(a)).slot < (at(b)).slot,
 			|a, b| (at(a)).slot == (at(b)).slot,
-			|a, b| key(a) < key(b) or (key(a) == key(b) and a < b),
+			|a, b| key(a) < key(b) or (key(a) == key(b) and tie(a, b)),
 		)
 		flexible = |use_index| match input.attachments.get(rules.get(use_index) ?? RouteInternals.no_edge) {
 			Ok(found) => match found.attachment {
@@ -4958,4 +4984,30 @@ expect {
 	(port(base)).from == { side: Bottom, point: p(-5, 10) }
 		and (port(base)).to.side == Right
 		and (port({ ..base, waypoints: stop })).to.side == Top
+}
+
+## Two destinations in the same row get the same primary port key.
+## The elbow toward the nearer one goes above the longer route when
+## the row is above the source, and below it when the row is below.
+expect {
+	check = |y, reversed| {
+		near = { from: 0.U64, to: 1.U64 }
+		far = { from: 0.U64, to: 2.U64 }
+		input = {
+			..Route.default_input,
+			graph: { nodes: List.repeat({ width: 36, height: 42 }, 3), edges: if (reversed) [far, near] else [near, far] },
+			positions: [Geom.point(0, 0), Geom.point(140, y), Geom.point(260, y)],
+		}
+		match Route.layout(input, Route.default_settings) {
+			Ok(value) => match value.attachments {
+				[a, b] => {
+					(first, last) = if (reversed) (b, a) else (a, b)
+					first.from.side == Right and last.from.side == Right and (first.from.point.y - last.from.point.y) * y > 0
+				}
+				_ => False
+			}
+			Err(_) => False
+		}
+	}
+	[False, True].all(|reversed| check(80, reversed) and check(-80, reversed))
 }
