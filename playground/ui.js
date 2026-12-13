@@ -14,6 +14,7 @@ const config = {
   repulsion: 1,
   gravity: 0.05,
   sweeps: 4,
+  search: false,
   seed: 0,
   direction: innerWidth < 650 ? 'Down' : 'Right',
   clockwise: true,
@@ -190,6 +191,7 @@ function controls() {
     options.forEach(([v, l]) => sel.add(new Option(l, v, false, v === c[field])));
     sel.onchange = () => {
       c[field] = options[sel.selectedIndex][0];
+      if (field === 'search') controls();
       run();
     };
     wrap.append(sel);
@@ -242,7 +244,15 @@ function controls() {
     number('node_gap', 'Node gap', m === 'Compound' && cloud ? 18 : 0, 300);
   if (['Layered', 'Tree'].includes(m) || m === 'Compound')
     number('layer_gap', m === 'Compound' ? 'Group gap' : 'Layer gap', 16, 400);
-  if (m === 'Layered') number('sweeps', 'Sweeps', 0, 50);
+  if (m === 'Layered') {
+    select('search', 'Layer order', [
+      [false, 'Sweeps'],
+      [true, 'Crossing search'],
+    ]);
+    if (c.search) {
+      box.append(el('p', 'Search up to 100,000 choices. The proof covers the order between layers. The drawing counts crossings along the final routes.', { id: 'orderProof' }));
+    } else number('sweeps', 'Sweeps', 0, 50);
+  }
   if (['TreeRadial', 'Radial'].includes(m)) number('ring_gap', 'Ring gap', 1, 300);
   if (m === 'Radial') {
     select('root', 'Center', [
@@ -406,6 +416,12 @@ function show({ id: reply, result }) {
     return;
   }
   const { drawing: d, crossings, bends } = result.Ok;
+  if (d.ordering && $('orderProof')) {
+    const status = d.ordering === 'proved'
+      ? 'Minimum proved for the layer order.'
+      : 'Search stopped after 100,000 choices. The minimum is unknown.';
+    $('orderProof').textContent = status + ' The final routes can have a different crossing count.';
+  }
   d.rings = d.rings.map(Number);
   d.components = d.components.map(Number);
   current = { d, edges: pending.doc.graph.edges };

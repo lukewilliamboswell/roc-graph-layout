@@ -24,9 +24,9 @@ LayoutDemo := [].{
 
 	Mode : [LayeredMode, TreeMode, TreeRadialMode, CircularMode, ForceMode, StressMode, RadialMode, ConstrainedMode, CompoundMode]
 
-	Config : { root : U64, node_gap : F64, layer_gap : F64, ring_gap : F64, start_angle : F64, iterations : U64, tolerance : F64, repulsion : F64, gravity : F64, sweeps : U64, seed : U32, direction : [Down, Up, Left, Right], clockwise : Bool, exact : Bool, orth : Bool, flow : Bool, middle : Bool }
+	Config : { root : U64, node_gap : F64, layer_gap : F64, ring_gap : F64, start_angle : F64, iterations : U64, tolerance : F64, repulsion : F64, gravity : F64, sweeps : U64, search : Bool, seed : U32, direction : [Down, Up, Left, Right], clockwise : Bool, exact : Bool, orth : Bool, flow : Bool, middle : Bool }
 
-	Drawing : { rings : List(U64), components : List(U64), labels : List(Str), nodes : List(Node), routes : List(DrawRoute), positions : List(Point), bounds : Rect, groups : List(Rect), result : Str }
+	Drawing : { ordering : Str, rings : List(U64), components : List(U64), labels : List(Str), nodes : List(Node), routes : List(DrawRoute), positions : List(Point), bounds : Rect, groups : List(Rect), result : Str }
 
 	Geometry : { positions : List(Point), routes : List(DrawRoute), bounds : Rect }
 
@@ -55,7 +55,7 @@ LayoutDemo := [].{
 	route_settings = { ..Route.default_settings, obstacle_gap: 8, bend_penalty: 16, shared_path_penalty: 4, edge_gap: 6 }
 
 	make_drawing : Doc, Geometry, List(Rect) -> Drawing
-	make_drawing = |doc, layout_, groups| { rings: [], components: [], labels: doc.labels, nodes: doc.graph.nodes, routes: layout_.routes, positions: layout_.positions, bounds: layout_.bounds, groups, result: geometry_str(layout_) }
+	make_drawing = |doc, layout_, groups| { ordering: "", rings: [], components: [], labels: doc.labels, nodes: doc.graph.nodes, routes: layout_.routes, positions: layout_.positions, bounds: layout_.bounds, groups, result: geometry_str(layout_) }
 
 	layout_error : List(a) -> Try(Drawing, List(Str))
 	layout_error = |errors| Err(["Layout rejected the input or settings (${errors.len().to_str()} problem(s))."])
@@ -121,39 +121,55 @@ LayoutDemo := [].{
 		# the order of the input edges on the next layer. Place the
 		# nodes first so the crossing sweep can reorder siblings.
 		placement = if (sides.is_empty()) settings else { ..settings, routing: Straight }
-		match Layered.layout(input_, placement, Layered.default_run) {
-			Err(errors) => Err(errors.map(Layered.problem_to_str))
-			Ok(result) => match settings.routing {
-				Orthogonal(options) if !sides.is_empty() => {
-					guides = result.layer_points.map_with_index(|points, edge| { edge, points })
-					base = { ..Route.default_input, graph: doc.graph, positions: result.layout.positions, attachments: sides }
-					routed = match Route.layout({ ..base, guides }, options) {
-						Ok(value) => Ok(value)
-						Err(_) => Route.layout(base, options)
-					}
-					match routed {
-						Err(errors) => layout_error(errors)
-						Ok(value) => Ok(make_drawing(doc, value.layout, []))
-					}
-				}
-				Orthogonal(options) if !config.middle and config.node_gap.min(config.layer_gap) >= 2 * (options.obstacle_gap + 2 * options.edge_gap) => {
-					# Leave another lane of space beside boxes when crossing
-					# routes have room for a longer approach.
-					current = result.layout
-					crossings = Metrics.crossings(current.routes)
-					if crossings == 0 {
-						return Ok(make_drawing(doc, current, []))
-					}
-					guides = result.layer_points.map_with_index(|points, edge| { edge, points })
-					base = { ..Route.default_input, graph: doc.graph, positions: current.positions, guides }
-					wider = { ..options, obstacle_gap: options.obstacle_gap + options.edge_gap }
-					match Route.layout(base, wider) {
-						Ok(value) if Metrics.bends(value.layout.routes) <= Metrics.bends(current.routes) and Metrics.crossings(value.layout.routes) <= crossings => Ok(make_drawing(doc, value.layout, []))
-						_ => Ok(make_drawing(doc, current, []))
-					}
-				}
-				_ => Ok(make_drawing(doc, result.layout, []))
+		result = if config.search {
+			options = {
+				..Layered.default_exact_settings,
+				node_gap: placement.node_gap,
+				layer_gap: placement.layer_gap,
+				routing: placement.routing,
+				direction: placement.direction,
 			}
+			match Layered.layout_exact(input_, options) {
+				Ok(value) => { layout: value.layout, layer_points: value.layer_points, ordering: if (value.proven_optimal) "proved" else "limited" }
+				Err(errors) => return Err(errors.map(Layered.problem_to_str))
+			}
+		} else {
+			match Layered.layout(input_, placement, Layered.default_run) {
+				Ok(value) => { layout: value.layout, layer_points: value.layer_points, ordering: "" }
+				Err(errors) => return Err(errors.map(Layered.problem_to_str))
+			}
+		}
+		draw = |geometry| Ok({ ..make_drawing(doc, geometry, []), ordering: result.ordering })
+		match settings.routing {
+			Orthogonal(options) if !sides.is_empty() => {
+				guides = result.layer_points.map_with_index(|points, edge| { edge, points })
+				base = { ..Route.default_input, graph: doc.graph, positions: result.layout.positions, attachments: sides }
+				routed = match Route.layout({ ..base, guides }, options) {
+					Ok(value) => Ok(value)
+					Err(_) => Route.layout(base, options)
+				}
+				match routed {
+					Err(errors) => layout_error(errors)
+					Ok(value) => draw(value.layout)
+				}
+			}
+			Orthogonal(options) if !config.middle and config.node_gap.min(config.layer_gap) >= 2 * (options.obstacle_gap + 2 * options.edge_gap) => {
+				# Leave another lane of space beside boxes when crossing
+				# routes have room for a longer approach.
+				current = result.layout
+				crossings = Metrics.crossings(current.routes)
+				if crossings == 0 {
+					return draw(current)
+				}
+				guides = result.layer_points.map_with_index(|points, edge| { edge, points })
+				base = { ..Route.default_input, graph: doc.graph, positions: current.positions, guides }
+				wider = { ..options, obstacle_gap: options.obstacle_gap + options.edge_gap }
+				match Route.layout(base, wider) {
+					Ok(value) if Metrics.bends(value.layout.routes) <= Metrics.bends(current.routes) and Metrics.crossings(value.layout.routes) <= crossings => draw(value.layout)
+					_ => draw(current)
+				}
+			}
+			_ => draw(result.layout)
 		}
 	}
 

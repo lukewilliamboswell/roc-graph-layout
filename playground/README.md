@@ -22,6 +22,13 @@ in this browser when local storage is available. A code such as
 them, include the edits in your report. Include the commit when comparing
 drawings across versions. Use `#routing/v1/23` to start a batch at seed 23.
 
+In **Layered flow**, switch **Layer order** from **Sweeps** to
+**Crossing search**. Try [seed 83](https://lukewilliamboswell.github.io/roc-graph-layout/playground/#case/v1/83)
+and [seed 107](https://lukewilliamboswell.github.io/roc-graph-layout/playground/#case/v1/107).
+The search checks whether rearranging nodes within their layers can
+reduce crossings. Its proof covers the order between layers. The counter
+above the drawing measures the final paths, which can leave those gaps.
+
 For automated checks, run the [native routing tests](../benchmarks/README.md#stress-test-routing).
 Their seeds drive the fuzzer independently of the browser generator.
 

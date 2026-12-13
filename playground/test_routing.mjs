@@ -244,6 +244,19 @@ try {
           assert.ok(Math.hypot(b.x - a.x, b.y - a.y) > 12, 'seed 83 has a short approach');
         }
       }
+      if (seed === 83 || seed === 107) {
+        await page.selectOption('#search', { label: 'Crossing search' });
+        await page.waitForFunction(() => document.querySelector('#orderProof')?.textContent.startsWith('Minimum proved'));
+        const searched = await page.locator('#stats b').allTextContents();
+        assert.equal(+searched[0], seed === 83 ? 3 : 1);
+        assert.equal(+searched[2], 0);
+        assert.equal(await page.locator('#sweeps').count(), 0);
+        await page.selectOption('#search', { label: 'Sweeps' });
+        await page.waitForFunction(
+          (before) => document.querySelector('#sweeps') && document.querySelector('#stats b').textContent === before,
+          stats[0],
+        );
+      }
     }
     // Moving a fan can introduce crossings with an unrelated edge.
     for (const [seed, limit] of [[2285, 4], [2816, 5]]) {
