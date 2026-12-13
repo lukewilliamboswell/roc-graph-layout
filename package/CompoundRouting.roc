@@ -3,35 +3,31 @@ import Route
 
 ## Internal straight-route and normalization utilities for Compound.
 CompoundRouting :: {}.{
-	straight_route : U64, { from : U64, to : U64 }, List({ width : F64, height : F64 }), List({ x : F64, y : F64 }), List(Route.AttachmentRule) -> Geom.Route
-	straight_route = |edge_index, edge, nodes, positions, attachments| {
-		point = |endpoint, node, other| match attachments.find_first(|rule| rule.edge == edge_index and rule.endpoint == endpoint) {
-			Ok(rule) => {
-				center = positions.get(node) ?? { x: 0, y: 0 }
-				size = nodes.get(node) ?? { width: 0, height: 0 }
-				attachment = match rule.attachment {
-					Fixed(payload) => payload
-					On(side) => { side, offset: 0.5 }
-					Automatic => { side: Top, offset: 0.5 }
-				}
-				match rule.attachment {
-					Automatic => Geom.clip_to_node(center, size, positions.get(other) ?? center)
-					_ => match attachment.side {
-						Top => { x: center.x - size.width / 2 + size.width * attachment.offset, y: center.y - size.height / 2 }
-						Right => { x: center.x + size.width / 2, y: center.y - size.height / 2 + size.height * attachment.offset }
-						Bottom => { x: center.x - size.width / 2 + size.width * attachment.offset, y: center.y + size.height / 2 }
-						Left => { x: center.x - size.width / 2, y: center.y - size.height / 2 + size.height * attachment.offset }
-					}
-				}
+	straight_routes : List({ from : U64, to : U64 }), List({ width : F64, height : F64 }), List({ x : F64, y : F64 }), List(Route.AttachmentRule) -> List(Geom.Route)
+	straight_routes = |edges, nodes, positions, attachments| {
+		# Validation proves the edge indices and uniqueness per endpoint.
+		var $slots = if (attachments.is_empty()) [] else List.repeat(Automatic, edges.len() * 2)
+		for rule in attachments {
+			slot = rule.edge * 2 + (if (rule.endpoint == From) 0 else 1)
+			$slots = $slots.set(slot, rule.attachment) ?? []
+		}
+		slots = $slots
+		point = |slot, node, other| {
+			center = positions.get(node) ?? { x: 0, y: 0 }
+			size = nodes.get(node) ?? { width: 0, height: 0 }
+			attachment = match slots.get(slot) ?? Automatic {
+				Automatic => return Geom.clip_to_node(center, size, positions.get(other) ?? center)
+				On(side) => { side, offset: 0.5 }
+				Fixed(payload) => payload
 			}
-			Err(_) => {
-				center = positions.get(node) ?? { x: 0, y: 0 }
-				size = nodes.get(node) ?? { width: 0, height: 0 }
-				other_center = positions.get(other) ?? center
-				Geom.clip_to_node(center, size, other_center)
+			match attachment.side {
+				Top => { x: center.x - size.width / 2 + size.width * attachment.offset, y: center.y - size.height / 2 }
+				Right => { x: center.x + size.width / 2, y: center.y - size.height / 2 + size.height * attachment.offset }
+				Bottom => { x: center.x - size.width / 2 + size.width * attachment.offset, y: center.y + size.height / 2 }
+				Left => { x: center.x - size.width / 2, y: center.y - size.height / 2 + size.height * attachment.offset }
 			}
 		}
-		Line(point(From, edge.from, edge.to), point(To, edge.to, edge.from))
+		edges.map_with_index(|edge, i| Line(point(i * 2, edge.from, edge.to), point(i * 2 + 1, edge.to, edge.from)))
 	}
 
 	stitch_route : Geom.Route, List({ x : F64, y : F64, width : F64, height : F64 }), List({ width : F64, height : F64 }), List({ x : F64, y : F64 }), { from : U64, to : U64 }, Route.Settings -> Geom.Route
