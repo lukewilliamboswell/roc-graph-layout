@@ -1904,6 +1904,189 @@ Sparse :: {}.{
 	Point : { x : F64, y : F64 }
 	Rule : { left : U64, right : U64, gap : F64 }
 
+	Size : { width : F64, height : F64 }
+
+	# Every pair of boxes in one column has a vertical rule. For
+	# equal heights, the solver's next target is the first remaining
+	# input whose y is less than one step above the current left box.
+	# Track the minimum available y by input index, and the largest
+	# merged offset by y rank. A single growing block needs at most
+	# n-1 successful searches and one failed search per left box.
+	shuffled : List(Point), List(Size), F64, F64 -> [Projected(List(Point)), General]
+	shuffled = |points, sizes, gap, tolerance| {
+		h = (sizes.first() ?? crash "column height").height
+		if h <= 0 or !sizes.all(|s| s.height == h) {
+			return General
+		}
+		step = (h + h) / 2 + gap
+		n = points.len()
+		if n < 2 {
+			return General
+		}
+		order = RouteSort.by_value(points.map(|p| p.y))
+		first = order.get(0) ?? crash "first column point"
+		y = |i| (points.get(i) ?? crash "column point").y
+		if y(order.get(1) ?? crash "second point") - y(first) >= step - tolerance {
+			return General
+		}
+		var $width = 1.U64
+		while $width < n {
+			$width = $width * 2
+		}
+		base = $width
+		var $rank = List.repeat(0.U64, n)
+		var $low = List.repeat(F64.infinity, 2 * base)
+		var $high = List.repeat(0 - F64.infinity, 2 * base).set(base, 0) ?? []
+		for k in 0..<n {
+			i = order.get(k) ?? crash "column order"
+			$rank = $rank.set(i, k) ?? []
+			if k != 0 {
+				$low = $low.set(base + i, y(i)) ?? []
+			}
+		}
+		for k in 1..<base {
+			j = base - k
+			$low = $low.set(j, ($low.get(2 * j) ?? F64.infinity).min($low.get(2 * j + 1) ?? F64.infinity)) ?? []
+		}
+		var $sum = y(first)
+		var $count = 1.U64
+		for k in 0..<n {
+			if $count == n {
+				break
+			}
+			offset = $high.get(base + k) ?? crash "column offset"
+			# Until this check fails, all remaining singletons follow
+			# the current left box in y order. The solver would visit
+			# every one of these targets in source order.
+			if offset < 0 {
+				return General
+			}
+			var $at = 1.U64
+			while $at > 0 {
+				pos = $sum / $count.to_f64() + offset
+				if ($low.get($at) ?? F64.infinity) - pos >= step {
+					while $at % 2 == 1 {
+						$at = $at // 2
+					}
+					if $at > 0 {
+						$at = $at + 1
+					}
+				} else if $at < base {
+					$at = 2 * $at
+				} else {
+					i = $at - base
+					j = $rank.get(i) ?? crash "column rank"
+					# Only earlier positions can constrain this member.
+					# All vertical steps are equal, so their largest
+					# offset also gives the largest required shift.
+					var $before = base + j
+					var $max = 0.F64
+					while $before > 1 {
+						if $before % 2 == 1 {
+							$max = $max.max($high.get($before - 1) ?? 0)
+						}
+						$before = $before // 2
+					}
+					delta = $max + step
+					$sum = $sum + y(i) - delta
+					$count = $count + 1
+					var $insert = base + j
+					while $insert > 0 and ($high.get($insert) ?? 0) < delta {
+						$high = $high.set($insert, delta) ?? []
+						$insert = $insert // 2
+					}
+					$low = $low.set($at, F64.infinity) ?? []
+					var $remove = $at // 2
+					while $remove > 0 {
+						$low = $low.set($remove, ($low.get(2 * $remove) ?? F64.infinity).min($low.get(2 * $remove + 1) ?? F64.infinity)) ?? []
+						$remove = $remove // 2
+					}
+					# The consumed leaf is now empty. The next
+					# search resumes at its following sibling.
+				}
+			}
+		}
+		if $count != n {
+			return General
+		}
+		origin = $sum / n.to_f64()
+		var $last = 0 - F64.infinity
+		var $result = points
+		for k in 0..<n {
+			i = order.get(k) ?? crash "column result"
+			p = $result.get(i) ?? crash "column member"
+			$last = (origin + ($high.get(base + k) ?? 0)).max($last + step)
+			$result = $result.set(i, { ..p, y: $last }) ?? []
+		}
+		Projected($result)
+	}
+
+	# A crowded strip can still contain independent columns after
+	# moving x. Stable sorting preserves the original rule order
+	# within each column. The original projection runs on all columns
+	# together if any one of them has an overlap beyond tolerance.
+	# Sparse.project checks each width plus gap exceeds tolerance.
+	# Compare the nearest earlier x with the two widest boxes to
+	# exclude every rule between different columns.
+	columns : List(Point), List(Size), F64, F64 -> [Projected(List(Point)), General]
+	columns = |points, sizes, gap, tolerance| {
+		n = points.len()
+		order = RouteSort.by_value(points.map(|p| p.x))
+		at = |k| order.get(k) ?? crash "column rank"
+		point = |k| points.get(at(k)) ?? crash "column point"
+		size = |k| sizes.get(at(k)) ?? crash "column size"
+		var $first = 0.U64
+		var $previous = 0 - F64.infinity
+		var $widest = 0.F64
+		var $violated = False
+		var $result = List.repeat({ x: 0.F64, y: 0.F64 }, n)
+		while $first < n {
+			center = point($first)
+			var $end = $first
+			var $width = 0.F64
+			while $end < n and point($end).x == center.x {
+				current = size($end)
+				$width = $width.max(current.width)
+				if !$violated and $end > $first {
+					dy = (size($end - 1).height + current.height) / 2 + gap
+					$violated = (point($end).y - point($end - 1).y).abs() < dy - tolerance
+				}
+				$end = $end + 1
+			}
+			if center.x - $previous < ($widest + $width) / 2 + gap - tolerance {
+				return General
+			}
+			if $end == $first + 1 {
+				$result = $result.set(at($first), center) ?? []
+			} else {
+				ids = order.sublist({ start: $first, len: $end - $first })
+				ps = ids.map(|i| points.get(i) ?? crash "column member")
+				ss = ids.map(|i| sizes.get(i) ?? crash "column size")
+				column = match Nearby.ordered(ps, ss, gap, tolerance) {
+					Projected(result) => result
+					General => match Sparse.shuffled(ps, ss, gap, tolerance) {
+						General => return General
+						Projected(result) => {
+							$violated = True
+							result
+						}
+					}
+				}
+				for i in 0..<column.len() {
+					$result = $result.set(at($first + i), column.get(i) ?? crash "projected member") ?? []
+				}
+			}
+			$widest = $widest.max($width)
+			$previous = center.x
+			$first = $end
+		}
+		if $violated {
+			Projected($result)
+		} else {
+			General
+		}
+	}
+
 	# Keep at most four sites per connected component. Hence each
 	# chain of links ends at a root after at most three steps.
 	root : List(U64), U64 -> U64
@@ -1919,7 +2102,6 @@ Sparse :: {}.{
 		$i
 	}
 
-	Size : { width : F64, height : F64 }
 	Bounds : { dx : F64, dy : F64, gap : F64, sizes : List(Size) }
 
 	# A packed drawing usually spans few columns. Bucket x directly
@@ -2053,7 +2235,7 @@ Sparse :: {}.{
 			return General
 		}
 		(rules, outer) = match Sparse.scan(with_x, order, bounds, tolerance, slack, False) {
-			General => return General
+			General => return Sparse.columns(with_x, sizes, gap, tolerance)
 			Found(inner, rest) => (inner, rest)
 		}
 		if rules.is_empty() {
@@ -2073,7 +2255,7 @@ Sparse :: {}.{
 			if a != b {
 				count = ($counts.get(a) ?? 0) + ($counts.get(b) ?? 0)
 				if count > 4 {
-					return General
+					return Sparse.columns(with_x, sizes, gap, tolerance)
 				}
 				$parents = $parents.set(b, a) ?? []
 				$counts = $counts.set(a, count) ?? []
@@ -2974,4 +3156,68 @@ expect {
 	rules = [{ left: 7.U64, right: 32.U64, gap: 2.1.F64 }, { left: 2, right: 32, gap: 3.1 }, { left: 2, right: 7, gap: 1.9 }]
 	expected = Solver.project(points.map(|p| { position: p.x, weight: 1 }), rules)
 	Nearby.solve(points, rules, True).map(|p| p.x.to_bits()) == expected.map(|x| x.to_bits())
+}
+
+## Horizontal row pairs move into two independent columns. Shuffling
+## whole rows changes the order of their vertical rules. Check the
+## result against all pairs, including the final rounding correction.
+expect {
+	n = 48.U64
+	ids = List.repeat(0, n).map_with_index(|_, i| i)
+	sizes = List.repeat({ width: 24.F64, height: 16.F64 }, n)
+	bits = |ps| ps.map(|p| (p.x.to_bits(), p.y.to_bits()))
+	[1.U64, 29, 47].all(
+		|stride| {
+			points = ids.map(
+				|i| {
+					j = i * stride % n
+					{ x: (j % 2).to_f64() * 18, y: (j // 2).to_f64() * 12.1 }
+				},
+			)
+			with_x = points.map(
+				|p| {
+					..p,
+					x: if p.x == 0 {
+						-3.5
+					} else {
+						21.5
+					},
+				},
+			)
+			order = RouteSort.by_value(points.map(|p| p.y))
+			var $rules = []
+			for k in ids {
+				i = order.get(k) ?? crash "first"
+				for j in order.drop_first(k + 1) {
+					if i % 2 == j % 2 {
+						$rules = $rules.append({ left: i, right: j, gap: 17.F64 })
+					}
+				}
+			}
+			expected = Nearby.vertical(with_x, $rules, order)
+			Sparse.columns(with_x, sizes, 1, 1e-9) == Projected(expected)
+				and bits(Overlap.remove(points, sizes, 1)) == bits(expected)
+		},
+	)
+}
+
+## Starting a second block changes which rows must be revisited.
+## A column that could interact with another also needs the full scan.
+expect {
+	sizes = List.repeat({ width: 24.F64, height: 16.F64 }, 4)
+	column = [0.F64, 3, 128, 129].map(|y| { x: 0.F64, y })
+	cross = [0.F64, 12, 24, 36].map_with_index(|y, i| { x: (i % 2).to_f64() * 20, y })
+	Sparse.shuffled(column, sizes, 1, 1e-9) == General and Sparse.columns(cross, sizes, 1, 1e-9) == General
+}
+
+## If a different column triggers the solver, the entire drawing
+## participates. A near-tie can then move even within tolerance.
+expect {
+	sizes = List.repeat({ width: 24.F64, height: 16.F64 }, 4)
+	points = [{ x: 0.F64, y: 0.F64 }, { x: 32, y: 0 }, { x: 0, y: 17 - 5.0e-10 }, { x: 32, y: 12 }]
+	rules = [{ left: 0.U64, right: 2.U64, gap: 17.F64 }, { left: 1, right: 3, gap: 17 }]
+	expected = Nearby.vertical(points, rules, [0, 1, 3, 2])
+	Sparse.columns(points, sizes, 1, 1e-9) == Projected(expected)
+		and expected.first() != points.first()
+		and Sparse.columns(points.take_first(1).append(points.get(2) ?? crash "third"), sizes.take_first(2), 1, 1e-9) == General
 }
