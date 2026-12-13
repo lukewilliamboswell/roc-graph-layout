@@ -931,37 +931,22 @@ LayeredRank :: {}.{
 		{ negative: $value < 0, words: $words }
 	}
 
+	Dual : { edges : List({ from : U64, to : U64 }), nodes : List(Branch) }
+
 	# Try the cyclic order right, down, left, up at each vertex.
 	# Among larger neighbours the nearer index lies to the right,
 	# and among smaller neighbours it lies to the left. This accepts
 	# row-major meshes even when other components interleave their
 	# indices. A lone neighbour can use either slot in its pair.
 	# Each directed half-edge leads to the next around its face.
-	Dual : { edges : List({ from : U64, to : U64 }), nodes : List(Branch) }
-
-	dual_tree : U64, List({ from : U64, to : U64 }), List(U64), List(I64), List(Bool) -> Dual
-	dual_tree = |count, edges, spans, ranks, tree| {
-		empty = { edges: [], nodes: [] }
+	index_slots : U64, List({ from : U64, to : U64 }) -> List(U64)
+	index_slots = |count, edges| {
 		m = edges.len()
-		if m == 0 or m > 2 * count {
-			return empty
-		}
-		# A tight tree bounds each slack by the sum of all spans.
-		# In radix m the low digit holds the edge index. Compare
-		# (slack, index) pairs with one signed minimum. The largest
-		# integer denotes a missing edge. Fall back to explicit
-		# cuts if a packed value could reach that sentinel.
-		var $limit = I64.highest.to_u64_wrap() // m
 		end = 2 * m
 		# Even half-edges follow the input direction. The low bit
 		# switches to the other endpoint of the same edge.
 		var $slots = List.repeat(end, 4 * count)
 		for i in 0..<m {
-			span = spans.get(i) ?? 1
-			if span >= $limit {
-				return empty
-			}
-			$limit = $limit - span
 			e = edges.get(i) ?? crash "mesh edge"
 			low = e.from.min(e.to)
 			high = e.from.max(e.to)
@@ -978,12 +963,12 @@ LayeredRank :: {}.{
 					$slots = $slots.set(slot, half) ?? []
 				} else {
 					if gap == 1 or $slots.get(near) != Ok(end) {
-						return empty
+						return []
 					}
 					old = edges.get(prev // 2) ?? crash "mesh neighbour"
 					distance = old.from.max(old.to) - old.from.min(old.to)
 					if gap == distance {
-						return empty
+						return []
 					}
 					if gap < distance {
 						$slots = $slots.set(near, half) ?? []
@@ -993,12 +978,142 @@ LayeredRank :: {}.{
 				}
 			}
 		}
+		$slots
+	}
+
+	# Numbering can hide both axes of a rectangular grid. From one
+	# corner the distances are x + y. From the nearest other corner
+	# they are width - 1 - x + y, with the shorter axis called x.
+	# The two changes along a step identify its direction. Other
+	# shapes can still use this order if the faces pass the forest
+	# check. A collision leaves the ordinary cut search in place.
+	corner_slots : U64, List({ from : U64, to : U64 }), Adjacency, Adjacency -> List(U64)
+	corner_slots = |count, edges, outgoing, incoming| {
+		row_size = |offsets, v| (offsets.get(v + 1) ?? crash "row end") - (offsets.get(v) ?? crash "row start")
+		degree = |v| row_size(outgoing.offsets, v) + row_size(incoming.offsets, v)
+		var $first = count
+		for v in 0..<count {
+			d = degree(v)
+			if d == 1 or d > 4 {
+				return []
+			}
+			if d == 2 and $first == count {
+				$first = v
+			}
+		}
+		if $first == count {
+			return []
+		}
+		# Each component needs just two traversals, regardless of
+		# how many degree-two vertices it contains.
+		var $dist = List.repeat(count, 2 * count)
+		var $queue = List.with_capacity(count)
+		for corner in $first..<count {
+			if $dist.get(corner) == Ok(count) and degree(corner) == 2 {
+				var $start = corner
+				for offset in [0.U64, count] {
+					$dist = $dist.set(offset + $start, 0) ?? []
+					$queue = $queue.append($start)
+					var $nearest = count
+					var $head = 0.U64
+					while $head < $queue.len() {
+						v = $queue.get($head) ?? crash "corner queue"
+						$head = $head + 1
+						if $nearest == count and v != $start and degree(v) == 2 {
+							$nearest = v
+						}
+						next = ($dist.get(offset + v) ?? crash "queued vertex") + 1
+						for side in 0..<2 {
+							adj = if (side == 0) outgoing else incoming
+							for at in (adj.offsets.get(v) ?? crash "row start")..<(adj.offsets.get(v + 1) ?? crash "row end") {
+								e = edges.get(adj.items.get(at) ?? crash "incident index") ?? crash "incident edge"
+								w = if (side == 0) e.to else e.from
+								if $dist.get(offset + w) == Ok(count) {
+									$dist = $dist.set(offset + w, next) ?? []
+									$queue = $queue.append(w)
+								}
+							}
+						}
+					}
+					if $nearest == count {
+						return []
+					}
+					$start = $nearest
+					$queue = $queue.drop_last($queue.len())
+				}
+			}
+		}
+		end = 2 * edges.len()
+		var $slots = List.repeat(end, 4 * count)
+		for i in 0..<edges.len() {
+			e = edges.get(i) ?? crash "mesh edge"
+			a = $dist.get(e.from) ?? count
+			b = $dist.get(e.to) ?? count
+			c = $dist.get(count + e.from) ?? count
+			d = $dist.get(count + e.to) ?? count
+			if a == b or c == d {
+				return []
+			}
+			dir = if a < b {
+				if (c > d) 0.U64 else 1
+			} else {
+				if (c < d) 2 else 3
+			}
+			from = 4 * e.from + dir
+			to = 4 * e.to + dir.bitwise_xor(2)
+			if $slots.get(from) != Ok(end) or $slots.get(to) != Ok(end) {
+				return []
+			}
+			$slots = ($slots.set(from, 2 * i) ?? []).set(to, 2 * i + 1) ?? []
+		}
+		$slots
+	}
+
+	dual_tree : U64, List({ from : U64, to : U64 }), List(U64), List(I64), List(Bool), Adjacency, Adjacency -> Dual
+	dual_tree = |count, edges, spans, ranks, tree, outgoing, incoming| {
+		empty = { edges: [], nodes: [] }
+		m = edges.len()
+		if m == 0 or m > 2 * count {
+			return empty
+		}
+		# A tight tree bounds each slack by the sum of all spans.
+		# In radix m the low digit holds the edge index. Compare
+		# (slack, index) pairs with one signed minimum. The largest
+		# integer denotes a missing edge. Fall back to explicit
+		# cuts if a packed value could reach that sentinel.
+		var $limit = I64.highest.to_u64_wrap() // m
+		for i in 0..<m {
+			span = spans.get(i) ?? 1
+			if span >= $limit {
+				return empty
+			}
+			$limit = $limit - span
+		}
+		indexed = LayeredRank.check_faces(count, edges, spans, ranks, tree, ByIndex)
+		if !indexed.edges.is_empty() {
+			return indexed
+		}
+		LayeredRank.check_faces(count, edges, spans, ranks, tree, ByCorners({ outgoing, incoming }))
+	}
+
+	check_faces : U64, List({ from : U64, to : U64 }), List(U64), List(I64), List(Bool), [ByIndex, ByCorners({ outgoing : Adjacency, incoming : Adjacency })] -> Dual
+	check_faces = |count, edges, spans, ranks, tree, order| {
+		empty = { edges: [], nodes: [] }
+		slots = match order {
+			ByIndex => LayeredRank.index_slots(count, edges)
+			ByCorners(rows) => LayeredRank.corner_slots(count, edges, rows.outgoing, rows.incoming)
+		}
+		if slots.is_empty() {
+			return empty
+		}
+		m = edges.len()
+		end = 2 * m
 		var $next = List.repeat(end, end)
 		for v in 0..<count {
 			var $first = end
 			var $prev = end
 			for j in 0..<4 {
-				half = $slots.get(4 * v + j) ?? end
+				half = slots.get(4 * v + j) ?? end
 				if half < end {
 					if $prev == end {
 						$first = half
@@ -1471,7 +1586,7 @@ LayeredRank :: {}.{
 		# in the dual tree instead of copying them into every cut.
 		# For small graphs the explicit lists are cheaper to build.
 		var $dual = if count >= 64 and cap > 0 and budget > 0 {
-			LayeredRank.dual_tree(count, edges, spans, init_ranks, init_tree)
+			LayeredRank.dual_tree(count, edges, spans, init_ranks, init_tree, outgoing, incoming)
 		} else {
 			{ edges: [], nodes: [] }
 		}
@@ -2239,6 +2354,9 @@ LayeredRank :: {}.{
 	}
 }
 
+test_dual : U64, List({ from : U64, to : U64 }), List(U64), List(I64), List(Bool) -> LayeredRank.Dual
+test_dual = |count, edges, spans, ranks, tree| LayeredRank.dual_tree(count, edges, spans, ranks, tree, LayeredRank.adjacency(count, edges, True), LayeredRank.adjacency(count, edges, False))
+
 expect {
 	heap = [{ key: 5, item: 0 }, { key: 1, item: 4 }, { key: 3, item: 2 }, { key: 1, item: 1 }].fold([], |h, e| LayeredRank.heap_push(h, e))
 	first = heap.get(0) ?? { key: 0, item: 0 }
@@ -2470,7 +2588,7 @@ expect {
 expect {
 	chain = List.repeat(0, 4).map_with_index(|_, i| { from: i, to: i + 1 })
 	edges = chain.concat([{ from: 0, to: 4 }, { from: 1, to: 3 }])
-	LayeredRank.dual_tree(5, edges, [], [0, 1, 2, 3, 4], [True, True, True, True, False, False]).edges.is_empty()
+	test_dual(5, edges, [], [0, 1, 2, 3, 4], [True, True, True, True, False, False]).edges.is_empty()
 }
 
 ## Sum the spans along each row and column. After cancellation,
@@ -2509,7 +2627,7 @@ expect {
 			spans = edges.map_with_index(|_, i| if (i % period == offset) 2.U64 else 1)
 			init = LayeredRank.initial_ranks(81, edges, spans)
 			forest = LayeredRank.tight_forest(81, edges, spans, init.map(|r| r.to_i64_wrap()))
-			dual = LayeredRank.dual_tree(81, edges, spans, forest.ranks, forest.tree)
+			dual = test_dual(81, edges, spans, forest.ranks, forest.tree)
 			weights = edges.map_with_index(|_, i| ((i % 5) + 1).to_f64() / 10)
 			dual.edges.len() == edges.len() and [[], weights].all(
 				|costs| {
@@ -2537,11 +2655,36 @@ expect {
 			spans = edges.map_with_index(|_, i| if (i % 7 == 0) 2.U64 else 1)
 			init = LayeredRank.initial_ranks(72, edges, spans)
 			forest = LayeredRank.tight_forest(72, edges, spans, init.map(|r| r.to_i64_wrap()))
-			dual = LayeredRank.dual_tree(72, edges, spans, forest.ranks, forest.tree)
+			dual = test_dual(72, edges, spans, forest.ranks, forest.tree)
 			dual.edges.len() == edges.len() and [3.U64, 776].all(
 				|cap| {
 					expected = NetworkSimplex.refine(72, edges, [], spans, forest.ranks, forest.tree, { effort_cap: cap, cut_tolerance: 0, order: ByIndex })
 					LayeredRank.incremental(72, edges, [], spans, forest.ranks, forest.tree, cap, 4 * edges.len()) == expected
+				},
+			)
+		},
+	)
+}
+
+## Two independent rectangles with scrambled node indices need
+## separate pairs of corners. Reversing the edge order preserves
+## the shape but can change the choices at ties.
+expect {
+	ids = List.repeat({}, 80).map_with_index(|_, i| i)
+	index = |v| (v * 37 + 15) % 80
+	right = ids.keep_if(|v| v % 8 < 7).map(|v| { from: index(v), to: index(v + 1) })
+	down = ids.keep_if(|v| v % 40 < 32).map(|v| { from: index(v), to: index(v + 8) })
+	grid = right.concat(down)
+	[grid, grid.rev()].all(
+		|edges| {
+			spans = edges.map_with_index(|_, i| if (i % 7 == 0) 2.U64 else 1)
+			init = LayeredRank.initial_ranks(80, edges, spans)
+			forest = LayeredRank.tight_forest(80, edges, spans, init.map(|r| r.to_i64_wrap()))
+			dual = test_dual(80, edges, spans, forest.ranks, forest.tree)
+			LayeredRank.index_slots(80, edges).is_empty() and dual.edges.len() == edges.len() and [3.U64, 900].all(
+				|cap| {
+					expected = NetworkSimplex.refine(80, edges, [], spans, forest.ranks, forest.tree, { effort_cap: cap, cut_tolerance: 0, order: ByIndex })
+					LayeredRank.incremental(80, edges, [], spans, forest.ranks, forest.tree, cap, 4 * edges.len()) == expected
 				},
 			)
 		},
@@ -2585,7 +2728,7 @@ expect {
 	spans = [7.U64, 1, 10, 4, 1, 2, 2, 2, 2, 1, 1, 1, 1]
 	ranks = [0.I64, 2, 4, 6, 8, 1, 0, -1, -2, -3]
 	tree = List.repeat(False, 4).concat(List.repeat(True, 9))
-	dual = LayeredRank.dual_tree(10, edges, spans, ranks, tree)
+	dual = test_dual(10, edges, spans, ranks, tree)
 	first = LayeredRank.dual_exchange(dual, 4)
 	back = LayeredRank.dual_exchange(first.dual, 0)
 	again = LayeredRank.dual_exchange(back.dual, 4)
@@ -2597,7 +2740,7 @@ expect {
 expect {
 	edges = [{ from: 0.U64, to: 1.U64 }, { from: 1, to: 3 }, { from: 0, to: 2 }, { from: 2, to: 3 }]
 	large = I64.highest.to_u64_wrap() // 4 - 4
-	mesh = |size| LayeredRank.dual_tree(4, edges, [size], [0, size.to_i64_wrap(), 1, size.to_i64_wrap() + 1], [True, True, True, False])
+	mesh = |size| test_dual(4, edges, [size], [0, size.to_i64_wrap(), 1, size.to_i64_wrap() + 1], [True, True, True, False])
 	first = LayeredRank.dual_exchange(mesh(large), 2)
 	back = LayeredRank.dual_exchange(first.dual, 3)
 	first.best == { item: 3, key: large.to_i64_wrap() - 1 }

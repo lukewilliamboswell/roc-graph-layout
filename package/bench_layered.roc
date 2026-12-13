@@ -81,6 +81,10 @@ target = Star.suite([
 	paired_grid("interleaved", "first"),
 	paired_grid("contiguous", "mixed"),
 	paired_grid("interleaved", "mixed"),
+	renumbered_grid("serpentine", "first"),
+	renumbered_grid("serpentine", "mixed"),
+	renumbered_grid("shuffled", "first"),
+	renumbered_grid("shuffled", "mixed"),
 	weighted_rank("grid corner", "tenths"),
 	rank("dag", large),
 	weighted_rank("dag", "tenths"),
@@ -423,6 +427,28 @@ paired_grid = |numbering, kind| Bench.workload({
 			|copy| g.edges.map(|e| { from: index(e.from, copy), to: index(e.to, copy) }),
 		)
 		{ count: 2 * g.count, edges, spans: spans.concat(spans) }
+	},
+	run: |s| LayeredRank.rank(s.count, s.edges, [], s.spans).last() ?? 0,
+})
+
+# Both numberings keep the same vertices, edge order and minimum
+# spans. The multiplier 257 is coprime to every size in the series.
+renumbered_grid : Str, Str -> Target
+renumbered_grid = |numbering, kind| Bench.workload({
+	name: "rank grid ${numbering} ${kind} span",
+	max_growth: Linear,
+	cases: [256, 529, 1024, 2025, 4096],
+	setup: |n| {
+		{ g, spans } = grid_input(kind, n)
+		width = g.count.to_f64().sqrt().to_u64_wrap()
+		index = |v| match numbering {
+			"serpentine" if v // width % 2 == 1 => v // width * width + width - 1 - v % width
+			"serpentine" => v
+			"shuffled" => (257 * v + 29) % g.count
+			_ => crash "unknown grid numbering"
+		}
+		edges = g.edges.map(|e| { from: index(e.from), to: index(e.to) })
+		{ count: g.count, edges, spans }
 	},
 	run: |s| LayeredRank.rank(s.count, s.edges, [], s.spans).last() ?? 0,
 })
