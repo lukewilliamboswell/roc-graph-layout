@@ -24,14 +24,15 @@ ConstrainedInternals :: {}.{
 	## An empty `root_of` means the axis is unrestricted. Otherwise
 	## `root_of` maps each node to its merged variable (itself when
 	## unaligned); `member_count` holds each variable's member count at its
-	## root index (zero elsewhere); `intervals` holds each variable's
-	## band-and-pin interval at its root index (open elsewhere); and
-	## `constraints` are the axis's separations over merged variables
+	## root index (zero elsewhere). For alignment alone, both
+	## `intervals` and `constraints` are empty. Otherwise `intervals`
+	## holds each variable's band-and-pin interval at its root index
+	## (open elsewhere). The constraints are the axis's separations
 	## followed by each variable's interval bounds, encoded as edges through
 	## one extra anchor variable at index `node_count`. The anchor is held at
 	## coordinate 0 with weight 1e18 — effectively immovable against member
 	## weights, so interval bounds hold to double precision — and
-	## `project_axis` re-appends it every call.
+	## `project_axis` appends it before calling the solver.
 	AxisRules : {
 		root_of : List(U64),
 		member_count : List(F64),
@@ -458,6 +459,11 @@ ConstrainedInternals :: {}.{
 		} else {
 			Paths.indices_up_to(node_count)
 		}
+		# Alignment alone needs only the representatives. With no
+		# bounds or gaps there is nothing to intersect or propagate.
+		if !$restricted {
+			return { root_of, separations: [], intervals: [], problems: [] }
+		}
 		separations = ConstrainedInternals.merged_separations(constraints, root_of, axis)
 		edges = separations.fold(
 			[],
@@ -642,8 +648,9 @@ ConstrainedInternals :: {}.{
 		).points
 	}
 
-	## Project one axis of the drawing onto all of its rules at once, through
-	## a single minimal-movement solve over the alignment-merged variables.
+	## Project one axis of the drawing onto all of its rules at once.
+	## Return an empty list for an unrestricted axis so the caller can
+	## use the original coordinates without an intermediate list.
 	##
 	## Each merged variable's desired position is the mean of its members'
 	## current coordinates, projected into the variable's own band-and-pin
@@ -671,21 +678,35 @@ ConstrainedInternals :: {}.{
 	## re-asserts pins exactly afterward, which cannot break another rule
 	## because the pin's coordinate was already inside the projection (the
 	## anchor holds the variable within ~1e-18 relative error of the pin).
-	project_axis : List(F64), ConstrainedInternals.AxisRules -> List(F64)
-	project_axis = |coords, axis_rules| {
+	project_axis : List({ x : F64, y : F64 }), [X, Y], ConstrainedInternals.AxisRules -> List(F64)
+	project_axis = |positions, axis, axis_rules| {
 		if axis_rules.root_of.is_empty() {
-			# Match the singleton sum even for a negative zero hint.
-			return coords.map(|x| 0.0 + x)
+			return []
 		}
-		node_count = coords.len()
+		node_count = positions.len()
 		open = { lo: 0.0 - F64.infinity, hi: F64.infinity }
-		sums = coords.fold_with_index(
+		sums = positions.fold_with_index(
 			List.repeat(0.0, node_count),
-			|acc, coord, i| {
-				root = axis_rules.root_of.get(i) ?? i
+			|acc, p, i| {
+				coord = match axis {
+					X => p.x
+					Y => p.y
+				}
+				root = axis_rules.root_of.get(i) ?? crash "missing alignment group"
 				acc.set(root, (acc.get(root) ?? 0) + coord) ?? []
 			},
 		)
+		# With no bounds or separations every member takes its group's
+		# mean. Each referenced root has at least one member. Keep the
+		# same sum order as the general projection.
+		if axis_rules.constraints.is_empty() {
+			return axis_rules.root_of.map(
+				|root| {
+					count = axis_rules.member_count.get(root) ?? crash "missing group size"
+					(sums.get(root) ?? crash "missing group sum") / count
+				},
+			)
+		}
 		variables = Paths.indices_up_to(node_count).map(
 			|i| {
 				count = axis_rules.member_count.get(i) ?? 0
@@ -701,7 +722,7 @@ ConstrainedInternals :: {}.{
 			},
 		)
 		projected = Solver.project(variables.append({ position: 0.0, weight: 1e18 }), axis_rules.constraints)
-		coords.map_with_index(|_coord, i| projected.get(axis_rules.root_of.get(i) ?? i) ?? 0)
+		axis_rules.root_of.map(|root| projected.get(root) ?? crash "missing projected coordinate")
 	}
 
 	## The full projection: each axis through the unified `project_axis`,
@@ -713,13 +734,15 @@ ConstrainedInternals :: {}.{
 		if rules.axis_x.root_of.is_empty() and rules.axis_y.root_of.is_empty() {
 			return positions.map(|p| { x: 0.0 + p.x, y: 0.0 + p.y })
 		}
-		xs = ConstrainedInternals.project_axis(positions.map(|p| p.x), rules.axis_x)
-		ys = ConstrainedInternals.project_axis(positions.map(|p| p.y), rules.axis_y)
+		xs = ConstrainedInternals.project_axis(positions, X, rules.axis_x)
+		ys = ConstrainedInternals.project_axis(positions, Y, rules.axis_y)
+		# An unrestricted axis has no projected coordinates. Match
+		# its singleton sums even when a hint is negative zero.
 		positions.map_with_index(
-			|_p, i|
+			|p, i|
 				match rules.pin_at.get(i) ?? Free {
 					Pin(pin) => pin
-					Free => { x: xs.get(i) ?? 0, y: ys.get(i) ?? 0 }
+					Free => { x: xs.get(i) ?? (0.0 + p.x), y: ys.get(i) ?? (0.0 + p.y) }
 				},
 		)
 	}
@@ -820,10 +843,15 @@ ConstrainedPrepared := {
 					StressKernel.build_distances(Paths.adjacency(node_count, edges), unit, settings.mode)
 				}
 
-				pin_at = settings.pins.fold(
-					List.repeat(Free, node_count),
-					|acc, pin| acc.set(pin.node, Pin({ x: pin.x, y: pin.y })) ?? [],
-				)
+				# Both projection and stress treat missing pin slots as free.
+				pin_at = if settings.pins.is_empty() {
+					[]
+				} else {
+					settings.pins.fold(
+						List.repeat(Free, node_count),
+						|acc, pin| acc.set(pin.node, Pin({ x: pin.x, y: pin.y })) ?? [],
+					)
+				}
 				rules = {
 					pin_at,
 					axis_x: ConstrainedInternals.axis_rules_of(analysis_x, node_count),
@@ -1719,7 +1747,23 @@ expect {
 	open = ConstrainedInternals.axis_rules_of(ConstrainedInternals.axis_analysis([], [], 1, X), 1)
 	neg_zero = (0.F64 - 1.0) * 0.0
 	pts = ConstrainedInternals.apply_rules([{ x: neg_zero, y: neg_zero }], { pin_at: [Free], axis_x: open, axis_y: open })
-	pts.map(|p| (p.x.to_bits(), p.y.to_bits())) == [(0, 0)] and ConstrainedInternals.project_axis([neg_zero], open).map(|x| x.to_bits()) == [0]
+	pts.map(|p| (p.x.to_bits(), p.y.to_bits())) == [(0, 0)] and ConstrainedInternals.project_axis(pts, X, open).is_empty()
+}
+
+## Alignment alone uses the same node-order sum as the bounded
+## projection. The other axis and singleton groups keep their bits
+## apart from a negative zero, which the singleton sum clears.
+expect {
+	align = Align({ axis: Y, nodes: [2.U64, 1, 0] })
+	axis = |constraints, which| ConstrainedInternals.axis_rules_of(ConstrainedInternals.axis_analysis(constraints, [], 4, which), 4)
+	y = axis([align], Y)
+	bounded = axis([align, Inside({ axis: Y, nodes: [1], low: 0.F64 - 20, high: 20.F64 })], Y)
+	neg_zero = (0.F64 - 1.0) * 0.0
+	points = [{ x: neg_zero, y: 1e30 }, { x: 1.F64, y: 0.F64 - 1e30 }, { x: 2, y: 9 }, { x: 3, y: neg_zero }]
+	project = |rules| ConstrainedInternals.apply_rules(points, { pin_at: [], axis_x: axis([align], X), axis_y: rules }).map(|p| (p.x.to_bits(), p.y.to_bits()))
+	got = project(y)
+	y.intervals.is_empty() and y.constraints.is_empty() and got == project(bounded)
+		and got == [(0, (3.F64).to_bits()), ((1.F64).to_bits(), (3.F64).to_bits()), ((2.F64).to_bits(), (3.F64).to_bits()), ((3.F64).to_bits(), 0)]
 }
 
 ## Only the first two rules form a cycle. Its outgoing tail cannot
