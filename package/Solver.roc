@@ -365,6 +365,7 @@ Solver :: {}.{
 		# takes each gap exactly and each leaf keeps the difference
 		# between the current gap and the gap at its own merge.
 		exact = $largest <= 2 * $smallest
+		base = $weighted / $weight
 		offsets = if exact {
 			[]
 		} else if tail.all(|x| x > 0) {
@@ -376,13 +377,12 @@ Solver :: {}.{
 		} else {
 			match Solver.repeated_sums(tail) {
 				Some(totals) => totals
-				None => match RoundedShifts.sums(tail, $largest) {
+				None => match RoundedShifts.offsets_at(tail, $largest, base) {
 					Some(values) => values
 					None => return General
 				}
 			}
 		}
-		base = $weighted / $weight
 		var $result = desired.set(center, $position) ?? []
 		for i in 0..<rules.len() {
 			rule = rules.get(i) ?? crash "missing hub rule"
@@ -1158,6 +1158,14 @@ expect {
 	rules = vars.map_with_index(|_, i| { left: i, right: 0.U64, gap: (i.times_wrap(11400714819323198485) % 523 + 1).to_f64() / 100 }).drop_first(1)
 	[
 		rules,
+		# Span 117 exponents, including almost exact cancellation.
+		rules.map(
+			|r| {
+				bits = (r.left + 1).times_wrap(6364136223846793005).plus_wrap(1442695040888963407).shr_zf_wrap(11)
+				exp = (907 + bits % 117).shl_wrap(52)
+				{ ..r, gap: F64.from_bits(exp.plus_wrap(bits % 17).minus_wrap(8)) }
+			},
+		),
 		rules.map(|r| { ..r, gap: r.gap * 1.0e-300 }),
 		rules.map(
 			|r| if r.left % 7 < 4 {

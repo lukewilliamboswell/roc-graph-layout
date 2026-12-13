@@ -73,6 +73,118 @@ RoundedShifts :: {}.{
 		}
 	}
 
+	# Return one shift per leaf that gives exactly the original position
+	# when added to base. These shifts need not agree at any other base.
+	offsets_at : List(F64), F64, F64 -> [Some(List(F64)), None]
+	offsets_at = |gaps, bound, base| {
+		match RoundedShifts.sums(gaps, bound) {
+			Some(values) => return Some(values)
+			None => {}
+		}
+		power = bound.to_bits().shr_zf_wrap(52)
+		if gaps.is_empty() or gaps.len() >= 1099511627776 or !(bound > 0) or power > 2044 or !F64.is_finite(base) {
+			return None
+		}
+		normalized = power.max(123)
+		# With power at least 123 both scales and their reciprocals
+		# are finite powers of two, even for subnormal input.
+		narrow = RoundedShifts.narrow_scale(bound, normalized)
+		match RoundedShifts.enclose(gaps, base, narrow, RoundedShifts.grid64) {
+			Some(values) => Some(values)
+			None => RoundedShifts.enclose(gaps, base, F64.from_bits((2168 - normalized).shl_wrap(52)), RoundedShifts.grid128)
+		}
+	}
+
+	# Round every shift down or up to the nearest multiple of the
+	# grid unit. At and above 2^52 units all F64 steps already fit.
+	enclose = |gaps, base, scale, run| {
+		directed = |up| {
+			steps = gaps.map(
+				|gap| {
+					x = gap * scale
+					if !(x.abs() < 4503599627370496) {
+						gap
+					} else {
+						# Compare in the original units. Scaling can lose a
+						# tiny step entirely, even when the scaled value
+						# looks like a grid point at zero.
+						t = x.to_i64_wrap().to_f64()
+						v = t / scale
+						if up and v < gap {
+							(t + 1) / scale
+						} else if !up and v > gap {
+							(t - 1) / scale
+						} else v
+					}
+				},
+			)
+			run(steps, scale)
+		}
+		low = match directed(False) {
+			None => return None
+			Some(values) => values
+		}
+		high = match directed(True) {
+			None => return None
+			Some(values) => values
+		}
+		# Rounded addition is monotone at every step, including the
+		# final addition to base. Replay only ambiguous suffixes, with
+		# a shared linear budget before falling back to the general path.
+		var $budget = 128 * gaps.len()
+		var $trace = []
+		var $out = List.with_capacity(gaps.len())
+		for i in 0..<gaps.len() {
+			lo = low.get(i) ?? crash "missing lower shift"
+			hi = high.get(i) ?? crash "missing upper shift"
+			if (base + lo).to_bits() == (base + hi).to_bits() {
+				$out = $out.append(lo)
+			} else {
+				# Remember the first ambiguous path. As soon as another
+				# reaches the same rounded sum, all its remaining steps
+				# and its final result are identical.
+				var $sum = 0.F64
+				recording = $trace.is_empty()
+				start = gaps.len() - $trace.len()
+				if recording {
+					$trace = List.with_capacity(gaps.len() - i)
+				}
+				for j in i..<gaps.len() {
+					if $budget == 0 {
+						return None
+					}
+					$budget = $budget - 1
+					$sum = $sum + (gaps.get(j) ?? 0)
+					if recording {
+						$trace = $trace.append($sum)
+					} else if $sum.to_bits() == ($trace.get(j - start) ?? crash "missing step").to_bits() {
+						$sum = $trace.last() ?? crash "missing sum"
+						break
+					}
+				}
+				$out = $out.append($sum)
+			}
+		}
+		Some($out)
+	}
+
+	# Subtract the biased exponent from 1023 + 1023 + 61 to
+	# put the bound in [2^61, 2^62). Leave headroom for
+	# composing shifts. The wider grid starts at 2^122.
+	narrow_scale : F64, U64 -> F64
+	narrow_scale = |bound, power| {
+		scale = F64.from_bits((2107 - power).shl_wrap(52))
+		if bound * scale <= (11.I64 * (1.I64).shl_wrap(58)).to_f64() {
+			scale
+		} else scale / 2
+	}
+
+	grid64 : List(F64), F64 -> [Some(List(F64)), None]
+	grid64 = |steps, scale| RoundedShifts.evaluate(steps, scale, 512.I64, |v| v.to_i64_wrap())
+
+	grid128 : List(F64), F64 -> [Some(List(F64)), None]
+	grid128 = |steps, scale| RoundedShifts.evaluate(steps, scale, (1.I128).shl_wrap(71), |v| v.to_i128_wrap())
+
 	grid : List(F64), F64 -> [Some(List(F64)), None]
 	grid = |gaps, bound| {
 		power = bound.to_bits().shr_zf_wrap(52)
@@ -89,17 +201,10 @@ RoundedShifts :: {}.{
 				None => return None
 			}
 		}
-		# Subtract the biased exponent from 1023 + 1023 + 61
-		# to put the bound in [2^61, 2^62). Leave headroom for
-		# composing shifts. The wider grid starts at 2^122.
-		scale = F64.from_bits((2107 - power).shl_wrap(52))
-		fine = if bound * scale <= (11.I64 * (1.I64).shl_wrap(58)).to_f64() {
-			scale
-		} else scale / 2
-		narrow = RoundedShifts.evaluate(gaps, fine, 512.I64, |v| v.to_i64_wrap())
+		narrow = RoundedShifts.grid64(gaps, RoundedShifts.narrow_scale(bound, power))
 		match narrow {
 			Some(_) => narrow
-			None => RoundedShifts.evaluate(gaps, F64.from_bits((2168 - power).shl_wrap(52)), (1.I128).shl_wrap(71), |v| v.to_i128_wrap())
+			None => RoundedShifts.grid128(gaps, F64.from_bits((2168 - power).shl_wrap(52)))
 		}
 	}
 
@@ -496,5 +601,32 @@ expect {
 	match RoundedShifts.sums(steps, 1) {
 		Some(values) => values.map(|v| v.to_bits()) == steps.map_with_index(|_, i| steps.drop_first(i).fold(0.F64, |sum, x| sum + x).to_bits())
 		None => False
+	}
+}
+
+## Scaling can erase the last step. With a zero base, cancellation
+## makes that step observable so the ambiguous suffix must be replayed.
+expect {
+	tiny = F64.from_bits(1)
+	[1.0e100, 1.0e-280].all(
+		|large| [tiny, 0 - tiny].all(
+			|step| {
+				gaps = [large, step, 0 - large, step]
+				match RoundedShifts.offsets_at(gaps, large, 0) {
+					None => False
+					Some(values) => values.map(|v| v.to_bits()) == [step, 0 - large, 0 - large, step].map(|v| v.to_bits())
+				}
+			},
+		),
+	)
+}
+
+## Distinct tiny sums after cancellation exhaust both replay budgets.
+## A larger base hides their differences and needs no replay.
+expect {
+	steps = [1.F64, 1.0e-100, -1].concat(List.repeat(1.0e-100, 320))
+	RoundedShifts.offsets_at(steps, 1, 0) == None and match RoundedShifts.offsets_at(steps, 1, 4) {
+		None => False
+		Some(values) => values.map(|v| 4 + v) == [4.F64, 3, 3].concat(List.repeat(4, 320))
 	}
 }

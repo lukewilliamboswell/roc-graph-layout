@@ -93,6 +93,19 @@ test = |bytes| {
 				},
 			).drop_first(1),
 		)
+		# Spread the exponents beyond a single integer grid. The
+		# final position can absorb a shift even when the shift
+		# itself depends on a tiny step.
+		check(
+			moving,
+			moving.map_with_index(
+				|_, i| {
+					r = (bytes.get(i % bytes.len()) ?? 0).to_u64()
+					exp = (769 + r).shl_wrap(52)
+					{ left: i, right: 0.U64, gap: F64.from_bits(exp.plus_wrap(i % 17).minus_wrap(8)) }
+				},
+			).drop_first(1),
+		)
 		# Small changes between almost equal gaps need more precision
 		# than the larger changes between powers of two.
 		check(
@@ -115,6 +128,7 @@ target = Fuzz.target_with({
 	test,
 	show: Str.inspect,
 	examples: [
+		Fuzz.example({ name: "mixed exponents at a hub", revision: "1", make: || [15, 254, 214, 42, 21, 207, 112, 105, 254, 5, 11, 120, 6] }),
 		Fuzz.example({ name: "widely separated gap sizes", revision: "1", make: || [7, 98, 24, 3, 182, 205, 146, 4, 111, 55, 195] }),
 		Fuzz.example({ name: "nearly equal powers of two", revision: "1", make: || [0, 45, 12, 41, 8, 29, 18, 36, 4, 23, 69, 54, 67] }),
 		Fuzz.example({ name: "mixed shifts at every leaf", revision: "1", make: || [6, 8, 99, 17, 219, 11, 12, 58, 249, 101, 5] }),
