@@ -3812,8 +3812,9 @@ Route :: {}.{
 	Input : { graph : { nodes : List({ width : F64, height : F64 }), edges : List({ from : U64, to : U64 }) }, positions : List({ x : F64, y : F64 }), groups : List(Group), memberships : List(Membership), attachments : List(AttachmentRule), group_attachments : List(GroupAttachmentRule), boundaries : List(BoundaryRule), edge_labels : List(EdgeLabel), shared_ends : List(SharedEndRule), waypoints : List(WaypointRule), guides : List(GuideRule) }
 
 	## `obstacle_gap` sets the desired clearance around every node and group
-	## box. For a longer straight approach between facing sides, try half
-	## the open gap between the boxes. Check that other edges still have room.
+	## box. Between facing sides the router tries a turn halfway across
+	## the gap so both ends have room. Obstacles and shared lanes can
+	## move that turn closer to one end.
 	##
 	## `edge_gap` sets the spacing for parallel lanes, flexible group ports
 	## and bundles leaving one fixed point. Increase `bend_penalty` to favor
