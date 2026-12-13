@@ -198,12 +198,14 @@ try {
       parallel.push(...actual.parallel);
       const limit = reportedUnderSix.get(i + 1);
       if (limit !== undefined) checkParallel(card.seed, actual.parallel, 0, limit);
+      // On 261 edges 3 and 4 have room for a full six-unit gap.
+      if (card.seed === '#case/v1/261') checkParallel(card.seed, actual.parallel, 1, 1);
       short += actual.short;
     }
     console.log('Routing v1 seeds 1–512 short approaches', short, 'junctions', junctions);
     assert.ok(short <= 259, 'more short approaches across seeds 1–512');
     assert.deepEqual(junctions, []);
-    const gaps = checkParallel('Routing v1 seeds 1–512', parallel, 44, 523);
+    const gaps = checkParallel('Routing v1 seeds 1–512', parallel, 44, 522);
     console.log('Routing v1 seeds 1–512 parallel pairs below each gap', gaps);
     // Allow improvements without updating a screenshot or blessing new totals.
     for (const [key, limit] of Object.entries({ crossings: 46, shared: 0, bends: 6721 })) {

@@ -1514,6 +1514,52 @@ sizes. At 2,048, 4,096 and 8,192 separate pairs the medians were
 and 15.8 MiB. Elapsed time grew faster at 0.97, 2.22 and 4.58 ms.
 The instruction bound does not guarantee linear wall time.
 
+### Maximizing the smallest lane gap
+
+Compare the [path bounds](design.md#maximizing-the-smallest-lane-gap)
+against `ee7e49d`. Pin the ends of a chain with gaps `i, j, k, 6 + e`.
+Vary each of the first three from 1 through 6 and the extra space
+from 1 through 16. Move the first interior track at least one unit
+to the right and keep six at the far end. A gap `g` up to six fits
+when `max(i + 1, g) + max(j, g) + max(k, g) <= i + j + k + e`.
+The [independent check](package/fuzz_route_quality.roc) solves this
+inequality for one, two and three growing gaps. The first placement
+missed the optimum on 828 of 3,456 chains by up to two units.
+The path bounds reached it within 0.000001 units in all cases,
+including their reflections with links in reverse order.
+
+In the optimized native replay, 17 of 4,096 drawings changed.
+Parallel pairs closer than three units over at least two units of
+overlap fell from 445 to 438. Pairs closer than six fell from 4,364
+to 4,348. No drawing gained a pair at either threshold. On seed 261
+the gap between edges 3 and 4 grew from four to six. The 1,728 short
+approaches, endpoints, lengths, bends and intersecting segment pairs
+held steady. All 2,048 sparse drawings matched byte for byte.
+
+Giving nearby corners the same spacing objective as overlapping runs
+saved eleven pairs below six units but added one each on seeds 1575
+and 3396. On 1575 two vertical runs end 2.4 units apart in height.
+Moving them apart horizontally increased the overlap of the horizontal
+legs from 0.5 to six. Keeping the order constraint and restricting
+the objective to positive overlap avoided both regressions.
+
+Roc 0.1.0 with speed optimization on Apple Silicon passed all 28
+linear instruction checks in roc-star 0.10.0 at six sizes. Compare
+five samples per size. The limited opening fits two units per gap.
+The full opening fits six and skips the optimization. The disjoint
+control repeats the limited case every five tracks.
+
+| Tracks | Instructions (M) | Time (ms) | Allocations | Requested (MiB) | Peak (MiB) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Limited, 32,000 on `ee7e49d` | 28.88 | 3.65 | 7 | 2.9 | 2.0 |
+| Limited, 8,000 | 13.56 | 1.56 | 20 | 1.9 | 0.85 |
+| Limited, 16,000 | 27.35 | 3.08 | 20 | 3.8 | 1.7 |
+| Limited, 32,000 | 54.59 | 5.92 | 20 | 7.6 | 3.4 |
+| Full, 32,000 on `ee7e49d` | 28.88 | 3.41 | 7 | 2.9 | 2.0 |
+| Full, 32,000 | 29.58 | 3.25 | 7 | 2.9 | 2.4 |
+| Disjoint, 32,000 on `ee7e49d` | 24.59 | 3.02 | 7 | 2.8 | 1.9 |
+| Disjoint, 32,000 | 46.56 | 4.86 | 20 | 7.2 | 3.0 |
+
 ### Keeping room for arrows and lanes
 
 Compare [two spacing requests per track](design.md#moving-a-chain-of-tracks)

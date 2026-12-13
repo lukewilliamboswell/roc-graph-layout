@@ -94,6 +94,9 @@ gaps below three and six units. The larger count includes the smaller
 one. Each of the 13 reported seeds also has an individual limit so an
 improvement elsewhere cannot hide a regression. Replay the seed from
 the failure message and inspect the two edge indices it names.
+On [seed 261](https://lukewilliamboswell.github.io/roc-graph-layout/playground/#case/v1/261),
+edges 3 and 4 have room to move apart. Only one pair of segments in
+the drawing should remain less than six units apart.
 
 The first 512 drawings must have no junctions between different edges.
 On [seed 7](https://lukewilliamboswell.github.io/roc-graph-layout/playground/#case/v1/7),

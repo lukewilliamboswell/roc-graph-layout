@@ -14,6 +14,7 @@ import RouteSeparation
 ## can meet the same length, bend and clearance requirements.
 target = Fuzz.target_with({
 	examples: [
+		Fuzz.example({ name: "three tight gaps sharing the room after an arrow request", revision: "1", make: || [7, 0, 0, 0, 2] }),
 		Fuzz.example({ name: "approaches pushing in opposite directions", revision: "1", make: || [15, 24, 0, 1, 2, 3, 4, 5, 6, 7] }),
 		Fuzz.example({ name: "mixed turns across one channel", revision: "1", make: || [12, 6, 5, 2, 1, 7, 4, 3, 0] }),
 		Fuzz.example({ name: "six turning edges with two aligned rows", revision: "1", make: || [13, 2, 9, 3, 1, 10, 4, 1, 7, 6, 5, 8, 10] }),
@@ -90,6 +91,9 @@ test = |bytes| {
 	if (bytes.first() ?? 0) >= 192 {
 		check_walls(a, bytes.drop_first(2))
 	}
+	if (bytes.first() ?? 0) % 16 == 7 {
+		check_chain_gap(a, b, bytes.get(3) ?? 0, bytes.get(4) ?? 2, (bytes.first() ?? 0) // 16)
+	}
 	if (bytes.first() ?? 0) % 16 == 8 {
 		check_branch(a, b, bytes.get(3) ?? 32)
 	}
@@ -149,6 +153,71 @@ test = |bytes| {
 	Fuzz.keep
 }
 
+# Pin both ends of four gaps. The first movable track requests
+# one unit to the right. Reflection makes the request point left.
+check_chain_gap : U8, U8, U8, U8, U8 -> {}
+check_chain_gap = |i, j, k, spare, flags| {
+	a = (1 + i % 6).to_f64()
+	b = (1 + j % 6).to_f64()
+	c = (1 + k % 6).to_f64()
+	last = a + b + c + 6 + (1 + spare % 16).to_f64()
+	tracks = [0.F64, a, a + b, a + b + c, last].map_with_index(
+		|value, t| {
+			fixed = t == 0 or t == 4
+			{ value, low: if (fixed) value else 0.F64, high: if (fixed) value else last, goal: if (t == 1) value + 1 else value, wall: False }
+		},
+	)
+	links = [{ a: 0.U64, b: 1.U64 }, { a: 1, b: 2 }, { a: 2, b: 3 }, { a: 3, b: 4 }]
+	reflected = flags % 2 == 1
+	input = if reflected {
+		tracks.rev().map(|t| { ..t, value: -t.value, low: -t.high, high: -t.low, goal: -t.goal })
+	} else tracks
+	order = if (flags // 2 % 2 == 1) links.rev() else links
+	spacing = { obstacle_gap: 8.F64, edge_gap: 6.F64 }
+	result = if flags // 4 % 2 == 0 {
+		RouteSeparation.solve(input, order, spacing)
+	} else {
+		spans = input.map_with_index(|_, line| { line, low: 0.F64, high: 10.F64 })
+		RouteSeparation.solve_spans(input, order, spacing, spans)
+	}
+	positions = if (reflected) result.rev().map(|x| -x) else result
+	(x, y, z) = match positions {
+		[lo, first, second, third, hi] if lo == 0 and hi == last => (first, second, third)
+		_ => crash "missing track or moved endpoint in ${Str.inspect({ input, result })}"
+	}
+	if !(x >= a + 1 and y - x >= b and z - y >= c and last - z >= 6) {
+		crash "chain lost the arrow request or a required gap in ${Str.inspect({ input, result })}"
+	}
+
+	# Reserve six for the last gap. A minimum g fits in the rest iff
+	# max(a+1,g) + max(b,g) + max(c,g) <= room. The three bounds
+	# correspond to raising all three gaps, the two smallest, or one.
+	room = last - 6
+	largest = (a + 1).max(b).max(c)
+	two_largest = a + 1 + b + c - (a + 1).min(b).min(c)
+	best = (6.F64).min(room / 3).min((room - largest) / 2).min(room - two_largest)
+	actual = (6.F64).min(x).min(y - x).min(z - y)
+	if (actual - best).abs() > 0.000001 {
+		crash "chain missed the largest minimum gap in ${Str.inspect({ input, result, actual, best })}"
+	}
+	{}
+}
+
+# Six choices for each of three gaps and sixteen amounts of spare room.
+expect {
+	for i in 0.U8..<6 {
+		for j in 0.U8..<6 {
+			for k in 0.U8..<6 {
+				for spare in 0.U8..<16 {
+					check_chain_gap(i, j, k, spare, 0)
+					check_chain_gap(i, j, k, spare, 7)
+				}
+			}
+		}
+	}
+	True
+}
+
 # Compare the sparse constraints against every nearby pair in
 # reverse order. Use exactly representable distances so the two
 # scans must agree on every coordinate, even behind a hidden wall.
@@ -195,14 +264,21 @@ check_push = |spans, settings, flags, choices| {
 # pair only when a path of increasing line indices connects its ends.
 check_neighbors : List(RouteNeighbors.Span), { count : U64, gap : F64 } -> {}
 check_neighbors = |spans, settings| {
-	result = RouteNeighbors.pairs(spans, settings)
-	if result.len() > 2 * spans.len() or result != RouteNeighbors.pairs(spans, settings) {
+	check_relation(spans, settings, True)
+	check_relation(spans, settings, False)
+}
+
+check_relation = |spans, settings, strict| {
+	pairs = || if (strict) RouteNeighbors.overlapping(spans, settings.count) else RouteNeighbors.pairs(spans, settings)
+	result = pairs()
+	if result.len() > 2 * spans.len() or result != pairs() {
 		crash "unstable or oversized neighbor list"
 	}
 	var $near = []
 	for x in spans {
 		for y in spans {
-			if x.line < y.line and x.low.max(y.low) - x.high.min(y.high) <= settings.gap {
+			distance = x.low.max(y.low) - x.high.min(y.high)
+			if x.line < y.line and (if (strict) distance < 0 else distance <= settings.gap) {
 				$near = $near.append({ a: x.line, b: y.line })
 			}
 		}

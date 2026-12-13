@@ -279,7 +279,7 @@ relax = |values, { marks, walls, spacing }| {
 	simple = direct(tracks, spans, margin)
 	result = if simple.is_empty() {
 		pairs = RouteNeighbors.pairs(spans, { count: tracks.len(), gap: margin })
-		RouteSeparation.solve(tracks, pairs, spacing)
+		RouteSeparation.solve_spans(tracks, pairs, spacing, spans)
 	} else simple
 	if result.is_empty() {
 		return values

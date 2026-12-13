@@ -872,6 +872,46 @@ space under those assumptions. The quality fuzzer enumerates every
 nearby pair on small inputs. It checks for an increasing path and
 compares the positions from the two sets of constraints.
 
+#### Maximizing the smallest lane gap
+
+When a request needs propagation and lanes remain crowded, keep the
+required bounds from the two directions. A conflict fixes that track
+at the midpoint. Within these bounds, maximize the smallest gap up to
+`edge_gap` independently in each connected component of the constraints.
+Only parallel runs with positive overlap and at least one movable
+track participate in this objective. A point or a nearby corner still
+constrains order. Sweep again using strict interior overlap because
+a point on an intervening line can hide two parallel runs.
+
+For example, fix tracks at 0 and 12 with three more at 1, 2 and 3.
+The first interior track must reach 2. Reserve six units for the
+last gap. The three remaining gaps share six units, so none can
+guarantee a common minimum above two. Positions 2, 4 and 6 attain it.
+
+For a proposed gap `g`, each participating link adds the larger of
+`g` and its required distance. Every other link adds its required
+distance. Visit tracks in order, placing each as early as its lower
+bound and incoming links allow. If any position exceeds its upper
+bound, no placement can fit. Otherwise these positions prove feasibility.
+
+This is a [parametric path problem](https://www.cs.ucr.edu/~neal/publication/Tarjan91Faster.pdf#page=2).
+Negating the lengths turns each maximum into a choice between a fixed
+cost and a cost of `-g`. Here all links point forward. Keep the path
+that sets each earliest position as `base + steps * g`. A path that
+exceeds a limit `h` proves `g <= (h - base) / steps`. This bound holds
+even if a different path determines the next trial. Start at the
+requested gap and reduce it to the tightest bound in each component.
+The first feasible upper bound is optimal in real arithmetic.
+
+After 64 scans, any unresolved search uses at most 64 bisections on
+the ordered bit patterns of nonnegative finite gaps. Each scan uses
+linear time and space. At the chosen gap, scan backwards for the last
+feasible positions. Scan forwards to keep each track as near as possible
+to its preferred position given earlier choices. If rounding violates
+a required bound, retain the original feasible placement. The result
+applies to that axis and those tracks. Other paths or a different order
+can admit wider spacing.
+
 #### Separating corners that meet at a point
 
 Two paths can turn at the same point without sharing any length.

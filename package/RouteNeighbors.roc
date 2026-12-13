@@ -11,7 +11,14 @@ RouteNeighbors :: {}.{
 	## For every two lines with spans within gap, the pairs contain
 	## an increasing path between them. Each pair itself has such spans.
 	pairs : List(Span), { count : U64, gap : F64 } -> List(Pair)
-	pairs = |spans, { count, gap }| {
+	pairs = |spans, { count, gap }| sweep(spans, count, Within(gap))
+
+	## A shared endpoint or a point alone contributes no parallel length.
+	overlapping : List(Span), U64 -> List(Pair)
+	overlapping = |spans, count| sweep(spans.keep_if(|s| s.high > s.low), count, Interior)
+
+	sweep : List(Span), U64, [Within(F64), Interior] -> List(Pair)
+	sweep = |spans, count, relation| {
 		if count < 2 or spans.len() < 2 {
 			return []
 		}
@@ -32,7 +39,10 @@ RouteNeighbors :: {}.{
 		while $i < spans.len() {
 			start = span(starts, $i)
 			end = span(ends, $j)
-			open = start.low - end.high <= gap
+			open = match relation {
+				Within(gap) => start.low - end.high <= gap
+				Interior => start.low < end.high
+			}
 			line = if (open) start.line else end.line
 			n = $active.get(line) ?? crash "missing line"
 			if open {
@@ -72,4 +82,17 @@ expect {
 		{ line: 3, low: 14, high: 15 },
 	]
 	RouteNeighbors.pairs(spans, { count: 4, gap: 2 }) == [{ a: 1, b: 2 }, { a: 0, b: 1 }, { a: 2, b: 3 }]
+}
+
+# A point can hide two parallel runs from the proximity sweep.
+# Only the runs contribute to the spacing objective.
+expect {
+	spans = [
+		{ line: 0.U64, low: 0.F64, high: 10.F64 },
+		{ line: 1, low: 1, high: 1 },
+		{ line: 2, low: 2, high: 9 },
+		{ line: 3, low: 10, high: 12 },
+	]
+	links = RouteNeighbors.pairs(spans, { count: 4, gap: 2 })
+	!links.contains({ a: 0, b: 2 }) and RouteNeighbors.overlapping(spans, 4) == [{ a: 0, b: 2 }]
 }

@@ -10,7 +10,7 @@ import RouteSeparation
 import Geom
 
 ## Measure track assignment with fixed ports, independently of path finding.
-target = Star.suite([channel(Separate), channel(Connected), channel(Dense), channel(Exchanged), channel(Chain), channel(Interleaved), channel(Cycle), channel(Joined), channel(Mirrored), channel(Enclosed), channel(Mixed), channel(Blocked), channel(Offset), approach(Contact), approach(Apart), approach(Remote), approach(Aligned), approach(Clear), approach(Reverse), staircase, neighbors(Dense), neighbors(Staggered), neighbors(Apart), push(False), push(True)])
+target = Star.suite([channel(Separate), channel(Connected), channel(Dense), channel(Exchanged), channel(Chain), channel(Interleaved), channel(Cycle), channel(Joined), channel(Mirrored), channel(Enclosed), channel(Mixed), channel(Blocked), channel(Offset), approach(Contact), approach(Apart), approach(Remote), approach(Aligned), approach(Clear), approach(Reverse), staircase, neighbors(Dense), neighbors(Staggered), neighbors(Apart), push(False), push(True), spacing(Limited), spacing(Full), spacing(Disjoint)])
 
 Shape : [Separate, Connected, Dense, Exchanged, Chain, Interleaved, Cycle, Joined, Mirrored, Enclosed, Mixed, Blocked, Offset]
 
@@ -239,5 +239,47 @@ push = |pinned| Bench.workload({
 	run: |{ tracks, links }| {
 		result = RouteSeparation.solve(tracks, links, { edge_gap: 6, obstacle_gap: 8 })
 		result.last() ?? crash "missing final track"
+	},
+})
+
+# All movable tracks start one unit apart. The last gap must
+# keep six units. The remaining width allows two or six units
+# per gap, including the first track's request to move to two.
+# Disjoint repeats the same limited opening every five tracks.
+Spacing : [Limited, Full, Disjoint]
+
+spacing : Spacing -> Target
+spacing = |shape| Bench.workload({
+	name: match shape {
+		Limited => "spacing limited"
+		Full => "spacing full"
+		Disjoint => "spacing disjoint"
+	},
+	max_growth: Linear,
+	cases: [1000.U64, 2000, 4000, 8000, 16000, 32000],
+	setup: |n| {
+		count = if (shape == Disjoint) 5 else n
+		step = if (shape == Full) 6.F64 else 2.F64
+		width = (count - 2).to_f64() * step + 6
+		var $tracks = List.with_capacity(n)
+		var $links = List.with_capacity(n)
+		for i in 0..<n {
+			offset = i % count
+			start = (i // count).to_f64() * (width + 6)
+			end = start + width
+			last = offset + 1 == count
+			value = if (last) end else start + offset.to_f64()
+			fixed = offset == 0 or last
+			goal = if (offset == 1) start + 2 else value
+			$tracks = $tracks.append({ value, low: if (fixed) value else start, high: if (fixed) value else end, goal, wall: False })
+			if !last {
+				$links = $links.append({ a: i, b: i + 1 })
+			}
+		}
+		{ tracks: $tracks, links: $links }
+	},
+	run: |{ tracks, links }| {
+		result = RouteSeparation.solve(tracks, links, { edge_gap: 6, obstacle_gap: 8 })
+		result.get(1) ?? crash "missing first movable track"
 	},
 })
