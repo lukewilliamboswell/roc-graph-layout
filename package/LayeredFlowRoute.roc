@@ -580,6 +580,7 @@ LayeredFlowRoute :: {}.{
 		var $first_high = F64.infinity
 		var $low_total = 0.I64
 		var $ports = 0.U64
+		var $bands = []
 		for i in order {
 			s = at(i)
 			f = match LayeredFlowRoute.fan_ends(s, margin) {
@@ -602,19 +603,26 @@ LayeredFlowRoute :: {}.{
 				# high(i) + low(j). These are the two groups inside
 				# the opposite span, with sign set by port direction.
 				group = LayeredFlowRoute.signed_ports(s, f.rising)
-				var $id = 0.U64
-				while $id < $classes.len() and $classes.get($id) != Ok(group) {
-					$id = $id + 1
-				}
-				if $id == $classes.len() {
-					# Keep the table linear even with many branch sizes.
-					if $id >= 6 {
-						return None
+				if $bands.is_empty() {
+					var $id = 0.U64
+					while $id < $classes.len() and $classes.get($id) != Ok(group) {
+						$id = $id + 1
 					}
-					$classes = $classes.append(group)
+					if $id < 6 {
+						if $id == $classes.len() {
+							$classes = $classes.append(group)
+						}
+						$ids = $ids.append($id)
+						$low_total = $low_total + group.low
+					} else {
+						# The score tree needs a column per distinct pair.
+						# Switch to one record per lane when it gets wide.
+						classes = $classes
+						$bands = $ids.map(|id| classes.get(id) ?? crash "missing port counts").append(group)
+					}
+				} else {
+					$bands = $bands.append(group)
 				}
-				$ids = $ids.append($id)
-				$low_total = $low_total + group.low
 				$ports = $ports + s.incoming.len() + s.outgoing.len()
 			}
 		}
@@ -658,7 +666,12 @@ LayeredFlowRoute :: {}.{
 		# Every pair has either a positive edge or a zero edge in
 		# both directions. After cycle removal, every pair therefore
 		# follows the mark order. Consecutive edges suffice for number.
-		match LayeredFlowRoute.mixed_order(order, $classes, $ids, $low_total, seed) {
+		solved = if $bands.is_empty() {
+			LayeredFlowRoute.mixed_order(order, $classes, $ids, $low_total, seed)
+		} else {
+			LayeredFlowScores.advancing(order, $bands, seed)
+		}
+		match solved {
 			None => None
 			Some(done) => Some({ gap: LayeredFlowRoute.lane_chain(segs, done.lanes, critical, conflict), random: done.random })
 		}
@@ -2917,8 +2930,17 @@ expect {
 	segment = |incoming, outgoing| LayeredFlowRoute.with_extent({ ..LayeredFlowRoute.no_segment, incoming, outgoing })
 	cycle = [segment([0], [80]), segment([10], [90]), segment([100, 101, 102], [20, 21, 22]), segment([30], [110])]
 	nested = [segment([0], [110]), segment([100, 101, 102], [10]), segment([20], [90, 91]), segment([80], [30]), segment([33], [33])]
-	[cycle, cycle.rev(), nested, nested.rev()].all(
-		|segs| {
+	# Ten different signed port counts exceed the width of the
+	# score tree and force a cycle in both input orders.
+	varied = LayeredFlowRoute.upto(10).map(
+		|i| {
+			low = LayeredFlowRoute.upto(1 + i % 5).map(|j| (16 * i + j).to_f64())
+			high = LayeredFlowRoute.upto(1 + i % 5).map(|j| (320 + 16 * i - j).to_f64()).rev()
+			if (i % 2 == 1) segment(high, low) else segment(low, high)
+		},
+	)
+	[(cycle, True), (cycle.rev(), True), (nested, False), (nested.rev(), False), (varied, True), (varied.rev(), True)].all(
+		|(segs, draws)| {
 			full = LayeredFlowRoute.dependencies(segs, 1, 4).gap
 			[1, 4096, -9].all(
 				|value| {
@@ -2937,7 +2959,7 @@ expect {
 								}
 								$deps = $deps.set(k, fixed) ?? []
 							}
-							(random != seed) == (segs.len() == 4) and random == done.random
+							(random != seed) == draws and random == done.random
 								and LayeredFlowRoute.detect_cycles(done.gap, False, done.random) == (done.random, [])
 								and LayeredFlowRoute.number(segs, done.gap.deps) == LayeredFlowRoute.number(segs, $deps.keep_if(|d| d.alive))
 						}
