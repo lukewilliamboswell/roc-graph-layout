@@ -76,6 +76,8 @@ target = Star.suite([
 	layout_hints("wide", "shuffled_thirty_two"),
 	layout_hints("wide", "shuffled_sixty_four"),
 	layout_hints("edgeless", "reverse"),
+	layout_hints("wide", "aligned_tree"),
+	layout_hints("wide", "opposed_tree"),
 	layout_hints("wide", "shuffled_tree"),
 	exact_gap("parallel", True),
 	exact_gap("parallel", False),
@@ -122,6 +124,14 @@ target = Star.suite([
 	projection("backward"),
 	projection("fractional"),
 	projection("inward"),
+	projection("forward_varied"),
+	projection("backward_varied"),
+	projection("backward_irregular"),
+	projection("inward_fractional"),
+	projection("inward_varied"),
+	projection("inward_rising"),
+	projection("inward_falling"),
+	projection("inward_irregular"),
 	projection("cascade"),
 	projection("cascade_head"),
 	projection("cascade_tail"),
@@ -425,6 +435,9 @@ target = Star.suite([
 	route("groups_shuffled", [125, 250, 500, 1000, 2000, 4000, 8000, 16000]),
 	route("groups_banks", [125, 250, 500, 1000, 2000, 4000, 8000, 16000]),
 	route("groups_concentric", [125, 250, 500, 1000, 2000, 4000, 8000, 16000]),
+	route("groups_portal", [125, 250, 500, 1000, 2000]),
+	route("groups_portal_far", [125, 250, 500, 1000, 2000]),
+	route("groups_portal_clear", [125, 250, 500, 1000, 2000]),
 	route("groups_offset", [125, 250, 500, 1000, 2000, 4000, 8000, 16000]),
 	route("depth_roots", [64, 128, 256, 512, 1024, 2048, 4096, 8192]),
 	route("depth_sparse", [64, 128, 256, 512, 1024, 2048, 4096, 8192]),
@@ -571,13 +584,8 @@ path_rules = |operation, ordered| Bench.workload({
 		"constrained ${operation}"
 	},
 	max_growth: Linear,
-	# Keep the 16,000-node jump in view. Measure the same orders
-	# through 64,000 to check whether the cost per node keeps rising.
-	cases: if operation.starts_with("align_") {
-		big.concat([32000, 64000])
-	} else {
-		small
-	},
+	# A short range can hide the change in cost around 16,000 nodes.
+	cases: small.concat([4000, 8000, 16000, 32000, 64000]),
 	setup: |n| {
 		s = Generators.path_rules(Generators.graph("path", n, 0), operation)
 		offset = if operation == "gap_last" {
@@ -617,6 +625,8 @@ projection = |shape| Bench.workload({
 	max_growth: Linear,
 	cases: if shape.starts_with("cascade") {
 		[250, 500, 1000, 2000, 4000, 8000]
+	} else if shape.starts_with("inward") or shape.starts_with("backward") or shape == "forward_varied" or shape == "fractional" {
+		small.concat([4000, 8000, 16000, 32000, 64000])
 	} else {
 		small
 	},
@@ -972,7 +982,8 @@ layout_hints = |fixture, mode| Bench.workload({
 	max_growth: Linear,
 	cases: if mode == "pairs" {
 		small.concat([4000, 8000])
-	} else if mode.starts_with("shuffled_") and mode != "shuffled_tree" and mode != "shuffled_chains" {
+	} else if mode == "aligned_tree" or mode == "opposed_tree"
+		or (mode.starts_with("shuffled_") and mode != "shuffled_tree" and mode != "shuffled_chains") {
 		[256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536]
 	} else if mode == "zigzag" or mode == "diamond" or mode.starts_with("shuffled_") {
 		[256, 512, 1024, 2048, 4096, 8192]
@@ -995,7 +1006,7 @@ expect {
 		and fingerprint("pile_height") != fingerprint("pile_fixed")
 }
 
-expect ["groups_plain", "groups_shared", "groups_deep", "groups_extra", "groups_distant", "groups_split", "groups_siblings", "groups_outside", "groups_crossed", "groups_wide", "groups_shuffled", "groups_banks", "groups_concentric", "groups_offset"].all(
+expect ["groups_plain", "groups_shared", "groups_deep", "groups_extra", "groups_distant", "groups_split", "groups_siblings", "groups_outside", "groups_crossed", "groups_wide", "groups_shuffled", "groups_banks", "groups_concentric", "groups_offset", "groups_portal", "groups_portal_far", "groups_portal_clear"].all(
 	|kind| {
 		input = RouteCases.make(kind, 32)
 		match Route.layout(input, Route.default_settings) {

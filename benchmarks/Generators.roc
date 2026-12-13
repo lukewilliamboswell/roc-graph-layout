@@ -415,7 +415,7 @@ Generators := [].{
 				"hints_join" => Generators.indices(n - 3).map(|i| { before: i + 1, after: n - 2 })
 				"hints_fan" => Generators.indices(n - 3).map(|i| { before: 1, after: i + 2 })
 				"hints_pairs" => Generators.indices((n - 2) // 2).map(|i| { before: i + 1, after: n - 2 - i })
-				"hints_shuffled_tree" => Generators.indices(n - 3).map(|i| { before: i // 2 + 1, after: i + 2 })
+				"hints_aligned_tree" | "hints_opposed_tree" | "hints_shuffled_tree" => Generators.indices(n - 3).map(|i| { before: i // 2 + 1, after: i + 2 })
 				"hints_shuffled_chains" | "hints_skip" | "hints_shuffled_three" | "hints_shuffled_five" | "hints_shuffled_twelve" | "hints_shuffled_thirty_two" | "hints_shuffled_sixty_four" => {
 					# Interleave the chains in source order between root and sink.
 					stride = match operation {
@@ -440,7 +440,7 @@ Generators := [].{
 		}
 		input = { ..Layered.default_input, graph: g, order_constraints: rules }
 		settings = { ..Layered.default_settings, routing: Straight }
-		reverse = operation != "hints_reflow" and operation != "hints_aligned"
+		reverse = operation != "hints_reflow" and operation != "hints_aligned" and operation != "hints_aligned_tree"
 		hints = if operation == "hints_none" {
 			[]
 		} else {
@@ -701,14 +701,22 @@ Generators := [].{
 			|j| {
 				(first, second) = if shape == "reverse" {
 					(n - j - 1, n - j)
-				} else if shape == "backward" or shape == "fractional" {
+				} else if shape == "backward" or shape == "fractional" or shape == "backward_varied" or shape == "backward_irregular" {
 					(j, j - 1)
-				} else if shape == "inward" {
+				} else if shape.starts_with("inward") {
 					(j, 0)
 				} else {
 					(j - 1, j)
 				}
-				gap = if shape == "fractional" {
+				gap = if shape.ends_with("varied") {
+					0.1.F64 + (j % 3).to_f64() / 10
+				} else if shape == "inward_rising" {
+					j.to_f64() / 10
+				} else if shape == "inward_falling" {
+					(n - j).to_f64() / 10
+				} else if shape == "backward_irregular" or shape == "inward_irregular" {
+					(j.times_wrap(11400714819323198485) % 523 + 1).to_f64() / 100
+				} else if shape.ends_with("fractional") {
 					0.1.F64
 				} else if shape == "cascade_tail" {
 					if j + 2 == n {

@@ -142,6 +142,23 @@ RouteCases := [].{
 	group_rows : Str, U64 -> Route.Input
 	group_rows = |kind, n| {
 		ids = List.repeat({}, n).map_with_index(|_, i| i)
+		# A port on the far side forces a detour around the source
+		# and another around its group. The distant groups cover many
+		# grid cells, but never enter a local search window.
+		if kind == "groups_portal" or kind == "groups_portal_far" or kind == "groups_portal_clear" {
+			base = RouteCases.group_rows("groups_crossed", n)
+			groups = if kind == "groups_portal" {
+				base.groups
+			} else {
+				base.groups.concat(base.groups.map(|g| { ..g, rect: { ..g.rect, x: 1_000_000, width: 1_000_000 } }))
+			}
+			group_attachments = if kind == "groups_portal_clear" {
+				[]
+			} else {
+				ids.map(|edge| { edge, group: edge, attachment: On(Left) })
+			}
+			return { ..base, groups, group_attachments }
+		}
 		rotate = kind == "groups_wide"
 		crossed = rotate or kind == "groups_crossed" or kind == "groups_shuffled"
 		separate = crossed or kind == "groups_siblings" or kind == "groups_outside"
@@ -282,7 +299,8 @@ RouteCases := [].{
 
 	check_groups : Str, Route.Input, Route.Result -> {}
 	check_groups = |kind, input, result| {
-		crossed = kind == "groups_crossed" or kind == "groups_wide" or kind == "groups_shuffled"
+		detour = kind == "groups_portal" or kind == "groups_portal_far"
+		crossed = detour or kind == "groups_portal_clear" or kind == "groups_crossed" or kind == "groups_wide" or kind == "groups_shuffled"
 		if result.group_crossings.len() != input.graph.edges.len() {
 			crash "missing group crossing results"
 		}
@@ -298,6 +316,8 @@ RouteCases := [].{
 				at = i.to_f64() * 128
 				point = if kind == "groups_wide" {
 					Geom.point(at, 32)
+				} else if detour {
+					Geom.point(-32, at)
 				} else {
 					Geom.point(32, at)
 				}
