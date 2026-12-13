@@ -816,9 +816,17 @@ Generators := [].{
 			}
 		} else if name.starts_with("columns_") {
 			# Each row moves into separate columns before the vertical pass.
+			# Powers of two leave a partial row at the end for
+			# every column count except two, four and eight.
 			cols = match name {
-				"columns_four" => 4.U64
+				"columns_three" => 3.U64
+				"columns_four" => 4
+				"columns_five" => 5
+				"columns_six" => 6
+				"columns_seven" => 7
 				"columns_shuffled_wide" => 8
+				"columns_nine" => 9
+				"columns_ten" => 10
 				_ => 2
 			}
 			dx = if name == "columns_apart" or name == "columns_shuffled_apart" {
