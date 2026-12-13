@@ -78,7 +78,7 @@ target = Star.suite(
 	).concat(
 		["cycle", "interleaved", "acyclic"].map(tied_lanes),
 	).concat(
-		["equal", "asymmetric", "many", "separate"].map(varied_lanes),
+		["equal", "asymmetric", "many", "separate", "shuffle equal", "shuffle asymmetric", "shuffle many", "shuffle separate"].map(varied_lanes),
 	).concat(["ordered", "reverse", "ties", "equal", "mixed"].map(port_positions)).append(
 		Bench.workload({
 			name: "place and route independent copies",
@@ -423,7 +423,7 @@ mixed_lanes = |kind| Bench.workload({
 })
 
 # More than six signed combinations of port counts no longer fit
-# in the small score table. Keep the end order and vary the counts.
+# in the small score table. Repeat each case with shuffled ends.
 varied_lanes : Str -> Target
 varied_lanes = |kind| Bench.workload({
 	name: "lane dependencies varied ${kind}",
@@ -434,13 +434,18 @@ varied_lanes = |kind| Bench.workload({
 			x = 157 * i % n
 			p = 1 + x % 5
 			q = match kind {
-				"equal" => p
-				"many" => 1 + (x // 5) % 11
+				"equal" | "shuffle equal" => p
+				"many" | "shuffle many" => 1 + (x // 5) % 11
 				_ => 1 + (x // 5) % 5
 			}
+			y = if kind.starts_with("shuffle ") {
+				53 * x % n
+			} else {
+				x
+			}
 			low = LayeredFlowRoute.upto(p).map(|k| (16 * x + k).to_f64())
-			high = LayeredFlowRoute.upto(q).map(|k| (32 * n + 16 * x - k).to_f64()).rev()
-			rising = if kind == "separate" {
+			high = LayeredFlowRoute.upto(q).map(|k| (32 * n + 16 * y - k).to_f64()).rev()
+			rising = if kind == "separate" or kind == "shuffle separate" {
 				x >= n // 2
 			} else {
 				x % 2 == 1

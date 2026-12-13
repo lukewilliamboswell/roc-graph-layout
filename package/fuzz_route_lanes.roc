@@ -159,14 +159,20 @@ check_port_groups = |bytes| {
 	}
 	seed = LayeredFlowRandom.from_seed(byte(41).to_i64_wrap() - 127)
 	check_dependencies(segs, threshold, seed, mode >= 14)
-	if byte(1) % 8 == 3 {
+	if byte(1) % 4 == 3 {
 		# Vary both counts independently, keeping neighboring port
 		# groups farther apart than the conflict distance.
 		count = 7 + byte(0) % 12
+		far = if byte(1) % 8 == 7 {
+			RouteSort.by(count, |i, j| byte(74 + i) < byte(74 + j))
+		} else {
+			LayeredFlowRoute.upto(count)
+		}
 		varied = RouteSort.by(count, |i, j| byte(56 + i) < byte(56 + j)).map(
 			|i| {
 				low = LayeredFlowRoute.upto(1 + byte(2 + i) % 11).map(|k| (16 * i + k).to_f64())
-				high = LayeredFlowRoute.upto(1 + byte(20 + i) % 11).map(|k| (32 * count + 16 * i - k).to_f64()).rev()
+				j = far.get(i) ?? crash "missing end"
+				high = LayeredFlowRoute.upto(1 + byte(20 + i) % 11).map(|k| (32 * count + 16 * j - k).to_f64()).rev()
 				LayeredFlowRoute.with_extent(
 					if byte(38 + i) % 2 == 1 {
 						{ ..LayeredFlowRoute.no_segment, incoming: high, outgoing: low }
@@ -261,6 +267,7 @@ test! = |bytes| {
 
 target = Fuzz.target_with!({
 	examples: [
+		Fuzz.example({ name: "distinct port counts with shuffled ends", revision: "1", make: || [7, 7].concat(List.repeat(0, 90).map_with_index(|_, i| (i * 7 % 97).to_u8_wrap())) }),
 		Fuzz.example({ name: "distinct port counts in both directions", revision: "1", make: || [5, 3].concat(List.repeat(0, 72).map_with_index(|_, i| (i * 13 % 79).to_u8_wrap())) }),
 		Fuzz.example({ name: "interleaved tied cycle choices", revision: "1", make: || [3, 8, 5, 14, 9, 2, 13, 1, 8, 6, 7, 0, 3, 10, 12, 4, 11] }),
 		Fuzz.example({ name: "mixed directions with shuffled far ends", revision: "1", make: || [8, 15, 0, 1, 2, 3, 4, 5, 0, 3, 2, 1, 2].concat(List.repeat(0, 13)).concat([2, 1, 0, 0, 1, 2]).concat(List.repeat(0, 10)).concat([3, 7, 2, 9, 1, 5, 0, 6, 4, 10, 8]) }),

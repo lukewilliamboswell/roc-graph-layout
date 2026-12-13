@@ -76,6 +76,7 @@ stress iterations, so projection has to do the work. The
 | How much work does splitting long edges add? | Compare `prepare-chain-plain` with `prepare-longspan`. The latter counts unit edges after splitting. A chain of *h* nodes and *h* extra paths between its endpoints produce *h*² − 1 unit edges from 2*h* nodes. Compare `prepare-longspan-tenths` and `prepare-longspan-mixed-tenths` at the same expanded size. |
 | How does grouping handle colliding endpoint keys? | `circular-collision-hubs` and `radial-collision-hubs` put every pair in the same initial slot of a multiplicative hash table. Each graph has four nodes per edge. |
 | Does counting close pairs depend on how many there are? | In `metrics-separation-spread` no boxes overlap. Every pair overlaps in `metrics-separation-pileup` and `metrics-separation-mixed-dense`. In the mixed grid, horizontal, vertical and diagonal neighbors overlap. `metrics-separation-mixed-shuffled` changes position order. |
+| Does rounding change the cost of checking clearance? | Compare `metrics-separation-decimal-grid` with the mixed grid. In `-decimal-clusters` and `-decimal-bands` half the boxes form each of two crowded groups. In `-decimal-touch` the widths decide which pairs across groups are too close. |
 | Does a disconnected graph cost more to prepare or place? | `force-once` includes preparation. `force-disconnected` starts from prepared data. `force-hinted` skips packing and runs zero iterations. |
 | Do exact distances cost time for unreachable pairs? | Compare `constrained-disconnected` with `constrained-edgeless`. The `constrained-path-zero` control has one component and skips the distance table. |
 | Does clearing overlaps dominate disconnected layouts? | `stress-disconnected-exact` stops after preparation and placement. `stress-disconnected-exact-layout` includes overlap removal and routing. `stress-disconnected-pivots-layout` runs the same layout with 16 pivots. |
@@ -83,6 +84,8 @@ stress iterations, so projection has to do the work. The
 | Does the solver keep revisiting satisfied rules? | `constrained-cascade-head` and `constrained-cascade-tail` add a satisfied rule at either end of the scan. `constrained-cascade-dual` puts two independent chains in the same solve. |
 | Can columns be separated independently? | Compare `overlap-columns-adjacent` with `overlap-columns-apart` to isolate horizontal movement. The `-four` case adds two columns. The `-staggered` case shifts alternate rows one unit, linking neighboring columns. |
 | Does row order or size affect the vertical pass? | Compare `overlap-columns-shuffled` and `overlap-columns-alternating` with `overlap-columns-adjacent`. Use `-mixed` for three box heights and `-decimal` for fractional row spacing. |
+| How does a shuffled column handle different heights? | Compare `overlap-columns-shuffled-mixed` with `-shuffled-variable` for a different height in every row. Use `-shuffled-decimal` for fractional spacing, `-shuffled-wide` for eight columns and `-shuffled-apart` to skip horizontal movement. |
+| Can a partial final row link columns? | Compare `overlap-columns-three`, `-five`, `-six`, `-seven`, `-nine` and `-ten` with `overlap-columns-four`. Each ladder uses powers of two, so only the four-column control ends with a full row. |
 | Do piled boxes need a rule for every pair? | Compare `overlap-pile-fixed` with `overlap-pile-width` and `overlap-pile-height`. Compare `overlap-pile-ordered`, `-ascending`, `-unordered` and `-fractional` to vary the dimension along which boxes move. The horizontal and square cases exercise the choice of axis. |
 | Does floating-point rounding change the cost? | Compare `overlap-pile-saw` with `overlap-pile-decimal-height` and `overlap-pile-decimal-gap`. Each repeats 137 heights. Only the height step or the requested gap changes to 0.1. |
 | How many sizes can share a center? | Compare `overlap-pile-mixed`, `overlap-pile-mixed-nine` and `overlap-pile-mixed-fifteen` at the same box count. Wider boxes are shorter, so separating the pile requires both axes. |
@@ -207,6 +210,12 @@ Use `lane dependencies mixed shuffle opposing` to permute the far ends
 by a stride of 53. Compare `shuffle separate`, `shuffle bands`,
 `shuffle staggered` and `shuffle branches` to vary the directions and
 port counts with the same permutation.
+
+In `lane dependencies varied equal`, each lane has the same port count
+at both ends, ranging from one to five. Compare `varied asymmetric` for
+independent counts and `varied many` for up to eleven ports at the far
+end. The `varied separate` case groups lanes by direction. Add `shuffle`
+after `varied` in each name to permute the far ends by a stride of 53.
 
 In `lane dependencies tied cycle`, each third of the lanes ends in
 reverse order. The middle third has two ports at each end. Compare
