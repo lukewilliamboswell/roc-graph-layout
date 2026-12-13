@@ -126,6 +126,7 @@ target = Star.suite([
 	path_rules("align_hub", True),
 	path_rules("gap_first_reverse", True),
 	path_rules("gap_last", True),
+	path_rules("gap_unpinned", True),
 	Bench.workload({
 		name: "stress disconnected exact placement",
 		max_growth: Linear,
