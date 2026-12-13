@@ -270,13 +270,13 @@ stage = |g| {
 
 ## The one-call public layout: every phase, orthogonal routing.
 layout : Str, List(U64) -> Target
-layout = |shape, cases| Bench.workload({ name: "layout ${shape}", max_growth: if (shape == "dense") NLogN else Linear, cases, setup: |n| input(graph(shape, n)), run: |i| summary(Layered.layout(i, Layered.default_settings, Layered.default_run)) })
+layout = |shape, cases| Bench.workload({ name: "layout ${shape}", max_growth: Linear, cases, setup: |n| input(graph(shape, n)), run: |i| summary(Layered.layout(i, Layered.default_settings, Layered.default_run)) })
 
 ## Validation, cycle breaking, ranking, virtual chains and layer ordering.
 prepare : Str, List(U64) -> Target
 prepare = |shape, cases| Bench.workload({
 	name: "prepare ${shape}",
-	max_growth: if (shape == "wide") Linear else NLogN,
+	max_growth: Linear,
 	cases,
 	setup: |n| input(graph(shape, n)),
 	run: |i| match Layered.prepare(i, straight) {
