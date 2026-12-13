@@ -24,7 +24,7 @@ LayoutDemo := [].{
 
 	Mode : [LayeredMode, TreeMode, TreeRadialMode, CircularMode, ForceMode, StressMode, RadialMode, ConstrainedMode, CompoundMode]
 
-	Config : { root : U64, node_gap : F64, layer_gap : F64, ring_gap : F64, start_angle : F64, iterations : U64, tolerance : F64, repulsion : F64, gravity : F64, sweeps : U64, search : Bool, seed : U32, direction : [Down, Up, Left, Right], clockwise : Bool, exact : Bool, orth : Bool, flow : Bool, middle : Bool }
+	Config : { root : U64, node_gap : F64, layer_gap : F64, ring_gap : F64, start_angle : F64, iterations : U64, tolerance : F64, repulsion : F64, gravity : F64, sweeps : U64, search : Bool, seed : U32, direction : [Down, Up, Left, Right], clockwise : Bool, exact : Bool, routing : [Straight, Orthogonal, Centered] }
 
 	Drawing : { ordering : Str, rings : List(U64), components : List(U64), labels : List(Str), nodes : List(Node), routes : List(DrawRoute), positions : List(Point), bounds : Rect, groups : List(Rect), result : Str }
 
@@ -52,84 +52,35 @@ LayoutDemo := [].{
 		}
 	}
 
-	route_settings = { ..Route.default_settings, obstacle_gap: 8, bend_penalty: 16, shared_path_penalty: 4, edge_gap: 6 }
-
 	make_drawing : Doc, Geometry, List(Rect) -> Drawing
 	make_drawing = |doc, layout_, groups| { ordering: "", rings: [], components: [], labels: doc.labels, nodes: doc.graph.nodes, routes: layout_.routes, positions: layout_.positions, bounds: layout_.bounds, groups, result: geometry_str(layout_) }
 
 	layout_error : List(a) -> Try(Drawing, List(Str))
 	layout_error = |errors| Err(["Layout rejected the input or settings (${errors.len().to_str()} problem(s))."])
 
-	# Four or more routes on one side often need two turns in the same
-	# half of the channel. Leave space for separate lanes in that case.
-	wide_fan : Doc -> Bool
-	wide_fan = |doc| {
-		n = doc.graph.nodes.len()
-		var $counts = List.repeat(0.U64, n * 2)
-		for edge in doc.graph.edges {
-			if edge.from >= n or edge.to >= n {
-				return False
-			}
-			for slot in [edge.from, n + edge.to] {
-				count = ($counts.get(slot) ?? 0) + 1
-				if count >= 4 {
-					return True
-				}
-				$counts = $counts.set(slot, count) ?? []
-			}
-		}
-		False
-	}
-
 	run_layered : Doc, Config -> Try(Drawing, List(Str))
 	run_layered = |doc, config| {
-		from_side = match config.direction {
-			Right => Right
-			Left => Left
-			Up => Top
-			Down => Bottom
-		}
-		to_side = match config.direction {
-			Right => Left
-			Left => Right
-			Up => Bottom
-			Down => Top
-		}
-		sides = if config.flow and config.orth {
-			doc.graph.edges.map_with_index(|_, i| [{ edge: i, endpoint: From, attachment: On(from_side) }, { edge: i, endpoint: To, attachment: On(to_side) }]).join()
-		} else []
+		# Centered elbows choose the faces after placement so the
+		# crossing sweep can reorder siblings independently of edge order.
+		options = Route.default_settings
 		input_ = { ..Layered.default_input, graph: doc.graph }
-		settings = {
+		placement = {
 			..Layered.default_settings,
 			node_gap: config.node_gap,
 			layer_gap: config.layer_gap,
-			routing: if config.orth {
-				Orthogonal(
-					if config.middle and wide_fan(doc) {
-						{ ..Route.default_settings, obstacle_gap: (config.layer_gap / 2 - 6).max(8), edge_gap: 12 }
-					} else if config.middle {
-						{ ..Route.default_settings, obstacle_gap: config.layer_gap / 2 }
-					} else Route.default_settings,
-				)
-			} else {
-				Straight
-			},
+			routing: if (config.routing == Orthogonal) Orthogonal(options) else Straight,
 			direction: config.direction,
 			max_sweeps: config.sweeps,
 		}
-		# Centered elbows choose the side of each node without imposing
-		# the order of the input edges on the next layer. Place the
-		# nodes first so the crossing sweep can reorder siblings.
-		placement = if (sides.is_empty()) settings else { ..settings, routing: Straight }
 		result = if config.search {
-			options = {
+			exact = {
 				..Layered.default_exact_settings,
 				node_gap: placement.node_gap,
 				layer_gap: placement.layer_gap,
 				routing: placement.routing,
 				direction: placement.direction,
 			}
-			match Layered.layout_exact(input_, options) {
+			match Layered.layout_exact(input_, exact) {
 				Ok(value) => { layout: value.layout, layer_points: value.layer_points, ordering: if (value.proven_optimal) "proved" else "limited" }
 				Err(errors) => return Err(errors.map(Layered.problem_to_str))
 			}
@@ -140,20 +91,30 @@ LayoutDemo := [].{
 			}
 		}
 		draw = |geometry| Ok({ ..make_drawing(doc, geometry, []), ordering: result.ordering })
-		match settings.routing {
-			Orthogonal(options) if !sides.is_empty() => {
+		match config.routing {
+			Centered if !doc.graph.edges.is_empty() => {
+				(from_side, to_side) = match config.direction {
+					Right => (Right, Left)
+					Left => (Left, Right)
+					Up => (Top, Bottom)
+					Down => (Bottom, Top)
+				}
+				sides = doc.graph.edges.map_with_index(|_, i| [{ edge: i, endpoint: From, attachment: On(from_side) }, { edge: i, endpoint: To, attachment: On(to_side) }]).join()
+				# Request a band centered between layers, one lane on
+				# either side of the midpoint. Route assigns the tracks.
+				centered = { ..options, obstacle_gap: (config.layer_gap / 2 - options.edge_gap).max(options.obstacle_gap), edge_gap: 2 * options.edge_gap }
 				guides = result.layer_points.map_with_index(|points, edge| { edge, points })
 				base = { ..Route.default_input, graph: doc.graph, positions: result.layout.positions, attachments: sides }
-				routed = match Route.layout({ ..base, guides }, options) {
+				routed = match Route.layout({ ..base, guides }, centered) {
 					Ok(value) => Ok(value)
-					Err(_) => Route.layout(base, options)
+					Err(_) => Route.layout(base, centered)
 				}
 				match routed {
 					Err(errors) => layout_error(errors)
 					Ok(value) => draw(value.layout)
 				}
 			}
-			Orthogonal(options) if !config.middle and config.node_gap.min(config.layer_gap) >= 2 * (options.obstacle_gap + 2 * options.edge_gap) => {
+			Orthogonal if config.node_gap.min(config.layer_gap) >= 2 * (options.obstacle_gap + 2 * options.edge_gap) => {
 				# Leave another lane of space beside boxes when crossing
 				# routes have room for a longer approach.
 				current = result.layout

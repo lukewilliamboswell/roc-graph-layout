@@ -341,8 +341,25 @@ try {
         await page.click('a[data-key="Pipeline"]');
         await page.locator('#graph').getByText('Edited', { exact: true }).waitFor();
         assert.equal(await draft.inputValue(), JSON.stringify(graph));
+        // Each pair of destinations in K2,3 forces one crossing in this
+        // strip. Sharing the middle track used to hide all three.
+        await page.selectOption('#routing', 'Straight');
+        await page.waitForFunction(() => document.querySelectorAll('#stats b').length === 2);
+        await page.click('#edit summary');
+        const labels = ['A', 'B', 'C', 'D', 'E'];
+        await draft.fill(JSON.stringify({
+          labels,
+          nodes: labels.map(() => ({ width: 60, height: 28 })),
+          edges: [0, 1].flatMap((from) => [2, 4, 3].map((to) => ({ from, to }))),
+        }));
+        await page.click('#apply');
+        await page.locator('#graph').getByText('E', { exact: true }).waitFor();
+        await page.selectOption('#routing', 'Centered');
+        await page.waitForFunction(() => document.querySelectorAll('#stats b').length === 4);
+        assert.deepEqual((await page.locator('#stats b').allTextContents()).slice(0, 3), ['3', '12', '0']);
         await page.click('#reset');
         await page.locator('#graph').getByText('fetch', { exact: true }).waitFor();
+        assert.equal(await page.inputValue('#routing'), 'Orthogonal');
         assert.equal(await draft.inputValue(), original);
         assert.equal(await drawing(), before);
       }

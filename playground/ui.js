@@ -19,9 +19,7 @@ const config = {
   direction: innerWidth < 650 ? 'Down' : 'Right',
   clockwise: true,
   exact: true,
-  orth: true,
-  middle: false,
-  flow: false,
+  routing: 'Orthogonal',
 };
 const modes = {
   Layered: 'Layered flow',
@@ -95,8 +93,6 @@ function init(k) {
           node_gap: k === 'Cloud' ? 40 : 24,
           direction: 'Down',
           layer_gap: 70,
-          flow: false,
-          middle: false,
         }
       : {}),
   };
@@ -172,7 +168,7 @@ function visit() {
   st = test ? { ...test, draft: serialize(test.doc) } : (states[key] ??= init(key));
   if (key === dest && Object.hasOwn(modes, mode)) {
     st.mode = mode;
-    if (mode === 'Layered' && routing === 'centered') st.c.orth = st.c.middle = st.c.flow = true;
+    if (mode === 'Layered' && routing === 'centered') st.c.routing = 'Centered';
   }
   $('draft').value = st.draft;
   $('mode').value = st.mode;
@@ -223,23 +219,12 @@ function controls() {
       ['Left', 'Left ←'],
       ['Up', 'Up ↑'],
     ]);
-  if (m === 'Layered') {
-    const wrap = el('label', 'Routing'),
-      s = el('select', '', { id: 'routing' });
-    [
-      ['Default orthogonal', '1'],
-      ['Centered elbows', '0'],
-      ['Straight', '2'],
-    ].forEach(([label, value]) => s.add(new Option(label, value)));
-    s.value = c.orth ? (c.middle ? '0' : '1') : '2';
-    s.onchange = () => {
-      c.orth = s.value !== '2';
-      c.middle = c.flow = s.value === '0';
-      run();
-    };
-    wrap.append(s);
-    box.append(wrap);
-  }
+  if (m === 'Layered')
+    select('routing', 'Routing', [
+      ['Orthogonal', 'Default orthogonal'],
+      ['Centered', 'Centered elbows'],
+      ['Straight', 'Straight'],
+    ]);
   if (!['Tree', 'TreeRadial'].includes(m))
     number('node_gap', 'Node gap', m === 'Compound' && cloud ? 18 : 0, 300);
   if (['Layered', 'Tree'].includes(m) || m === 'Compound')
@@ -319,7 +304,7 @@ function checkApproach(routes) {
   const hint = $('approach');
   hint.replaceChildren();
   const groups = st.mode === 'Compound';
-  if (!groups && (st.mode !== 'Layered' || !st.c.orth)) return;
+  if (!groups && (st.mode !== 'Layered' || st.c.routing === 'Straight')) return;
   const count = routes.filter(({ Polyline: p }) => {
     if (!p || p.length < 3) return false;
     const [a, b, c] = p.slice(-3);
@@ -365,13 +350,13 @@ function checkApproach(routes) {
         },
       }),
     );
-  } else if (!st.c.middle) {
+  } else if (st.c.routing !== 'Centered') {
     hint.append(
       el('button', 'Try centered elbows', {
         type: 'button',
         onclick: () => {
           const field = $('routing');
-          field.value = '0';
+          field.value = 'Centered';
           field.focus();
           field.dispatchEvent(new Event('change'));
         },
@@ -461,9 +446,9 @@ function show({ id: reply, result }) {
     .filter((p) => p && p.length >= 2)
     .map((p) => Math.hypot(p.at(-1).x - p.at(-2).x, p.at(-1).y - p.at(-2).y));
   $('stats').replaceChildren(metric(crossings, 'crossings'), metric(bends, 'bends'));
-  if (st.mode === 'Layered' && st.c.orth && ends.length)
+  if (st.mode === 'Layered' && st.c.routing !== 'Straight' && ends.length)
     $('stats').append(metric(+Math.min(...ends).toFixed(1), 'min. final leg (units)'));
-  if (st.mode === 'Compound' || (st.mode === 'Layered' && st.c.orth)) {
+  if (st.mode === 'Compound' || (st.mode === 'Layered' && st.c.routing !== 'Straight')) {
     const count = sharedTracks(routes);
     const item = metric(count, count === 1 ? 'shared track' : 'shared tracks');
     item.title = 'Lines where straight segments overlap for part of their length';

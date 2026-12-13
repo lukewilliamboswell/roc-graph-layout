@@ -32,15 +32,14 @@ function graphV1(seed) {
   const mode = family < 2 ? 'Compound' : 'Layered';
   // Centered elbows constrain both end orders. A cycle or a
   // parallel edge can require incompatible orders at those ports.
-  const middle = mode === 'Layered' && pick(2) === 1 && family < 5;
+  const centered = mode === 'Layered' && pick(2) === 1 && family < 5;
   const c = {
     ...config,
     seed,
     node_gap: choose([14, 20, 24, 32, 40, 56]),
     layer_gap: choose([24, 32, 48, 60, 72, 88]),
     direction: mode === 'Compound' ? 'Down' : choose(['Right', 'Down', 'Left', 'Up']),
-    flow: middle,
-    middle,
+    routing: centered ? 'Centered' : 'Orthogonal',
   };
   add();
   if (family === 0) {
@@ -312,7 +311,7 @@ function receiveTile(reply, result) {
           ? crossings + ' crossing' + (Number(crossings) === 1 ? '' : 's')
           : entry.mode === 'Compound'
             ? 'Nested'
-            : entry.c.middle
+            : entry.c.routing === 'Centered'
               ? 'Centered'
               : 'Orthogonal';
     if (card.blocked) metric.textContent = 'Through node';
