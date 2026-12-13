@@ -7,9 +7,9 @@ import RouteChannel
 import Geom
 
 ## Measure track assignment with fixed ports, independently of path finding.
-target = Star.suite([channel(Separate), channel(Connected), channel(Dense), channel(Exchanged), channel(Chain), channel(Interleaved), channel(Cycle), channel(Joined), channel(Mirrored), channel(Enclosed), channel(Mixed)])
+target = Star.suite([channel(Separate), channel(Connected), channel(Dense), channel(Exchanged), channel(Chain), channel(Interleaved), channel(Cycle), channel(Joined), channel(Mirrored), channel(Enclosed), channel(Mixed), channel(Blocked), channel(Offset)])
 
-Shape : [Separate, Connected, Dense, Exchanged, Chain, Interleaved, Cycle, Joined, Mirrored, Enclosed, Mixed]
+Shape : [Separate, Connected, Dense, Exchanged, Chain, Interleaved, Cycle, Joined, Mirrored, Enclosed, Mixed, Blocked, Offset]
 
 channel : Shape -> Target
 channel = |shape| Bench.workload({
@@ -25,6 +25,8 @@ channel = |shape| Bench.workload({
 		Mirrored => "channel mirrored"
 		Enclosed => "channel enclosed"
 		Mixed => "channel mixed"
+		Blocked => "channel blocked"
+		Offset => "channel offset"
 	},
 	max_growth: Linear,
 	cases: [384.U64, 768, 1536, 3072, 6144, 12288],
@@ -64,6 +66,15 @@ channel = |shape| Bench.workload({
 						} else {
 							if (i % 2 == 0) (a, a + 2) else (a + 1, a)
 						}
+					}
+					# One turn depends on all the inner turns. Moving
+					# a single port off its shared row lets the merge
+					# succeed without changing any pair of crossings.
+					Blocked | Offset => {
+						size = n.to_f64()
+						if (i == 0) (0.F64, 2 * size) else if (i == 1) (1.F64, size) else if i + 1 == n {
+							(size + (if (shape == Blocked) 1 else 0.5), 0.F64)
+						} else (s, 2 * size - 1 - s)
 					}
 					Exchanged => (s, if (i % 2 == 0) s + 1 else s - 1)
 					Dense => (s, s + n.to_f64())

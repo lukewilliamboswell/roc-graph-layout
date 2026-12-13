@@ -1,5 +1,6 @@
 import Geom
 import RouteSort
+import RouteDependencies
 import RouteTracks
 
 ## Fit ordered turns in an opening. The caller checks the complete
@@ -11,8 +12,8 @@ RouteChannel :: {}.{
 	# A single strip between parallel faces. The caller certifies that
 	# there are no obstacles in the strip or fixed interior points.
 	# Normalize direction so even reversed edges read left to right.
-	Direction : [Increasing, Decreasing]
-	Turn : { edge : U64, low : F64, high : F64, direction : Direction }
+	Direction : RouteDependencies.Direction
+	Turn : RouteDependencies.Turn
 
 	# Straight paths contribute ports but never enter the turn list.
 	turn : U64, F64, F64 -> Turn
@@ -85,6 +86,7 @@ RouteChannel :: {}.{
 		var $out = routes
 		# The sentinel at routes.len() represents an unconstrained turn.
 		var $done = List.repeat(False, routes.len()).append(True)
+		var $pending_index = []
 		var $start = 0.U64
 		while $start < order.len() {
 			var $end = $start + 1
@@ -148,7 +150,20 @@ RouteChannel :: {}.{
 							}
 							# Mutual predecessors already prove a cycle.
 							swap = $front < $end and $back > $start and dependency($front) == at($back - 1).edge and dependency($back - 1) == at($front).edge
-							result = if (swap) Cycle else resolve($remaining)
+							result = if swap {
+								Cycle
+							} else {
+								# Turns sharing a row belong to this component.
+								# A placed prefix has no entry in this table.
+								if $pending_index.is_empty() {
+									$pending_index = List.repeat(routes.len(), routes.len() + 1)
+								}
+								for j in 0..<$remaining.len() {
+									edge = ($remaining.get(j) ?? crash "missing pending turn").edge
+									$pending_index = $pending_index.set(edge, j) ?? []
+								}
+								RouteDependencies.order($remaining, before, $pending_index)
+							}
 							match result {
 								Cycle => {
 									# A new first track changes the spacing of the
@@ -501,130 +516,6 @@ place_tracks = |routes, { turns, shifts, horizontal, opening, gap }, count, plan
 		$out = $out.set(turn.edge, moved) ?? []
 	}
 	Placed($out)
-}
-
-# Indices in the sorted list of ports. A nonempty leaf identifies the
-# destination of the turn starting there. Only unfinished turns are live.
-Extent : { low : U64, high : U64 }
-
-empty : Extent
-empty = { low: U64.highest, high: 0 }
-
-union : Extent, Extent -> Extent
-union = |a, b| { low: a.low.min(b.low), high: a.high.max(b.high) }
-
-# Query just the starts strictly between a turn's two ports. A turn
-# reaching beyond the destination in the same direction must go first,
-# or the paths will cross twice. A start exactly on the destination row
-# must also go first, regardless of direction.
-blocker : List(Extent), { start : U64, finish : U64, shared : Bool } -> U64
-blocker = |tree, span| {
-	base = tree.len() // 2
-	if span.shared {
-		occupied = tree.get(base + span.finish - 1) ?? crash "missing aligned port"
-		if occupied.high != 0 {
-			return occupied.high
-		}
-	}
-	increasing = span.start < span.finish
-	var $lo = base + span.start.min(span.finish) + 1
-	var $hi = base + span.start.max(span.finish)
-	while $lo < $hi {
-		var $reach = empty
-		if $lo % 2 == 1 {
-			$reach = tree.get($lo) ?? crash "missing lower range"
-			$lo = $lo + 1
-		}
-		if $hi % 2 == 1 {
-			$hi = $hi - 1
-			$reach = union($reach, tree.get($hi) ?? crash "missing upper range")
-		}
-		if increasing and $reach.high > span.finish {
-			return $reach.high
-		}
-		if !increasing and $reach.low < span.finish {
-			return $reach.low
-		}
-		$lo = $lo // 2
-		$hi = $hi // 2
-	}
-	0
-}
-
-# Both cursors are blocked. Keep the prefix already placed, then order
-# the remaining turns by the necessary pairwise constraints alone.
-# The range tree finds one prerequisite at a time without storing pairs.
-resolve : List(RouteChannel.Turn) -> [Ordered(List(U64)), Cycle]
-resolve = |turns| {
-	n = turns.len()
-	starts = turns.map(|t| if (t.direction == Increasing) t.low else t.high)
-	finishes = turns.map(|t| if (t.direction == Increasing) t.high else t.low)
-	rows = starts.concat(finishes)
-	ports = RouteSort.by_value(rows)
-	# One-based ranks leave zero for an empty leaf. Stable ties put
-	# the start immediately before a finish on the same row.
-	var $ranks = List.repeat(0.U64, ports.len())
-	for i in 0..<ports.len() {
-		port = ports.get(i) ?? crash "missing port"
-		$ranks = $ranks.set(port, i + 1) ?? []
-	}
-	ranks = $ranks
-	base = ports.len() + 1
-	# Leaves occupy base through 2 * base - 1. Every parent
-	# below base has both children inside the preallocated tree.
-	var $tree = List.repeat(empty, 2 * base)
-	var $spans = List.with_capacity(n)
-	for i in 0..<n {
-		start = ranks.get(i) ?? crash "missing start"
-		finish = ranks.get(i + n) ?? crash "missing finish"
-		shared = finish > 1 and rows.get(ports.get(finish - 2) ?? crash "missing adjacent port") == rows.get(n + i)
-		$spans = $spans.append({ start, finish, shared })
-		$tree = $tree.set(base + start, { low: finish, high: finish }) ?? []
-	}
-	spans = $spans
-	for i in 1..<base {
-		parent = base - i
-		$tree = $tree.set(parent, union($tree.get(2 * parent) ?? empty, $tree.get(2 * parent + 1) ?? empty)) ?? []
-	}
-	# Leave ancestors live until they finish. Discovering one again
-	# proves a cycle. Each step pushes or emits a turn.
-	var $state = List.repeat(Unseen, n)
-	var $stack = List.with_capacity(n)
-	var $order = List.with_capacity(n)
-	for root in 0..<n {
-		if $state.get(root) == Ok(Unseen) {
-			$state = $state.set(root, Active) ?? []
-			$stack = $stack.append(root)
-			while !$stack.is_empty() {
-				i = $stack.last() ?? crash "missing active turn"
-				span = spans.get(i) ?? crash "missing port range"
-				rank = blocker($tree, span)
-				if rank != 0 {
-					prior = (ports.get(rank - 1) ?? crash "missing destination") - n
-					if $state.get(prior) == Ok(Active) {
-						return Cycle
-					}
-					$state = $state.set(prior, Active) ?? []
-					$stack = $stack.append(prior)
-				} else {
-					$stack = $stack.drop_last(1)
-					$state = $state.set(i, Done) ?? []
-					$order = $order.append(i)
-					var $slot = base + span.start
-					$tree = $tree.set($slot, empty) ?? []
-					while $slot > 1 {
-						$slot = $slot // 2
-						joined = union($tree.get(2 * $slot) ?? empty, $tree.get(2 * $slot + 1) ?? empty)
-						if $tree.get($slot) == Ok(joined) {
-							break
-						}
-						$tree = $tree.set($slot, joined) ?? []
-					}
-				}
-			}
-		}
-	}
-	Ordered($order)
 }
 
 ## Compare with exhaustive unit strips. Test every subset of walls

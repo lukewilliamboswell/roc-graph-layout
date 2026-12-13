@@ -1462,31 +1462,72 @@ between its earliest and latest positions avoided both new pairs.
 
 The [channel workloads](package/bench_channel.roc) measure ordering and
 placement after fixing the ports. On Apple Silicon with Roc nightly
-`2026-12-13-baadc6a`, all eleven series passed the linear instruction
-check from 384 to 12,288 turns. Resolving the remaining dependencies
-can still take O(k log k) work in the worst case.
+`2026-12-13-baadc6a`, all thirteen series passed the linear instruction
+check from 384 to 12,288 turns. The measured range can hide a logarithmic
+factor in the [dependency search](design.md#finding-the-required-order).
 
 | Largest input | Time | Instructions (M) | Allocations | Requested (MiB) | Peak (MiB) |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Separate triples | 2.22 ms | 39.95 | 61,500 | 5.8 | 1.8 |
-| Triples joined by one enclosing span | 2.30 ms | 33.93 | 12,300 | 7.1 | 2.5 |
-| Interleaved spans | 2.38 ms | 31.09 | 12,300 | 5.1 | 2.5 |
-| Exchanged pairs | 1.11 ms | 18.90 | 18,400 | 3.3 | 2.0 |
-| Cycle through all turns | 1.31 ms | 21.35 | 12,300 | 5.9 | 2.5 |
-| Dense control with no blocked pair | 581 µs | 9.86 | 12,300 | 2.6 | 1.5 |
-| Chain of touching spans | 899 µs | 14.02 | 12,300 | 3.6 | 2.0 |
-| Joined exchanges | 1.49 ms | 22.48 | 12,300 | 6.1 | 2.8 |
-| Mirrored exchanges | 1.66 ms | 24.30 | 12,300 | 6.4 | 2.8 |
-| Enclosed disjoint spans | 936 µs | 14.82 | 12,300 | 2.7 | 2.0 |
-| Enclosed pairs with mixed directions | 1.57 ms | 23.80 | 12,300 | 4.5 | 2.3 |
+| Separate triples | 1.60 ms | 28.60 | 36,900 | 3.9 | 1.9 |
+| Triples joined by one enclosing span | 1.68 ms | 25.81 | 12,300 | 5.2 | 2.4 |
+| Dense control with no blocked pair | 575 µs | 9.87 | 12,300 | 2.6 | 1.5 |
+| Exchanged pairs | 1.12 ms | 18.94 | 18,400 | 3.3 | 2.0 |
+| Chain of touching spans | 892 µs | 14.02 | 12,300 | 3.6 | 2.0 |
+| Interleaved spans | 2.39 ms | 31.99 | 12,300 | 4.9 | 2.4 |
+| Cycle through all turns | 1.35 ms | 21.91 | 12,300 | 5.8 | 2.4 |
+| Joined exchanges | 1.13 ms | 17.66 | 12,300 | 4.2 | 2.9 |
+| Mirrored exchanges | 1.28 ms | 19.57 | 12,300 | 4.5 | 2.9 |
+| Enclosed disjoint spans | 941 µs | 14.83 | 12,300 | 2.7 | 2.0 |
+| Enclosed pairs with mixed directions | 1.57 ms | 23.76 | 12,300 | 4.5 | 2.3 |
+| Blocked by every inner turn | 2.35 ms | 31.54 | 12,300 | 4.9 | 2.4 |
+| Offset control for the blocked turn | 892 µs | 14.76 | 12,300 | 2.6 | 1.8 |
+
+In `channel connected`, each direction has only disjoint or nested
+spans. Following the shared rows directly avoids the range index.
+On `a63a9ea` the largest input took 2.27 ms and 33.92 million
+instructions with 12,300 allocations, 7.1 MiB requested and 2.5 MiB
+peak. Separate triples took 2.18 ms and 61,500 allocations. Reusing
+an edge index across those components saves allocations at the cost
+of 0.1 MiB of peak memory. A native comparison against `a63a9ea`
+reproduced all 4,952,503 small arrangements and all 6,144 replayed
+drawings.
+
+In `channel blocked`, one turn requires all `n - 3` inner turns.
+Each query for that turn begins with the same range. At most two
+tree nodes per level can supply a predecessor, so the first `h`
+levels can cover at most `2 * (2^h - 1)` starts. Each successful
+query removes a different turn. At least half the queries therefore
+visit a logarithmic number of levels. In `channel offset`, moving
+one port half a unit off its shared row lets the merge finish.
+Both inputs have the same port order, crossing count and bend count.
+
+For the public call, alternate the baseline and candidate at 500,
+1,000, 2,000, 4,000 and 8,000 edges. The table gives the median of
+three samples after one warmup at 8,000 edges. All 200 runs reproduced
+the same geometry for each input. Check the fixed ports, crossings and
+bends after timing.
+
+| Elbow fixture | Time on `a63a9ea` | Time | Allocations | Reallocations | Requested (MiB) | Peak (MiB) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `aligned` | 111.43 ms | 102.09 ms | 64,065 | 16,132 | 31.33 | 13.08 |
+| `linked_triples` | 86.40 ms | 86.49 ms | 48,075 | 16,132 | 30.88 | 13.39 |
+| `blocked` | 88.47 ms | 88.80 ms | 48,090 | 16,149 | 43.93 | 18.81 |
+| `offset` | 87.83 ms | 87.69 ms | 48,078 | 16,148 | 42.40 | 18.44 |
+| `separate` | 85.87 ms | 85.74 ms | 48,067 | 16,132 | 30.33 | 12.84 |
+
+On `aligned`, allocations fell from 77,394 and requests from 32.57 MiB.
+Peak memory rose from 13.02 MiB. On `linked_triples`, requests fell
+from 32.10 MiB and peak memory from 13.75 MiB, with little change in
+elapsed time. The extra index lookup in `channel blocked` raised the
+instruction count from 30.65 to 31.54 million at 12,288 turns. The
+offset control stayed at 14.76 million.
 
 In `channel mixed`, 12,288 inner turns and one enclosing turn need
 only two gaps. The fixed order now fits the requested six units
 instead of dividing 64 units among 12,288 gaps. On `ece48ca` the
 same input took 921 µs, 14.93 million instructions, 12,300 allocations,
-2.6 MiB requested and 1.8 MiB peak. Joined triples also pay for the
-extra passes, up from 1.66 ms and 5.1 MiB requested. The dense
-control bypasses compaction and took 565 µs before the change.
+2.6 MiB requested and 1.8 MiB peak. The dense control bypasses
+compaction and took 565 µs before the change.
 
 The public `route-elbow-mixed` fixture alternates ties between high
 and low rows. After timing, check every port, the crossing count and

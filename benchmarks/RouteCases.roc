@@ -464,7 +464,25 @@ RouteCases := [].{
 		last = n.to_f64() * 40
 		positions = ids.join_map(
 			|i| {
-				(x, target) = if mixed {
+				(x, target) = if kind == "linked_triples" {
+					# One enclosing turn joins otherwise independent triples.
+					base = (i // 3).to_f64() * 160
+					if (i + 1 == n) (-40.F64, 2 * last) else match i % 3 {
+						0 => (base, base + 120)
+						1 => (base + 40, base + 80)
+						_ => (base + 80, base)
+					}
+				} else if kind == "blocked" or kind == "offset" {
+					# The second turn must follow every inner turn. Moving
+					# the last start off a shared row unblocks the merge.
+					if n < 4 {
+						crash "a blocked channel requires at least four turns"
+					}
+					row = i.to_f64() * 40
+					if (i == 0) (0.F64, 2 * last) else if (i == 1) (40.F64, last) else if i + 1 == n {
+						(last + (if (kind == "blocked") 40 else 20), 0.F64)
+					} else (row, 2 * last - 40 - row)
+				} else if mixed {
 					base = (i // 2).to_f64() * 120
 					if (i + 1 == n) (-40.F64, 2 * last) else match i % 4 {
 						0 => (base + 80, base)
@@ -542,6 +560,13 @@ RouteCases := [].{
 			# The last turn encloses all others. Each complete pair
 			# contributes one more inverted pair of ports.
 			n - 1 + (n - 1) // 2
+		} else if kind == "blocked" or kind == "offset" {
+			# Only the second turn and each of the inner turns
+			# keep their relative order on the two faces.
+			n * (n - 1) // 2 - (n - 3)
+		} else if kind == "linked_triples" and n > 0 {
+			inner = n - 1
+			inner + 3 * (inner // 3) + (if (inner % 3 == 2) 1 else 0)
 		} else if kind.starts_with("aligned") {
 			# All pairs within a triple are inverted. The last group
 			# contributes one crossing if it contains two turns.
@@ -947,7 +972,7 @@ expect {
 }
 
 expect {
-	for kind in ["nested", "shifted", "separate", "nested_rotated", "shifted_rotated", "separate_rotated", "mixed", "mixed_rotated"] {
+	for kind in ["nested", "shifted", "separate", "nested_rotated", "shifted_rotated", "separate_rotated", "mixed", "mixed_rotated", "linked_triples", "blocked", "offset"] {
 		input = RouteCases.elbows(kind, 16)
 		match Route.layout(input, RouteCases.elbow_settings) {
 			Ok(value) => RouteCases.check_elbows(kind, input, value.layout.routes)

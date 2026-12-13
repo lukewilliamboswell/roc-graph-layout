@@ -539,12 +539,27 @@ with no predecessor left can go next. Finding an ancestor proves a
 cycle of necessary constraints. With two bends per turning path and
 fixed ports, no track order can then meet both requirements.
 
-The number of pairs can be quadratic. Index starts by row in a segment
-tree and store the minimum and maximum destination ranks in each range.
-Check the exit row directly, then query the open span for a destination
-beyond the exit. Keep a turn in the index until it takes a track. Each
-query discovers a turn, finishes one or proves a cycle. For `k` turns
-left after the linear merge, this takes O(k log k) time and O(k) space.
+[RouteDependencies](package/RouteDependencies.roc) checks shared rows
+directly using the port index. A double crossing needs two turns in
+the same direction whose endpoints alternate. Test each direction
+in order of the lower endpoints, keeping a stack of upper endpoints.
+Pop every span that ends at or before the next start. If the new span
+extends past the top, the two spans alternate. Otherwise the new span
+nests inside every active span, since the stack ends in decreasing
+order. Each span enters and leaves the stack at most once.
+
+If neither direction has alternating endpoints, shared rows give
+all the necessary dependencies. Each turn has at most one predecessor
+and the traversal takes O(k) time for the `k` turns left by the merge.
+The edge-to-turn mapping is allocated at most once per drawing and
+can be reused because turns sharing a row lie in the same component.
+
+With alternating endpoints the number of pairs can be quadratic.
+Index starts by row in a segment tree and store the minimum and maximum
+destination ranks in each range. After checking the shared row, query
+the open span for a destination beyond the exit. Keep a turn in the
+index until it takes a track. Each query discovers a turn, finishes
+one or proves a cycle. This takes O(k log k) time and O(k) space.
 
 #### Breaking a cycle with one extra track
 
