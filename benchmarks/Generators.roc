@@ -1009,6 +1009,25 @@ Generators := [].{
 				"chords" => Line(point(i), point(n + (i * 37) % n))
 				_ => Line(point(i), point(n + i))
 			}
+		} else if name.starts_with("staggered_") {
+			# The two port columns move inwards by up to two units.
+			# Their vertical order stays fixed until the common strip.
+			j = if name == "staggered_shuffled" {
+				(i * 37) % n
+			} else {
+				i
+			}
+			k = if name == "staggered_reversed" {
+				n - 1 - j
+			} else {
+				(j * 17) % n
+			}
+			dx = if name == "staggered_aligned" {
+				0.F64
+			} else {
+				(j % 3).to_f64()
+			}
+			Line(Geom.point(dx, j.to_f64() * 4), Geom.point(6 * n.to_f64() - dx, k.to_f64() * 4))
 		} else if name == "diagonal_sparse" {
 			x = i.to_f64() * 4
 			Line(Geom.point(x, 0), Geom.point(x + 2, 2))
