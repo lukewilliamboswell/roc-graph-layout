@@ -339,7 +339,9 @@ function checkApproach(routes) {
     return;
   }
   hint.append(
-    count === 1 ? 'One arrowhead reaches the last turn.' : count + ' arrowheads reach the last turn.',
+    count === 1
+      ? 'One arrow has little room after its last turn.'
+      : count + ' arrows have little room after the last turn.',
   );
   if (st.c.layer_gap < 32) {
     hint.append(
@@ -461,6 +463,41 @@ function svg(tag, attrs, parent) {
   parent.append(e);
   return e;
 }
+// Keep the arrow inside the final leg. For adjacent arrivals at one
+// face, reserve a visible gap between the bases of the arrowheads.
+function arrowSizes(routes, edges) {
+  const faces = new Map();
+  const sizes = routes.map((r, i) => {
+    const p = r.Polyline || r.Line;
+    if (!p || p.length < 2) return { depth: arrowSize, span: arrowSize };
+    const [b, c] = p.slice(-2);
+    const dx = c.x - b.x,
+      dy = c.y - b.y;
+    if ((dx === 0) !== (dy === 0)) {
+      const face = [edges[i].to, Math.sign(dx), Math.sign(dy)].join('/');
+      if (!faces.has(face)) faces.set(face, []);
+      faces.get(face).push({ i, at: dx === 0 ? c.x : c.y });
+    }
+    const a = p.at(-3);
+    const turn = !a || (b.x - a.x) * dy !== (b.y - a.y) * dx;
+    const length = Math.hypot(dx, dy);
+    const depth = turn && length > 0 ? Math.min(arrowSize, length * 0.75) : arrowSize;
+    return { depth, span: depth };
+  });
+  for (const ends of faces.values()) {
+    ends.sort((a, b) => a.at - b.at);
+    for (let i = 1; i < ends.length; i++) {
+      const a = ends[i - 1],
+        b = ends[i],
+        gap = b.at - a.at;
+      if (gap <= 0) continue;
+      const size = Math.max(3, gap * 0.78);
+      sizes[a.i].span = Math.min(sizes[a.i].span, size);
+      sizes[b.i].span = Math.min(sizes[b.i].span, size);
+    }
+  }
+  return sizes;
+}
 function paint(
   box,
   drawing,
@@ -537,6 +574,7 @@ function paint(
       );
     });
   }
+  const sizes = directed ? arrowSizes(d.routes, edges) : [];
   const affected = new Set();
   const pt = (p) => p.x + ',' + p.y;
   d.routes.forEach((route, i) => {
@@ -562,32 +600,25 @@ function paint(
     };
     if (directed) {
       let id = prefix + 'arrow' + color;
-      if (mode === 'Compound' && route.Polyline && route.Polyline.length > 2) {
-        const [a, b, c] = route.Polyline.slice(-3);
-        const length = Math.hypot(c.x - b.x, c.y - b.y);
-        if (
-          (b.x - a.x) * (c.y - b.y) !== (b.y - a.y) * (c.x - b.x) &&
-          length > 0 &&
-          length < arrowSize + 2
-        ) {
-          const size = length * 0.75;
-          id = prefix + 'short-arrow-' + i;
-          const marker = svg(
-            'marker',
-            {
-              id,
-              refX: 8,
-              refY: 4,
-              viewBox: '0 0 8 8',
-              markerWidth: size,
-              markerHeight: size,
-              orient: 'auto',
-              markerUnits: 'userSpaceOnUse',
-            },
-            defs,
-          );
-          svg('path', { d: 'M0 0 L8 4 L0 8 Z', fill: colors[color] }, marker);
-        }
+      const { depth, span } = sizes[i];
+      if (span < arrowSize) {
+        id = prefix + 'short-arrow-' + i;
+        const marker = svg(
+          'marker',
+          {
+            id,
+            refX: 8,
+            refY: 4,
+            viewBox: '0 0 8 8',
+            markerWidth: Math.min(depth, span * 1.65),
+            markerHeight: span,
+            preserveAspectRatio: 'none',
+            orient: 'auto',
+            markerUnits: 'userSpaceOnUse',
+          },
+          defs,
+        );
+        svg('path', { d: 'M0 0 L8 4 L0 8 Z', fill: colors[color] }, marker);
       }
       attrs['marker-end'] = 'url(#' + id + ')';
     }

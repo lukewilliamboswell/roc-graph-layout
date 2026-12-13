@@ -55,6 +55,68 @@ try {
         .evaluate((el) => getComputedStyle(el).gridTemplateColumns.split(' ').length),
       4,
     );
+    // Crossing counts alone miss T-junctions and collinear overlaps.
+    // Check every pair of segments in the five reported small graphs.
+    for (const [seed, budget] of [
+      [3, 20],
+      [7, 19],
+      [9, 20],
+      [20, 12],
+      [23, 12],
+    ]) {
+      await page.goto(base + '#case/v1/' + seed);
+      await page.waitForFunction(
+        (n) =>
+          document.querySelector('#title').textContent === 'Seed ' + n &&
+          document.querySelector('#graph'),
+        seed,
+      );
+      const { routes } = JSON.parse(await drawing());
+      const stats = await page.locator('#stats b').allTextContents();
+      assert.equal(stats[0], '0');
+      assert.ok(+stats[1] <= budget);
+      assert.equal(stats[2], '0');
+      const markers = await page.locator('#graph path[marker-end]').evaluateAll((paths) =>
+        paths.map((path) => {
+          const marker = document.getElementById(path.getAttribute('marker-end').slice(5, -1));
+          return { depth: marker.markerWidth.baseVal.value, span: marker.markerHeight.baseVal.value };
+        }),
+      );
+      assert.equal(markers.length, routes.length);
+      const segments = [];
+      const tips = [];
+      for (const [edge, route] of routes.entries()) {
+        const points = route.Polyline || route.Line;
+        const tip = points.at(-1),
+          prev = points.at(-2);
+        assert.ok(markers[edge].depth < Math.hypot(tip.x - prev.x, tip.y - prev.y));
+        for (const other of tips)
+          assert.ok(
+            Math.hypot(other.x - tip.x, other.y - tip.y) > (other.span + markers[edge].span) / 2,
+          );
+        tips.push({ ...tip, span: markers[edge].span });
+        for (let j = 1; j < points.length; j++) {
+          const a = points[j - 1],
+            b = points[j];
+          assert.notEqual(a.x === b.x, a.y === b.y);
+          const box = {
+            edge,
+            x1: Math.min(a.x, b.x),
+            x2: Math.max(a.x, b.x),
+            y1: Math.min(a.y, b.y),
+            y2: Math.max(a.y, b.y),
+          };
+          for (const s of segments)
+            if (s.edge !== edge)
+              assert.ok(
+                s.x2 < box.x1 || s.x1 > box.x2 || s.y2 < box.y1 || s.y1 > box.y2,
+                'seed ' + seed + ' routes ' + s.edge + ' and ' + edge + ' touch',
+              );
+          segments.push(box);
+        }
+      }
+    }
+    await page.goto(grid);
     const target = page.locator('.tile').nth(121);
     await target.locator('button').click();
     await page.click('#filter');
