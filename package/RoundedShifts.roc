@@ -7,9 +7,6 @@ RoundedShifts :: {}.{
 	# the interval) is h. Within one period of 2q it rises by q at
 	# thresholds a and b. These can coincide when ties round to even.
 	# The next interval begins at end.
-	Step : { h : I64, q : I64, a : I64, b : I64, end : I64 }
-
-	apply : Step, I64 -> I64
 	apply = |s, x| {
 		m = s.q * 2
 		r = x.bitwise_and(m - 1)
@@ -25,7 +22,6 @@ RoundedShifts :: {}.{
 	}
 	# First input whose image is at least y. Invert a composition by
 	# passing this threshold through its two parts in reverse order.
-	lower : Step, I64 -> I64
 	lower = |s, y| {
 		d = y - 1 - s.h
 		d.bitwise_and(0 - 2 * s.q) + (
@@ -36,7 +32,6 @@ RoundedShifts :: {}.{
 	}
 	# Round x + d to spacing q. A half step belongs to the even
 	# neighbor, so alternating thresholds include or exclude the tie.
-	single : I64, I64, I64 -> Step
 	single = |d, q, end| {
 		if q == 1 {
 			return { h: d, q, a: 1, b: 2, end }
@@ -58,7 +53,6 @@ RoundedShifts :: {}.{
 	# The coarser grid determines the period. Both translations commute
 	# with adding 2q. Within that period, passing through the coarser
 	# rounding leaves at most two jumps, each a multiple of q.
-	join : Step, Step, I64 -> Step
 	join = |left, right, end| {
 		q = left.q.max(right.q)
 		h = RoundedShifts.apply(right, left.h)
@@ -74,34 +68,50 @@ RoundedShifts :: {}.{
 		if n == 0 or n >= 1099511627776 or power < 60 or power > 2044 {
 			return None
 		}
-		# Scale the largest gap into [2^59, 2^60). Keep the unit
-		# normal and allow sums up to 2^61 without overflow.
-		scale = F64.from_bits((2105 - power).shl_wrap(52))
-		var $prefix = 0.I64
-		var $low = 0.I64
-		var $high = 0.I64
-		var $bits = 0.I64
+		# The exponent bias is 1023. Multiplying by 2^(59 + 1023 - power)
+		# puts the largest gap in [2^59, 2^60). If a shift needs
+		# finer units, try again with 51 extra bits. Both the scale
+		# and its reciprocal must be normal floating-point numbers.
+		narrow = RoundedShifts.evaluate(gaps, F64.from_bits((2105 - power).shl_wrap(52)), 256.I64, |v| v.to_i64_wrap())
+		match narrow {
+			Some(_) => narrow
+			None if power >= 111 => RoundedShifts.evaluate(gaps, F64.from_bits((2156 - power).shl_wrap(52)), (1.I128).shl_wrap(59), |v| v.to_i128_wrap())
+			None => None
+		}
+	}
+
+	evaluate = |gaps, scale, coarse, integer| {
+		n = gaps.len()
+		width = 9007199254740992
+		limit = coarse * width * 2
+		# Up to twice this bound, the coarsest spacing is
+		# 2^8 units for I64 or 2^59 for I128.
+		bound = limit / 4
+		var $prefix = 0
+		var $low = 0
+		var $high = 0
+		var $bits = integer(0.F64)
 		var $items = List.with_capacity(n)
 		for gap in gaps {
 			v = gap * scale
-			if !(v.abs() <= 1152921504606846976.F64 and v.to_i64_wrap().to_f64() == v and v / scale == gap) {
+			if !(v.abs() <= bound.to_f64() and integer(v).to_f64() == v and v / scale == gap) {
 				return None
 			}
-			d = v.to_i64_wrap()
-			# Bound every contiguous sum by the prefix range. Even
-			# 2^40 additions with 128 units of error each leave all
-			# sums below 2^61, where the largest spacing is 256.
+			d = integer(v)
+			# The prefix range bounds every contiguous sum. Reserve
+			# half the bound for rounding errors. At most 2^40 steps
+			# each contribute at most half the coarsest spacing.
 			$prefix = $prefix + d
 			$low = $low.min($prefix)
 			$high = $high.max($prefix)
-			if $high - $low > 1729382256910270464 {
+			if $high - $low > bound + bound / 2 {
 				return None
 			}
 			$items = $items.append({ value: d, index: $items.len() })
 			$bits = $bits.bitwise_or(d)
 		}
 		# Multiples of the coarsest step always add exactly.
-		if $bits.bitwise_and(255) == 0 {
+		if $bits.bitwise_and(coarse - 1) == 0 {
 			var $totals = List.repeat(0.F64, n)
 			var $total = 0.F64
 			for j in 0..<n {
@@ -115,8 +125,7 @@ RoundedShifts :: {}.{
 		# ordered by value and its translation intervals ordered by end.
 		# The first run never receives earlier sums and needs no map.
 		unit = $bits.bitwise_and(0 - $bits)
-		limit = 4611686018427387904.I64
-		width = 9007199254740992.I64
+
 		var $maps = List.with_capacity(512)
 		var $next = List.with_capacity(512)
 		var $scratch = List.with_capacity(n)
@@ -127,13 +136,13 @@ RoundedShifts :: {}.{
 			d = source.value
 			# Outside ±2^53 the spacing doubles at each power of
 			# two. Collapse the exact middle into one interval.
-			var $q = 256.I64
+			var $q = coarse
 			while $q > unit {
 				$maps = $maps.append(RoundedShifts.single(d, $q, 0 - ($q / 2) * width - d))
 				$q = $q / 2
 			}
-			while $q <= 256 {
-				end = if $q == 256 {
+			while $q <= coarse {
+				end = if $q == coarse {
 					limit
 				} else $q * width - d
 				$maps = $maps.append(
@@ -194,7 +203,7 @@ RoundedShifts :: {}.{
 					var $x = first
 					var $y = second
 					var $start = 0 - limit
-					var $last = { q: 0.I64, a: 0.I64, b: 0.I64, h: 0.I64, end: 0.I64 }
+					var $last = { q: 0, a: 0, b: 0, h: 0, end: 0 }
 					while $x < second {
 						left = $maps.get($x) ?? crash "left"
 						right = $maps.get($y) ?? crash "right"
@@ -281,4 +290,15 @@ expect {
 			}
 		},
 	)
+}
+
+## An increment of 2^-80 disappears when added to one, but
+## survives when added after one and minus one cancel.
+expect {
+	tiny = F64.from_bits((943.U64).shl_wrap(52))
+	steps = [1.F64, tiny, -1, tiny]
+	match RoundedShifts.sums(steps, 1) {
+		None => False
+		Some(sums) => sums == [tiny, -1, -1, tiny]
+	}
 }

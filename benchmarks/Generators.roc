@@ -724,6 +724,9 @@ Generators := [].{
 					j.to_f64() / 10
 				} else if shape == "inward_falling" {
 					(n - j).to_f64() / 10
+				} else if shape == "inward_ulps" {
+					r = j.times_wrap(6364136223846793005).plus_wrap(1442695040888963407).shr_zf_wrap(11)
+					F64.from_bits(((1016 + r % 9).shl_wrap(52)).plus_wrap(r % 9).minus_wrap(4))
 				} else if shape == "inward_binary" {
 					(j.times_wrap(11400714819323198485) % 523 + 1).to_f64() / 8192
 				} else if shape == "inward_fine" {
@@ -756,7 +759,7 @@ Generators := [].{
 		# the center. Tied positions can leave most leaves untouched.
 		move_all = match shape {
 			"inward_aligned" | "inward_reverse" | "inward_zigzag" | "inward_turns" => True
-			"inward_decimals" | "inward_binary" | "inward_fine" => True
+			"inward_decimals" | "inward_binary" | "inward_fine" | "inward_ulps" => True
 			_ => False
 		}
 		hints = ids.map(

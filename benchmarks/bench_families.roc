@@ -138,6 +138,7 @@ target = Star.suite([
 	projection("inward_binary"),
 	projection("inward_decimals"),
 	projection("inward_fine"),
+	projection("inward_ulps"),
 	projection("inward_rising"),
 	projection("inward_falling"),
 	projection("inward_irregular"),
