@@ -1734,8 +1734,8 @@ RouteInternals :: {}.{
 
 	## Flexible group portals become fixed ones, spread along their side in
 	## order of the edges' endpoints.
-	resolve_group_attachments : Route.Input, Route.Settings, GroupIndex -> List(Route.GroupAttachmentRule)
-	resolve_group_attachments = |input, settings, ancestry| {
+	resolve_group_attachments : Route.Input, Route.Settings, GroupIndex, { from : List(Terminal), to : List(Terminal) } -> List(Route.GroupAttachmentRule)
+	resolve_group_attachments = |input, settings, ancestry, selected| {
 		if input.groups.is_empty() {
 			return []
 		}
@@ -1784,7 +1784,35 @@ RouteInternals :: {}.{
 							Top | Bottom => rect.width
 							Left | Right => rect.height
 						}
-						RouteInternals.flex_offset_at(place.count, place.rank, length, settings.edge_gap)
+						# A lone crossing on a chosen side can follow the
+						# inner port straight through the boundary. Keep
+						# the usual spacing near corners and between ports.
+						fallback = RouteInternals.flex_offset_at(place.count, place.rank, length, settings.edge_gap)
+						match use.authored {
+							On(side) if place.count == 1 and length > 0 => {
+								edge = input.graph.edges.get(use.edge) ?? crash "missing crossing edge"
+								inside_port = if RouteInternals.contains_node(ancestry, use.group, edge.from) {
+									selected.from.get(use.edge)
+								} else {
+									selected.to.get(use.edge)
+								}
+								start = match side {
+									Top | Bottom => rect.x
+									Left | Right => rect.y
+								}
+								match inside_port {
+									Ok(port) if port.side == side => {
+										along = RouteInternals.coordinate_on(port.point, side) - start
+										if along >= settings.edge_gap and along <= length - settings.edge_gap {
+											along / length
+										}
+										else fallback
+									}
+									_ => fallback
+								}
+							}
+							_ => fallback
+						}
 					}
 				}
 				{ edge: use.edge, group: use.group, attachment: Fixed({ side: use.side, offset }) }
@@ -1865,7 +1893,10 @@ RouteInternals :: {}.{
 
 	## Everything routing reads about the resolved input, computed once.
 	context : Route.Input, Route.Settings, GroupIndex -> Context
-	context = |input, settings, ancestry| {
+	context = |input, settings, ancestry| RouteInternals.with_terminals(input, settings, ancestry, RouteInternals.terminals(input))
+
+	with_terminals : Route.Input, Route.Settings, GroupIndex, { from : List(Terminal), to : List(Terminal) } -> Context
+	with_terminals = |input, settings, ancestry, selected| {
 		node_boxes = RouteInternals.node_bounds(input, settings)
 		group_boxes = RouteInternals.group_bounds(input, settings)
 		obstacles = RouteIndex.boxes(node_boxes.concat(group_boxes))
@@ -1881,7 +1912,6 @@ RouteInternals :: {}.{
 		}
 		waypoint_rules = RouteInternals.first_in_slot(edge_count, input.waypoints, |rule| rule.edge)
 		guide_rules = RouteInternals.first_in_slot(edge_count, input.guides, |rule| rule.edge)
-		selected = RouteInternals.terminals(input)
 		{
 			input,
 			settings,
@@ -3559,12 +3589,10 @@ RouteInternals :: {}.{
 	prepare = |original, settings| {
 		ancestry = RouteInternals.index_groups(original)
 		selected = RouteInternals.terminals(original)
-		input = {
-			..original,
-			attachments: RouteInternals.resolve_node_attachments(original, settings, selected),
-			group_attachments: RouteInternals.resolve_group_attachments(original, settings, ancestry),
-		}
-		RouteInternals.context(input, settings, ancestry)
+		nodes = { ..original, attachments: RouteInternals.resolve_node_attachments(original, settings, selected) }
+		resolved = RouteInternals.terminals(nodes)
+		input = { ..nodes, group_attachments: RouteInternals.resolve_group_attachments(nodes, settings, ancestry, resolved) }
+		RouteInternals.with_terminals(input, settings, ancestry, resolved)
 	}
 
 	## The length from `low` to `high`, rounded up where needed so that
@@ -3781,7 +3809,9 @@ RouteInternals :: {}.{
 ## for preferred positions the router may discard to avoid obstacles,
 ## reversals or self-intersections. A route entering or leaving a group
 ## passes through a port on its boundary. A group attachment selects
-## that port. The router reduces the gap between ports on a short side.
+## that port. A lone crossing on a side chosen with `On` can line up
+## with the node port inside it. Use `Fixed` to set the crossing exactly.
+## The router reduces the gap between ports on a short side.
 ##
 ## Clearance is a goal. Overlapping boxes, fixed ports, mandatory waypoints
 ## or the search limit can leave a route that touches or crosses an obstacle.
@@ -4809,4 +4839,35 @@ expect {
 	path = row.concat(row.rev())
 	expected = stops.rev().concat(stops.drop_first(1))
 	RouteInternals.simplify_preserving(path, stops) == expected
+}
+
+## A branch root can sit off center in its group. Enter above that
+## node without taking a second pair of turns just inside the box.
+expect {
+	base = {
+		..Route.default_input,
+		graph: { nodes: List.repeat({ width: 40, height: 20 }, 2), edges: [{ from: 0, to: 1 }] },
+		positions: [{ x: 20, y: 0 }, { x: 80, y: 150 }],
+		groups: [{ rect: { x: 0, y: 100, width: 120, height: 100 }, parent: Root }],
+		memberships: [{ node: 1, group: 0 }],
+		attachments: [{ edge: 0, endpoint: To, attachment: Fixed({ side: Top, offset: 0.5 }) }],
+	}
+	[On(Top), Fixed({ side: Top, offset: 0.5 })].all(
+		|attachment| {
+			input = { ..base, group_attachments: [{ edge: 0, group: 0, attachment }] }
+			match Route.layout(input, Route.default_settings) {
+				Ok(value) => {
+					end = value.attachments.first() ?? crash "one attachment"
+					crossing = (value.group_crossings.first() ?? []).first() ?? crash "one crossing"
+					leg = RouteInternals.route_points(value.layout.routes.first() ?? crash "one edge")
+					if attachment == On(Top) {
+						crossing.point.x == end.to.point.x and leg.len() <= 5
+					} else {
+						crossing.point.x == end.to.point.x - 20
+					}
+				}
+				Err(_) => False
+			}
+		},
+	)
 }
