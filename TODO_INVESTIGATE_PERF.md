@@ -1419,6 +1419,45 @@ still has 16 bends and zero crossings. The two incoming edges use
 separate ports. The route quality target varies clearance, spread
 and direction and checks both default and explicit settings.
 
+### Removing a pair of crossings
+
+Compare [the turn order step](design.md#removing-two-crossings-together)
+with `2978cd0` on Routing v1 seeds 1 through 4,096. Each changed
+drawing lost exactly two crossings. Checking every pair of segments
+found no new contacts or box hits. The ports, lengths and bend counts
+stayed the same. All 2,048 sparse controls matched byte for byte.
+
+| Ordering | Crossings | Drawings with crossings | Pairs crossing twice |
+| --- | ---: | ---: | ---: |
+| Sweeps | 415 → 381 | 215 → 204 | 59 → 42 |
+| Crossing search | 357 → 321 | 177 → 166 | 61 → 43 |
+
+The layer order alone cannot predict the final crossing count.
+With Crossing search, seeds 1302, 2862, 3351 and 3975 each dropped
+from three crossings to one. On 939 and 3050, Sweeps now has four
+crossings and Crossing search has five.
+
+Run [the channel benchmarks](package/bench_channel.roc) at six sizes
+from 256 to 8,192 pairs. In the ordered control, the sweep runs but
+no pair needs a swap. All four workloads passed the linear instruction
+limit. These are native Roc 0.1.0 medians at 8,192 pairs.
+
+| Turns | Million instructions | ms | Calls | Requested MiB | Peak MiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Ordered | 58.93 | 4.91 | 18 | 17.6 | 8.6 |
+| Staggered | 124.43 | 10.14 | 8,221 | 24.1 | 10.1 |
+| Reversed | 124.36 | 10.18 | 8,221 | 24.1 | 10.1 |
+| Equal coordinates | 106.75 | 8.24 | 8,220 | 21.6 | 8.4 |
+
+On `route shared_port`, instructions rose from 151, 308 and 643
+million to 178, 363 and 732 million at 2,000, 4,000 and 8,000 edges.
+At 8,000 edges, time rose from 61.19 to 69.07 ms and requested
+memory from 68.7 to 90.4 MiB. Reserving space for tracks avoided
+another 11 MiB of requests. Calls held near 188,000 and peak memory
+at 17.5 MiB. Without refinement the control stayed near 370 million
+instructions and 61.9 MiB requested. A shared segment alone can
+trigger the sweep even when no turns can exchange places.
+
 ### Separating path choice from approach spacing
 
 Compare the playground's second attempt at wider clearance with the

@@ -95,10 +95,10 @@ It reports the seed, edge indices and crossing coordinates if another
 pair starts crossing twice or any pair crosses a third time.
 
 To see how ordering affects finished paths, try **Crossing search** on
-seeds 1302, 2862, 3351 and 3975. Each has a pair of edges that share
-a node and can cross twice after the layer order improves. The test
-checks these drawings with both orderings and allows the double
-crossing to disappear.
+seeds 1302, 2862, 3351 and 3975. Each drawing has two crossings
+with **Sweeps** and one with **Crossing search**. Check both orderings.
+Two edges that share a node can cross twice if their turns are in
+the wrong order. The test rejects that extra pair of crossings.
 
 To check crowded lanes, the test counts parallel segments on different
 edges that run alongside each other for at least two units. It reports

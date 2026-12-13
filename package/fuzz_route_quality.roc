@@ -8,12 +8,14 @@ import RouteApproach
 import RouteChannel
 import RouteNeighbors
 import RouteSeparation
+import RouteUncross
 
 ## Measure the finished drawing, including port assignment, lane separation
 ## and refinement. These small scenes have known solutions. Different paths
 ## can meet the same length, bend and clearance requirements.
 target = Fuzz.target_with({
 	examples: [
+		Fuzz.example({ name: "two crossings between staggered turns", revision: "1", make: || [6, 0, 80, 0] }),
 		Fuzz.example({ name: "three tight gaps sharing the room after an arrow request", revision: "1", make: || [7, 0, 0, 0, 2] }),
 		Fuzz.example({ name: "approaches pushing in opposite directions", revision: "1", make: || [15, 24, 0, 1, 2, 3, 4, 5, 6, 7] }),
 		Fuzz.example({ name: "mixed turns across one channel", revision: "1", make: || [12, 6, 5, 2, 1, 7, 4, 3, 0] }),
@@ -90,6 +92,9 @@ test = |bytes| {
 	}
 	if (bytes.first() ?? 0) >= 192 {
 		check_walls(a, bytes.drop_first(2))
+	}
+	if (bytes.first() ?? 0) % 16 == 6 {
+		check_uncross({ flags: a, extra: b, offset: bytes.get(3) ?? 0 })
 	}
 	if (bytes.first() ?? 0) % 16 == 7 {
 		check_chain_gap({
@@ -374,6 +379,66 @@ expect {
 ## track a fraction beyond the upper wall.
 expect {
 	check_contacts({ flags: 185, size: 12, left: 254, right: 1 })
+	True
+}
+
+# A's exit crosses B's turn and B's entrance crosses A's turn.
+# Swapping their track order removes both crossings. Any placement
+# between the ports with that order keeps the original path lengths.
+check_uncross : { flags : U8, extra : U8, offset : U8 } -> {}
+check_uncross = |{ flags, extra, offset }| {
+	transpose = flags % 2 == 1
+	sx = if (flags % 4 < 2) 1.F64 else -1.F64
+	sy = if (flags % 8 < 4) 1.F64 else -1.F64
+	point = |{ x, y }| if (transpose) Geom.point(sy * y, sx * x) else Geom.point(sx * x, sy * y)
+	width = 60 + extra.to_f64() / 2
+	step = 20 + offset.to_f64() / 4
+	track = 20 + extra.to_f64() / 8
+	path = |{ row, x }| Polyline([
+		point({ x: 0, y: row }),
+		point({ x, y: row }),
+		point({ x, y: row + 2 * step }),
+		point({ x: width, y: row + 2 * step }),
+	])
+	a = path({ row: 0, x: track })
+	b = path({ row: step, x: width - track })
+	swap = flags % 16 >= 8
+	before = if (swap) [b, a] else [a, b]
+	input = {
+		positions: [
+			point({ x: -5, y: 0 }),
+			point({ x: -5, y: step }),
+			point({ x: width + 5, y: 2 * step }),
+			point({ x: width + 5, y: 3 * step }),
+		],
+		nodes: List.repeat({ width: 10, height: 10 }, 4),
+		spacing: { obstacle_gap: 8, edge_gap: 6 },
+	}
+	after = RouteUncross.place(before, input)
+	if Metrics.crossings(before) != 2 or Metrics.crossings(after) != 0 or after.len() != 2 or after != RouteUncross.place(before, input) {
+		crash "expected a repeatable placement without either crossing"
+	}
+	turn = |row| {
+		index = if ((row == 0) == swap) 1.U64 else 0
+		route = after.get(index) ?? crash "missing route"
+		bend = points_of(route).get(1) ?? crash "missing turn"
+		x = sx * (if (transpose) bend.y else bend.x)
+		if x < 14 or width - x < 14 or route != path({ row, x }) {
+			crash "uncrossing changed a port, row, clearance or path length"
+		}
+		x
+	}
+	if turn(0) - turn(step) < 6 {
+		crash "uncrossing left the staggered turns too close"
+	}
+	{}
+}
+
+## Reflect both axes, transpose the drawing and vary the edge order.
+expect {
+	for flags in 0.U8..<16 {
+		check_uncross({ flags, extra: 80, offset: 0 })
+	}
 	True
 }
 

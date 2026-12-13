@@ -4,6 +4,7 @@ import star.Bench
 import star.Star
 import star.Target
 import RouteApproach
+import RouteUncross
 import RouteChannel
 import RouteNeighbors
 import RouteSeparation
@@ -39,6 +40,10 @@ target = Star.suite([
 	spacing(Limited),
 	spacing(Full),
 	spacing(Disjoint),
+	uncross(Ordered),
+	uncross(Staggered),
+	uncross(Reverse),
+	uncross(Tied),
 ])
 
 Shape : [Separate, Connected, Dense, Exchanged, Chain, Interleaved, Cycle, Joined, Mirrored, Enclosed, Mixed, Blocked, Offset]
@@ -368,3 +373,43 @@ expect {
 	}
 	True
 }
+
+# Two paths in each independent opening. Ordered has the same
+# spans without crossings. Tied repeats the same x coordinates
+# on distinct rows. Reverse supplies the openings in reverse order.
+Turns : [Ordered, Staggered, Reverse, Tied]
+
+uncross : Turns -> Target
+uncross = |shape| Bench.workload({
+	name: match shape {
+		Ordered => "uncross ordered"
+		Staggered => "uncross staggered"
+		Reverse => "uncross reverse"
+		Tied => "uncross equal coordinates"
+	},
+	max_growth: Linear,
+	cases: [256.U64, 512, 1024, 2048, 4096, 8192],
+	setup: |n| {
+		var $routes = List.with_capacity(2 * n)
+		for i in 0..<n {
+			x = if (shape == Tied) 0.F64 else i.to_f64() * 160
+			y = if (shape == Tied) i.to_f64() * 100 else 0.F64
+			turn = |{ row, offset }| Polyline([Geom.point(x, row), Geom.point(x + offset, row), Geom.point(x + offset, row + 40), Geom.point(x + 100, row + 40)])
+			$routes = $routes.append(turn({ row: y, offset: if (shape == Ordered) 70 else 30 }))
+			$routes = $routes.append(turn({ row: y + 20, offset: if (shape == Ordered) 30 else 70 }))
+		}
+		if (shape == Reverse) $routes.rev() else $routes
+	},
+	run: |routes| {
+		result = RouteUncross.place(routes, { nodes: [], positions: [], spacing: { edge_gap: 6, obstacle_gap: 8 } })
+		if result.is_empty() {
+			return 0.F64
+		}
+		first = if (shape == Reverse) result.len() - 1 else 0
+		second = if (shape == Reverse) result.len() - 2 else 1
+		match (result.get(first), result.get(second)) {
+			(Ok(Polyline([_, a, _, _])), Ok(Polyline([_, b, _, _]))) if a.x - b.x >= 6 => a.x - b.x
+			_ => crash "missing separated tracks"
+		}
+	},
+})

@@ -9,6 +9,7 @@ import RouteIndex
 import RouteLanes
 import RoutePorts
 import RouteSort
+import RouteUncross
 
 ## Internal implementation for the placement-independent orthogonal router.
 RouteInternals :: {}.{
@@ -3249,12 +3250,13 @@ RouteInternals :: {}.{
 	## Visit edges in alternating order and keep only strict improvements.
 	## Revisit crossings, shared legs and group portals when another move
 	## could have changed the choice of path.
-	refine_routes : Context, List(Rank), List(Fans), List(Geom.Route), RouteIndex.Segments -> { routes : List(Geom.Route), segments : RouteIndex.Segments }
+	refine_routes : Context, List(Rank), List(Fans), List(Geom.Route), RouteIndex.Segments -> { routes : List(Geom.Route), segments : RouteIndex.Segments, conflict : Bool }
 	refine_routes = |ctx, ranks, fan_table, routes, segments| {
 		edge_count = ctx.input.graph.edges.len()
 		var $routes = routes
 		var $segments = segments
 		var $sweep = 0
+		var $conflict = False
 		tracking = match segments.mode {
 			Cells(_) => ctx.settings.max_sweeps > 1
 			Hierarchy => False
@@ -3298,6 +3300,7 @@ RouteInternals :: {}.{
 				}
 				affected = !fixed_track and !skip and (!(ctx.portals.get(edge_index) ?? []).is_empty() or RouteInternals.has_conflict(old, $segments, edge_index, ctx.settings))
 				if affected {
+					$conflict = True
 					choice = RouteInternals.route_one(ctx, edge_index, edge, ranks.get(edge_index) ?? { rank: 0, count: 1 }, fan_table.get(edge_index) ?? { from: { rank: 0.U64, count: 1.U64 }, to: { rank: 0.U64, count: 1.U64 } }, { segments: $segments, excluded: edge_index }, True, Refine(old))
 					candidate = choice.route
 					var $accepted = False
@@ -3336,7 +3339,7 @@ RouteInternals :: {}.{
 				$sweep = $sweep + 1
 			}
 		}
-		{ routes: $routes, segments: $segments }
+		{ routes: $routes, segments: $segments, conflict: $conflict }
 	}
 
 	## Every segment of every route, in route order.
@@ -4053,7 +4056,11 @@ RouteInternals :: {}.{
 		# Shared trunks, group crossings and mandatory waypoints have
 		# additional fixed coordinates outside the individual polylines.
 		raw_routes = if input.groups.is_empty() and input.shared_ends.is_empty() and input.waypoints.is_empty() and settings.edge_gap > 0 {
-			RouteApproach.space(settled, { positions: input.positions, nodes: input.graph.nodes, spacing: { obstacle_gap: settings.obstacle_gap, edge_gap: settings.edge_gap }, ties })
+			scene = { positions: input.positions, nodes: input.graph.nodes, spacing: { obstacle_gap: settings.obstacle_gap, edge_gap: settings.edge_gap } }
+			spaced = RouteApproach.space(settled, { positions: scene.positions, nodes: scene.nodes, spacing: scene.spacing, ties })
+			if refined.conflict {
+				RouteUncross.place(spaced, scene)
+			} else spaced
 		} else settled
 		label_routes = input.shared_ends.fold_with_index(
 			raw_routes,
@@ -4250,9 +4257,9 @@ Route :: {}.{
 	## ports, parallel tracks can move together into an opening. A narrow
 	## opening can reduce the spacing. Without groups, shared ends or
 	## waypoints, the router also tries to leave one lane beyond the
-	## obstacle gap before the first and last turns. Nearby segments
-	## keep their order. A box or a parallel lane can limit how far
-	## a turn moves even when the rest of the path is clear.
+	## obstacle gap before the first and last turns. A box or a
+	## parallel lane can limit how far a turn moves even when the
+	## rest of the path is clear.
 	## Increase `bend_penalty` to favor fewer turns. A detour between
 	## ports counts the turns where it joins the port segments.
 	## Increase `shared_path_penalty` to discourage shared paths.
@@ -4261,9 +4268,11 @@ Route :: {}.{
 	## `max_sweeps` limits passes that reconsider one path at a time.
 	## A replacement must reduce crossings or, on a tie, improve shared
 	## length, bend count or total length, in that order. A zero penalty
-	## skips the corresponding comparison. A pass can miss improvements
-	## that require changing several paths together. Zero skips these
-	## passes. Lane spacing and straightening still run afterwards.
+	## skips the corresponding comparison. If a pass finds a conflict,
+	## the router can also slide two turns together to remove a pair
+	## of crossings. This needs a positive `edge_gap` and a drawing
+	## without groups, shared ends or waypoints. Set `max_sweeps` to zero
+	## to skip both steps. Lane spacing and straightening still run.
 	Settings : { obstacle_gap : F64, bend_penalty : F64, shared_path_penalty : F64, edge_gap : F64, max_sweeps : U64 }
 	SelectedAttachment : { point : Geom.Point, side : Side }
 	EdgeAttachments : { from : SelectedAttachment, to : SelectedAttachment }

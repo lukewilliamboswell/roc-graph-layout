@@ -404,7 +404,7 @@ of Mermaid syntax and font measurement.
 A crossing count cannot detect two connectors drawn on top of one
 another. Test path choice, track order and spacing separately. This
 division follows Wybrow, Marriott and Stuckey’s
-[Orthogonal Connector Routing](https://people.eng.unimelb.edu.au/pstuckey/papers/gd09.pdf).
+[Orthogonal Connector Routing](https://users.monash.edu/~mwybrow/papers/wybrow-gd-2009.pdf).
 Their optimality result concerns a single connector and a cost that
 increases with length and bends. Here the router also considers prior
 edges, soft guides and a bounded search region. A sweep can improve the
@@ -471,11 +471,43 @@ crossings can enclose a region called a lens. The swap and reroute
 operations in [Simple Topological Drawings of k-Planar Graphs](https://par.nsf.gov/servlets/purl/10253548#page=3)
 explain how to remove a lens when the curves can move freely.
 Orthogonal connectors must also clear the boxes and meet fixed ports.
-Check whether moving the intervening segments together can remove both
-crossings. Preserve the order of the other tracks, check every changed
-leg against obstacles and compare the result with all other paths.
-The [playground test](playground/test_routing.mjs) identifies the two
-edges by index so distinct parallel edges remain distinguishable.
+
+### Removing two crossings together
+
+[RouteUncross](package/RouteUncross.roc) handles a lens between two
+neighboring turns. Read each path from left to right. Suppose their
+vertical legs are A then B, and their four rows alternate in the
+order A, B, A, B. If each inner horizontal leg extends past the
+other vertical leg, each cuts the other path once. Put B to the left of A and
+both crossings disappear. Each path trades length between its two
+horizontal legs, keeping its ports, total length and bend count.
+Reflect the rows for the opposite slope and exchange axes for
+horizontal tracks.
+
+Keep the walls and ports fixed. Link nearby tracks in coordinate
+order using [the span sweep](package/RouteNeighbors.roc). Each
+omitted pair within range has an increasing path through these
+links. Reverse the link inside a selected pair and treat the pair
+as a block. All links from outside enter its new first member and
+all links to the outside leave its new last member. Each redirected
+link spans at least its old distance before placement. Preserve
+that distance up to the clearance margin. Adding distances along
+a path preserves the same lower bound for omitted pairs.
+
+Propagate upper limits backwards through the graph. Visit tracks
+in topological order, keeping each as close as possible to its
+old coordinate within the remaining interval. Recheck distances
+after rounding. Equal coordinates need a separate sweep because
+an order alone cannot distinguish touching from crossing. Keep
+the original placement on that axis if a track belongs to two
+candidate pairs, a cycle forms or the constraints fail.
+
+This solves spacing for one proposed order. It can miss a feasible
+subset of swaps or a path around another box. Each sweep emits at
+most two links per span. With fixed-width coordinate sorting and
+slot indices, time and space for this step grow linearly with the
+number of route points and boxes. The [playground test](playground/test_routing.mjs)
+counts crossings by edge index so parallel edges remain distinguishable.
 
 ### Separating segments on one line
 

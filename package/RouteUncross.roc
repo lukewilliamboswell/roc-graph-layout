@@ -1,0 +1,333 @@
+import EdgeIndex
+import Geom
+import RouteNeighbors
+import RouteSort
+
+## Slide parallel legs to remove two crossings at once. Preserve the
+## order of every other pair whose spans can meet. A failed placement
+## leaves the incoming polylines alone.
+RouteUncross :: {}.{
+	place : List(Geom.Route), Scene -> List(Geom.Route)
+	place = |routes, scene| {
+		if routes.len() < 2 or scene.spacing.edge_gap <= 0 {
+			return routes
+		}
+		# In a simplified orthogonal path, at most half the legs
+		# (rounded up) change one coordinate. Reserve the first point too.
+		var $capacity = 2 * scene.positions.len()
+		for route in routes {
+			match route {
+				Polyline(ps) => {
+					$capacity = $capacity + 1 + ps.len() // 2
+				}
+				_ => return routes
+			}
+		}
+		horizontal = place_axis(routes, { scene, axis: X, capacity: $capacity })
+		place_axis(horizontal, { scene, axis: Y, capacity: $capacity })
+	}
+}
+
+Scene : { positions : List(Geom.Point), nodes : List({ width : F64, height : F64 }), spacing : { obstacle_gap : F64, edge_gap : F64 } }
+
+Axis : [X, Y]
+
+Track : { x : F64, low : F64, high : F64, motion : [Pinned, Slide(Turn)] }
+
+Turn : { edge : U64, left : F64, right : F64, enter : F64, exit : F64 }
+
+# Work in coordinates where the sliding leg is vertical. A horizontal
+# port is a point span, so the same sweep protects ports and walls.
+place_axis : List(Geom.Route), { scene : Scene, axis : Axis, capacity : U64 } -> List(Geom.Route)
+place_axis = |routes, { scene, axis, capacity }| {
+	x = |p| if (axis == X) p.x else p.y
+	y = |p| if (axis == X) p.y else p.x
+	var $tracks = List.with_capacity(capacity)
+	var $movable = 0.U64
+	for i in 0..<routes.len() {
+		ps = match routes.get(i) {
+			Ok(Polyline(points)) => points
+			_ => return routes
+		}
+		var $start = 0.U64
+		while $start < ps.len() {
+			a = ps.get($start) ?? crash "missing first point"
+			var $end = $start
+			while $end + 1 < ps.len() and x(ps.get($end + 1) ?? crash "missing turn") == x(a) {
+				$end = $end + 1
+			}
+			if $end > $start + 1 {
+				return routes
+			}
+			b = ps.get($end) ?? crash "missing last point"
+			var $motion = Pinned
+			if $start > 0 and $end + 1 < ps.len() and y(a) != y(b) {
+				l = x(ps.get($start - 1) ?? crash "missing approach")
+				r = x(ps.get($end + 1) ?? crash "missing departure")
+				if l.min(r) < x(a) and x(a) < l.max(r) {
+					$motion = Slide({ edge: i, left: l.min(r), right: l.max(r), enter: if (l < r) y(a) else y(b), exit: if (l < r) y(b) else y(a) })
+					$movable = $movable + 1
+				}
+			}
+			$tracks = $tracks.append({ x: x(a), low: y(a).min(y(b)), high: y(a).max(y(b)), motion: $motion })
+			$start = $end + 1
+		}
+	}
+	if $movable < 2 {
+		return routes
+	}
+	for i in 0..<scene.positions.len() {
+		p = scene.positions.get(i) ?? crash "missing position"
+		node = scene.nodes.get(i) ?? crash "missing box"
+		w = (if (axis == X) node.width else node.height) / 2
+		h = (if (axis == X) node.height else node.width) / 2
+		side = { x: x(p) - w, low: y(p) - h, high: y(p) + h, motion: Pinned }
+		$tracks = $tracks.append(side).append({ ..side, x: x(p) + w })
+	}
+	tracks = $tracks
+	if tracks.any(|t| !t.x.is_finite() or !t.low.is_finite() or !t.high.is_finite()) {
+		return routes
+	}
+	order = RouteSort.by_value(tracks.map(|t| t.x))
+	sorted = order.map(|i| tracks.get(i) ?? crash "missing sorted track")
+	result = resolve(sorted, scene.spacing)
+	if result.is_empty() {
+		return routes
+	}
+	var $values = List.repeat(0.F64, tracks.len())
+	for i in 0..<order.len() {
+		$values = $values.set(order.get(i) ?? crash "missing index", result.get(i) ?? crash "missing value") ?? []
+	}
+	var $out = List.with_capacity(routes.len())
+	var $line = 0.U64
+	for route in routes {
+		match route {
+			Polyline(ps) => {
+				var $points = ps
+				for i in 0..<ps.len() {
+					p = ps.get(i) ?? crash "missing turn"
+					if i != 0 and x(ps.get(i - 1) ?? crash "missing point") != x(p) {
+						$line = $line + 1
+					}
+					value = $values.get($line) ?? crash "missing projected track"
+					if value != x(p) {
+						moved = if (axis == X) { ..p, x: value } else { ..p, y: value }
+						$points = $points.set(i, moved) ?? []
+					}
+				}
+				if !ps.is_empty() {
+					$line = $line + 1
+				}
+				$out = $out.append(Polyline($points))
+			}
+			_ => return routes
+		}
+	}
+	$out
+}
+
+# For two interleaved vertical spans, each inner horizontal leg
+# crosses the other span. The outer legs must stay outside it.
+lens : { a : Track, b : Track, gap : F64 } -> Bool
+lens = |{ a, b, gap }| match (a.motion, b.motion) {
+	(Slide(u), Slide(v)) if u.edge != v.edge and u.right > b.x and v.left < a.x and a.x < b.x => {
+		rising = u.enter < v.enter and v.enter < u.exit and u.exit < v.exit
+		falling = u.enter > v.enter and v.enter > u.exit and u.exit > v.exit
+		(rising or falling) and (u.enter - v.exit).abs() >= gap
+	}
+	_ => False
+}
+
+resolve : List(Track), { obstacle_gap : F64, edge_gap : F64 } -> List(F64)
+resolve = |tracks, { obstacle_gap, edge_gap }| {
+	n = tracks.len()
+	margin = obstacle_gap.max(edge_gap)
+	approach = obstacle_gap + edge_gap
+	if !approach.is_finite() {
+		return []
+	}
+	at = |i| tracks.get(i) ?? crash "missing constraint track"
+	spans = tracks.map_with_index(|t, line| { line, low: t.low, high: t.high })
+	pairs = RouteNeighbors.pairs(spans, { count: n, gap: margin })
+	var $partner = []
+	for { a, b } in pairs {
+		if lens({ a: at(a), b: at(b), gap: edge_gap }) {
+			if $partner.is_empty() {
+				$partner = List.repeat(n, n)
+			}
+			if ($partner.get(a) ?? n) != n or ($partner.get(b) ?? n) != n {
+				return []
+			}
+			$partner = $partner.set(a, b) ?? []
+			$partner = $partner.set(b, a) ?? []
+		}
+	}
+	if $partner.is_empty() {
+		return []
+	}
+	# Reverse inside each pair. External links enter the new first
+	# member and leave the new last, preserving all old paths between
+	# different pairs, including constraints omitted by the sweep.
+	partner = |i| $partner.get(i) ?? crash "missing partner"
+	links = pairs.map(
+		|{ a, b }| {
+			if partner(a) == b {
+				{ from: b, to: a }
+			} else {
+				{ from: a.min(partner(a)), to: if (partner(b) == n) b else b.max(partner(b)) }
+			}
+		},
+	)
+	out = EdgeIndex.build(n, links, True)
+	order = match EdgeIndex.topological_order(n, links, out) {
+		Err(Cyclic) => return []
+		Ok(ids) => ids
+	}
+	# The old span between redirected endpoints includes the original
+	# gap. Capping each gap preserves the same cap on every path.
+	gap = |e| if (e.from > e.to) edge_gap else (at(e.to).x - at(e.from).x).min(margin)
+	var $high = tracks.map(
+		|t| match t.motion {
+			Pinned => t.x
+			Slide(turn) => t.x.max(turn.right - approach)
+		},
+	)
+	var $low = tracks.map(
+		|t| match t.motion {
+			Pinned => t.x
+			Slide(turn) => t.x.min(turn.left + approach)
+		},
+	)
+	for i in order.rev() {
+		var $limit = $high.get(i) ?? crash "missing upper limit"
+		for slot in EdgeIndex.items(out, i) {
+			e = links.get(slot) ?? crash "missing constraint"
+			$limit = $limit.min(($high.get(e.to) ?? crash "missing limit") - gap(e))
+		}
+		$high = $high.set(i, $limit) ?? []
+	}
+	for i in order {
+		lo = $low.get(i) ?? crash "missing lower limit"
+		hi = $high.get(i) ?? crash "missing upper limit"
+		if lo > hi {
+			return []
+		}
+		value = at(i).x.max(lo).min(hi)
+		if !value.is_finite() {
+			return []
+		}
+		$low = $low.set(i, value) ?? []
+		for slot in EdgeIndex.items(out, i) {
+			e = links.get(slot) ?? crash "missing constraint"
+			prior = $low.get(e.to) ?? crash "missing limit"
+			$low = $low.set(e.to, prior.max(value + gap(e))) ?? []
+		}
+	}
+	values = $low
+	v = |i| values.get(i) ?? crash "missing placement"
+	# Adding a small clearance to a large coordinate may round back
+	# to the coordinate itself. Check distances after placement too.
+	for i in 0..<n {
+		t = at(i)
+		match t.motion {
+			Pinned => {}
+			Slide(turn) => {
+				if v(i) - turn.left < (t.x - turn.left).min(approach) or turn.right - v(i) < (turn.right - t.x).min(approach) {
+					return []
+				}
+			}
+		}
+	}
+	for e in links {
+		if v(e.to) - v(e.from) < gap(e) {
+			return []
+		}
+	}
+	# The order of two equal coordinates alone cannot show
+	# whether separating them creates a new crossing or contact.
+	if pairs.any(|p| at(p.a).x == at(p.b).x and v(p.a) != v(p.b)) {
+		if !clear_ties(tracks, { spans, values, edge_gap }) {
+			return []
+		}
+	}
+	values
+}
+
+# An old contact must stay a contact. Sweep closed spans without
+# the margin so even a point hidden behind a nearby line is tested.
+# At a tie, a leg going left must end no later than a nearby leg
+# going right begins. Otherwise they gain a parallel run or overlap.
+clear_ties : List(Track), { spans : List(RouteNeighbors.Span), values : List(F64), edge_gap : F64 } -> Bool
+clear_ties = |tracks, { spans, values, edge_gap }| {
+	at = |i| tracks.get(i) ?? crash "missing tied track"
+	v = |i| values.get(i) ?? crash "missing placement"
+	for { a, b } in RouteNeighbors.pairs(spans, { count: tracks.len(), gap: 0 }) {
+		if at(a).x == at(b).x and v(a) != v(b) {
+			return False
+		}
+	}
+	var $ends = []
+	var $ids = []
+	var $i = 0.U64
+	while $i < tracks.len() {
+		start = $i
+		x = at(start).x
+		$i = $i + 1
+		while $i < tracks.len() {
+			if at($i).x != x {
+				break
+			}
+			$i = $i + 1
+		}
+		if $i > start + 1 {
+			# Give all leftward ends lower indices than all rightward
+			# ends in this group. A fixed span protects both directions.
+			for side in 0.U64..<2 {
+				for j in start..<$i {
+					t = at(j)
+					span = match t.motion {
+						Slide(turn) => {
+							y = if (side == 0) turn.enter else turn.exit
+							{ line: $ids.len(), low: y, high: y }
+						}
+						Pinned => { line: $ids.len(), low: t.low, high: t.high }
+					}
+					$ends = $ends.append(span)
+					$ids = $ids.append(j)
+				}
+			}
+		}
+	}
+	for p in RouteNeighbors.pairs($ends, { count: $ids.len(), gap: edge_gap }) {
+		a = $ids.get(p.a) ?? crash "missing endpoint"
+		b = $ids.get(p.b) ?? crash "missing endpoint"
+		if at(a).x == at(b).x and v(a) > v(b) {
+			return False
+		}
+	}
+	True
+}
+
+## A third track crosses both spans. Moving either one past it
+## would change other crossings. Keep the order when the redirected
+## constraints form a cycle, or a wall leaves no room to swap.
+expect {
+	p = Geom.point
+	a = Polyline([p(0, 0), p(30, 0), p(30, 40), p(100, 40)])
+	b = Polyline([p(0, 20), p(70, 20), p(70, 60), p(100, 60)])
+	c = Polyline([p(50, 10), p(50, 50)])
+	fixed = [a, c, b]
+	wall = { positions: [p(50, 30)], nodes: [{ width: 10, height: 10 }], spacing: { edge_gap: 6, obstacle_gap: 8 } }
+	RouteUncross.place(fixed, { ..wall, positions: [], nodes: [] }) == fixed and RouteUncross.place([a, b], wall) == [a, b]
+}
+
+## If two legs have the same coordinate, a third track can hide a
+## contact between them in the proximity sweep. Check the closed
+## spans and both directions of the incident horizontal legs.
+expect {
+	turn = |lo, hi| { x: 20.F64, low: lo, high: hi, motion: Slide({ edge: 0.U64, left: 0.F64, right: 40.F64, enter: lo, exit: hi }) }
+	check = |tracks| clear_ties(tracks, { spans: tracks.map_with_index(|t, line| { line, low: t.low, high: t.high }), values: [15, 20, 25], edge_gap: 6 })
+	!check([turn(0, 15), turn(4, 7), turn(13, 25)])
+		and !check([turn(0, 10), turn(20, 21), turn(14, 18)])
+		and check([turn(0, 10), turn(20, 25), turn(35, 40)])
+}
