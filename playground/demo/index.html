@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <title>Roc graph layout engine</title>
+  </head>
+  <body>
+    <div id="app" data-roc-picture></div>
+    <script type="module">
+      import { mountRocEngineApp } from "./runtime.mjs";
+      await mountRocEngineApp({
+        wasmUrl: "app.wasm",
+        root: document.getElementById("app"),
+      });
+    </script>
+  </body>
+</html>

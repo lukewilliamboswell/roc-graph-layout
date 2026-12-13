@@ -1,0 +1,883 @@
+{
+  "Pipeline": {
+    "title": "Build pipeline",
+    "doc": {
+      "labels": [
+        "fetch",
+        "compile",
+        "lint",
+        "build",
+        "test",
+        "package",
+        "publish"
+      ],
+      "graph": {
+        "nodes": [
+          {
+            "width": 90,
+            "height": 40
+          },
+          {
+            "width": 90,
+            "height": 40
+          },
+          {
+            "width": 90,
+            "height": 40
+          },
+          {
+            "width": 90,
+            "height": 40
+          },
+          {
+            "width": 90,
+            "height": 40
+          },
+          {
+            "width": 90,
+            "height": 40
+          },
+          {
+            "width": 90,
+            "height": 40
+          }
+        ],
+        "edges": [
+          {
+            "from": 0,
+            "to": 1
+          },
+          {
+            "from": 0,
+            "to": 2
+          },
+          {
+            "from": 1,
+            "to": 3
+          },
+          {
+            "from": 2,
+            "to": 3
+          },
+          {
+            "from": 3,
+            "to": 4
+          },
+          {
+            "from": 3,
+            "to": 5
+          },
+          {
+            "from": 4,
+            "to": 6
+          },
+          {
+            "from": 5,
+            "to": 6
+          },
+          {
+            "from": 0,
+            "to": 5
+          }
+        ]
+      }
+    }
+  },
+  "Org": {
+    "title": "Organization chart",
+    "doc": {
+      "labels": [
+        "CEO",
+        "CTO",
+        "Engineering",
+        "Dev 1",
+        "Dev 2",
+        "Quality",
+        "COO",
+        "Operations",
+        "CFO"
+      ],
+      "graph": {
+        "nodes": [
+          {
+            "width": 100,
+            "height": 36
+          },
+          {
+            "width": 100,
+            "height": 36
+          },
+          {
+            "width": 100,
+            "height": 36
+          },
+          {
+            "width": 100,
+            "height": 36
+          },
+          {
+            "width": 100,
+            "height": 36
+          },
+          {
+            "width": 100,
+            "height": 36
+          },
+          {
+            "width": 100,
+            "height": 36
+          },
+          {
+            "width": 100,
+            "height": 36
+          },
+          {
+            "width": 100,
+            "height": 36
+          }
+        ],
+        "edges": [
+          {
+            "from": 0,
+            "to": 1
+          },
+          {
+            "from": 1,
+            "to": 2
+          },
+          {
+            "from": 2,
+            "to": 3
+          },
+          {
+            "from": 2,
+            "to": 4
+          },
+          {
+            "from": 1,
+            "to": 5
+          },
+          {
+            "from": 0,
+            "to": 6
+          },
+          {
+            "from": 6,
+            "to": 7
+          },
+          {
+            "from": 0,
+            "to": 8
+          }
+        ]
+      }
+    }
+  },
+  "Ring": {
+    "title": "Service ring",
+    "doc": {
+      "labels": [
+        "Gateway",
+        "Auth",
+        "Users",
+        "Orders",
+        "Billing",
+        "Inventory",
+        "Shipping",
+        "Notify"
+      ],
+      "graph": {
+        "nodes": [
+          {
+            "width": 96,
+            "height": 32
+          },
+          {
+            "width": 96,
+            "height": 32
+          },
+          {
+            "width": 96,
+            "height": 32
+          },
+          {
+            "width": 96,
+            "height": 32
+          },
+          {
+            "width": 96,
+            "height": 32
+          },
+          {
+            "width": 96,
+            "height": 32
+          },
+          {
+            "width": 96,
+            "height": 32
+          },
+          {
+            "width": 96,
+            "height": 32
+          }
+        ],
+        "edges": [
+          {
+            "from": 0,
+            "to": 1
+          },
+          {
+            "from": 1,
+            "to": 2
+          },
+          {
+            "from": 2,
+            "to": 3
+          },
+          {
+            "from": 3,
+            "to": 4
+          },
+          {
+            "from": 4,
+            "to": 5
+          },
+          {
+            "from": 5,
+            "to": 6
+          },
+          {
+            "from": 6,
+            "to": 7
+          },
+          {
+            "from": 7,
+            "to": 0
+          },
+          {
+            "from": 0,
+            "to": 4
+          }
+        ]
+      }
+    }
+  },
+  "Mind": {
+    "title": "Mind map",
+    "doc": {
+      "labels": [
+        "Trip",
+        "Travel",
+        "Flights",
+        "Trains",
+        "Stay",
+        "Hotels",
+        "Camping",
+        "Activities",
+        "Museums",
+        "Hiking",
+        "Budget"
+      ],
+      "graph": {
+        "nodes": [
+          {
+            "width": 100,
+            "height": 36
+          },
+          {
+            "width": 100,
+            "height": 36
+          },
+          {
+            "width": 100,
+            "height": 36
+          },
+          {
+            "width": 100,
+            "height": 36
+          },
+          {
+            "width": 100,
+            "height": 36
+          },
+          {
+            "width": 100,
+            "height": 36
+          },
+          {
+            "width": 100,
+            "height": 36
+          },
+          {
+            "width": 100,
+            "height": 36
+          },
+          {
+            "width": 100,
+            "height": 36
+          },
+          {
+            "width": 100,
+            "height": 36
+          },
+          {
+            "width": 100,
+            "height": 36
+          }
+        ],
+        "edges": [
+          {
+            "from": 0,
+            "to": 1
+          },
+          {
+            "from": 1,
+            "to": 2
+          },
+          {
+            "from": 1,
+            "to": 3
+          },
+          {
+            "from": 0,
+            "to": 4
+          },
+          {
+            "from": 4,
+            "to": 5
+          },
+          {
+            "from": 4,
+            "to": 6
+          },
+          {
+            "from": 0,
+            "to": 7
+          },
+          {
+            "from": 7,
+            "to": 8
+          },
+          {
+            "from": 7,
+            "to": 9
+          },
+          {
+            "from": 0,
+            "to": 10
+          }
+        ]
+      }
+    }
+  },
+  "Collaboration": {
+    "title": "Collaboration network",
+    "doc": {
+      "labels": [
+        "Ada",
+        "Grace",
+        "Alan",
+        "Edsger",
+        "Barbara",
+        "Donald",
+        "John",
+        "Leslie",
+        "Contractor A",
+        "Contractor B"
+      ],
+      "graph": {
+        "nodes": [
+          {
+            "width": 86,
+            "height": 30
+          },
+          {
+            "width": 86,
+            "height": 30
+          },
+          {
+            "width": 86,
+            "height": 30
+          },
+          {
+            "width": 86,
+            "height": 30
+          },
+          {
+            "width": 86,
+            "height": 30
+          },
+          {
+            "width": 86,
+            "height": 30
+          },
+          {
+            "width": 86,
+            "height": 30
+          },
+          {
+            "width": 86,
+            "height": 30
+          },
+          {
+            "width": 86,
+            "height": 30
+          },
+          {
+            "width": 86,
+            "height": 30
+          }
+        ],
+        "edges": [
+          {
+            "from": 0,
+            "to": 1
+          },
+          {
+            "from": 0,
+            "to": 2
+          },
+          {
+            "from": 0,
+            "to": 3
+          },
+          {
+            "from": 1,
+            "to": 2
+          },
+          {
+            "from": 2,
+            "to": 3
+          },
+          {
+            "from": 0,
+            "to": 4
+          },
+          {
+            "from": 4,
+            "to": 5
+          },
+          {
+            "from": 5,
+            "to": 6
+          },
+          {
+            "from": 5,
+            "to": 7
+          },
+          {
+            "from": 6,
+            "to": 7
+          },
+          {
+            "from": 8,
+            "to": 9
+          }
+        ]
+      }
+    }
+  },
+  "Incident": {
+    "title": "Incident blast radius",
+    "doc": {
+      "labels": [
+        "Payments",
+        "Checkout",
+        "Orders",
+        "Subscriptions",
+        "Web",
+        "Mobile",
+        "Portal",
+        "Fulfillment",
+        "Support",
+        "Export",
+        "Notify",
+        "Analytics"
+      ],
+      "graph": {
+        "nodes": [
+          {
+            "width": 108,
+            "height": 34
+          },
+          {
+            "width": 108,
+            "height": 34
+          },
+          {
+            "width": 108,
+            "height": 34
+          },
+          {
+            "width": 108,
+            "height": 34
+          },
+          {
+            "width": 108,
+            "height": 34
+          },
+          {
+            "width": 108,
+            "height": 34
+          },
+          {
+            "width": 108,
+            "height": 34
+          },
+          {
+            "width": 108,
+            "height": 34
+          },
+          {
+            "width": 108,
+            "height": 34
+          },
+          {
+            "width": 108,
+            "height": 34
+          },
+          {
+            "width": 108,
+            "height": 34
+          },
+          {
+            "width": 108,
+            "height": 34
+          }
+        ],
+        "edges": [
+          {
+            "from": 0,
+            "to": 1
+          },
+          {
+            "from": 0,
+            "to": 2
+          },
+          {
+            "from": 0,
+            "to": 3
+          },
+          {
+            "from": 1,
+            "to": 4
+          },
+          {
+            "from": 1,
+            "to": 5
+          },
+          {
+            "from": 1,
+            "to": 6
+          },
+          {
+            "from": 2,
+            "to": 7
+          },
+          {
+            "from": 2,
+            "to": 8
+          },
+          {
+            "from": 2,
+            "to": 9
+          },
+          {
+            "from": 3,
+            "to": 10
+          },
+          {
+            "from": 10,
+            "to": 11
+          }
+        ]
+      }
+    }
+  },
+  "Cloud": {
+    "title": "Cloud deployment",
+    "doc": {
+      "labels": [
+        "Customer",
+        "CDN",
+        "Gateway",
+        "API",
+        "Worker",
+        "Postgres",
+        "Redis",
+        "Queue"
+      ],
+      "graph": {
+        "nodes": [
+          {
+            "width": 104,
+            "height": 36
+          },
+          {
+            "width": 104,
+            "height": 36
+          },
+          {
+            "width": 104,
+            "height": 36
+          },
+          {
+            "width": 104,
+            "height": 36
+          },
+          {
+            "width": 104,
+            "height": 36
+          },
+          {
+            "width": 104,
+            "height": 36
+          },
+          {
+            "width": 104,
+            "height": 36
+          },
+          {
+            "width": 104,
+            "height": 36
+          }
+        ],
+        "edges": [
+          {
+            "from": 0,
+            "to": 1
+          },
+          {
+            "from": 1,
+            "to": 2
+          },
+          {
+            "from": 2,
+            "to": 3
+          },
+          {
+            "from": 3,
+            "to": 4
+          },
+          {
+            "from": 3,
+            "to": 5
+          },
+          {
+            "from": 3,
+            "to": 6
+          },
+          {
+            "from": 3,
+            "to": 7
+          },
+          {
+            "from": 7,
+            "to": 4
+          }
+        ]
+      }
+    }
+  },
+  "Release": {
+    "title": "Release workflow",
+    "doc": {
+      "labels": [
+        "Brief",
+        "Plan",
+        "Build",
+        "Test",
+        "Threat model",
+        "Security",
+        "Approve",
+        "Deploy",
+        "Monitor"
+      ],
+      "graph": {
+        "nodes": [
+          {
+            "width": 112,
+            "height": 34
+          },
+          {
+            "width": 112,
+            "height": 34
+          },
+          {
+            "width": 112,
+            "height": 34
+          },
+          {
+            "width": 112,
+            "height": 34
+          },
+          {
+            "width": 112,
+            "height": 34
+          },
+          {
+            "width": 112,
+            "height": 34
+          },
+          {
+            "width": 112,
+            "height": 34
+          },
+          {
+            "width": 112,
+            "height": 34
+          },
+          {
+            "width": 112,
+            "height": 34
+          }
+        ],
+        "edges": [
+          {
+            "from": 0,
+            "to": 1
+          },
+          {
+            "from": 1,
+            "to": 2
+          },
+          {
+            "from": 1,
+            "to": 4
+          },
+          {
+            "from": 2,
+            "to": 3
+          },
+          {
+            "from": 3,
+            "to": 5
+          },
+          {
+            "from": 4,
+            "to": 5
+          },
+          {
+            "from": 5,
+            "to": 6
+          },
+          {
+            "from": 6,
+            "to": 7
+          },
+          {
+            "from": 7,
+            "to": 8
+          }
+        ]
+      }
+    }
+  },
+  "Transit": {
+    "title": "Transit network",
+    "doc": {
+      "labels": [
+        "Central",
+        "Museum",
+        "Harbor",
+        "Market",
+        "University",
+        "Gardens",
+        "Stadium",
+        "Airport",
+        "North",
+        "South"
+      ],
+      "graph": {
+        "nodes": [
+          {
+            "width": 92,
+            "height": 32
+          },
+          {
+            "width": 92,
+            "height": 32
+          },
+          {
+            "width": 92,
+            "height": 32
+          },
+          {
+            "width": 92,
+            "height": 32
+          },
+          {
+            "width": 92,
+            "height": 32
+          },
+          {
+            "width": 92,
+            "height": 32
+          },
+          {
+            "width": 92,
+            "height": 32
+          },
+          {
+            "width": 92,
+            "height": 32
+          },
+          {
+            "width": 92,
+            "height": 32
+          },
+          {
+            "width": 92,
+            "height": 32
+          }
+        ],
+        "edges": [
+          {
+            "from": 0,
+            "to": 1
+          },
+          {
+            "from": 1,
+            "to": 2
+          },
+          {
+            "from": 0,
+            "to": 3
+          },
+          {
+            "from": 3,
+            "to": 4
+          },
+          {
+            "from": 4,
+            "to": 5
+          },
+          {
+            "from": 3,
+            "to": 6
+          },
+          {
+            "from": 6,
+            "to": 7
+          },
+          {
+            "from": 0,
+            "to": 8
+          },
+          {
+            "from": 0,
+            "to": 9
+          },
+          {
+            "from": 2,
+            "to": 5
+          },
+          {
+            "from": 5,
+            "to": 7
+          }
+        ]
+      }
+    }
+  }
+}
