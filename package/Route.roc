@@ -3265,19 +3265,47 @@ RouteInternals :: {}.{
 		Polyline($points)
 	}
 
+	# Local edges can still pile up at a common pair of ports. A grid
+	# query would walk the whole cell for each lane, even for segments
+	# that only touch at their ends. Reindex once if any chain is long.
+	crowded_cell : RouteIndex.Segments -> Bool
+	crowded_cell = |index| {
+		limit = 128.U64
+		if index.links.len() < limit {
+			return False
+		}
+		for head in index.heads {
+			var $slot = head
+			var $length = 0.U64
+			while $slot != RouteIndex.no_link {
+				$length = $length + 1
+				if $length == limit {
+					return True
+				}
+				$slot = (index.links.get($slot) ?? crash "missing grid entry").next
+			}
+		}
+		False
+	}
+
 	# A previous edge may already have taken this lane after reflecting
 	# its own offset. Test just the proposed interior segment.
 	lane_occupied : Geom.Route, RouteIndex.Segments, U64 -> Bool
 	lane_occupied = |route, others, excluded| match RouteInternals.route_points(route) {
-		[_, a, b, _] => RouteIndex.any_meeting(
-			others,
-			{ query: RouteIndex.segment_extent(a, b), excluded, crossings_only: False },
-			|id| {
-				c = others.starts.get(id) ?? a
-				d = others.ends.get(id) ?? a
-				RouteInternals.shared_length(a, b, c, d) > 0
-			},
-		)
+		[_, a, b, _] => match RouteIndex.score(others, RouteInternals.route_points(route).sublist({ start: 1, len: 2 }), excluded) {
+			# The tree skips whole bundles of perpendicular legs meeting
+			# at an endpoint. A grid or fractional overlap needs a scan.
+			Ok(score) => score.shared > 0
+			Err(_) => RouteIndex.any_meeting(
+				others,
+				{ query: RouteIndex.segment_extent(a, b), excluded, crossings_only: False },
+				|id| {
+					c = others.starts.get(id) ?? a
+					d = others.ends.get(id) ?? a
+					RouteInternals.shared_length(a, b, c, d) > 0
+				},
+			)
+		}
 		_ => False
 	}
 
@@ -3289,19 +3317,63 @@ RouteInternals :: {}.{
 		for i in 1..<points.len().max(1) {
 			a = points.get(i - 1) ?? crash "missing start"
 			b = points.get(i) ?? crash "missing end"
-			$total = RouteIndex.fold_meeting(
-				others,
-				{ query: RouteIndex.segment_extent(a, b), excluded, crossings_only: True },
-				$total,
-				|count, id| {
-					c = others.starts.get(id) ?? a
-					d = others.ends.get(id) ?? a
-					if RouteInternals.proper_crossing(a, b, c, d) {
-						count + 1
-					} else count
-				},
-				|count| count > budget,
-			)
+			query = RouteIndex.segment_extent(a, b)
+			match others.mode {
+				Cells(_) => {
+					$total = RouteIndex.fold_meeting(
+						others,
+						{ query, excluded, crossings_only: True },
+						$total,
+						|count, id| {
+							c = others.starts.get(id) ?? a
+							d = others.ends.get(id) ?? a
+							if RouteInternals.proper_crossing(a, b, c, d) {
+								count + 1
+							} else count
+						},
+						|count| count > budget,
+					)
+				}
+				Hierarchy if a.y != b.y and a.x != b.x => {}
+				Hierarchy => {
+					own = others.routes.get(excluded) ?? { first: 0, count: 0 }
+					# An interior intersection with every segment in a
+					# perpendicular bundle counts all its live leaves.
+					# Inner bounds can be inverted and still give this
+					# test, since each side checks one extreme separately.
+					parallel = if a.y == b.y {
+						Horizontal
+					} else {
+						Vertical
+					}
+					for head in others.heads {
+						var $at = head
+						while $at != RouteIndex.no_link {
+							node = others.trees.get($at) ?? crash "missing segment tree"
+							$at = node.next
+							if node.live > 0 and node.axis != parallel and RouteIndex.strict_overlap(query, node.outer) {
+								if node.axis != Mixed and RouteIndex.strict_overlap(query, node.inner) {
+									$total = $total + node.live
+									# At most own.count can be subtracted below.
+									if $total > budget and $total - budget > own.count {
+										return budget + 1
+									}
+								} else if node.size > 1 {
+									$at = node.first
+								}
+							}
+						}
+					}
+					# The subtree counts include this edge's previous route.
+					for k in 0..<own.count {
+						c = others.starts.get(own.first + k) ?? a
+						d = others.ends.get(own.first + k) ?? a
+						if RouteInternals.proper_crossing(a, b, c, d) {
+							$total = $total - 1
+						}
+					}
+				}
+			}
 			if $total > budget {
 				break
 			}
@@ -3317,6 +3389,7 @@ RouteInternals :: {}.{
 		segments = RouteInternals.segment_records(routes)
 		coords = RouteLanes.lanes(segments, ctx.settings.edge_gap)
 		var $others = index
+		var $checked = False
 		var $out = List.with_capacity(routes.len())
 		var $start = 0.U64
 		for edge_index in 0..<routes.len() {
@@ -3334,6 +3407,13 @@ RouteInternals :: {}.{
 				# A two-bend route moves just its middle segment. An order
 				# that is safe at one end can cross a neighbor at the other.
 				if count == 3 and candidate != route {
+					if !$checked {
+						$checked = True
+						if RouteInternals.crowded_cell($others) {
+							# The prefix includes all accepted moves so far.
+							$others = $out.concat(routes.drop_first(edge_index)).fold_with_index(RouteIndex.segments(routes.len()), |acc, r, i| RouteIndex.set_route(acc, i, RouteInternals.route_points(r)))
+						}
+					}
 					budget = RouteInternals.crossings_up_to(route, $others, edge_index, U64.highest)
 					if RouteInternals.crossings_up_to(candidate, $others, edge_index, budget) <= budget and !RouteInternals.lane_occupied(candidate, $others, edge_index) {
 						$chosen = candidate
@@ -3907,6 +3987,38 @@ expect {
 		and first.last() == Ok({ x: 50, y: 100 })
 		and second.first() == Ok({ x: 0, y: 10 })
 		and second.last() == Ok({ x: 50, y: 90 })
+}
+
+## A crowded grid of identical elbows must keep both fixed endpoints.
+## Horizontal legs ending on a new lane do not occupy it or cross it.
+expect {
+	n = 128.U64
+	p = Geom.point
+	edges = List.repeat({ from: 0.U64, to: 1.U64 }, n)
+	input = {
+		..Route.default_input,
+		graph: { nodes: List.repeat({ width: 0, height: 0 }, 2), edges },
+		positions: [p(0, 0), p(2000, 1000)],
+		attachments: edges.map_with_index(|_, edge| [{ edge, endpoint: From, attachment: Fixed({ side: Right, offset: 0.5 }) }, { edge, endpoint: To, attachment: Fixed({ side: Left, offset: 0.5 }) }]).join(),
+	}
+	elbow = |x| Polyline([p(0, 0), p(x, 0), p(x, 1000), p(2000, 1000)])
+	routes = List.repeat(elbow(1000), n)
+	expected = edges.map_with_index(|_, i| elbow(1000 + (i.to_f64() - 63.5) * 6))
+	RouteInternals.nudge_routes(routes, input, Route.default_settings) == expected
+}
+
+## The crossing count includes only live segments of other edges.
+## The four horizontal lines share an inverted inner y range.
+expect {
+	p = Geom.point
+	lines = [1.F64, 2, 3, 4].fold_with_index(RouteIndex.segments(5), |acc, y, i| RouteIndex.set_route(acc, i, [p(0, y), p(10, y)]))
+	replaced = RouteIndex.set_route(lines, 2, [p(5, 0), p(5, 2.5)])
+	others = RouteIndex.set_route(replaced, 4, [p(8, 0), p(8, 5)])
+	route = Polyline([p(0, 0), p(5, 0), p(5, 5), p(10, 5)])
+	RouteInternals.crossings_up_to(route, others, 1, U64.highest) == 2
+		and RouteInternals.crossings_up_to(route, others, 1, 0) > 0
+		and RouteInternals.lane_occupied(route, others, 1)
+		and !RouteInternals.lane_occupied(route, others, 2)
 }
 
 ## Source order would move the first track left across the second
