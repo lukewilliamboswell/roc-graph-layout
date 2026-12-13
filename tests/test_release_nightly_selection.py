@@ -8,6 +8,8 @@ import tempfile
 import unittest
 
 
+FUZZ = Path(".github/workflows/fuzz.yml")
+SELECT = Path(".github/workflows/select-nightly.yml")
 CI = Path(".github/workflows/ci.yml")
 RELEASE = Path(".github/workflows/release.yml")
 DOCS = Path(".github/workflows/docs.yml")
@@ -18,7 +20,7 @@ GH_ARGS = ["api", "--hostname", "github.com", "repos/roc-lang/nightlies/releases
 
 def resolver_shell(workflow):
     lines = workflow.read_text().splitlines()
-    subject = {RELEASE: "release", CI: "CI"}[workflow]
+    subject = {RELEASE: "release", SELECT: "latest"}[workflow]
     start = lines.index(f"      - name: Resolve the {subject} compiler")
     start = lines.index("        run: |", start) + 1
     body = []
@@ -84,22 +86,39 @@ class LatestNightlyChecks:
         self.assertFalse(executed)
 
 
-class CiNightlySelectionTests(LatestNightlyChecks, unittest.TestCase):
-    workflow = CI
+class SharedNightlySelectionTests(LatestNightlyChecks, unittest.TestCase):
+    workflow = SELECT
 
-    def test_ci_always_selects_latest_even_with_an_override_in_the_environment(self):
+    def test_shared_resolver_always_selects_latest_even_with_an_override_in_the_environment(self):
         result, output, calls, executed = self.run_selection(NOV7)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(calls, [GH_ARGS])
         self.assertEqual(output, "existing=preserved\ntag=" + NOV9 + "\n")
         self.assertFalse(executed)
 
+    def test_ci_and_fuzz_share_one_selection_per_run(self):
+        selector = SELECT.read_text()
+        self.assertNotIn("${{", resolver_shell(SELECT))
+        self.assertIn("nightly_tag: ${{ steps.nightly.outputs.tag }}", selector)
+        self.assertIn("value: ${{ jobs.resolve.outputs.nightly_tag }}", selector)
+        self.assertEqual(selector.count("repos/roc-lang/nightlies/releases/latest"), 1)
+        for workflow in (CI, FUZZ):
+            with self.subTest(workflow=workflow):
+                caller = workflow.read_text()
+                self.assertNotIn("inputs.nightly-tag", caller)
+                self.assertNotIn("repos/roc-lang/nightlies/releases/latest", caller)
+                self.assertEqual(caller.count("uses: ./.github/workflows/select-nightly.yml"), 1)
+
+    def test_scheduled_fuzz_jobs_use_the_selection_and_keep_the_branch_guard(self):
+        resolve, matrix = FUZZ.read_text().split("\n  routing:\n")
+        self.assertIn("github.event.repository.default_branch", resolve)
+        self.assertIn("    needs: resolve\n", matrix)
+        self.assertIn("if: needs.resolve.outputs.nightly_tag == ''\n        run: exit 1", matrix)
+        self.assertEqual(matrix.count("actions/setup-roc-nightly@"), 1)
+        self.assertIn("nightly-tag: ${{ needs.resolve.outputs.nightly_tag }}", matrix)
+
     def test_consumers_require_the_selected_nightly(self):
         ci = CI.read_text()
-        self.assertNotIn("${{", resolver_shell(CI))
-        self.assertNotIn("inputs.nightly-tag", ci)
-        self.assertIn("nightly_tag: ${{ steps.nightly.outputs.tag }}", ci)
-        self.assertEqual(ci.count("repos/roc-lang/nightlies/releases/latest"), 1)
         self.assertEqual(ci.count("actions/setup-roc-nightly@"), 3)
         self.assertIn("os: [ubuntu-24.04, macos-15]", ci)
         jobs = re.split(r"^  ([a-z0-9-]+):$", ci.split("\njobs:\n", 1)[1], flags=re.M)
