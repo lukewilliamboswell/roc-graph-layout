@@ -1162,6 +1162,37 @@ multiplicity of crossing and shared pairs on all 12,312 inputs.
 Reflecting the horizontal coordinates changed the chosen order on
 416 inputs. Several orders can satisfy the same constraints.
 
+### Local channels with reversed rows
+
+Compare [local channel separation](design.md#finding-a-clear-strip-inside-a-drawing)
+with `9e39082`. Among the first 4,096 Routing v1 seeds, only 1322
+changed in either ordering. Edges 4 and 5 had shared six units of
+track. The new paths cross once and have two more bends in total.
+Their final approaches changed from 21 and 25 units to 20 and 14.
+Eight more drawings changed under Sweeps and nine under Crossing
+search on 16,384 further seeds per order. Each lost one overlap and
+gained a crossing between the same two edges. Every changed route
+kept its endpoints and length. The 2,048 sparse controls matched.
+
+For 4,096 isolated exchanges, adding the rectangle check and solving
+each clear pair increased instructions from 24.62 to 90.51 million
+before the common-row optimization. Median time under load rose from
+4.46 to 13.32 ms. Calls rose from 56 to about 73,800 and requests from
+10.9 to 20.4 MiB. Peak memory fell from 4.1 to 3.8 MiB. With a third
+edge blocking each exchange, instructions rose from 26.41 to 58.82
+million. The control without reversed rows stayed near 65 million.
+An independent count matched all 209,122 rectangle queries on each
+compiler.
+
+The blocked two-turn control exceeded its linear instruction budget
+when the neighbor sweep covered every turn on the same row. Linking
+consecutive tracks directly reduced instructions at 65,536 pairs
+from 431 to 279 million on optimized nightly `baadc6a`. Calls fell
+from 44 to 33, requests from 165 to 146 MiB and peak memory from
+68.2 to 66.2 MiB. At 4,096 isolated exchanges the direct links cost
+85.69 million instructions in total. All 53 channel workloads met
+their original linear limits.
+
 ### Moving turns beside different walls
 
 Keep the ordered and trapped controls through 65,536 pairs.

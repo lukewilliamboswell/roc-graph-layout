@@ -1,3 +1,4 @@
+import RouteStrip
 import RouteWalls
 import EdgeIndex
 import Geom
@@ -26,7 +27,8 @@ RouteUncross :: {}.{
 			}
 		}
 		horizontal = place_axis(routes, { scene, axis: X, capacity: $capacity })
-		place_axis(horizontal, { scene, axis: Y, capacity: $capacity })
+		vertical = place_axis(horizontal.routes, { scene, axis: Y, capacity: $capacity })
+		RouteStrip.separate(vertical.routes, horizontal.pairs.concat(vertical.pairs), scene)
 	}
 }
 
@@ -40,7 +42,7 @@ Turn : { edge : U64, left : F64, right : F64, enter : F64, exit : F64 }
 
 # Work in coordinates where the sliding leg is vertical. A horizontal
 # port is a point span, so the same sweep protects ports and walls.
-place_axis : List(Geom.Route), { scene : Scene, axis : Axis, capacity : U64 } -> List(Geom.Route)
+place_axis : List(Geom.Route), { scene : Scene, axis : Axis, capacity : U64 } -> { routes : List(Geom.Route), pairs : List(RouteStrip.Pair) }
 place_axis = |routes, { scene, axis, capacity }| {
 	x = |p| if (axis == X) p.x else p.y
 	y = |p| if (axis == X) p.y else p.x
@@ -49,7 +51,7 @@ place_axis = |routes, { scene, axis, capacity }| {
 	for i in 0..<routes.len() {
 		ps = match routes.get(i) {
 			Ok(Polyline(points)) => points
-			_ => return routes
+			_ => return { routes, pairs: [] }
 		}
 		var $start = 0.U64
 		while $start < ps.len() {
@@ -59,7 +61,7 @@ place_axis = |routes, { scene, axis, capacity }| {
 				$end = $end + 1
 			}
 			if $end > $start + 1 {
-				return routes
+				return { routes, pairs: [] }
 			}
 			b = ps.get($end) ?? crash "missing last point"
 			var $motion = Pinned
@@ -80,7 +82,7 @@ place_axis = |routes, { scene, axis, capacity }| {
 		}
 	}
 	if $movable < 2 {
-		return routes
+		return { routes, pairs: [] }
 	}
 	for i in 0..<scene.positions.len() {
 		p = scene.positions.get(i) ?? crash "missing position"
@@ -92,13 +94,13 @@ place_axis = |routes, { scene, axis, capacity }| {
 	}
 	tracks = $tracks
 	if tracks.any(|t| !t.x.is_finite() or !t.low.is_finite() or !t.high.is_finite()) {
-		return routes
+		return { routes, pairs: [] }
 	}
 	order = RouteSort.by_value(tracks.map(|t| t.x))
 	sorted = order.map(|i| tracks.get(i) ?? crash "missing sorted track")
-	result = resolve(sorted, scene.spacing)
+	{ result, pairs } = resolve(sorted, scene.spacing)
 	if result.is_empty() {
-		return routes
+		return { routes, pairs }
 	}
 	var $values = List.repeat(0.F64, tracks.len())
 	for i in 0..<order.len() {
@@ -126,10 +128,10 @@ place_axis = |routes, { scene, axis, capacity }| {
 				}
 				$out = $out.append(Polyline($points))
 			}
-			_ => return routes
+			_ => return { routes, pairs: [] }
 		}
 	}
-	$out
+	{ routes: $out, pairs }
 }
 
 # For two interleaved vertical spans, each inner horizontal leg
@@ -139,14 +141,18 @@ place_axis = |routes, { scene, axis, capacity }| {
 # separate them. The two outer rows then need at least one gap.
 # If both lie on the same side of the shared row, the order on the
 # two faces differs and one crossing is unavoidable in this strip.
-Exchange : [Double, Direct, Mixed, None]
+Exchange : [Double, Direct, Mixed, Reversed(RouteStrip.Pair), None]
 
 exchange_kind : Track, Track, F64 -> Exchange
 exchange_kind = |a, b, gap| match (a.motion, b.motion) {
-	(Slide(u), Slide(v)) if u.edge != v.edge and u.right > b.x and v.left < a.x and a.x < b.x => {
+	(Slide(u), Slide(v)) if u.edge != v.edge and u.right > b.x and v.left < a.x => {
 		rising = u.enter < v.enter and v.enter < u.exit and u.exit < v.exit
 		falling = u.enter > v.enter and v.enter > u.exit and u.exit > v.exit
-		if (rising or falling) and (u.enter - v.exit).abs() >= gap {
+		if u.exit == v.enter and u.enter == v.exit {
+			Reversed({ a: u.edge, b: v.edge })
+		} else if a.x == b.x {
+			None
+		} else if (rising or falling) and (u.enter - v.exit).abs() >= gap {
 			Double
 		} else if u.exit == v.enter and (u.enter - v.exit).abs() >= gap {
 			Direct
@@ -167,14 +173,22 @@ exchange_kind = |a, b, gap| match (a.motion, b.motion) {
 # A blocked contact can prevent an independent double crossing
 # from being removed. Prefer those exchanges, then direct contacts,
 # then contacts hidden by intervening turns of opposite slope.
-choose_exchange : List(Track), List(RouteNeighbors.Pair), F64 -> Exchange
+# Reversed rows always need a third track. Collect those pairs
+# independently so both axes can share one clearance check.
+choose_exchange : List(Track), List(RouteNeighbors.Pair), F64 -> { mode : Exchange, splits : List(RouteStrip.Pair) }
 choose_exchange = |tracks, pairs, gap| {
 	at = |i| tracks.get(i) ?? crash "missing turn"
 	var $mode = None
+	var $splits = []
 	for { a, b } in pairs {
 		match exchange_kind(at(a), at(b), gap) {
-			Double => return Double
-			Direct => {
+			Double => {
+				$mode = Double
+			}
+			Reversed(pair) => {
+				$splits = $splits.append(pair)
+			}
+			Direct if $mode != Double => {
 				$mode = Direct
 			}
 			Mixed if $mode == None => {
@@ -183,7 +197,8 @@ choose_exchange = |tracks, pairs, gap| {
 			_ => {}
 		}
 	}
-	if ($mode == Mixed and !has_shared_row(tracks)) None else $mode
+	mode = if ($mode == Mixed and !has_shared_row(tracks)) None else $mode
+	{ mode, splits: $splits }
 }
 
 Interval : { low : F64, high : F64 }
@@ -509,13 +524,37 @@ adjacent_pairs = |tracks, pairs| {
 	)
 }
 
-resolve : List(Track), { obstacle_gap : F64, edge_gap : F64 } -> List(F64)
+# If all spans cross one interior row, each consecutive pair
+# must be linked. Every other link has an intervening neighbor on
+# that row and adjacent_pairs would remove it. The producer visits
+# each line once in column order, so no event sweep is needed.
+neighbors : List(Track), List(RouteNeighbors.Span) -> List(RouteNeighbors.Pair)
+neighbors = |tracks, spans| {
+	var $low = 0 - F64.highest
+	var $high = F64.highest
+	for span in spans {
+		$low = $low.max(span.low)
+		$high = $high.min(span.high)
+		if $low >= $high {
+			return adjacent_pairs(tracks, RouteNeighbors.pairs(spans, { count: tracks.len(), gap: 0 }))
+		}
+	}
+	var $pairs = List.with_capacity(spans.len())
+	var $prior = tracks.len()
+	for span in spans {
+		if $prior < tracks.len() {
+			$pairs = $pairs.append({ a: $prior, b: span.line })
+		}
+		$prior = span.line
+	}
+	$pairs
+}
+
+resolve : List(Track), { obstacle_gap : F64, edge_gap : F64 } -> { result : List(F64), pairs : List(RouteStrip.Pair) }
 resolve = |tracks, { obstacle_gap, edge_gap }| {
-	n = tracks.len()
-	margin = obstacle_gap.max(edge_gap)
 	approach = obstacle_gap + edge_gap
 	if !approach.is_finite() {
-		return []
+		return { result: [], pairs: [] }
 	}
 	at = |i| tracks.get(i) ?? crash "missing constraint track"
 	spans = tracks.map_with_index(|t, line| { line, low: t.low, high: t.high }).keep_if(
@@ -527,9 +566,17 @@ resolve = |tracks, { obstacle_gap, edge_gap }| {
 	# Discover exchanges on closed spans. A shared approach can
 	# connect turns that meet only at an endpoint. Ignore points
 	# during discovery, then include them when checking clearance.
-	candidates = RouteNeighbors.pairs(spans.keep_if(|s| s.high > s.low), { count: n, gap: 0 })
-	adjacent = adjacent_pairs(tracks, candidates)
-	mode = choose_exchange(tracks, adjacent, edge_gap)
+	adjacent = neighbors(tracks, spans.keep_if(|s| s.high > s.low))
+	{ mode, splits } = choose_exchange(tracks, adjacent, edge_gap)
+	result = exchange_tracks(tracks, { adjacent, mode, spans, approach, edge_gap, obstacle_gap })
+	{ result, pairs: splits }
+}
+
+exchange_tracks : List(Track), { adjacent : List(RouteNeighbors.Pair), mode : Exchange, spans : List(RouteNeighbors.Span), approach : F64, edge_gap : F64, obstacle_gap : F64 } -> List(F64)
+exchange_tracks = |tracks, { adjacent, mode, spans, approach, edge_gap, obstacle_gap }| {
+	n = tracks.len()
+	margin = obstacle_gap.max(edge_gap)
+	at = |i| tracks.get(i) ?? crash "missing constraint track"
 	if mode == None {
 		return []
 	}
@@ -966,6 +1013,7 @@ expect {
 ## rows on opposite sides they can separate without crossing. With
 ## both above that row, separation reveals the inversion. Reject
 ## swaps that would recreate the shared track on the other side.
+## Exchanging rows needs a third track and two extra bends.
 expect {
 	p = Geom.point
 	scene = { positions: [], nodes: [], spacing: { edge_gap: 6, obstacle_gap: 8 } }
@@ -974,7 +1022,10 @@ expect {
 		Polyline([p(0, 20), p(b, 20), p(b, row), p(100, row)]),
 	]
 	place = |row| RouteUncross.place(paths(30, 70, row), scene)
-	place(40) == paths(76, 70, 40) and place(10) == paths(76, 70, 10) and place(0) == paths(30, 70, 0) and place(5) == paths(30, 70, 5)
+	split = [Polyline([p(0, 0), p(44, 0), p(44, 10), p(56, 10), p(56, 20), p(100, 20)]), Polyline([p(0, 20), p(50, 20), p(50, 0), p(100, 0)])]
+	place(40) == paths(76, 70, 40) and place(10) == paths(76, 70, 10)
+		and place(0) == split and RouteUncross.place(paths(50, 50, 0), scene) == split
+		and place(5) == paths(30, 70, 5)
 }
 
 ## The first turn exits where the third enters. A direct swap
@@ -1021,6 +1072,58 @@ expect {
 			if RouteSort.by_value(shared) != [0, 2, 1, 3] or RouteSort.by_value(repeated) != [1, 0, 2, 3] {
 				crash "reflection changed the order of turns"
 			}
+		}
+	}
+	True
+}
+
+## Four distinct boxes exchange two rows. The common opening has
+## exactly three tracks. A wall or an unrelated straight connection
+## anywhere in the swept strip must veto the change.
+expect {
+	for horizontal in [True, False] {
+		p = |x, y| if (horizontal) Geom.point(x, y) else Geom.point(y, x)
+		center = |x, y| p(x, y)
+		b = if (horizontal) { width: 20.F64, height: 16.F64 } else { width: 16.F64, height: 20.F64 }
+		scene = { positions: [center(50, 10), center(50, 54), center(-18, 10), center(-10, 54)], nodes: List.repeat(b, 4), spacing: { edge_gap: 6, obstacle_gap: 8 } }
+		# Normalized left ports differ by eight units.
+		a = Polyline([p(40, 10), p(21, 10), p(21, 54), p(0, 54)])
+		b_path = Polyline([p(-8, 10), p(15, 10), p(15, 54), p(40, 54)])
+		clear = Polyline([p(8, 78), p(30, 78)])
+		before = [a, clear, b_path]
+		after = [
+			Polyline([p(40, 10), p(20, 10), p(20, 54), p(0, 54)]),
+			clear,
+			Polyline([p(-8, 10), p(14, 10), p(14, 32), p(26, 32), p(26, 54), p(40, 54)]),
+		]
+		if RouteUncross.place(before, scene) != after or RouteUncross.place(before.rev(), scene) != after.rev() {
+			crash "an isolated strip must keep its ports and separate the approaches"
+		}
+		barrier = [a, Polyline([p(0, 31), p(40, 31)]), b_path]
+		blocked = { ..scene, positions: scene.positions.append(p(28, 30)), nodes: scene.nodes.append({ width: 2, height: 2 }) }
+		if RouteUncross.place(barrier, scene) != barrier or RouteUncross.place(before, blocked) != before {
+			crash "an unrelated segment or obstacle occupies the strip"
+		}
+	}
+	True
+}
+
+## Every turn crosses row 10. Interleaved points leave
+## holes in the line indices. Vary the opening order and compare
+## the consecutive pairs with those from the general sweep.
+expect {
+	for i in 0.U64..<16 {
+		tracks = List.repeat({}, 8).map_with_index(
+			|_, j| {
+				low = if (i.bitwise_and((1.U64).shl_wrap((j // 2).to_u8_wrap())) != 0) 5.F64 else 0.F64
+				{ x: j.to_f64(), low, high: if (j % 2 == 0) 20.F64 else low, motion: Pinned }
+			},
+		)
+		spans = tracks.map_with_index(|t, line| { line, low: t.low, high: t.high }).keep_if(|t| t.high > t.low)
+		links = neighbors(tracks, spans)
+		swept = adjacent_pairs(tracks, RouteNeighbors.pairs(spans, { count: tracks.len(), gap: 0 }))
+		if links.len() != 3 or links.len() != swept.len() or !links.all(|p| swept.contains(p)) {
+			crash "the initial ordering changed the strip neighbors"
 		}
 	}
 	True

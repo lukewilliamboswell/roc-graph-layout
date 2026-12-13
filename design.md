@@ -610,8 +610,9 @@ For each track, record its nearest reported neighbor to the right.
 If that neighbor and both outer tracks cross a common interior
 row, the outer pair cannot swap independently. Exclude that pair
 from exchange selection and grouping. On a common strip this leaves
-exactly the consecutive pairs. Elsewhere the test can miss a
-blocking track. The final spacing check still uses all the walls
+exactly the consecutive pairs. When all nonempty spans share an
+interior row, link consecutive tracks directly in column order.
+Elsewhere the test can miss a blocking track. The final spacing check still uses all the walls
 and constraints.
 
 For a group with a common interior row and room to pass one another,
@@ -828,6 +829,36 @@ to meet the crossing bound. Move the first path from
 successive tracks. The paths cross once. The first path gains two
 bends, the minimum possible increase for horizontal approaches at
 both ends. This construction assumes the intermediate row is clear.
+
+#### Finding a clear strip inside a drawing
+
+[RouteUncross](package/RouteUncross.roc) collects neighboring turns
+whose two rows are reversed, including turns on the same track.
+[RouteStrip](package/RouteStrip.roc) checks the ports again after
+both axes settle. Each path must have two bends and run across the
+opening. Keep the requested approaches at both ends and fit three
+tracks a gap apart. Halfway between the rows, leave at least one
+gap to either side. If rounding reduces a clearance, keep the paths.
+
+Enclose the old and new tracks and the changed parts of the approaches
+in one rectangle. Expand it by the larger of the edge and obstacle
+gaps. Each request must intersect itself and all six original legs.
+Any further contact with a box, segment or another request vetoes the
+move. This also prevents simultaneous moves from interfering. The
+rectangle can reject a usable opening, for example when an unrelated
+segment occupies an unchanged corner.
+
+For one request, count those contacts directly. For several, sweep
+the rectangle endpoints from left to right. At the right side count
+all starts in the vertical range. Subtract the ends strictly before
+the left side. Process starts first on ties so touching counts.
+Prefix sums over the request endpoints count vertical intersections
+without listing pairs. For r rectangles and c requests, this takes
+O(r log(c + 1)) work after the coordinate sorts and O(r) space.
+Only then pass a clear pair to [RouteChannel](package/RouteChannel.roc)
+for the three-track construction.
+
+#### When a different order suffices
 
 The two sorted lists can also introduce a cycle. Take A from 0 to 3,
 B from 1 to 2 and C from 2 to 0. The shared rows require A before C

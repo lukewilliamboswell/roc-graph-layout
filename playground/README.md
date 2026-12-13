@@ -94,6 +94,12 @@ edge 5 crosses edges 0 and 4 twice each. The test counts two pairs.
 It reports the seed, edge indices and crossing coordinates if another
 pair starts crossing twice or any pair crosses a third time.
 
+On [seed 1322](https://lukewilliamboswell.github.io/roc-graph-layout/playground/#case/v1/1322),
+follow C to F and D to G. The paths exchange rows. With only two
+bends each they would share a segment. D to G changes columns halfway
+down so both paths stay distinct. The drawing has one crossing and
+22 bends in either layer order.
+
 On [seed 2816](https://lukewilliamboswell.github.io/roc-graph-layout/playground/#case/v1/2816),
 follow the three vertical turns between D, E and the next layer.
 The middle turn must move with its neighbor to clear a shared row.

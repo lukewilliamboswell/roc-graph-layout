@@ -14,6 +14,10 @@ import Geom
 
 ## Measure track assignment with fixed ports, independently of path finding.
 target = Star.suite([
+	strip(Apart),
+	strip(Exchange),
+	strip(Blocked),
+	strip(Stacked),
 	channel(Separate),
 	channel(Connected),
 	channel(Dense),
@@ -616,5 +620,49 @@ triples = |kind| Bench.workload({
 			Ok(Polyline([_, a, _, _])) => a.x
 			_ => crash "missing"
 		}
+	},
+})
+
+# Exchange two occupied rows. Compare rejected moves, independent
+# strips on the same rows and strips with the same columns.
+strip : [Apart, Exchange, Blocked, Stacked] -> Target
+strip = |shape| Bench.workload({
+	name: match shape {
+		Apart => "strip apart"
+		Exchange => "strip exchange"
+		Blocked => "strip blocked"
+		Stacked => "strip stacked"
+	},
+	max_growth: Linear,
+	cases: [128.U64, 256, 512, 1024, 2048, 4096],
+	setup: |n| {
+		var $paths = List.with_capacity(3 * n)
+		p = Geom.point
+		for i in 0..<n {
+			x = if (shape == Stacked) 0.F64 else i.to_f64() * 160
+			y = if (shape == Stacked) i.to_f64() * 160 else 0.F64
+			$paths = $paths.append(Polyline([p(x, y), p(x + 30, y), p(x + 30, y + 40), p(x + 100, y + 40)]))
+			stop = if (shape == Apart) y + 10 else y
+			$paths = $paths.append(Polyline([p(x, y + 40), p(x + 70, y + 40), p(x + 70, stop), p(x + 100, stop)]))
+			if shape == Blocked {
+				$paths = $paths.append(Polyline([p(x + 5, y + 15), p(x + 95, y + 15)]))
+			}
+		}
+		$paths
+	},
+	run: |paths| {
+		out = RouteUncross.place(paths, { nodes: [], positions: [], spacing: { edge_gap: 6, obstacle_gap: 8 } })
+		points = out.fold(
+			0.F64,
+			|total, r| match r {
+				Polyline(ps) => total + ps.len().to_f64()
+				_ => crash "not polyline"
+			},
+		)
+		expected = if (shape == Apart) 8.U64 else 10
+		if points != (expected * (paths.len() // (if (shape == Blocked) 3 else 2))).to_f64() {
+			crash "unexpected number of bends in channel"
+		}
+		points
 	},
 })

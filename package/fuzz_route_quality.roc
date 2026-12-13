@@ -590,6 +590,32 @@ check_uncross = |{ flags, extra, offset }| {
 			crash "terminal legs shared a track or crossed unnecessarily"
 		}
 	}
+	# Opposite ports share both rows. A single extra change of
+	# column should expose one crossing, even when the original
+	# turns coincide. A third route through the strip blocks it.
+	dogleg = |x, start, end| {
+		ps = [point({ x: 0, y: start }), point({ x, y: start }), point({ x, y: end }), point({ x: width, y: end })]
+		Polyline(if (flags % 32 >= 16) ps.rev() else ps)
+	}
+	back = dogleg(if (flags % 64 >= 32) track else width - track, step, 0)
+	cycle = [dogleg(track, 0, step), back]
+	original = if (swap) cycle.rev() else cycle
+	strip_scene = { nodes: [], positions: [], spacing: input.spacing }
+	open = RouteUncross.place(original, strip_scene)
+	if Metrics.bends(open) != 6 or Metrics.crossings(open) != 1 or open != RouteUncross.place(original, strip_scene) {
+		crash "a clear strip needs one crossing and six bends"
+	}
+	for i in 0.U64..<2 {
+		from = points_of(original.get(i) ?? crash "missing input")
+		to = points_of(open.get(i) ?? crash "missing result")
+		if from.first() != to.first() or from.last() != to.last() {
+			crash "changed a channel port"
+		}
+	}
+	occupied = original.append(Polyline([point({ x: 0, y: step / 2 }), point({ x: width, y: step / 2 })]))
+	if RouteUncross.place(occupied, strip_scene) != occupied {
+		crash "moved into an occupied strip"
+	}
 	# Two paths leave and return to the same side. The pair has
 	# less than the requested spacing. Trading the existing tracks
 	# preserves the gap and the sum of the two path lengths.
@@ -648,7 +674,7 @@ check_uncross = |{ flags, extra, offset }| {
 
 ## Reflect both axes, transpose the drawing and vary the edge order.
 expect {
-	for flags in 0.U8..<32 {
+	for flags in 0.U8..<64 {
 		check_uncross({ flags, extra: 80, offset: 0 })
 		check_uncross({ flags, extra: 87, offset: 0 })
 	}
