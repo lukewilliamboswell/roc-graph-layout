@@ -53,6 +53,8 @@ flags, including approaches of 12 units or less after the last bend.
 The same totals can hide a worse drawing.
 For seeds 3, 7, 9, 20, 22, 23, 144, 163, 185, 206 and 223 it also checks segments
 for crossings, touches and overlaps, and checks arrowhead clearance.
+Seeds 39, 51, 146, 203 and 402 check routes between groups and the
+approaches to the last node in a stage.
 
 ## Legacy app
 
