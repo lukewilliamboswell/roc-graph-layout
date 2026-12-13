@@ -733,6 +733,17 @@ Generators := [].{
 					} else if j % 7 < 4 {
 						x * (if (shape == "inward_mixed") 1.0e-20 else 1.0e-100)
 					} else x
+				} else if shape == "inward_range" or shape == "inward_band" or shape == "inward_scatter" {
+					state = (j + 1).times_wrap(6364136223846793005).plus_wrap(1442695040888963407)
+					r = state.shr_zf_wrap(11)
+					width = if shape == "inward_band" {
+						61.U64
+					} else 117
+					exp = 1024 - width + r % width
+					if shape == "inward_scatter" {
+						F64.from_bits(exp.shl_wrap(52).bitwise_or(state.bitwise_and(4503599627370495)))
+					}
+					else F64.from_bits((exp.shl_wrap(52)).plus_wrap(r % 17).minus_wrap(8))
 				} else if shape == "inward_ulps" {
 					r = j.times_wrap(6364136223846793005).plus_wrap(1442695040888963407).shr_zf_wrap(11)
 					F64.from_bits(((1016 + r % 9).shl_wrap(52)).plus_wrap(r % 9).minus_wrap(4))
@@ -768,7 +779,7 @@ Generators := [].{
 		# the center. Tied positions can leave most leaves untouched.
 		move_all = match shape {
 			"inward_aligned" | "inward_reverse" | "inward_zigzag" | "inward_turns" => True
-			"inward_decimals" | "inward_binary" | "inward_fine" | "inward_ulps" | "inward_extreme" | "inward_mixed" | "inward_micro" => True
+			"inward_decimals" | "inward_binary" | "inward_fine" | "inward_ulps" | "inward_extreme" | "inward_mixed" | "inward_micro" | "inward_range" | "inward_band" | "inward_scatter" => True
 			_ => False
 		}
 		hints = ids.map(
