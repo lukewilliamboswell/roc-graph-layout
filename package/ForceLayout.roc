@@ -1000,37 +1000,54 @@ ForceInternals :: {}.{
 			first = index.node_offsets.get(component) ?? crash "component start"
 			end = index.node_offsets.get(component + 1) ?? crash "component end"
 			members = index.members.sublist({ start: first, len: end - first })
-			start_spring = index.spring_offsets.get(component) ?? crash "spring start"
-			end_spring = index.spring_offsets.get(component + 1) ?? crash "spring end"
-			springs = index.springs.sublist({ start: start_spring, len: end_spring - start_spring })
-			sizes = members.map(|global| input.nodes.get(global) ?? crash "node size")
-			pins = members.map(|global| input.pin_map.get(global) ?? crash "node pin")
-			start = match input.hints {
-				Full(hinted) => Hinted(members.map(|global| hinted.get(global) ?? crash "node hint"))
-				Absent => Fresh
+			# A fixed component cannot match, scatter or move. It consumes
+			# no randomness and reports the result of comparing a zero move
+			# with the threshold. That product can underflow to zero.
+			if members.all(|i| ForceInternals.is_pinned(input.pin_map, i)) {
+				for i in members {
+					match input.pin_map.get(i) ?? Free {
+						Pin(p) => {
+							$positions = $positions.set(i, p) ?? []
+						}
+						Free => crash "expected fixed component"
+					}
+				}
+				settled = input.max_iterations > 0 and input.tolerance * input.k > 0
+				$iterations = $iterations + (if (settled) 1 else input.max_iterations)
+				$converged = $converged and settled
+			} else {
+				start_spring = index.spring_offsets.get(component) ?? crash "spring start"
+				end_spring = index.spring_offsets.get(component + 1) ?? crash "spring end"
+				springs = index.springs.sublist({ start: start_spring, len: end_spring - start_spring })
+				sizes = members.map(|global| input.nodes.get(global) ?? crash "node size")
+				pins = members.map(|global| input.pin_map.get(global) ?? crash "node pin")
+				start = match input.hints {
+					Full(hinted) => Hinted(members.map(|global| hinted.get(global) ?? crash "node hint"))
+					Absent => Fresh
+				}
+				sim = ForceInternals.simulate_component({
+					sizes,
+					springs,
+					pins,
+					start,
+					k: input.k,
+					node_gap: input.node_gap,
+					repulsion: input.repulsion,
+					gravity: input.gravity,
+					theta: input.theta,
+					tolerance: input.tolerance,
+					max_iterations: input.max_iterations,
+					rand: $rand,
+				})
+				# Every global node index occurs once in members.
+				for i in 0..<members.len() {
+					global = members.get(i) ?? crash "member index"
+					$positions = $positions.set(global, sim.positions.get(i) ?? crash "component position") ?? []
+				}
+				$iterations = $iterations + sim.iterations
+				$converged = $converged and sim.converged
+				$rand = sim.rand
 			}
-			sim = ForceInternals.simulate_component({
-				sizes,
-				springs,
-				pins,
-				start,
-				k: input.k,
-				node_gap: input.node_gap,
-				repulsion: input.repulsion,
-				gravity: input.gravity,
-				theta: input.theta,
-				tolerance: input.tolerance,
-				max_iterations: input.max_iterations,
-				rand: $rand,
-			})
-			# Every global node index occurs once in members.
-			for i in 0..<members.len() {
-				global = members.get(i) ?? crash "member index"
-				$positions = $positions.set(global, sim.positions.get(i) ?? crash "component position") ?? []
-			}
-			$iterations = $iterations + sim.iterations
-			$converged = $converged and sim.converged
-			$rand = sim.rand
 		}
 		{ positions: $positions, iterations: $iterations, converged: $converged }
 	}
@@ -2090,4 +2107,23 @@ expect {
 	column = ids.map(|i| { x: 8.F64, y: i.to_f64() * 1e-200 })
 	ties = row.concat(ids.map(|i| { x: if (i == 0) minus else i.to_f64(), y: minus }))
 	check(row) and check(column.rev()) and check(ties)
+}
+
+## The component is fixed. Duplicate pins use the last position.
+## With no move, only a positive threshold and budget allow convergence.
+expect {
+	nodes = List.repeat({ width: 0.F64, height: 0.F64 }, 2)
+	spec = { nodes, edges: [{ from: 0, to: 1 }] }
+	pins = [{ node: 0, x: 10, y: 12 }, { node: 1, x: 4, y: 8 }, { node: 0, x: 3, y: 6 }]
+	check = |limit, gap, expected| {
+		settings = { ..ForcePrepared.defaults, pins, max_iterations: limit, node_gap: gap, tolerance: 1e-200 }
+		match ForcePrepared.build(spec, settings) {
+			Err(_) => False
+			Ok(prepared) => {
+				result = ForcePrepared.place(prepared, ForcePrepared.default_run)
+				result.positions == [{ x: 3, y: 6 }, { x: 4, y: 8 }] and result.convergence == expected
+			}
+		}
+	}
+	check(0, 1, { iterations: 0, converged: False }) and check(7, 1, { iterations: 1, converged: True }) and check(7, 1e-200, { iterations: 7, converged: False })
 }

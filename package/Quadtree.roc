@@ -211,6 +211,45 @@ Quadtree :: {}.{
 		True
 	}
 
+	# A remote outlier can place thousands of distinct points in one
+	# depth-limited leaf. If every root quadrant follows just one path
+	# to that depth, each cell on the path has the same mass and running
+	# mean. The root can use its immediate children for every angle.
+	# Test the corners of each occupied box against the actual rounded
+	# splits. A small diameter alone cannot rule out a split.
+	single_path_quadrants : Cell, List({ x : F64, y : F64 }) -> Bool
+	single_path_quadrants = |root, points| {
+		huge = F64.highest
+		empty = { lx: huge, ly: huge, hx: -huge, hy: -huge }
+		var $boxes = List.repeat(empty, 4)
+		# The width of a leaf is a quick rejection test only.
+		width = root.half / ((1.U64).shl_wrap((Quadtree.depth_cap - 1).to_u8_wrap())).to_f64()
+		for p in points {
+			q = Quadtree.quadrant_of(root, p)
+			box = $boxes.get(q) ?? crash "missing quadrant"
+			next = { lx: box.lx.min(p.x), ly: box.ly.min(p.y), hx: box.hx.max(p.x), hy: box.hy.max(p.y) }
+			if next.hx - next.lx > width or next.hy - next.ly > width {
+				return False
+			}
+			# A quadrant is in 0..3.
+			$boxes = $boxes.set(q, next) ?? []
+		}
+		for i in 0..<4 {
+			b = $boxes.get(i) ?? crash "missing box"
+			if b.lx < b.hx or b.ly < b.hy {
+				var $cell = Quadtree.child_cell(root, i)
+				for _ in 1..<Quadtree.depth_cap {
+					q = Quadtree.quadrant_of($cell, { x: b.lx, y: b.ly })
+					if q != Quadtree.quadrant_of($cell, { x: b.hx, y: b.hy }) {
+						return False
+					}
+					$cell = Quadtree.child_cell($cell, q)
+				}
+			}
+		}
+		True
+	}
+
 	build_tree : List({ x : F64, y : F64 }), Bool -> Tree
 	build_tree = |points, compress| {
 		if points.is_empty() {
@@ -240,7 +279,7 @@ Quadtree :: {}.{
 			# For identical positions every deeper split repeats the same
 			# mass and center. Keep the first split to preserve the order
 			# of additions, including the sign of zero.
-			depth_limit = if extent == 0 {
+			depth_limit = if extent == 0 or (compress and points.len() >= 64 and root.half.is_finite() and Quadtree.single_path_quadrants(root, points)) {
 				1
 			} else {
 				Quadtree.depth_cap
@@ -658,4 +697,26 @@ expect {
 expect {
 	tree = Quadtree.build([{ x: 0.F64, y: 5.F64 }, { x: 1, y: 5 }, { x: 8, y: 5 }])
 	tree.line == Row and tree.cells.all(|cell| (cell.center_y - 5).abs() <= cell.half)
+}
+
+## The cloud and the distant point each follow one branch to the
+## depth cap. Query the same trees with and without compression.
+expect {
+	cloud = List.repeat({}, 96).map_with_index(|_, i| { x: i.to_f64(), y: (i % 7).to_f64() })
+	points = cloud.append({ x: 1e25, y: 1e25 })
+	bits = |p| (p.x.to_bits(), p.y.to_bits())
+	[points, points.rev(), points.map(|p| { x: p.x, y: 0 }), points.map(|p| { x: 0, y: p.x })].all(
+		|ps| {
+			tree = Quadtree.build(ps)
+			full = Quadtree.build_tree(ps, False)
+			tree.cells.len() <= 5 and full.cells.len() > 5 and [0.F64, 0.9, 4].all(|theta|
+				[{ x: 0.F64, y: 0.F64 }, { x: 43, y: 1 }, { x: 1e25, y: 1e25 }].all(|p| bits(Quadtree.repulsion_at(tree, p, theta)) == bits(Quadtree.repulsion_at(full, p, theta))))
+		},
+	)
+}
+
+## Even neighbors closer than a leaf width can straddle a split.
+expect {
+	ps = List.repeat({ x: -0.5.F64, y: -1.F64 }, 64).concat([{ x: -0.5000000000000001, y: -1 }, { x: -1, y: 1 }, { x: 1, y: 1 }])
+	Quadtree.build(ps).cells == Quadtree.build_tree(ps, False).cells
 }
