@@ -56,6 +56,7 @@ stress iterations, so projection has to do the work. The
 | How much work does one force iteration add? | `force-star-zero` and `force-star` start with the same prepared star and seed. Only the second runs the simulation. |
 | Does a large iteration limit cost anything after convergence? | Compare `force-isolated-one` with `force-isolated-budget`. Every node has its own component. Each converges in one iteration. |
 | Do repeated starting positions add unnecessary tree levels? | Compare `force-hints-distinct`, `force-hints-pairs` and `force-hints-neighbors`. The two paired cases change insertion order. In `force-hints-outlier` all but one starting position coincide. |
+| Do coincident nodes repeat the same force calculation? | In `force-hints-repeated`, *n* nodes share ⌊√*n*⌋ positions. Compare `force-hints-repeated-exact`, which sets the opening angle to zero and visits every occupied leaf. |
 | How does a repeating minimum span affect ranking? | Compare `prepare-grid-first` with `prepare-grid-mixed`. One doubles the span of the first edge and the other doubles every seventh span starting at the first. Grid widths have remainder three modulo seven so the pattern stays aligned. |
 | Does layer rule order change preparation time? | Compare `layer-rules-forward` and `layer-rules-reverse` on the same edgeless graph. Use `layer-rules-plain` for no rules, `layer-rules-same` for one shared layer and `layer-rules-extremes` for repeated first and last rules. |
 | Do fractional edge weights slow down ranking? | Compare `layered-dag-tenths` with `layered-dag-mixed-tenths`. The first uses 0.1 everywhere. The second cycles from 0.1 to 1 by tenths. |
@@ -86,6 +87,8 @@ stress iterations, so projection has to do the work. The
 | Does row order or size affect the vertical pass? | Compare `overlap-columns-shuffled` and `overlap-columns-alternating` with `overlap-columns-adjacent`. Use `-mixed` for three box heights and `-decimal` for fractional row spacing. |
 | How does a shuffled column handle different heights? | Compare `overlap-columns-shuffled-mixed` with `-shuffled-variable` for a different height in every row. Use `-shuffled-decimal` for fractional spacing, `-shuffled-wide` for eight columns and `-shuffled-apart` to skip horizontal movement. |
 | Can a partial final row link columns? | Compare `overlap-columns-three`, `-five`, `-six`, `-seven`, `-nine` and `-ten` with `overlap-columns-four`. Each ladder uses powers of two, so only the four-column control ends with a full row. |
+| Does the width of a partial row matter? | Compare `overlap-columns-sixteen`, `-seventeen` and `-thirty-two`. In `-wider`, the number of columns grows with the input and the last of five rows is half full. |
+| Can widely separated bands move independently? | Compare `overlap-bands-four`, `-eight` and `-sixteen` at the same box count. The `-mixed`, `-shuffled` and `-reversed` cases vary heights or input order within the eight-box test. |
 | Do piled boxes need a rule for every pair? | Compare `overlap-pile-fixed` with `overlap-pile-width` and `overlap-pile-height`. Compare `overlap-pile-ordered`, `-ascending`, `-unordered` and `-fractional` to vary the dimension along which boxes move. The horizontal and square cases exercise the choice of axis. |
 | Does floating-point rounding change the cost? | Compare `overlap-pile-saw` with `overlap-pile-decimal-height` and `overlap-pile-decimal-gap`. Each repeats 137 heights. Only the height step or the requested gap changes to 0.1. |
 | How many sizes can share a center? | Compare `overlap-pile-mixed`, `overlap-pile-mixed-nine` and `overlap-pile-mixed-fifteen` at the same box count. Wider boxes are shorter, so separating the pile requires both axes. |
@@ -101,6 +104,8 @@ stress iterations, so projection has to do the work. The
 | Does counting crossings depend on how many occur? | Every pair of paths crosses once in `metrics-crossings-orthogonal`. Reversing the vertical legs in `metrics-crossings-orthogonal-clear` removes every crossing. |
 | Does the space between ports matter? | `metrics-crossings-mixed-spaced` multiplies the port spacing in `metrics-crossings-mixed` by 1,000 and shifts each column. The crossing counts must agree. |
 | Can the counter skip distant diagonal segments? | `metrics-crossings-diagonal-pairs` puts pairs side by side. `metrics-crossings-diagonal-column` stacks pairs in reverse order on fractional coordinates. In `metrics-crossings-fractional-strip` every pair crosses. |
+| What if all diagonal bounds overlap? | In `metrics-crossings-diagonal-bundles`, every rising line crosses every falling line. Compare `-ordered` and `-reversed` for input order, `-parallel` and `-collinear` for zero crossings, and `-sparse` for disjoint bounds. |
+| Do different node widths change the crossing count? | Compare `metrics-crossings-staggered-ports` and `-shuffled` with `-aligned`. They have the same endpoint order. In `-reversed` every pair crosses. |
 
 After timing each dense unguided sample, the harness checks that all
 routes use horizontal and vertical segments and leave eight units of
