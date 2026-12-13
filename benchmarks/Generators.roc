@@ -697,18 +697,28 @@ Generators := [].{
 		} else {
 			n.max(1)
 		}
+		# Swap adjacent indices or reverse all leaves. Each permutation
+		# is its own inverse, so hints recover the original rule order.
+		node = |i| match shape {
+			"inward_zigzag" | "backward_zigzag" if i % 2 == 0 and i + 1 < n => i + 1
+			"inward_zigzag" | "backward_zigzag" if i % 2 == 1 => i - 1
+			"inward_reverse" if i > 0 => n - i
+			_ => i
+		}
 		chain = ids.drop_first(1).keep_if(|j| j % span != 0).map(
 			|j| {
 				(first, second) = if shape == "reverse" {
 					(n - j - 1, n - j)
-				} else if shape == "backward" or shape == "fractional" or shape == "backward_varied" or shape == "backward_irregular" {
+				} else if shape.starts_with("backward") or shape == "fractional" {
 					(j, j - 1)
 				} else if shape.starts_with("inward") {
 					(j, 0)
 				} else {
 					(j - 1, j)
 				}
-				gap = if shape.ends_with("varied") {
+				gap = if shape.ends_with("aligned") or shape.ends_with("zigzag") or shape == "inward_reverse" {
+					0.1.F64
+				} else if shape == "inward_turns" or shape.ends_with("varied") {
 					0.1.F64 + (j % 3).to_f64() / 10
 				} else if shape == "inward_rising" {
 					j.to_f64() / 10
@@ -729,7 +739,7 @@ Generators := [].{
 				} else {
 					1
 				}
-				Separate({ axis: X, first, second, gap })
+				Separate({ axis: X, first: node(first), second: node(second), gap })
 			},
 		)
 		# A slack rule at either end keeps the whole range in a naive scan.
@@ -740,7 +750,11 @@ Generators := [].{
 		}
 		hints = ids.map(
 			|i| Geom.point(
-				if shape == "cascade_head" and i == 0 {
+				if shape == "inward_aligned" or shape == "inward_reverse" or shape == "inward_zigzag" or shape == "inward_turns" {
+					node(i).to_f64() * 6
+				} else if shape == "backward_aligned" or shape == "backward_zigzag" {
+					node(i).to_f64() / 100
+				} else if shape == "cascade_head" and i == 0 {
 					0 - n.to_f64()
 				} else if shape == "cascade_tail" and i + 1 == n {
 					n.to_f64() * 4

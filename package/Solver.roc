@@ -25,14 +25,8 @@ Solver :: {}.{
 		}
 	}
 
-	# Sum every suffix of a list of positive gaps, adding from left to
-	# right in each suffix. Reassociating these sums would move nodes.
-	# Earlier suffixes stay at least as large as later ones. At a given
-	# exponent they enter and leave in order, once each. Within that
-	# range the floats are equally spaced, so an addition translates the
-	# whole queue by one integer distance, except for ties to even.
-	suffix_sums : List(F64) -> List(F64)
-	suffix_sums = |gaps| {
+	repeated_sums : List(F64) -> [Some(List(F64)), None]
+	repeated_sums = |gaps| {
 		n = gaps.len()
 		# In a short repeating pattern, suffixes starting in the same
 		# phase share their entire prefix of rounded sums.
@@ -61,9 +55,25 @@ Solver :: {}.{
 							}
 						}
 					}
-					return $totals
+					return Some($totals)
 				}
 			}
+		}
+		None
+	}
+
+	# Sum every suffix of a list of positive gaps, adding from left to
+	# right in each suffix. Reassociating these sums would move nodes.
+	# Earlier suffixes stay at least as large as later ones. At a given
+	# exponent they enter and leave in order, once each. Within that
+	# range the floats are equally spaced, so an addition translates the
+	# whole queue by one integer distance, except for ties to even.
+	suffix_sums : List(F64) -> List(F64)
+	suffix_sums = |gaps| {
+		n = gaps.len()
+		match Solver.repeated_sums(gaps) {
+			Some(totals) => return totals
+			None => {}
 		}
 		var $rows = gaps.map_with_index(|gap, i| { bits: gap.to_bits(), at: i + 1 })
 		width = 4503599627370496.U64
@@ -140,6 +150,25 @@ Solver :: {}.{
 		$rows.map(|r| F64.from_bits(r.bits))
 	}
 
+	# A chain must never revisit a node. An inward star needs a
+	# different leaf at each step. Once indices change direction,
+	# mark the entire sequence, including the starting node.
+	has_distinct_nodes : List(Constraint), U64, U64, [Left, Right] -> Bool
+	has_distinct_nodes = |rules, count, start, side| {
+		var $seen = List.repeat(False, count).set(start, True) ?? return False
+		for rule in rules {
+			node = match side {
+				Left => rule.left
+				Right => rule.right
+			}
+			if $seen.get(node) ?? True {
+				return False
+			}
+			$seen = $seen.set(node, True) ?? []
+		}
+		True
+	}
+
 	# A chain can merge in a single sweep, from either end.
 	# Verify every merge in solver order before committing. In a reverse
 	# chain each merge adds its gap to all existing offsets. Compute
@@ -163,14 +192,14 @@ Solver :: {}.{
 			return General
 		}
 		var $uniform = True
+		var $checked = False
 		var $end = root
 		var $weight = seed.weight
 		var $weighted = seed.weight * seed.position
 		var $position = seed.position
 		var $distance = 0.F64
 		for rule in rules {
-			# Strictly monotone indices prove the next variable is new.
-			if rule.gap <= 0 or !F64.is_finite(rule.gap) or rule.left == rule.right or (rule.left < rule.right) != (first.left < first.right) {
+			if rule.gap <= 0 or !F64.is_finite(rule.gap) or rule.left == rule.right {
 				return General
 			}
 			current = if backward {
@@ -180,6 +209,17 @@ Solver :: {}.{
 			}
 			if current != $end {
 				return General
+			}
+			if !$checked and (rule.left < rule.right) != (first.left < first.right) {
+				side = if backward {
+					Left
+				} else {
+					Right
+				}
+				if !Solver.has_distinct_nodes(rules, variables.len(), root, side) {
+					return General
+				}
+				$checked = True
 			}
 			$end = if backward {
 				rule.left
@@ -255,11 +295,18 @@ Solver :: {}.{
 		var $smallest = F64.highest
 		var $largest = 0.F64
 		var $next = 0.U64
+		var $checked = False
 		var $shifts = List.with_capacity(rules.len())
 		var $active = List.with_capacity(rules.len())
 		for rule in rules {
-			if rule.right != center or rule.left == center or rule.left < $next or rule.gap <= 0 or !F64.is_finite(rule.gap) {
+			if rule.right != center or rule.left == center or rule.gap <= 0 or !F64.is_finite(rule.gap) {
 				return General
+			}
+			if !$checked and rule.left < $next {
+				if !Solver.has_distinct_nodes(rules, variables.len(), center, Left) {
+					return General
+				}
+				$checked = True
 			}
 			leaf = variables.get(rule.left) ?? return General
 			$next = rule.left + 1
@@ -301,7 +348,10 @@ Solver :: {}.{
 		} else if tail.len() <= 32 * rules.len() // tail.len() {
 			tail.map_with_index(|_, i| tail.drop_first(i).fold(0.F64, |sum, x| sum + x))
 		} else {
-			return General
+			match Solver.repeated_sums(tail) {
+				Some(totals) => totals
+				None => return General
+			}
 		}
 		base = $weighted / $weight
 		var $result = desired.set(center, $position) ?? []
@@ -1022,6 +1072,48 @@ expect {
 			match Solver.inward(vars, rules, List.repeat(0, vars.len())) {
 				Merged(actual) => actual.map(|x| x.to_bits()) == ref.map(|x| x.to_bits())
 				General => False
+			}
+		},
+	)
+}
+
+## Node numbers need not follow the order of merges. Compare both
+## paths with the general solver, including every rounded addition.
+expect {
+	ids = [1.U64, 0, 3, 2, 5, 4]
+	vs = ids.map(|i| { position: i.to_f64() / 100, weight: 1.F64 })
+	desired = vs.map(|v| v.position)
+	chain = ids.drop_first(1).map_with_index(|left, i| { left, right: ids.get(i) ?? crash "missing node", gap: 0.1.F64 })
+	hub = chain.map(|r| { ..r, right: 1 })
+	same = |rules, result| match result {
+		Merged(actual) => {
+			expected = Solver.project(vs, rules.append({ left: 0, right: 0, gap: 0.1 }))
+			actual.map(|x| x.to_bits()) == expected.map(|x| x.to_bits())
+		}
+		General => False
+	}
+	same(chain, Solver.chain(vs, chain, desired)) and same(hub, Solver.inward(vs, hub, desired))
+}
+
+## Reject a return to the first node or a second visit to a leaf.
+expect {
+	vs = List.repeat({ position: 0.F64, weight: 1.F64 }, 5)
+	desired = List.repeat(0.F64, vs.len())
+	cycle = [{ left: 2.U64, right: 0.U64, gap: 0.1.F64 }, { left: 3, right: 2, gap: 0.1 }, { left: 0, right: 3, gap: 0.1 }]
+	hub = [0.U64, 2, 0].map(|left| { left, right: 1.U64, gap: 0.1.F64 })
+	Solver.chain(vs, cycle, desired) == General and Solver.inward(vs, hub, desired) == General
+}
+
+## Starting a suffix partway through a repeating sequence must keep
+## its phase, even when the final period is incomplete.
+expect {
+	ids = List.repeat({}, 127).map_with_index(|_, i| i)
+	[2.U64, 3, 5, 8].all(
+		|period| {
+			steps = ids.map(|i| (i % period).to_f64() / 10 - 0.1)
+			match Solver.repeated_sums(steps) {
+				Some(sums) => sums.map(|x| x.to_bits()) == ids.map(|i| steps.drop_first(i).fold(0.F64, |sum, x| sum + x).to_bits())
+				None => False
 			}
 		},
 	)

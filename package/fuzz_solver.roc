@@ -63,6 +63,14 @@ test = |bytes| {
 	check(tied, indices.map(|i| { left: i, right: i - 1, gap: amount(i) }))
 	check(tied, indices.map(|i| { left: i, right: 0, gap: amount(i) }))
 	check(vars, indices.map(|i| { left: i - 1, right: i, gap: amount(i) }))
+	# Reverse the node numbering within adjacent pairs. The desired
+	# positions put each rule back in the original merge order.
+	node = |i| if i.bitwise_xor(1) < n {
+		i.bitwise_xor(1)
+	} else i
+	ordered = vars.map_with_index(|v, i| { ..v, position: node(i).to_f64() / 100 })
+	check(ordered, indices.map(|i| { left: node(i), right: node(i - 1), gap: amount(i) }))
+	check(ordered, indices.map(|i| { left: node(i), right: node(0), gap: amount(i) }))
 	Fuzz.keep
 }
 
@@ -72,6 +80,7 @@ target = Fuzz.target_with({
 	test,
 	show: Str.inspect,
 	examples: [
+		Fuzz.example({ name: "reordered leaves", revision: "1", make: || [14, 40, 25, 90, 15, 35, 24, 42] }),
 		Fuzz.example({ name: "varying gaps at a hub", revision: "1", make: || [12, 121, 130, 119, 154, 139, 220, 185, 211, 199, 251, 250] }),
 		Fuzz.example({ name: "fractional chain", revision: "1", make: || [15, 0, 8, 2, 5, 0, 3] }),
 		Fuzz.example({ name: "overlapping merge boundaries", revision: "1", make: || [10, 9, 8, 6, 5, 3, 4, 7, 2, 1, 0, 55, 53, 74, 82, 48] }),

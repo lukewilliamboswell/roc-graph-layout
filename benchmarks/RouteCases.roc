@@ -159,6 +159,19 @@ RouteCases := [].{
 			}
 			return { ..base, groups, group_attachments }
 		}
+		# Membership is independent of geometry. Move the group's
+		# boundary farther from its member on each successive row.
+		if kind == "groups_portal_span" {
+			base = RouteCases.group_rows("groups_crossed", n)
+			groups = base.groups.map_with_index(
+				|group, i| {
+					jitter = |salt| ((i * 1503591 + salt) % 65537).to_f64() / 65537
+					r = group.rect
+					{ ..group, rect: { ..r, x: r.x - jitter(1) - i.to_f64() - 100, width: r.width + jitter(5) + jitter(1) } }
+				},
+			)
+			return { ..base, groups }
+		}
 		rotate = kind == "groups_wide"
 		crossed = rotate or kind == "groups_crossed" or kind == "groups_shuffled"
 		separate = crossed or kind == "groups_siblings" or kind == "groups_outside"
@@ -306,7 +319,14 @@ RouteCases := [].{
 		}
 		for i in 0..<result.group_crossings.len() {
 			found = result.group_crossings.get(i) ?? crash "missing group crossings"
-			if crossed {
+			if kind == "groups_portal_span" {
+				rect = (input.groups.get(i) ?? crash "missing group").rect
+				y = i.to_f64() * 128
+				x = rect.x + rect.width
+				if found.len() != 2 or !found.all(|hit| hit.group == i and hit.side == Right and hit.point.x == x) or (found.first() ?? crash "missing entry").point.y != y - 12 or (found.last() ?? crash "missing exit").point.y != y {
+					crash "incorrect group detour"
+				}
+			} else if crossed {
 				c = found.first() ?? crash "missing boundary crossing"
 				row = if kind == "groups_shuffled" {
 					c.group * 37 % input.groups.len()
