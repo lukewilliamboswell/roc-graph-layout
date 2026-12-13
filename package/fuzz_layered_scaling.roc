@@ -102,7 +102,7 @@ compact = |s| {
 chains : Staged -> U64
 chains = |s| {
 	extended = LayeredOrder.insert_virtual_chains(s.ranks, s.oriented)
-	extended.unit_edges.len() + extended.ranks.len() + extended.chains.len() + LayeredOrder.group_by_rank(extended.ranks).len()
+	extended.unit_edges.len() + extended.ranks.len() + extended.interiors.len() + LayeredOrder.group_by_rank(extended.ranks).len()
 }
 
 # Check every element outside the timed phase. The original edge order
@@ -110,23 +110,27 @@ chains = |s| {
 check_chains : Staged -> {}
 check_chains = |s| {
 	result = LayeredOrder.insert_virtual_chains(s.ranks, s.oriented)
-	if result.chains.len() != s.oriented.len() or result.ranks.take_first(s.count) != s.ranks {
+	if result.interiors.len() != s.oriented.len() or result.ranks.take_first(s.count) != s.ranks {
 		crash "expansion lost a node or chain"
 	}
 	var $node = s.count
 	var $unit = 0.U64
 	for i in 0..<s.oriented.len() {
 		e = s.oriented.get(i) ?? crash "missing source edge"
-		chain = result.chains.get(i) ?? crash "missing chain"
+		range = result.interiors.get(i) ?? crash "missing interior range"
 		start = s.ranks.get(e.from) ?? crash "missing source rank"
 		end = s.ranks.get(e.to) ?? crash "missing destination rank"
 		span = end.max(start + 1) - start
-		if chain.len() != span + 1 or chain.first() != Ok(e.from) or chain.last() != Ok(e.to) {
-			crash "chain has the wrong endpoints or length"
+		if range.first != $node or range.count != span - 1 {
+			crash "chain has the wrong interior range"
 		}
 		var $from = e.from
 		for step in 1..<(span + 1) {
-			to = chain.get(step) ?? crash "missing chain member"
+			to = if step < span {
+				range.first + (step - 1)
+			} else {
+				e.to
+			}
 			if step < span {
 				if to != $node or result.ranks.get(to) != Ok(start + step) {
 					crash "out-of-order interior node or layer"

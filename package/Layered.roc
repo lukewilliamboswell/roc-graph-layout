@@ -104,13 +104,10 @@ LayeredInternals :: {}.{
 		)
 	}
 
-	## Splits every edge spanning more than one rank into a chain of unit-span
-	## edges through virtual waypoint nodes (zero size), appended after the
-	## real nodes. Returns the extended per-node rank list (real ++ virtual),
-	## the unit-span edge list over the extended index space, and — index
-	## aligned to the original `edges` list — each original edge's full chain
-	## of node indices from `from` to `to` inclusive.
-	insert_virtual_chains : List(U64), List({ from : U64, to : U64 }) -> { ranks : List(U64), unit_edges : List({ from : U64, to : U64 }), chains : List(List(U64)) }
+	## Split long edges at each intervening layer. The added waypoints
+	## follow the real nodes. Each edge keeps the first waypoint index
+	## and the number of consecutive waypoints in rank order.
+	insert_virtual_chains : List(U64), List({ from : U64, to : U64 }) -> { ranks : List(U64), unit_edges : List({ from : U64, to : U64 }), interiors : List({ first : U64, count : U64 }) }
 	insert_virtual_chains = |real_ranks, edges| LayeredOrder.insert_virtual_chains(real_ranks, edges)
 
 	## Groups node indices by rank, in ascending rank then ascending index
@@ -120,8 +117,8 @@ LayeredInternals :: {}.{
 
 	## Seeds real-node order from a finite node-indexed hint table. Virtual waypoints
 	## interpolate their owning edge's endpoints before each layer is sorted.
-	hinted_layers : List(List(U64)), List(List(U64)), List({ x : F64, y : F64 }), List(Bool) -> List(List(U64))
-	hinted_layers = |layers, chains, hints, reversed_flags| {
+	hinted_layers : List(List(U64)), List({ first : U64, count : U64 }), List({ from : U64, to : U64 }), List({ x : F64, y : F64 }), List(Bool) -> List(List(U64))
+	hinted_layers = |layers, interiors, edges, hints, reversed_flags| {
 		# A real node can be isolated or have only non-ranking edges.
 		# Give each one its key before interpolating virtual waypoints.
 		# Every node appears once and virtual indices follow real ones.
@@ -131,39 +128,22 @@ LayeredInternals :: {}.{
 			$keys = $keys.set(i, (hints.get(i) ?? crash "missing hint").x) ?? []
 		}
 		if count > hints.len() {
-			for edge in 0..<chains.len() {
-				chain = chains.get(edge) ?? crash "missing chain"
-				if chain.len() > 2 {
-					last = chain.len() - 1
-					reverse = reversed_flags.get(edge) ?? False
-					a = chain.first() ?? crash "missing source"
-					b = chain.last() ?? crash "missing target"
-					start = (
-						hints.get(
-							if reverse {
-								b
-							} else {
-								a
-							},
-						) ?? crash "missing start"
-					).x
-					end = (
-						hints.get(
-							if reverse {
-								a
-							} else {
-								b
-							},
-						) ?? crash "missing end"
-					).x
+			for i in 0..<interiors.len() {
+				range = interiors.get(i) ?? crash "missing interior range"
+				if range.count > 0 {
+					last = range.count + 1
+					reverse = reversed_flags.get(i) ?? False
+					edge = edges.get(i) ?? crash "missing edge"
+					start = (hints.get(edge.from) ?? crash "missing start").x
+					end = (hints.get(edge.to) ?? crash "missing end").x
 					# Keep the same direction of interpolation for reversed
 					# edges to preserve floating-point rounding.
-					for i in 1..<last {
-						node = chain.get(i) ?? crash "missing waypoint"
+					for j in 1..<last {
+						node = range.first + (j - 1)
 						step = if reverse {
-							last - i
+							last - j
 						} else {
-							i
+							j
 						}
 						fraction = step.to_f64() / last.to_f64()
 						$keys = $keys.set(node, start + (end - start) * fraction) ?? []
@@ -643,16 +623,6 @@ LayeredInternals :: {}.{
 			},
 		)
 
-	## One Brandes-Kopf vertical alignment in transformed space: layers arrive
-	## top to bottom with nodes ordered left to right for the favored corner.
-	## Each node aligns to the median of its upper neighbors when that segment
-	## is not a type-1 conflict (an ordinary segment crossing an inner segment
-	## between two virtual waypoints) and alignment stays left-to-right
-	## monotone within the layer, chaining nodes into vertical blocks. Returns
-	## each node's block root (the block's topmost node in transformed space).
-	block_roots : U64, List(List(U64)), U64, List({ from : U64, to : U64 }) -> List(U64)
-	block_roots = |node_total, layers, real_count, unit_edges| LayeredPlace.block_roots(node_total, layers, real_count, unit_edges)
-
 	## Left-compacts one alignment: every block sits as far left as the
 	## separation constraints between horizontally adjacent nodes allow —
 	## centers at least (width_u + width_v) / 2 + node_gap apart — the
@@ -665,15 +635,15 @@ LayeredInternals :: {}.{
 	## same upper-left core: reversing each layer favors the right corner
 	## (flip x back by negation), reversing the layer list favors the lower
 	## one.
-	alignment_candidate : U64, List(List(U64)), U64, List({ from : U64, to : U64 }), List(F64), F64, [UpperLeft, UpperRight, LowerLeft, LowerRight] -> List(F64)
-	alignment_candidate = |node_total, layers, real_count, unit_edges, widths, node_gap, corner| {
+	alignment_candidate : U64, List(List(U64)), LayeredPlace.Alignment, List(F64), F64, [UpperLeft, UpperRight, LowerLeft, LowerRight] -> List(F64)
+	alignment_candidate = |node_total, layers, alignment, widths, node_gap, corner| {
 		transformed = match corner {
 			UpperLeft => layers
 			UpperRight => layers.map(|layer| layer.rev())
 			LowerLeft => layers.rev()
 			LowerRight => layers.rev().map(|layer| layer.rev())
 		}
-		roots = LayeredInternals.block_roots(node_total, transformed, real_count, unit_edges)
+		roots = LayeredPlace.align(node_total, transformed, alignment)
 		xs = LayeredInternals.compact_blocks(node_total, transformed, roots, widths, node_gap)
 		match corner {
 			UpperLeft => xs
@@ -684,12 +654,11 @@ LayeredInternals :: {}.{
 	}
 
 	## Horizontal extent of a candidate assignment, node widths included.
-	candidate_extent : U64, List(F64), List(F64) -> { lo : F64, hi : F64 }
-	candidate_extent = |node_total, xs, widths|
-		match LayeredInternals.indices_up_to(node_total).fold(
+	candidate_extent : List(F64), List(F64) -> { lo : F64, hi : F64 }
+	candidate_extent = |xs, widths|
+		match xs.fold_with_index(
 			None,
-			|acc, v| {
-				x = xs.get(v) ?? 0
+			|acc, x, v| {
 				w = widths.get(v) ?? 0
 				left = x - w / 2
 				right = x + w / 2
@@ -710,12 +679,18 @@ LayeredInternals :: {}.{
 	## candidate satisfies it.
 	balanced_median_x : U64, List(List(U64)), U64, List({ from : U64, to : U64 }), List(F64), F64 -> List(F64)
 	balanced_median_x = |node_total, layers, real_count, unit_edges, widths, node_gap| {
-		ul = LayeredInternals.alignment_candidate(node_total, layers, real_count, unit_edges, widths, node_gap, UpperLeft)
-		ur = LayeredInternals.alignment_candidate(node_total, layers, real_count, unit_edges, widths, node_gap, UpperRight)
-		ll = LayeredInternals.alignment_candidate(node_total, layers, real_count, unit_edges, widths, node_gap, LowerLeft)
-		lr = LayeredInternals.alignment_candidate(node_total, layers, real_count, unit_edges, widths, node_gap, LowerRight)
+		# With at most one node per layer there are no horizontal
+		# constraints. All four corners put every block at zero.
+		if layers.all(|layer| layer.len() <= 1) {
+			return List.repeat(0.F64, node_total)
+		}
+		alignment = LayeredPlace.alignment(node_total, layers, real_count, unit_edges)
+		ul = LayeredInternals.alignment_candidate(node_total, layers, alignment, widths, node_gap, UpperLeft)
+		ur = LayeredInternals.alignment_candidate(node_total, layers, alignment, widths, node_gap, UpperRight)
+		ll = LayeredInternals.alignment_candidate(node_total, layers, alignment, widths, node_gap, LowerLeft)
+		lr = LayeredInternals.alignment_candidate(node_total, layers, alignment, widths, node_gap, LowerRight)
 
-		extents = [ul, ur, ll, lr].map(|xs| LayeredInternals.candidate_extent(node_total, xs, widths))
+		extents = [ul, ur, ll, lr].map(|xs| LayeredInternals.candidate_extent(xs, widths))
 		first_extent = extents.get(0) ?? { lo: 0, hi: 0 }
 		narrowest = extents.fold_with_index(
 			{ index: 0, width: first_extent.hi - first_extent.lo },
@@ -762,7 +737,7 @@ LayeredInternals :: {}.{
 	assign_coordinates = |layers, unit_edges, real_count, widths, heights, node_gap, layer_gap| {
 		node_total = widths.len()
 		xs = LayeredInternals.balanced_median_x(node_total, layers, real_count, unit_edges, widths, node_gap)
-		left_edge = LayeredInternals.candidate_extent(node_total, xs, widths).lo
+		left_edge = LayeredInternals.candidate_extent(xs, widths).lo
 		var $positions = List.repeat(Geom.point(0, 0), node_total)
 		var $y_cursor = 0
 		for layer in layers {
@@ -1114,10 +1089,11 @@ LayeredInternals :: {}.{
 		)
 	}
 
-	pin_geometry_conflict = |layers, nodes, pins, direction, node_gap, layer_gap| {
+	pin_geometry_conflict = |ordered_layers, nodes, pins, direction, node_gap, layer_gap| {
 		if pins.len() < 2 {
 			return False
 		}
+		layers = ordered_layers.map(|layer| layer.keep_if(|node| node < nodes.len())).keep_if(|layer| !layer.is_empty())
 		# Every accepted pin names a different node. The real layers are
 		# in flow order and each layer is in cross-axis order.
 		by_node = pins.fold(List.repeat(None, nodes.len()), |table, pin| table.set(pin.node, Some(pin)) ?? [])
@@ -1209,6 +1185,37 @@ LayeredInternals :: {}.{
 		},
 	)
 
+	# Walk the consecutive interior positions in the original edge direction.
+	chain_points : List(Geom.Point), { from : U64, to : U64 }, { first : U64, count : U64 }, Bool -> List(Geom.Point)
+	chain_points = |positions, edge, range, reverse| {
+		var $points = List.with_capacity(range.count + 2)
+		$points = $points.append(positions.get(edge.from) ?? crash "missing source")
+		for step in 0..<range.count {
+			offset = if reverse {
+				range.count - 1 - step
+			} else {
+				step
+			}
+			$points = $points.append(positions.get(range.first + offset) ?? crash "missing waypoint")
+		}
+		$points.append(positions.get(edge.to) ?? crash "missing target")
+	}
+
+	# The middle is taken in rank order, even for reversed edges.
+	chain_middle = |prepared, index| {
+		range = prepared.interiors.get(index) ?? crash "missing label edge"
+		if range.count > 0 {
+			range.first + range.count // 2
+		} else {
+			edge = prepared.edges.get(index) ?? crash "missing label edge"
+			if prepared.reversed_flags.get(index) ?? False {
+				edge.from
+			} else {
+				edge.to
+			}
+		}
+	}
+
 	## Full minimal Sugiyama pipeline: rank, split long edges into virtual
 	## chains, order layers by median sweeps, assign coordinates, then route
 	## each original edge as a `Line` (unit span) or `Polyline` (through its
@@ -1239,12 +1246,15 @@ LayeredInternals :: {}.{
 
 			positions = all_positions.take_first(nodes.len())
 
-			routes = extended.chains.map(
-				|chain|
-					match chain {
-						[a, b] => Line(all_positions.get(a) ?? Geom.point(0, 0), all_positions.get(b) ?? Geom.point(0, 0))
-						_ => Polyline(chain.keep_oks(|idx| all_positions.get(idx)))
-					},
+			routes = edges.map_with_index(
+				|edge, i| {
+					range = extended.interiors.get(i) ?? crash "missing interior range"
+					if range.count == 0 {
+						Line(all_positions.get(edge.from) ?? crash "missing source", all_positions.get(edge.to) ?? crash "missing target")
+					} else {
+						Polyline(LayeredInternals.chain_points(all_positions, edge, range, False))
+					}
+				},
 			)
 
 			max_right = positions.fold_with_index(
@@ -1320,7 +1330,7 @@ LayeredInternals :: {}.{
 		reversed_flags : List(Bool),
 		real_ranks : List(U64),
 		extended_ranks : List(U64),
-		chains : List(List(U64)),
+		interiors : List({ first : U64, count : U64 }),
 		unit_edges : List({ from : U64, to : U64 }),
 		ordered_layers : List(List(U64)),
 		direction : [Down, Up, Left, Right],
@@ -1354,8 +1364,7 @@ LayeredInternals :: {}.{
 			|state, label| match label.placement {
 				Near(_) => state
 				Center => {
-					chain = prepared.chains.get(label.edge) ?? []
-					middle = chain.get(chain.len() // 2) ?? 0
+					middle = LayeredInternals.chain_middle(prepared, label.edge)
 					canonical_label = match prepared.direction {
 						Down | Up => { width: label.width, height: label.height }
 						Left | Right => { width: label.height, height: label.width }
@@ -1371,24 +1380,19 @@ LayeredInternals :: {}.{
 		all_positions = LayeredInternals.assign_coordinates(prepared.ordered_layers, prepared.unit_edges, prepared.nodes.len(), widths, heights, prepared.node_gap, prepared.layer_gap)
 		positions = all_positions.take_first(prepared.nodes.len())
 
-		routes = prepared.chains.map_with_index(
-			|chain, edge_index| {
-				edge = prepared.edges.get(edge_index) ?? { from: 0, to: 0 }
+		routes = prepared.edges.map_with_index(
+			|edge, edge_index| {
+				range = prepared.interiors.get(edge_index) ?? crash "missing interior range"
 				source_size = canonical_nodes.get(edge.from) ?? { width: 0, height: 0 }
 				target_size = canonical_nodes.get(edge.to) ?? { width: 0, height: 0 }
-				if chain.len() == 2 {
+				if range.count == 0 {
 					# The original edge already has the source-to-target
 					# direction, even when ranking reversed its chain.
 					from = all_positions.get(edge.from) ?? crash "missing source position"
 					to = all_positions.get(edge.to) ?? crash "missing target position"
 					LayeredInternals.clipped_line(from, to, source_size, target_size)
 				} else {
-					points = chain.keep_oks(|index| all_positions.get(index))
-					oriented_points = if prepared.reversed_flags.get(edge_index) ?? False {
-						points.rev()
-					} else {
-						points
-					}
+					oriented_points = LayeredInternals.chain_points(all_positions, edge, range, prepared.reversed_flags.get(edge_index) ?? False)
 					clipped = LayeredInternals.clip_route_ends(oriented_points, source_size, target_size)
 					LayeredInternals.make_route(clipped, prepared.route_style)
 				}
@@ -1483,8 +1487,7 @@ LayeredInternals :: {}.{
 		transformed_routes = canonical.layout.routes.map(|r| LayeredInternals.transform_route(r, prepared.direction))
 		label_points = prepared.edge_labels.map(
 			|label| {
-				chain = prepared.chains.get(label.edge) ?? []
-				middle = chain.get(chain.len() // 2) ?? 0
+				middle = LayeredInternals.chain_middle(prepared, label.edge)
 				point = all_positions.get(middle) ?? Geom.point(0, 0)
 				LayeredInternals.transform_point(Geom.point(point.x + shift_x, point.y + shift_y), prepared.direction)
 			},
@@ -1583,7 +1586,7 @@ LayeredInternals :: {}.{
 		anchors = spec.edge_labels.map(
 			|label| {
 				route = routes.get(label.edge) ?? Polyline([])
-				count = (spec.chains.get(label.edge) ?? []).len()
+				count = (layer_points.get(label.edge) ?? crash "missing label edge").len() + 2
 				middle = count // 2
 				match label.placement {
 					Center if count >= 3 => {
@@ -1866,7 +1869,7 @@ Prepared := {
 	reversed_flags : List(Bool),
 	real_ranks : List(U64),
 	extended_ranks : List(U64),
-	chains : List(List(U64)),
+	interiors : List({ first : U64, count : U64 }),
 	unit_edges : List({ from : U64, to : U64 }),
 	ordered_layers : List(List(U64)),
 	direction : [Down, Up, Left, Right],
@@ -2053,7 +2056,7 @@ Prepared := {
 					reversed_flags: active_flags,
 					real_ranks,
 					extended_ranks: extended.ranks,
-					chains: extended.chains,
+					interiors: extended.interiors,
 					unit_edges: extended.unit_edges,
 					ordered_layers,
 					precedences,
@@ -2068,8 +2071,7 @@ Prepared := {
 					edge_labels: spec.edge_labels,
 					pins: config.pins,
 				}
-				real_layers = candidate.ordered_layers.map(|layer| layer.keep_if(|node| node < candidate.nodes.len())).keep_if(|layer| !layer.is_empty())
-				if LayeredInternals.pin_geometry_conflict(real_layers, candidate.nodes, candidate.pins, candidate.direction, candidate.node_gap, candidate.layer_gap) {
+				if LayeredInternals.pin_geometry_conflict(candidate.ordered_layers, candidate.nodes, candidate.pins, candidate.direction, candidate.node_gap, candidate.layer_gap) {
 					Err([ConflictingPins])
 				} else {
 					Ok(candidate)
@@ -2100,8 +2102,9 @@ Prepared := {
 	run = |sweep, args| {
 		canonical = LayeredInternals.canonical_hints(args.hints, sweep.nodes.len(), sweep.direction)
 		seeded = match canonical {
+			None if sweep.precedences.is_empty() => sweep.ordered_layers
 			None => LayeredInternals.group_by_rank(sweep.extended_ranks)
-			Some(hints) => LayeredInternals.hinted_layers(LayeredInternals.group_by_rank(sweep.extended_ranks), sweep.chains, hints.points, sweep.reversed_flags)
+			Some(hints) => LayeredInternals.hinted_layers(LayeredInternals.group_by_rank(sweep.extended_ranks), sweep.interiors, sweep.edges, hints.points, sweep.reversed_flags)
 		}
 		stable = match (args.stability, canonical) {
 			(PreserveOrder, Some(hints)) => seeded.map(
@@ -2120,7 +2123,7 @@ Prepared := {
 		# Without hints or ordering rules, the ordering is exactly the one
 		# preparation already computed from the same rank grouping.
 		ordered = match canonical {
-			None if precedences.is_empty() => sweep.ordered_layers
+			None if precedences.is_empty() => seeded
 			_ => LayeredInternals.enforce_precedences(LayeredInternals.order_layers_by(LayeredInternals.enforce_precedences(seeded, precedences), sweep.unit_edges, sweep.max_sweeps, sweep.ordering), precedences)
 		}
 		finished = LayeredInternals.finish_layout({
@@ -2130,7 +2133,7 @@ Prepared := {
 			reversed_flags: sweep.reversed_flags,
 			real_ranks: sweep.real_ranks,
 			extended_ranks: sweep.extended_ranks,
-			chains: sweep.chains,
+			interiors: sweep.interiors,
 			unit_edges: sweep.unit_edges,
 			ordered_layers: ordered,
 			direction: sweep.direction,
@@ -2146,7 +2149,7 @@ Prepared := {
 		hinted_positions = LayeredInternals.apply_hints(finished.layout.positions, ordered, sweep.nodes, by_node, sweep.direction, sweep.node_gap, sweep.layer_gap)
 		positions = LayeredInternals.apply_pins(hinted_positions, sweep.real_ranks, sweep.pins, sweep.direction)
 		delivered = LayeredInternals.deliver(
-			{ nodes: sweep.nodes, edges: sweep.edges, chains: sweep.chains, reversed_flags: sweep.reversed_flags, attachments: sweep.attachments, boundaries: sweep.boundaries, edge_labels: sweep.edge_labels, direction: sweep.direction, routing: sweep.routing },
+			{ nodes: sweep.nodes, edges: sweep.edges, reversed_flags: sweep.reversed_flags, attachments: sweep.attachments, boundaries: sweep.boundaries, edge_labels: sweep.edge_labels, direction: sweep.direction, routing: sweep.routing },
 			finished.layout,
 			positions,
 		)
@@ -2192,7 +2195,7 @@ ExactPrepared := {
 	reversed_flags : List(Bool),
 	real_ranks : List(U64),
 	extended_ranks : List(U64),
-	chains : List(List(U64)),
+	interiors : List({ first : U64, count : U64 }),
 	unit_edges : List({ from : U64, to : U64 }),
 	ordered_layers : List(List(U64)),
 	direction : [Down, Up, Left, Right],
@@ -2350,7 +2353,7 @@ ExactPrepared := {
 					reversed_flags: active_flags,
 					real_ranks,
 					extended_ranks: extended.ranks,
-					chains: extended.chains,
+					interiors: extended.interiors,
 					unit_edges: extended.unit_edges,
 					ordered_layers: chosen,
 					precedences,
@@ -2367,8 +2370,7 @@ ExactPrepared := {
 					edge_labels: spec.edge_labels,
 					pins: config.pins,
 				}
-				real_layers = candidate.ordered_layers.map(|layer| layer.keep_if(|node| node < candidate.nodes.len())).keep_if(|layer| !layer.is_empty())
-				if LayeredInternals.pin_geometry_conflict(real_layers, candidate.nodes, candidate.pins, candidate.direction, candidate.node_gap, candidate.layer_gap) {
+				if LayeredInternals.pin_geometry_conflict(candidate.ordered_layers, candidate.nodes, candidate.pins, candidate.direction, candidate.node_gap, candidate.layer_gap) {
 					Err([ConflictingPins])
 				} else {
 					Ok(candidate)
@@ -2398,7 +2400,7 @@ ExactPrepared := {
 			reversed_flags: exact.reversed_flags,
 			real_ranks: exact.real_ranks,
 			extended_ranks: exact.extended_ranks,
-			chains: exact.chains,
+			interiors: exact.interiors,
 			unit_edges: exact.unit_edges,
 			ordered_layers: exact.ordered_layers,
 			direction: exact.direction,
@@ -2410,7 +2412,7 @@ ExactPrepared := {
 
 		positions = LayeredInternals.apply_pins(finished.layout.positions, exact.real_ranks, exact.pins, exact.direction)
 		delivered = LayeredInternals.deliver(
-			{ nodes: exact.nodes, edges: exact.edges, chains: exact.chains, reversed_flags: exact.reversed_flags, attachments: exact.attachments, boundaries: exact.boundaries, edge_labels: exact.edge_labels, direction: exact.direction, routing: exact.routing },
+			{ nodes: exact.nodes, edges: exact.edges, reversed_flags: exact.reversed_flags, attachments: exact.attachments, boundaries: exact.boundaries, edge_labels: exact.edge_labels, direction: exact.direction, routing: exact.routing },
 			finished.layout,
 			positions,
 		)
@@ -2848,7 +2850,7 @@ expect {
 	result == {
 		ranks: [0, 2, 1],
 		unit_edges: [{ from: 0, to: 2 }, { from: 2, to: 1 }],
-		chains: [[0, 2, 1]],
+		interiors: [{ first: 2, count: 1 }],
 	}
 }
 
@@ -2858,7 +2860,7 @@ expect {
 	result == {
 		ranks: [0, 1],
 		unit_edges: [{ from: 0, to: 1 }],
-		chains: [[0, 1]],
+		interiors: [{ first: 2, count: 0 }],
 	}
 }
 

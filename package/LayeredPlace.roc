@@ -109,22 +109,42 @@ LayeredPlace :: {}.{
 		$marked
 	}
 
-	## One Brandes-Kopf vertical alignment: each node aligns with the median
-	## of its neighbors in the layer above when that segment is unmarked and
-	## alignment stays left-to-right monotone within the layer. Returns each
-	## node's block root (the block's topmost node).
-	block_roots : U64, List(List(U64)), U64, List({ from : U64, to : U64 }) -> List(U64)
-	block_roots = |node_total, layers, real_count, edges| {
+	# Reflecting the layer order or reversing every row preserves strict
+	# crossings. All four alignments use the same marked edges and adjacency.
+	Alignment : {
+		size : U64,
+		edges : List({ from : U64, to : U64 }),
+		incoming : LayeredRank.Adjacency,
+		outgoing : LayeredRank.Adjacency,
+		marked : List(Bool),
+	}
+
+	alignment : U64, List(List(U64)), U64, List({ from : U64, to : U64 }) -> Alignment
+	alignment = |node_total, layers, real_count, edges| {
 		size = edges.fold(node_total, |acc, e| acc.max(e.from + 1).max(e.to + 1))
-		at = LayeredPlace.positions(size, layers)
 		outgoing = LayeredRank.adjacency(size, edges, True)
 		incoming = LayeredRank.adjacency(size, edges, False)
 		marked = if real_count == size {
 			# Only segments between two virtual nodes can block alignment.
 			[]
 		} else {
-			LayeredPlace.conflicts(layers, at, real_count, edges, outgoing, incoming)
+			LayeredPlace.conflicts(layers, LayeredPlace.positions(size, layers), real_count, edges, outgoing, incoming)
 		}
+		{ size, edges, incoming, outgoing, marked }
+	}
+
+	## One Brandes-Kopf vertical alignment: each node aligns with the median
+	## of its neighbors in the layer above when that segment is unmarked and
+	## alignment stays left-to-right monotone within the layer. Returns each
+	## node's block root (the block's topmost node).
+	block_roots : U64, List(List(U64)), U64, List({ from : U64, to : U64 }) -> List(U64)
+	block_roots = |node_total, layers, real_count, edges| {
+		LayeredPlace.align(node_total, layers, LayeredPlace.alignment(node_total, layers, real_count, edges))
+	}
+
+	align : U64, List(List(U64)), Alignment -> List(U64)
+	align = |node_total, layers, { size, edges, incoming, outgoing, marked }| {
+		at = LayeredPlace.positions(size, layers)
 		none = layers.len()
 		var $root = List.repeat(0, node_total).map_with_index(|_, i| i)
 		var $align = $root
@@ -237,41 +257,50 @@ LayeredPlace :: {}.{
 	## bounded relaxation.
 	compact_blocks : U64, List(List(U64)), List(U64), List(F64), F64 -> List(F64)
 	compact_blocks = |node_total, layers, roots, widths, node_gap| {
-		var $constraints = []
+		# Each layer contributes one constraint per adjacent pair. Keep the
+		# distances in edge order so the same endpoints serve both passes.
+		count = layers.fold(0.U64, |n, layer| n + (layer.len().max(1) - 1))
+		var $edges = List.with_capacity(count)
+		var $gaps = List.with_capacity(count)
+		var $loop = False
 		for layer in layers {
-			if layer.len() >= 2 {
-				for p in 0..<(layer.len() - 1) {
-					u = layer.get(p) ?? 0
-					v = layer.get(p + 1) ?? 0
-					sep = ((widths.get(u) ?? 0) + (widths.get(v) ?? 0)) / 2 + node_gap
-					$constraints = $constraints.append({ left: roots.get(u) ?? u, right: roots.get(v) ?? v, sep })
-				}
+			for i in 1..<layer.len().max(1) {
+				u = layer.get(i - 1) ?? crash "missing left neighbor"
+				v = layer.get(i) ?? crash "missing right neighbor"
+				left = roots.get(u) ?? u
+				right = roots.get(v) ?? v
+				$loop = $loop or left == right
+				$edges = $edges.append({ from: left, to: right })
+				$gaps = $gaps.append(((widths.get(u) ?? 0) + (widths.get(v) ?? 0)) / 2 + node_gap)
 			}
 		}
-		constraints = $constraints
-		size = constraints.fold(node_total, |acc, c| acc.max(c.left + 1).max(c.right + 1))
-		as_edges = constraints.map(|c| { from: c.left, to: c.right })
-		after = LayeredRank.adjacency(size, as_edges, True)
+		if count == 0 {
+			return List.repeat(0.F64, node_total)
+		}
+		edges = $edges
+		gaps = $gaps
+		after = LayeredRank.adjacency(node_total, edges, True)
 		var $block_x = List.repeat(0.F64, node_total)
-		match EdgeIndex.topological_order(size, as_edges, after) {
-			Ok(order) if constraints.all(|c| c.left != c.right) => {
+		match EdgeIndex.topological_order(node_total, edges, after) {
+			Ok(order) if !$loop => {
 				for u in order {
 					base = $block_x.get(u) ?? 0
 					for k in LayeredRank.edges_of(after, u) {
-						c = constraints.get(k) ?? { left: 0, right: 0, sep: 0 }
-						pushed = base + c.sep
-						if c.right < node_total and pushed > ($block_x.get(c.right) ?? 0) {
-							$block_x = $block_x.set(c.right, pushed) ?? []
+						right = (edges.get(k) ?? crash "missing block edge").to
+						pushed = base + (gaps.get(k) ?? crash "missing block separation")
+						if right < node_total and pushed > ($block_x.get(right) ?? 0) {
+							$block_x = $block_x.set(right, pushed) ?? []
 						}
 					}
 				}
 			}
 			_ => {
 				for _ in 0..<node_total {
-					for c in constraints {
-						pushed = ($block_x.get(c.left) ?? 0) + c.sep
-						if c.right < node_total and pushed > ($block_x.get(c.right) ?? 0) {
-							$block_x = $block_x.set(c.right, pushed) ?? []
+					for k in 0..<count {
+						edge = edges.get(k) ?? crash "missing block edge"
+						pushed = ($block_x.get(edge.from) ?? 0) + (gaps.get(k) ?? crash "missing block separation")
+						if edge.to < node_total and pushed > ($block_x.get(edge.to) ?? 0) {
+							$block_x = $block_x.set(edge.to, pushed) ?? []
 						}
 					}
 				}
@@ -294,6 +323,26 @@ expect {
 }
 
 expect LayeredPlace.by_position([3, 1, 2], [0, 2, 1, 0]) == [3, 2, 1]
+
+## Mirroring either axis keeps the same conflicts. The inner segments
+## cross ordinary edges in both directions and share one endpoint.
+expect {
+	layers = [[0, 4, 1], [5, 2], [3, 6]]
+	edges = [{ from: 0, to: 2 }, { from: 4, to: 5 }, { from: 2, to: 1 }, { from: 6, to: 5 }, { from: 3, to: 2 }]
+	index = LayeredPlace.alignment(7, layers, 4, edges)
+	mirror = layers.map(|row| row.rev())
+	index.marked == [True, False, False, False, True]
+		and [layers, layers.rev(), mirror, mirror.rev()].all(
+			|view| LayeredPlace.alignment(7, view, 4, edges).marked == index.marked
+				and LayeredPlace.align(7, view, index) == LayeredPlace.block_roots(7, view, 4, edges),
+		)
+}
+
+## A single column has no separation constraints, even with empty ranks.
+expect LayeredPlace.compact_blocks(3, [[0], [], [1], [2]], [0, 0, 2], [10, 20, 10], 5) == [0, 0, 0]
+
+## Cyclic block orders use the bounded relaxation in layer order.
+expect LayeredPlace.compact_blocks(2, [[0, 1], [1, 0]], [0, 1], [10, 20], 5) == [80, 60]
 
 ## Compaction keeps adjacent centers apart by half widths plus the gap.
 expect LayeredPlace.compact_blocks(3, [[0, 1, 2]], [0, 1, 2], [10, 20, 10], 5) == [0, 20, 40]
