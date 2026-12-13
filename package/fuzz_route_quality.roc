@@ -796,7 +796,8 @@ check_parallel = |count, orientation, attachments| {
 }
 
 ## Opposite ports extend past each other. Check the four bends, the
-## opening, and the separation of all three sets of interior segments.
+## opening, the separation of all three sets of interior segments
+## and how far the final spacing pass can extend the approaches.
 check_return : U64, U8, F64 -> {}
 check_return = |count, flags, width| {
 	horizontal = flags % 2 == 0
@@ -823,10 +824,26 @@ check_return = |count, flags, width| {
 		crash "return paths cross or take a detour in ${Str.inspect(routes)}"
 	}
 	gap = Route.default_settings.edge_gap.min(width / (count - 1).to_f64())
+	# The two ports are on opposite faces of identical boxes. Each
+	# outward leg must clear its box. Every other track forces one
+	# extra gap on exactly one end of this route. Final spacing may
+	# extend a short run up to the requested approach length.
+	approach = Route.default_settings.obstacle_gap + Route.default_settings.edge_gap
+	within_bounds = |run, neighbors| {
+		minimum = Route.default_settings.obstacle_gap + neighbors.to_f64() * gap
+		run + 0.000001 >= minimum and run <= minimum.max(approach) + 0.000001
+	}
 	var $prior = []
 	for route in routes {
 		match points_of(route) {
-			[_, a, b, c, d, _] => {
+			[start, a, b, c, d, finish] => {
+				first_run = sign * (along(a) - along(start))
+				last_run = sign * (along(finish) - along(d))
+				before = $prior.len()
+				after = count - 1 - before
+				if !within_bounds(first_run.min(last_run), before.min(after)) or !within_bounds(first_run.max(last_run), before.max(after)) {
+					crash "return path missed the outward travel bound in ${Str.inspect(route)}"
+				}
 				y = across(b)
 				if y < padding or y > padding + width or across(c) != y or along(a) != along(b) or along(c) != along(d) {
 					crash "return path left the opening in ${Str.inspect(route)}"

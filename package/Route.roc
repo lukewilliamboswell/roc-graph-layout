@@ -4384,6 +4384,35 @@ expect {
 	[1.F64, -1].all(|sign| check(36, sign) and check(44, sign) and check(48, sign))
 }
 
+## At a quarter unit of separation, each track needs just one extra
+## quarter unit of outward travel. The later approach pass has room
+## to lengthen one leg per route to leave space for an arrow.
+expect {
+	input = {
+		..Route.default_input,
+		graph: { nodes: List.repeat({ width: 20, height: 20 }, 2), edges: List.repeat({ from: 0, to: 1 }, 2) },
+		positions: [Geom.point(0, 0), Geom.point(8, 36.25)],
+		attachments: [0.U64, 1].map(
+			|edge| [
+				{ edge, endpoint: From, attachment: On(Right) },
+				{ edge, endpoint: To, attachment: On(Left) },
+			],
+		).join(),
+	}
+	ctx = RouteInternals.prepare(input, Route.default_settings)
+	ranks = RouteInternals.track_ranks(ctx, input.attachments)
+	fans = RouteInternals.endpoint_fan_table(ctx.input, { from: ctx.from_terminals, to: ctx.to_terminals })
+	tracks = RouteInternals.with_channels(ctx, ranks, fans).tracks
+	outward = |route| match route {
+		Polyline([start, a, _, _, b, end]) => a.x - start.x + (end.x - b.x)
+		_ => crash "expected four bends"
+	}
+	match (tracks, Route.layout(input, Route.default_settings)) {
+		([Track(a), Track(b)], Ok(result)) => outward(a) == 16.25 and outward(b) == 16.25 and result.layout.routes.map(outward) == [22, 22]
+		_ => False
+	}
+}
+
 ## These ports extend past each other. The perpendicular opening is
 ## eight units wide, so three return tracks fit four units apart.
 ## Shuffle their port order, reflect either axis and reverse one edge.

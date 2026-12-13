@@ -334,9 +334,14 @@ drawing without finding a global minimum.
   reduces equivalent paths for the length and bend objective. Moving
   a path around a box can also change which previous routes it crosses,
   so equivalence needs a separate check for that cost.
-- **Order.** Once the sides are known, order parallel edges by port
-  position at the same end of the bundle. Reverse the order of turns
-  when reflecting one axis. Test reflected drawings and reversed edges.
+- **Order.** [Edge Routing with Ordered Bundles](https://www.sciencedirect.com/science/article/pii/S0925772115001133)
+  distinguishes crossings forced by the chosen paths from crossings
+  introduced by their order on a shared section. For a single channel
+  between two boxes, read the ports on each face along the same axis.
+  Each pair that changes order must cross inside the channel if the
+  paths stay separate and cannot leave it. Increasing the gap cannot
+  repair that inversion. Order parallel edges at the lower-indexed
+  node so reversing an edge keeps its track. Test reflections too.
 - **Spacing.** Hegemann and Wolff express spacing as inequalities
   between ordered segments in
   [A Simple Pipeline for Orthogonal Graph Drawing](https://arxiv.org/pdf/2309.01671#page=8).
@@ -374,7 +379,12 @@ when it cannot use its track. An unobstructed track depends only on
 the boxes and ports, so another edge cannot change its selection.
 Keep checking edges with soft guides because a later sweep can recover a
 guide. Check general lane separation separately. It can still move a
-segment after refinement.
+segment after refinement. For example, two tracks in a quarter-unit
+opening with eight units of clearance on each side need 16.25 units
+of outward travel per route. With a requested gap of six, the final
+approach pass can extend one leg to fourteen units, bringing the sum
+to 22. Test the minimum before that pass and the allowed extension
+afterwards.
 
 Use a rectangle to test whether two paths are interchangeable. Place
 the ports at opposite corners and allow either departure axis. Both
