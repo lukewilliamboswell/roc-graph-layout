@@ -3115,9 +3115,17 @@ RouteInternals :: {}.{
 
 	nudge_one = |ctx, route, edge_index, edge, owned, coords| {
 		points = RouteInternals.route_points(route)
+		# Lane coordinates are aligned with the route's segments. Most
+		# routes have nothing to move and need no second visibility check.
+		if points.len() < 4 or owned.fold_with_index(True, |same, segment, i| same and (coords.get(i) ?? segment.coord) == segment.coord) {
+			return route
+		}
+		# Only interior vertices have two incident segments. Treating the
+		# last point as its own successor invents a vertical segment and
+		# prevents lane separation on every vertical approach.
 		repeated_axis = points.fold_with_index(
 			False,
-			|found, a, i| if i == 0 {
+			|found, a, i| if i == 0 or i + 1 == points.len() {
 				found
 			} else {
 				before = points.get(i - 1) ?? a
@@ -3125,7 +3133,7 @@ RouteInternals :: {}.{
 				found or ((before.x == a.x) == (a.x == after.x))
 			},
 		)
-		if points.len() < 4 or repeated_axis {
+		if repeated_axis {
 			route
 		} else {
 			moved = points.map_with_index(

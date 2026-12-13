@@ -10,6 +10,7 @@ import Route
 ## can meet the same length, bend and clearance requirements.
 target = Fuzz.target_with({
 	examples: [
+		Fuzz.example({ name: "short and long connections along a row", revision: "1", make: || [16, 0, 0] }),
 		Fuzz.example({ name: "two edges entering the next layer", revision: "1", make: || [32, 0, 21, 14] }),
 		Fuzz.example({ name: "guide crossing the first leg", revision: "1", make: || [65, 0, 0] }),
 		Fuzz.example({ name: "one detour around four walls", revision: "1", make: || [192, 16, 0, 0, 0, 0] }),
@@ -48,6 +49,9 @@ test = |bytes| {
 		_ => check_reversed_ports((1 + a % 3).to_f64() / 8)
 	}
 	# Keep the original four checks for every existing corpus input.
+	if (bytes.first() ?? 0) >= 16 and (bytes.first() ?? 0) < 32 {
+		check_row(a, b)
+	}
 	if (bytes.first() ?? 0) >= 32 and (bytes.first() ?? 0) < 64 {
 		check_merge(a, b, bytes.get(3) ?? 14)
 	}
@@ -144,6 +148,56 @@ points_of = |route| {
 		}
 	}
 	points
+}
+
+# Two nested shortcuts leave the same side of a row. A crossing
+# count alone misses a shared track between the two bends.
+check_row : U8, U8 -> {}
+check_row = |direction, spacing| {
+	vertical = direction % 2 == 1
+	step = 110 + (spacing % 64).to_f64()
+	node = if vertical {
+		{ width: 30, height: 86 }
+	} else {
+		{ width: 86, height: 30 }
+	}
+	p = |i| if vertical {
+		Geom.point(0, i * step)
+	} else {
+		Geom.point(i * step, 0)
+	}
+	side = if (vertical) Right else Bottom
+	ends = |edge, offset| [
+		{ edge, endpoint: From, attachment: Fixed({ side, offset: 1 - offset }) },
+		{ edge, endpoint: To, attachment: Fixed({ side, offset }) },
+	]
+	routes = routes_with(
+		{
+			..Route.default_input,
+			graph: { nodes: List.repeat(node, 5), edges: [{ from: 0, to: 2 }, { from: 0, to: 4 }] },
+			positions: [p(0), p(1), p(2), p(3), p(4)],
+			attachments: ends(0, 0.25).concat(ends(1, 0.375)),
+		},
+		{ ..Route.default_settings, obstacle_gap: 12, edge_gap: 16 },
+	)
+	tracks = routes.map(
+		|route| match points_of(route) {
+			[_, a, b, _] if (if (vertical) a.x == b.x else a.y == b.y) => if (vertical) a.x else a.y
+			_ => crash "expected two bends around the row"
+		},
+	)
+	match tracks {
+		[inner, outer] if inner >= 27 and outer >= inner + 8 and Metrics.crossings(routes) == 0 => {}
+		_ => crash "row shortcuts share a track or cross in ${Str.inspect(routes)}"
+	}
+}
+
+expect {
+	for spacing in [0.U8, 32, 63] {
+		check_row(0, spacing)
+		check_row(1, spacing)
+	}
+	True
 }
 
 # Two incoming edges meet one box. Reserving half the layer gap on

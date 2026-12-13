@@ -20,7 +20,11 @@ approach. For a left-to-right pipeline, use `On(Right)` at the source
 and `On(Left)` at the target in `attachments`. With 74 units between
 layers, try `Orthogonal({ ..Route.default_settings, obstacle_gap: 37 })`.
 This puts the turns halfway across an open gap between facing nodes.
-The gap applies to every box, so check that other edges still have room.
+When several edges leave the same side, that setting can force their
+turns onto one track. Reserve some space for separate lanes. For example,
+try `obstacle_gap: 31` and `edge_gap: 12` in the same 74-unit gap.
+Check for shared segments as well as crossings. Two lines can run together
+without crossing.
 
 Use `Layered.layout_grouped` if a child flow has its own direction or a group
 needs padding and a minimum size. See the
