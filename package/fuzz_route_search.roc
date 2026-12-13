@@ -55,10 +55,11 @@ case = |bytes, copies| {
 		}
 	}
 	span = (copies - 1).to_f64() * width
-	penalty = |b| match b % 3 {
+	penalty = |b| match b % 4 {
 		0 => 0
 		1 => 4
-		_ => 16
+		2 => 16
+		_ => 300
 	}
 	axis = |b| match b % 3 {
 		0 => Free
@@ -201,8 +202,8 @@ grid_walk = |points, boxes, finish_index, c, distances, visited, fuel| {
 	}
 }
 
-search : Case -> List(RouteGrid.Point)
-search = |c| RouteGrid.between({
+query : Case -> RouteGrid.Query
+query = |c| {
 	start: c.start,
 	finish: c.finish,
 	boxes: c.boxes,
@@ -212,7 +213,10 @@ search = |c| RouteGrid.between({
 	limits: RouteGrid.everywhere,
 	budget: U64.highest,
 	ends: c.ends,
-})
+}
+
+search : Case -> List(RouteGrid.Point)
+search = |c| RouteGrid.between(query(c))
 
 # Count axis changes on the assembled path, including the two joins.
 cost : Case, List(RouteGrid.Point) -> F64
@@ -255,6 +259,13 @@ test! = |bytes| {
 	small = case(bytes, 1)
 	if !agree(small) {
 		crash "the A* search disagrees with the reference search"
+	}
+	# Dijkstra checks the optimum. With limited work, deferring moves
+	# must also preserve the exact path, ties and budget exhaustion.
+	budget = (bytes.get(46) ?? (bytes.get(0) ?? 0)).to_u64() % 32
+	limited = { ..query(small), budget }
+	if RouteGrid.between(limited) != RouteGrid.search(limited, Full) {
+		crash "deferred moves changed the path or exhausted the budget"
 	}
 	large = case(bytes, 8)
 	small_cost = allocation_calls(Star.measure!("allocations", || search(small)).stats)

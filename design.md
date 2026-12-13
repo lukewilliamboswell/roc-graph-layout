@@ -418,6 +418,11 @@ preserve the cheaper choice for either placement of that connector.
 Compare the cost with the reference search, and check the final drawing
 separately after spacing.
 
+An endpoint can lie inside the margin of another node. Clip the
+facing sides of that margin to the endpoint while retaining the node
+box. This keeps the box in the visibility search. An endpoint inside
+the actual node still prevents a clear path.
+
 ### Counting bends at the ports
 
 For a detour, the search state is a point and an arrival axis.
@@ -430,10 +435,35 @@ nonnegative. The [reference Dijkstra search](package/fuzz_route_search.roc)
 charges these costs on separate source and sink edges. It checks all
 nine combinations of free, horizontal and vertical ends.
 
-An endpoint can lie inside the margin of another node. Clip the
-facing sides of that margin to the endpoint while retaining the node
-box. This keeps the box in the visibility search. An endpoint inside
-the actual node still prevents a clear path.
+The [minimum-turn argument for connector routing](https://users.monash.edu/~mwybrow/papers/wybrow-gd-2009.pdf#page=7)
+also gives a way to save expansions without changing the queue order.
+Once a complete path has cost `C`, consider a partial path of cost
+`g`. If its current line misses the goal or its axis differs from the
+required exit axis, completing it costs at least one more turn.
+Skip it only when `g + bend_penalty > C`. The comparison keeps ties.
+Adding just one unavoidable charge remains a lower bound even when
+each addition rounds separately. The origin may leave freely and a
+goal has already paid its last turn, so exclude both from this test.
+
+### Deferring distant moves
+
+[Partial expansion](https://tzin.bgu.ac.il/~felner/2014/EPEAJAIR.pdf)
+reduces the number of successors a search puts on its queue. Here
+each direction gives an ordered sequence of visible moves. Scan up
+to the expansion budget in each direction and at least as far as
+the goal's projection when visible. Beyond that projection, travel,
+contact count and Manhattan distance to the goal cannot decrease.
+The first deferred estimate bounds the entire remaining sequence.
+
+Keep the smallest deferred queue estimate and the smallest cost
+including any unavoidable turn. These minima can come from different
+moves. If the second bound exceeds the cost of a known path, no
+deferred move needs an expansion. Otherwise, when the next queue entry
+reaches the first bound, even on a tie, restart once with all visible
+moves and the original budget. Until then no deferred move could have
+won the queue comparison. This preserves the path and budget outcome
+of the full search. The limit controls the cost of generating moves.
+It provides no worst-case linear bound.
 
 ### Room for the first and last turns
 

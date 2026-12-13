@@ -1171,6 +1171,32 @@ The control with reversed hints alone took 1.25 and 1.22 ms.
 
 ## Routing quality and cost
 
+In `search high bend` the elbow takes 24 units of travel and one
+300-unit turn. With a budget of 64 expansions, `a045ee3` returned no
+path at 125, 250, 500, 1,000 and 2,000 boxes. Lowering the turn price
+to ten let the search finish at every size. Charging unavoidable turns
+in the queue priority solved the example but added six crossings across
+4,096 default drawings. Instead, use the [turn bound](design.md#counting-bends-at-the-ports)
+only to exclude moves that cannot match a known path. All 4,096 native
+drawings matched byte for byte.
+
+Compare the same searches at 2,000 boxes. Times are in milliseconds
+and memory in KiB. The high bend row compares an exhausted search
+with one that returns the elbow.
+
+| Search | Instructions (millions) | Time | Calls | Requested | Peak |
+|---|---:|---:|---:|---:|---:|
+| Elbow | 3.62 → 3.42 | 0.33 → 0.34 | 102 → 98 | 1,152 → 1,094 | 481 → 451 |
+| High bend | 4.51 → 4.32 | 0.36 → 0.39 | 80 → 113 | 981 → 1,433 | 422 → 600 |
+| Wall | 5.06 → 4.28 | 0.40 → 0.38 | 112 → 105 | 1,404 → 1,229 | 600 → 516 |
+| Zero budget | 3.02 → 3.02 | 0.29 → 0.31 | 35 | 924 | 422 |
+
+When [deferring moves](design.md#deferring-distant-moves), checking
+only the earliest queue estimate forced a retry at 2,000 boxes in the
+high bend case. It took 79.54 million instructions and 15.4 MiB peak.
+The second bound excludes those moves using the known elbow cost.
+All seven search series passed their linear instruction budgets.
+
 Compare `parallel_bundle` with refinement disabled to isolate conflict
 checks. On `6b20abb`, at 30, 60, 120, 240 and 300 edges, the default
 grew as n^1.53. At 300 edges, disabling the shared path penalty left

@@ -337,10 +337,14 @@ reverse order. The middle third has two ports at each end. Compare
 `tied interleaved` to change the input order and `tied acyclic` to
 remove the cycle. These checks also fail on a return to pair scoring.
 
-The `search` workloads hold the route fixed. Compare `search staggered`
+The `search` workloads add distant boxes without changing the intended
+path. Compare `search staggered`
 with `search nested` to vary how many grid lines cross each box. In
 `search tracks`, previous segments cross most vertical lines. The
 zero-budget control builds the index without expanding any states.
+Compare `search elbow` with `search high bend` to increase the cost of
+the one unavoidable turn. The `search wall` case requires a detour.
+Each nonzero budget must still produce a path.
 
 Use `grouped nested star` to measure edges that cross a group boundary.
 The `grouped model order` case repeats a three-node graph with nested

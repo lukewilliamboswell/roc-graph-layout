@@ -41,6 +41,9 @@ target = Star.suite([
 	grid_search("staggered"),
 	grid_search("nested"),
 	grid_search("tracks"),
+	grid_search("elbow"),
+	grid_search("high bend"),
+	grid_search("wall"),
 	grid_search("zero budget"),
 	coordinates("shuffled"),
 	coordinates("reverse"),
@@ -874,8 +877,12 @@ grid_search = |kind| Bench.workload({
 			[]
 		}
 		{
-			boxes,
+			boxes: if kind == "wall" {
+				boxes.append({ min_x: -26, max_x: -22, min_y: -6, max_y: 9 })
+			} else boxes,
 			tracks,
+			finish: { x: -16.F64, y: if (kind == "elbow" or kind == "high bend") -8.F64 else 0 },
+			bend: if (kind == "high bend") 300.F64 else 10,
 			budget: if kind == "zero budget" {
 				0.U64
 			} else {
@@ -883,7 +890,13 @@ grid_search = |kind| Bench.workload({
 			},
 		}
 	},
-	run: |s| RouteGrid.between({ start: { x: -32, y: 0 }, finish: { x: -16, y: 0 }, boxes: s.boxes, bend_penalty: 10, shared_penalty: 2, shared: s.tracks, limits: { min_x: -64, max_x: 10000, min_y: -64, max_y: 10000 }, budget: s.budget, ends: RouteGrid.free }).len(),
+	run: |s| {
+		path = RouteGrid.between({ start: { x: -32, y: 0 }, finish: s.finish, boxes: s.boxes, bend_penalty: s.bend, shared_penalty: 2, shared: s.tracks, limits: { min_x: -64, max_x: 10000, min_y: -64, max_y: 10000 }, budget: s.budget, ends: RouteGrid.free })
+		if path.is_empty() != (s.budget == 0) {
+			crash "unexpected grid search result"
+		}
+		path.len()
+	},
 })
 
 # One outlier collapses the descending coordinates into one bucket.

@@ -407,8 +407,18 @@ RouteGrid :: {}.{
 		}
 	}
 
+	# A ray beyond the goal's projection cannot get cheaper. Keep
+	# separate minima for queue priority and cost after a required
+	# turn. Different rays can attain the two minima.
+	Deferred : { estimate : F64, cost : F64 }
+	defer_ray : Deferred, F64, F64, F64 -> Deferred
+	defer_ray = |tails, candidate, distance, turn| {
+		estimate: tails.estimate.min(candidate + distance),
+		cost: tails.cost.min(candidate + turn),
+	}
+
 	# Both modes respect the same window and expansion budget.
-	# Full omits the shortcut and the provisional cost ceiling.
+	# Full omits the shortcut and deferral of distant moves.
 	search : Query, [Pruned, Full] -> List(Point)
 	search = |query, mode| {
 		{ start, finish, boxes: all_boxes, bend_penalty, shared_penalty, shared, limits, budget, ends } = query
@@ -462,16 +472,12 @@ RouteGrid :: {}.{
 			# visited flag live in slot-indexed lists.
 			state_count = nx * ny * 2
 			unset = state_count
-			# On large grids limit the first pass to a corridor around
-			# the direct route. Beyond the target in any direction, both
-			# candidate cost and remaining distance are nondecreasing.
-			# The allowance affects only when to retry, never the result.
-			ceiling = if mode == Pruned and state_count > 4096 {
-				remaining(origin) + 256
-			} else {
-				F64.infinity
-			}
-			var $omitted = False
+			# Scan at most one expansion budget along a ray unless the
+			# target lies farther ahead. Past its projection both the cost
+			# and the remaining distance are nondecreasing, so the first
+			# deferred move bounds the whole tail. Always admit the goal.
+			ray_limit = if (mode == Pruned) budget else U64.highest
+			var $deferred = { estimate: F64.infinity, cost: F64.infinity }
 			empty = U64.highest
 			var $table = List.repeat(empty, 64)
 			var $table_slot = List.repeat(0, 64)
@@ -509,13 +515,12 @@ RouteGrid :: {}.{
 			var $move_count = 0
 			var $searching = True
 			var $expanded = 0
+			var $goal_cost = F64.infinity
 			var $exhausted = False
 			while $searching {
-				# Every omitted move costs strictly more than the ceiling,
-				# including its remaining distance. Until the queue reaches
-				# it, the same states win the same ties as in a full search.
-				# If we need any omitted move, restart once without pruning.
-				if $omitted and $expanded < budget and ($heap.first() ?? { ..initial, estimate: F64.infinity }).estimate > ceiling {
+				# A deferred move might win even a tie. Restart once with
+				# the same budget before we would expand a different state.
+				if $deferred.estimate < F64.infinity and $deferred.cost <= $goal_cost and $expanded < budget and ($heap.first() ?? { ..initial, estimate: F64.infinity }).estimate >= $deferred.estimate {
 					return RouteGrid.search(query, Full)
 				}
 				if $heap.is_empty() {
@@ -531,15 +536,21 @@ RouteGrid :: {}.{
 					$heap = RouteGrid.pop($heap)
 					stale = ($visited.get(popped_slot) ?? True) or popped_cost != ($cost.get(popped_slot) ?? F64.infinity)
 					key = popped // 2
-					if stale {
+					arrival_axis = popped % 2
+					xi = key // ny
+					yi = key % ny
+					# Leaving the line or changing axis at the exit costs
+					# at least one turn. Add just that charge so the bound
+					# also holds for rounded sums. Keep all possible ties.
+					after_row = if (yi != fy or ends.exit == Vertical) bend_penalty else 0
+					after_column = if (xi != fx or ends.exit == Horizontal) bend_penalty else 0
+					required = if (arrival_axis == 0) after_row else after_column
+					if stale or (key != origin and key != finish_key and popped_cost + required > $goal_cost) {
 						{}
 					} else if key == finish_key {
 						$searching = False
 					} else {
 						$expanded = $expanded + 1
-						arrival_axis = popped % 2
-						xi = key // ny
-						yi = key % ny
 						px = xs.get(xi) ?? 0
 						py = ys.get(yi) ?? 0
 						rx = x_rank.get(xi) ?? 0
@@ -582,8 +593,8 @@ RouteGrid :: {}.{
 								$pointer = $pointer + 1
 							}
 							candidate = popped_cost + (qx - px).abs() + (py - py).abs() + row_turn + $touching.to_f64() * shared_penalty
-							if qx >= finish.x and candidate + ((qx - finish.x).abs() + (py - finish.y).abs()) > ceiling {
-								$omitted = True
+							if qx > finish.x and $b - rx > ray_limit {
+								$deferred = RouteGrid.defer_ray($deferred, candidate, (qx - finish.x).abs() + (py - finish.y).abs(), after_row)
 								break
 							}
 							$moves = if $move_count < $moves.len() {
@@ -608,8 +619,8 @@ RouteGrid :: {}.{
 								$pointer = $pointer + 1
 							}
 							candidate = popped_cost + (qx - px).abs() + (py - py).abs() + row_turn + $touching.to_f64() * shared_penalty
-							if qx <= finish.x and candidate + ((qx - finish.x).abs() + (py - finish.y).abs()) > ceiling {
-								$omitted = True
+							if qx < finish.x and rx - $b + 1 > ray_limit {
+								$deferred = RouteGrid.defer_ray($deferred, candidate, (qx - finish.x).abs() + (py - finish.y).abs(), after_row)
 								break
 							}
 							$moves = if $move_count < $moves.len() {
@@ -655,8 +666,8 @@ RouteGrid :: {}.{
 								$pointer = $pointer + 1
 							}
 							candidate = popped_cost + (px - px).abs() + (qy - py).abs() + column_turn + $touching.to_f64() * shared_penalty
-							if qy >= finish.y and candidate + ((px - finish.x).abs() + (qy - finish.y).abs()) > ceiling {
-								$omitted = True
+							if qy > finish.y and $c - ry > ray_limit {
+								$deferred = RouteGrid.defer_ray($deferred, candidate, (px - finish.x).abs() + (qy - finish.y).abs(), after_column)
 								break
 							}
 							$moves = if $move_count < $moves.len() {
@@ -681,8 +692,8 @@ RouteGrid :: {}.{
 								$pointer = $pointer + 1
 							}
 							candidate = popped_cost + (px - px).abs() + (qy - py).abs() + column_turn + $touching.to_f64() * shared_penalty
-							if qy <= finish.y and candidate + ((px - finish.x).abs() + (qy - finish.y).abs()) > ceiling {
-								$omitted = True
+							if qy < finish.y and ry - $c + 1 > ray_limit {
+								$deferred = RouteGrid.defer_ray($deferred, candidate, (px - finish.x).abs() + (qy - finish.y).abs(), after_column)
 								break
 							}
 							$moves = if $move_count < $moves.len() {
@@ -736,6 +747,9 @@ RouteGrid :: {}.{
 										$table = $grown
 										$table_slot = $grown_slot
 									}
+								}
+								if move.state // 2 == finish_key {
+									$goal_cost = $goal_cost.min(cost_to_move)
 								}
 								$heap = RouteGrid.push($heap, { estimate: cost_to_move + remaining(move.state // 2), cost: cost_to_move, state: move.state, slot })
 							}
@@ -857,9 +871,27 @@ expect {
 	)
 }
 
-## A far wall forces the first search to retry past its cost ceiling.
-## A closer one fits on the first pass. Both keep the same path and
-## the same behavior at each expansion limit.
+## The elbow costs 24 units of travel and one turn. Continuing straight
+## past the elbow cannot avoid that turn. Even with many distant lines,
+## the same elbow should win within a small expansion budget.
+expect {
+	start = { x: -32.F64, y: 0.F64 }
+	finish = { x: -16.F64, y: -8.F64 }
+	boxes = RouteGrid.indices(125).map(
+		|i| {
+			at = i.to_f64() * 2
+			{ min_x: at + 10, max_x: at + 11, min_y: at + 1, max_y: at + 2 }
+		},
+	)
+	query = { start, finish, boxes, bend_penalty: 300.F64, shared_penalty: 0.F64, shared: [], limits: RouteGrid.everywhere, budget: 64.U64, ends: RouteGrid.free }
+	expected = [start, { x: start.x, y: finish.y }, finish]
+	RouteGrid.between(query) == expected
+		and RouteGrid.search(query, Full) == expected
+		and RouteGrid.between({ ..query, budget: 1 }).is_empty()
+}
+
+## A shallow wall and a tall wall must give the same answer as
+## scanning every visible move at each expansion limit.
 expect {
 	start = { x: 0.F64, y: 0.F64 }
 	finish = { x: 100.F64, y: 0.F64 }
@@ -870,8 +902,7 @@ expect {
 			{ min_x: at, min_y: at, max_x: at + 1, max_y: at + 1 }
 		},
 	)
-	# The first pass also has to retry when even a single turn exceeds
-	# the ceiling. Losing the end axes on retry would choose the other elbow.
+	# The end axes determine which elbow wins.
 	high_bend = RouteGrid.between({
 		start,
 		finish: { x: 100, y: 50 },
