@@ -10,6 +10,7 @@ import Route
 ## can meet the same length, bend and clearance requirements.
 target = Fuzz.target_with({
 	examples: [
+		Fuzz.example({ name: "guide crossing the first leg", revision: "1", make: || [65, 0, 0] }),
 		Fuzz.example({ name: "one detour around four walls", revision: "1", make: || [192, 16, 0, 0, 0, 0] }),
 		Fuzz.example({ name: "zigzag between four walls", revision: "1", make: || [192, 47, 240, 240, 240, 240] }),
 		Fuzz.example({ name: "wall beyond both search windows", revision: "1", make: || [0, 32, 32, 24, 1] }),
@@ -46,6 +47,9 @@ test = |bytes| {
 		_ => check_reversed_ports((1 + a % 3).to_f64() / 8)
 	}
 	# Keep the original four checks for every existing corpus input.
+	if (bytes.first() ?? 0) >= 64 and (bytes.first() ?? 0) < 128 {
+		check_guides(a, b)
+	}
 	if (bytes.first() ?? 0) >= 128 and (bytes.first() ?? 0) < 192 {
 		check_opposite_ports(a, 2 + (b % 10).to_u64(), (1 + ((bytes.get(3) ?? 0) % 48)).to_f64() / 4)
 	}
@@ -53,6 +57,50 @@ test = |bytes| {
 		check_walls(a, bytes.drop_first(2))
 	}
 	Fuzz.keep
+}
+
+# A guide through a previous leg should yield to the direct route.
+# Moving just one leg past the corner makes the entire path usable.
+# Mandatory points must survive in both cases, even at a crossing.
+check_guides : U8, U8 -> {}
+check_guides = |direction, amount| {
+	sign = if direction % 2 == 0 {
+		1.F64
+	} else {
+		-1.F64
+	}
+	p = |x, y| if direction % 4 < 2 {
+		Geom.point(sign * x, y)
+	} else {
+		Geom.point(y, sign * x)
+	}
+	# Keep every leg longer than the short jogs the router can remove.
+	h = 32 + (amount.to_f64() + 1) / 4
+	input = { ..Route.default_input, graph: { nodes: List.repeat({ width: 10, height: 10 }, 2), edges: [{ from: 0, to: 1 }] }, positions: [p(0, 0), p(100, 0)] }
+	draw = |i| points_of(routes_for(i).first() ?? crash "missing route")
+	for x in [20.F64, 60] {
+		stops = [p(40, 0), p(40, h), p(x, h), p(x, 0 - h), p(80, 0 - h), p(80, 0)]
+		rules = [{ edge: 0.U64, points: stops }]
+		path = [p(5, 0)].concat(stops).append(p(95, 0))
+		expected = if x < 40 {
+			[p(5, 0), p(95, 0)]
+		} else {
+			path
+		}
+		guided = draw({ ..input, guides: rules })
+		required = draw({ ..input, waypoints: rules })
+		if guided != expected or required != path {
+			crash "unexpected path through ${Str.inspect({ stops, guided, required })}"
+		}
+	}
+}
+
+expect {
+	for direction in 0..<4.U64 {
+		check_guides(direction.to_u8_wrap(), 0)
+		check_guides(direction.to_u8_wrap(), 255)
+	}
+	True
 }
 
 routes_for : Route.Input -> List(Geom.Route)

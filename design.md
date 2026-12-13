@@ -265,6 +265,11 @@ of Mermaid syntax and font measurement.
   improves interacting paths with bounded sweeps and separates shared
   segments into lanes. Exact waypoints constrain the path. A soft guide
   can be dropped to avoid a collision, reversal or self-intersection.
+  Check each pair of nonadjacent legs on a short path. On long paths,
+  use the same sweep as the crossing metric and check for overlapping
+  legs on each line. A path that alternates axes and never turns back
+  on one axis needs only a single scan. During refinement, repeat a
+  choice if another route changed in any region it inspected.
 - `Metrics` measures crossings, bends, stress, area, aspect ratio,
   separation violations and displacement. Crossing counts use chords for
   curves. Compare the same inputs and measurement conventions across runs.

@@ -69,6 +69,7 @@ stress iterations, so projection has to do the work. The
 | Do waypoints inside groups stay clear? | `route-validate-waypoints-deep` places one waypoint per edge inside a chain of groups. The `-split` case separates two chains so neither blocks the other’s waypoints. |
 | Does each edge cross the expected boundary? | `route-groups-crossed` puts just the source inside a group. The `-wide` case rotates the drawing. The `-shuffled` case reorders groups. All three check the group and crossing point for every edge. |
 | Does checking routing rules repeat work? | Compare `route-validate-plain` with `waypoints` and `blocked` for obstacle checks, `groups` and `nested` for ancestry, or `fan`, `pairs` and `attachments` for shared ends. All use the same fan. Only `blocked` expects a problem for each edge. |
+| What does one long route cost? | In `route-stops-guide-steps` and `route-stops-waypoints-steps`, the stops alternate between two rows. The `-row` cases put them on one line. Only the waypoints must remain in the output. Size counts stops along one edge. |
 | How expensive is sharing a port? | Compare `route-shared-port` with its `-no-refinement`, `-no-penalty` and `-no-gap` variants. Each changes one setting on the same set of edges. |
 | Do two adjacent hubs slow down circular layout? | Compare `circular-double-star` with `circular-reverse-hubs`, `circular-shuffled-hubs` and `circular-parallel-hubs`. Hub degrees stay the same as leaf order and the number of distinct neighbors change. |
 | Does exact preparation depend on node order? | `stress-prepare-path` and `stress-prepare-folded-path` number the same path differently. Compare them with cycles, stars and double stars. These stop before the first iteration. |
@@ -160,11 +161,15 @@ on the default branch. It uploads the reports alongside the scale
 results. Check the job summary for unjudged limits. Rerun the growth
 command on a host with instruction counters to check those workloads.
 
-For dense routing, compare `route dense` and `route dense without
-refinement`. Both start from the same node positions. The second stops
-before the passes that improve interacting routes. For layer ordering,
-the repeated-target controls count pairs of 64-node layers. They vary
-how many destinations receive more than two edges.
+For dense routing, compare `route dense` with `route dense guided`.
+Both start from the same node positions. Only the second supplies the
+intermediate points at each layer. The `without refinement` variants
+stop before the passes that improve interacting routes. To include
+preparation and placement, compare `layered-dense-routed` with
+`layered-dense-sweepless` in the scale suite.
+
+For layer ordering, the repeated-target controls count pairs of 64-node
+layers. They vary how many destinations receive more than two edges.
 
 To investigate one workload, build its target with optimization and
 debug symbols. Coverage instrumentation
