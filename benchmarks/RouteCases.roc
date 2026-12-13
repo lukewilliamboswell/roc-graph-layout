@@ -694,11 +694,13 @@ RouteCases := [].{
 	# Interior runs can be shorter than the jog limit even
 	# when neither vertical step is short. Keep the two port
 	# approaches long so the first and last turns stay clear.
+	staircase_x : Str, U64 -> F64
 	staircase_x = |fixture, i| {
 		pitch = if (fixture.starts_with("guided_staircase_narrow")) 8.F64 else 40
 		40 + pitch * i.to_f64()
 	}
 
+	staircase_end : Str, U64 -> F64
 	staircase_end = |fixture, n| if (n == 0) 40.F64 else RouteCases.staircase_x(fixture, n - 1) + 40
 
 	## Size counts steps on one path. The optional second edge stays

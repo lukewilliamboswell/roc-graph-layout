@@ -890,6 +890,28 @@ calls fell from 109 to eight, requests from 3.2 MiB to 281 KiB and
 peak memory from 1.9 MiB to 172 KiB. With weight 0.1 throughout, time
 fell from 10.32 ms to 144 µs. These figures cover ranking only.
 
+### Checking mixed pin widths
+
+At 8,000 pins the [width bands](design.md#checking-pins-on-one-layer)
+gave the following five-run medians against `f9b714f` with optimized
+nightly `baadc6a`. One wide pin kept the backward scan running long
+after every smaller pin would fit. Discarding smaller pins alone
+cannot help when the remaining widths decrease.
+
+| Input | Million instructions | Time (ms) | Allocation calls | Requested | Peak live |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Equal | 3.33 → 3.39 | 0.349 → 0.274 | 31 → 16 | 1.4 MiB → 953 KiB | 631 → 375 KiB |
+| Wide first | 387.35 → 4.25 | 32.69 → 0.346 | 31 → 16 | 1.4 MiB → 953 KiB | 631 → 375 KiB |
+| Wide first, decreasing | 387.29 → 4.38 | 30.83 → 0.369 | 31 → 32 | 1.4 → 1.7 MiB | 631 → 836 KiB |
+
+For decreasing widths, 4,096, 8,192 and 16,384 pins took 6.52, 25.37
+and 101.03 ms before the change and 0.27, 0.47 and 0.87 ms after it.
+The extra band index costs one word per retained pin. A separate
+100,000-input check matched all pairwise comparisons, including
+subnormal widths, reversed pin declarations and nearly equal gaps.
+
+### Validating and labeling long edges
+
 Two costs can be avoided before considering the size of the returned
 paths. Check cross-layer order rules as soon as the ranks are known.
 On 512 nodes with long branches, rejecting an invalid rule before

@@ -362,6 +362,7 @@ LayeredInternals :: {}.{
 
 	# Check every explicit order rule once real ranks are known.
 	# Rejected input needs no waypoints, even when edges span many layers.
+	cross_layer_problems : List(U64), List({ before : U64, after : U64 }) -> List(Prepared.Problem)
 	cross_layer_problems = |ranks, rules| rules.fold_with_index(
 		[],
 		|acc, rule, i| if ranks.get(rule.before) != ranks.get(rule.after) {
@@ -1139,23 +1140,50 @@ LayeredInternals :: {}.{
 							Left | Right => item.height
 						}
 						cross = LayeredInternals.cross_coordinate(pin, direction)
-						# Check the nearest pin first. Earlier pins are at least as
-						# far away. Stop once even the widest would fit, retaining
-						# the exact pairwise comparison for mixed sizes.
+						half = width / 2
+						# A later, equally wide or wider pin dominates an earlier
+						# one. The remaining stack has decreasing half-widths.
+						# A band starts whenever the leader's half-width halves.
+						# If the nearest gap fits the leader, skip the whole band.
 						var $i = $previous.len()
 						while $i > 0 {
-							$i = $i - 1
-							other = $previous.get($i) ?? crash "earlier pin"
+							other = $previous.get($i - 1) ?? crash "earlier pin"
 							gap = cross - other.cross
-							if gap < other.width / 2 + width / 2 + node_gap {
+							if gap < other.half + half + node_gap {
 								return True
 							}
-							if gap >= $widest / 2 + width / 2 + node_gap {
+							if gap >= $widest + half + node_gap {
 								break
 							}
+							leader = $previous.get(other.start) ?? crash "pin band"
+							$i = if gap >= leader.half + half + node_gap {
+								other.start
+							} else {
+								$i - 1
+							}
 						}
-						$widest = $widest.max(width)
-						$previous = $previous.append({ cross, width })
+						# Only pop after testing. Even if both adjacent gaps fit,
+						# subtraction between nonadjacent pins can round down.
+						while !$previous.is_empty() {
+							last = $previous.last() ?? crash "previous pin"
+							if last.half > half {
+								break
+							}
+							$previous = $previous.drop_last(1)
+						}
+						start = match $previous.last() {
+							Err(_) => 0
+							Ok(last) => {
+								leader = $previous.get(last.start) ?? crash "pin band"
+								if half + half <= leader.half {
+									$previous.len()
+								} else {
+									last.start
+								}
+							}
+						}
+						$widest = $widest.max(half)
+						$previous = $previous.append({ cross, half, start })
 					}
 				}
 			}
@@ -3948,6 +3976,17 @@ expect {
 	pins = [{ node: 3, x: 50, y: 0 }, { node: 2, x: 60, y: 14 }, { node: 0, x: 60, y: 4 }]
 	conflict = |ps| LayeredInternals.pin_geometry_conflict([[0, 1, 2], [3]], nodes, ps, Left, 1, 10)
 	!conflict(pins) and conflict(pins.append({ node: 1, x: 60, y: 10 })) and conflict([{ node: 3, x: 51, y: 0 }].concat(pins.drop_first(1)))
+}
+
+## Both adjacent gaps round to the required 3 and 5. Across the
+## zero-width pin, 8.11 - 0.11 rounds below the required 8.
+expect {
+	nodes = [6.F64, 0, 10].map(|width| { width, height: 1.F64 })
+	conflict = |last| {
+		pins = [0.11.F64, 3.11, last].map_with_index(|x, node| { node, x, y: 0.F64 })
+		LayeredInternals.pin_geometry_conflict([[0, 1, 2]], nodes, pins, Down, 0, 0)
+	}
+	conflict(8.11) and !conflict(8.12)
 }
 
 ## Invalid or out-of-bounds hints never hide an earlier finite position.

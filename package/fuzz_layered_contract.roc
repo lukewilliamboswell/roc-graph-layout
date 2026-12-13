@@ -128,8 +128,46 @@ check_preferences = |bytes| {
 	}
 }
 
+# On one layer, compare every pair in node order. Generate
+# touching pins and small perturbations on either side of a tie.
+check_pins : List(U8) -> {}
+check_pins = |bytes| {
+	n = 3 + (byte_at(bytes, 0) % 16).to_u64()
+	swap = byte_at(bytes, 1) % 2 == 1
+	gap = (byte_at(bytes, 2) % 4).to_f64()
+	ids = List.repeat({}, n).map_with_index(|_, i| i)
+	width = |i| byte_at(bytes, i + 4).to_f64()
+	nodes = ids.map(|i| if (swap) { width: 1.F64, height: width(i) } else { width: width(i), height: 1.F64 })
+	var $coords = [byte_at(bytes, 3).to_f64() / 100]
+	var $conflict = False
+	for i in 1..<n {
+		prior = $coords.last() ?? crash "missing pin"
+		offset = match byte_at(bytes, n + 3 + i) % 4 {
+			1 => -0.01.F64
+			2 => 0.01
+			_ => 0
+		}
+		x = prior + (width(i - 1) / 2 + width(i) / 2 + gap) + offset
+		for j in 0..<i {
+			if x - ($coords.get(j) ?? crash "missing earlier pin") < width(j) / 2 + width(i) / 2 + gap {
+				$conflict = True
+			}
+		}
+		$coords = $coords.append(x)
+	}
+	pins = $coords.map_with_index(|at, node| if (swap) { node, x: 0.F64, y: at } else { node, x: at, y: 0.F64 }).rev()
+	input = { ..Layered.default_input, graph: { nodes, edges: [] } }
+	settings = { ..Layered.default_settings, pins, node_gap: gap, direction: if (swap) Right else Down }
+	match Layered.prepare(input, settings) {
+		Ok(_) if !$conflict => {}
+		Err([ConflictingPins]) if $conflict => {}
+		_ => crash "pin validation differs from all pairs"
+	}
+}
+
 test : List(U8) -> Fuzz.Outcome
 test = |bytes| {
+	check_pins(bytes)
 	check_rules(bytes)
 	check_preferences(bytes)
 	node_count = (byte_at(bytes, 0) % 8).to_u64()
@@ -299,6 +337,7 @@ LayeredInternalsForFuzz :: {}.{
 
 target = Fuzz.target_with({
 	examples: [
+		Fuzz.example({ name: "rounded gap across a zero width pin", revision: "1", make: || [0, 0, 0, 11, 6, 0, 10] }),
 		Fuzz.example({ name: "hint closes three chains", revision: "1", make: || [0, 5, 1, 3, 0, 2, 4] }),
 		Fuzz.example({ name: "reverse layer rules with both extremes", revision: "1", make: || [2, 0, 0, 0, 0, 0, 0, 1, 3, 0, 4, 2, 3, 2, 1, 2, 3, 0, 1, 0, 0, 0] }),
 		Fuzz.example({ name: "cycle through equal layers", revision: "1", make: || [1, 1, 0, 0, 0, 0, 0, 2, 1, 2, 3, 2, 0] }),

@@ -156,7 +156,8 @@ and routes edges. These phases optimize different parts of the drawing.
    Otherwise group nodes required to share a layer, including all first
    nodes and all last nodes. Propagate minimum spans between groups in
    dependency order. A cycle of positive spans means the rules conflict.
-   Non-ranking edges still need routes.
+   Non-ranking edges still need routes. Check order rules against
+   the resulting layers before expanding any long edges.
 3. Insert intermediate points on long edges so neighboring layers can be
    compared directly. A centered edge label can widen a point into a
    reserved box.
@@ -168,6 +169,38 @@ and routes edges. These phases optimize different parts of the drawing.
 5. Balance alignments across the flow while respecting box sizes and gaps.
    Keep `layer_points` in source-to-target order. Straight connections
    pass through these points. The orthogonal router treats them as guides.
+   Repeated labels near the same end of a straight route share one anchor.
+
+#### Checking pins on one layer
+
+Visit pins in layout order. A new pin must leave room for both
+half-widths and the requested gap. Keep the original subtraction
+and additions for each comparison. For example, widths 6, 0 and 10
+at 0.11, 3.11 and 8.11 pass both adjacent checks at gap zero. The
+distance across the middle pin rounds to just under eight.
+
+After checking a pin, discard earlier pins no wider than it. Every
+future pin has at least as much clearance from those earlier pins.
+The remaining half-widths decrease. Start a new band when a half-width
+is at most half the first one in the current band. Check from nearest
+to farthest. Once the nearest separation fits the widest member of a
+band, skip the rest of that band. The same test with the widest pin
+on the layer can end the search.
+
+Each pin enters and leaves the stack at most once. There are O(nB)
+comparisons for n pins and B active bands. The exponent range of F64
+bounds B. To see why a band needs only a bounded number of checks,
+let H be its largest positive half-width, b the new half-width, g the
+gap and u = 2⁻⁵³. Centers in the band are at least max(H, g) / 2 apart.
+If adding H to b rounds back to b, all members have the same threshold.
+Otherwise ub ≤ 2H. Accounting for rounding two additions and one
+subtraction, a separation that fits a member but fails the widest
+test lies between (1 − 4u)(b + g) and (1 + 4u)(b + g + H). The range
+is narrower than 18H + g. Only a constant number of centers can lie
+there. Subnormal sums and differences are exact. A zero half-width
+forms a band of one.
+
+#### Ranking directed grids
 
 For directed rectangular grids with equal positive edge weights,
 [LayeredGrid](package/LayeredGrid.roc) can certify the minimum sum of

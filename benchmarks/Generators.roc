@@ -46,7 +46,9 @@ Generators := [].{
 	indices : U64 -> List(U64)
 	indices = |n| List.repeat(0, n).map_with_index(|_, i| i)
 
-	graph : Str, U64, U64 -> { nodes : List({ width : F64, height : F64 }), edges : List({ from : U64, to : U64 }) }
+	Graph : { nodes : List({ width : F64, height : F64 }), edges : List({ from : U64, to : U64 }) }
+
+	graph : Str, U64, U64 -> Graph
 	graph = |name, n, seed| {
 		if name == "label_span" {
 			return { nodes: List.repeat({ width: 1, height: 2 }, 2), edges: [{ from: 0, to: 1 }] }
@@ -352,6 +354,7 @@ Generators := [].{
 		{ nodes, edges }
 	}
 
+	branches : U64 -> Graph
 	branches = |h| {
 		if h < 3 {
 			crash "need at least three layers"
@@ -363,6 +366,7 @@ Generators := [].{
 
 	# The same route grows with the label count. A single label
 	# isolates the cost of placing the intervening layers.
+	label_span : Graph, U64, Str -> Layered.Input
 	label_span = |g, n, mode| {
 		placement = match mode {
 			"labels_to" | "labels_single" => Near(To)
@@ -377,6 +381,7 @@ Generators := [].{
 
 	# Reject an order rule between the first two layers before
 	# constructing any of the long branches' intermediate points.
+	reject_order : Layered.Input, Bool -> U64
 	reject_order = |input, exact| {
 		if exact {
 			match Layered.prepare_exact(input, Layered.default_exact_settings) {
@@ -444,6 +449,26 @@ Generators := [].{
 		base = { ..Layered.default_input, graph: g }
 		straight = { ..Layered.default_settings, routing: Straight }
 		match operation {
+			"prepare_pins_equal" | "prepare_pins_wide" | "prepare_pins_decreasing" => {
+				# Pin one layer in node order. With a very wide first
+				# node, clearance for that node tells us little about
+				# the small neighbors farther along the row.
+				n = g.nodes.len()
+				nodes = g.nodes.map_with_index(
+					|_, i| {
+						width = if i == 0 and operation != "prepare_pins_equal" {
+							n.to_f64() * 8
+						} else if operation == "prepare_pins_decreasing" {
+							2 - i.to_f64() / n.to_f64()
+						} else 2
+						{ width, height: 1.F64 }
+					},
+				)
+				pins = Generators.indices(n).map(
+					|node| { node, x: if (node == 0) 0.F64 else n.to_f64() * 4 + node.to_f64() * 2, y: 0.F64 },
+				)
+				{ input: { ..base, graph: { ..g, nodes } }, settings: { ..straight, node_gap: 0, pins } }
+			}
 			"prepare_forward" | "prepare_reverse" | "prepare_same" | "prepare_extremes" => {
 				n = g.nodes.len()
 				# Empty graphs have no endpoints. Leave one fewer
