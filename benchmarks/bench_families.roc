@@ -217,6 +217,8 @@ target = Star.suite([
 	force_hints("star", "hinted_pairs"),
 	force_hints("star", "hinted_neighbors"),
 	force_hints("star", "hinted_distinct"),
+	force_hints("star", "hinted_repeated"),
+	force_hints("star", "hinted_repeated_exact"),
 	force_hints("star", "hinted_outlier"),
 	Bench.workload({
 		name: "stress path, one iteration",
@@ -771,7 +773,7 @@ force_case = |name, fixture, hinted, iterations| Bench.workload({
 force_hints : Str, Str -> Target
 force_hints = |fixture, operation| Bench.workload({
 	name: "force ${fixture} ${operation}",
-	max_growth: if fixture == "edgeless" or operation == "hinted_outlier" {
+	max_growth: if fixture == "edgeless" or operation == "hinted_outlier" or operation.starts_with("hinted_repeated") {
 		Linear
 	} else {
 		NLogN
@@ -788,7 +790,12 @@ force_hints = |fixture, operation| Bench.workload({
 		} else {
 			1.U64
 		}
-		match ForceLayout.prepare_force(g, { ..ForceLayout.force_defaults, max_iterations: iterations }) {
+		angle = if operation == "hinted_repeated_exact" {
+			0
+		} else {
+			ForceLayout.force_defaults.opening_angle
+		}
+		match ForceLayout.prepare_force(g, { ..ForceLayout.force_defaults, max_iterations: iterations, opening_angle: angle }) {
 			Ok(prepared) => { prepared, hints: Generators.force_hints(n, operation) }
 			Err(_) => crash "invalid force input"
 		}

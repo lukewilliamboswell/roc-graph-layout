@@ -442,6 +442,7 @@ Generators := [].{
 			match operation {
 				"hinted_pairs" => (i % (n // 2).max(1)).to_f64()
 				"hinted_neighbors" => (i // 2).to_f64()
+				"hinted_repeated" | "hinted_repeated_exact" => (i % n.to_f64().sqrt().to_u64_wrap().max(1)).to_f64()
 				"hinted_distinct" => i.to_f64()
 				"hinted_outlier" if i + 1 == n => 1
 				_ => 0

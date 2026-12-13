@@ -138,6 +138,11 @@ run_case! = |family, operation, source, fixture, n, seed| {
 		}
 		settings = {
 			..ForceLayout.force_defaults,
+			opening_angle: if operation == "hinted_repeated_exact" {
+				0
+			} else {
+				ForceLayout.force_defaults.opening_angle
+			},
 			max_iterations: if operation == "hinted_zero" or operation == "place_zero" {
 				0
 			} else if operation == "hinted_budget" {
