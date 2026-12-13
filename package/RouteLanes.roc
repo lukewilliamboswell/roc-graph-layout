@@ -51,10 +51,10 @@ RouteLanes :: {}.{
 	shift : F64, U64, U64, F64 -> F64
 	shift = |coord, rank, count, gap| coord + (rank.to_f64() - (count - 1).to_f64() / 2) * gap
 
-	ordered_lines : List(RouteLanes.Segment) -> List(U64)
-	ordered_lines = |segments| {
-		# A stable sort by coordinate keeps the original edge order
-		# on each line. Separate the directions before sorting.
+	ordered_lines : List(RouteLanes.Segment), List(F64) -> List(U64)
+	ordered_lines = |segments, coords| {
+		# Sort the movable coordinates together. Splitting by direction
+		# afterwards keeps ties in source order on each line.
 		var $rows = 0.U64
 		var $columns = 0.U64
 		for segment in segments {
@@ -66,24 +66,41 @@ RouteLanes :: {}.{
 				}
 			}
 		}
-		if $rows + $columns < 2 {
+		count = $rows + $columns
+		if count < 2 {
 			return []
 		}
-		var $vertical = List.with_capacity($columns)
-		var $horizontal = List.with_capacity($rows)
-		var $index = 0.U64
-		for segment in segments {
-			if segment.movable {
-				if segment.horizontal {
-					$horizontal = $horizontal.append($index)
-				} else {
-					$vertical = $vertical.append($index)
+		ordered = if count == segments.len() {
+			RouteSort.by_value(coords)
+		} else {
+			var $movable = List.with_capacity(count)
+			var $i = 0.U64
+			for segment in segments {
+				if segment.movable {
+					$movable = $movable.append($i)
 				}
+				$i = $i + 1
 			}
-			$index = $index + 1
+			ids = $movable
+			RouteSort.by_value(ids.map(|id| coords.get(id) ?? crash "missing coordinate")).map(|k| ids.get(k) ?? crash "missing movable segment")
 		}
-		sorted = |ids| RouteSort.by_value(ids.map(|i| (segments.get(i) ?? crash "missing coordinate").coord)).map(|k| ids.get(k) ?? crash "missing movable segment")
-		sorted($vertical).concat(sorted($horizontal))
+		if $columns == 0 or $rows == 0 {
+			return ordered
+		}
+		# The counts reserve exactly one slot per movable segment.
+		var $grouped = List.repeat(0.U64, count)
+		var $vertical = 0.U64
+		var $horizontal = $columns
+		for id in ordered {
+			if (segments.get(id) ?? crash "missing segment").horizontal {
+				$grouped = $grouped.set($horizontal, id) ?? []
+				$horizontal = $horizontal + 1
+			} else {
+				$grouped = $grouped.set($vertical, id) ?? []
+				$vertical = $vertical + 1
+			}
+		}
+		$grouped
 	}
 
 	Place : { low : U64, high : U64, reach : U64, behind : U64 }
@@ -198,8 +215,9 @@ RouteLanes :: {}.{
 	## which must be listed in order of edge and then of segment index.
 	lanes : List(Segment), F64 -> List(F64)
 	lanes = |segments, gap| {
-		order = RouteLanes.ordered_lines(segments)
-		var $result = segments.map(|segment| segment.coord)
+		coords = segments.map(|segment| segment.coord)
+		order = RouteLanes.ordered_lines(segments, coords)
+		var $result = coords
 		var $start = 0
 		while $start < order.len() {
 			first = segments.get(order.get($start) ?? crash "missing line") ?? crash "missing route segment"
@@ -220,4 +238,29 @@ RouteLanes :: {}.{
 		}
 		$result
 	}
+}
+
+# Mix directions and fixed endpoints at the same coordinate. Every
+# movable pair overlaps. The earlier segment must get the lower lane.
+expect {
+	segments = List.repeat(0, 320).map_with_index(
+		|_, i| {
+			edge: i,
+			index: 0,
+			horizontal: i % 2 == 0,
+			coord: ((i // 5) * 37 % 64).to_f64(),
+			low: 0,
+			high: 8,
+			movable: i % 5 != 2,
+		},
+	)
+	RouteLanes.lanes(segments, 4) == segments.map_with_index(
+		|segment, i| if i % 5 < 2 {
+			segment.coord - 2
+		} else if i % 5 > 2 {
+			segment.coord + 2
+		} else {
+			segment.coord
+		},
+	)
 }
