@@ -297,6 +297,66 @@ LayeredRank :: {}.{
 		}
 	}
 
+	# If tight edges connect every vertex to one root, the forest
+	# never shifts. Prim's rule then selects the unique minimum
+	# tree by edge index. Kruskal's rule gives that same tree in
+	# a single pass over the edges with no sorting or heaps.
+	tight_tree : U64, List({ from : U64, to : U64 }), List(U64), List(I64) -> [Some(List(Bool)), None]
+	tight_tree = |count, edges, spans, init| {
+		if count == 0 or edges.len() < count - 1 {
+			return None
+		}
+		var $parent = List.repeat(count, count)
+		var $size = List.repeat(1.U64, count)
+		var $tree = List.repeat(False, edges.len())
+		var $components = count
+		for i in 0..<edges.len() {
+			e = edges.get(i) ?? crash "spanning edge"
+			length = (init.get(e.to) ?? 0) - (init.get(e.from) ?? 0)
+			minimum = (spans.get(i) ?? 1).to_i64_wrap()
+			if length < minimum {
+				return None
+			}
+			if length == minimum and $components > 1 {
+				var $a = e.from
+				var $b = e.to
+				# Shorten both paths by skipping every other link.
+				for dir in 0..<2 {
+					var $v = if (dir == 0) $a else $b
+					while True {
+						p = $parent.get($v) ?? count
+						if p == count {
+							break
+						}
+						g = $parent.get(p) ?? count
+						if g == count {
+							$v = p
+							break
+						}
+						$parent = $parent.set($v, g) ?? []
+						$v = g
+					}
+					if dir == 0 {
+						$a = $v
+					} else {
+						$b = $v
+					}
+				}
+				if $a != $b {
+					left = $size.get($a) ?? 0
+					right = $size.get($b) ?? 0
+					small = if (left < right) $a else $b
+					big = if (left < right) $b else $a
+					$parent = $parent.set(small, big) ?? []
+					$size = $size.set(big, left + right) ?? []
+					$tree = $tree.set(i, True) ?? []
+					$components = $components - 1
+				}
+			}
+		}
+		if ($components == 1) Some($tree) else None
+	}
+
 	## A spanning forest of tight edges, one tree per weakly connected
 	## component, grown from the lowest unvisited node: repeatedly add the
 	## incident edge of least slack (lowest index on ties), shifting the
@@ -304,6 +364,10 @@ LayeredRank :: {}.{
 	## endpoints inside `0 ..< node_count`.
 	tight_forest : U64, List({ from : U64, to : U64 }), List(U64), List(I64) -> { ranks : List(I64), tree : List(Bool) }
 	tight_forest = |node_count, edges, spans, init| {
+		match LayeredRank.tight_tree(node_count, edges, spans, init) {
+			Some(tree) => return { tree, ranks: init }
+			None => {}
+		}
 		outgoing = LayeredRank.adjacency(node_count, edges, True)
 		incoming = LayeredRank.adjacency(node_count, edges, False)
 		span_of = |i| (spans.get(i) ?? 1).to_i64_wrap()
@@ -440,7 +504,7 @@ LayeredRank :: {}.{
 	## Root the forest once. The cut value of each tree edge is the net
 	## incoming weight of its head side. Sum from leaves to roots, negating
 	## a subtree's total when its parent edge points out of it.
-	initial_cuts : U64, List({ from : U64, to : U64 }), List(Bool), Adjacency, Adjacency, List(F64), CutScale -> { parent : List(U64), component : List(U64), cuts : List(F64), pending : List(Entry) }
+	initial_cuts : U64, List({ from : U64, to : U64 }), List(Bool), Adjacency, Adjacency, List(F64), CutScale -> { parent : List(U64), component : List(U64), cuts : List(F64), pending : List(U64), first : U64 }
 	initial_cuts = |count, edges, tree, outgoing, incoming, weights, scale| {
 		m = edges.len()
 		var $net = List.repeat(0.F64, count)
@@ -488,7 +552,8 @@ LayeredRank :: {}.{
 			}
 		}
 		var $cuts = List.repeat(0.F64, m)
-		var $pending = []
+		{ base: first, words } = SlotSet.empty(m)
+		var $pending = words
 		for j in 0..<count {
 			v = $order.get(count - 1 - j) ?? crash "reverse forest order"
 			i = $parent.get(v) ?? m
@@ -508,11 +573,11 @@ LayeredRank :: {}.{
 				}
 				$cuts = $cuts.set(i, cut) ?? []
 				if cut < scale.margin {
-					$pending = LayeredRank.heap_push($pending, { key: 0, item: i })
+					$pending = SlotSet.insert($pending, first, i)
 				}
 			}
 		}
-		{ parent: $parent, component: $component, cuts: $cuts, pending: $pending }
+		{ parent: $parent, component: $component, cuts: $cuts, pending: $pending, first }
 	}
 
 	# Start from each endpoint of the entering edge. Walk up alternating
@@ -842,8 +907,321 @@ LayeredRank :: {}.{
 		{ negative: $value < 0, words: $words }
 	}
 
+	# Try the cyclic order up, right, down, left at each vertex. An
+	# adjacent index is horizontal and a larger jump is vertical. This
+	# includes rectangular meshes with holes, in either edge direction.
+	# Each directed half-edge leads to the next around its face.
+	Dual : { edges : List({ from : U64, to : U64 }), nodes : List(Branch), path : List(U64) }
+
+	dual_tree : U64, List({ from : U64, to : U64 }), List(U64), List(I64), List(Bool) -> Dual
+	dual_tree = |count, edges, spans, ranks, tree| {
+		empty = { edges: [], nodes: [], path: [] }
+		m = edges.len()
+		if m > 2 * count {
+			return empty
+		}
+		end = 2 * m
+		# Even half-edges follow the input direction. The low bit
+		# switches to the other endpoint of the same edge.
+		var $slots = List.repeat(end, 4 * count)
+		for i in 0..<m {
+			e = edges.get(i) ?? crash "mesh edge"
+			low = e.from.min(e.to)
+			high = e.from.max(e.to)
+			horizontal = high - low == 1
+			a = 4 * low + (if (horizontal) 1 else 2)
+			b = 4 * high + (if (horizontal) 3 else 0)
+			if $slots.get(a) != Ok(end) or $slots.get(b) != Ok(end) {
+				return empty
+			}
+			fwd = 2 * i + (if (e.from == low) 0 else 1)
+			$slots = ($slots.set(a, fwd) ?? []).set(b, fwd.bitwise_xor(1)) ?? []
+		}
+		var $next = List.repeat(end, end)
+		for v in 0..<count {
+			var $first = end
+			var $prev = end
+			for j in 0..<4 {
+				half = $slots.get(4 * v + j) ?? end
+				if half < end {
+					if $prev == end {
+						$first = half
+					} else {
+						$next = $next.set($prev, half) ?? []
+					}
+					$prev = half.bitwise_xor(1)
+				}
+			}
+			if $prev < end {
+				$next = $next.set($prev, $first) ?? []
+			}
+		}
+
+		var $face = List.repeat(end, end)
+		var $starts = List.with_capacity(count)
+		for start in 0..<end {
+			if $face.get(start) == Ok(end) {
+				var $at = start
+				while $face.get($at) == Ok(end) {
+					$face = $face.set($at, $starts.len()) ?? []
+					$at = $next.get($at) ?? crash "face successor"
+				}
+				$starts = $starts.append(start)
+			}
+		}
+
+		# Certify the embedding by checking that the non-tree edges
+		# form a forest on the faces. Its incidence matrix has full
+		# column rank, so the face circulations span the cycle space.
+		# A nonplanar order would leave a cycle in this forest.
+		# Each original component has its own outside face. Bridges
+		# touch the same face on both sides and need no dual link.
+		faces = $starts.len()
+		var $parent = List.repeat(m, faces)
+		var $queue = List.with_capacity(faces)
+		var $cursor = 0.U64
+		for root in 0..<faces {
+			if $parent.get(root) == Ok(m) {
+				$queue = $queue.append(root)
+				while $cursor < $queue.len() {
+					here = $queue.get($cursor) ?? crash "dual queue"
+					$cursor = $cursor + 1
+					start = $starts.get(here) ?? crash "face start"
+					var $half = start
+					var $more = True
+					while $more {
+						i = $half // 2
+						if !(tree.get(i) ?? False) and $parent.get(here) != Ok(i) {
+							other = $face.get($half.bitwise_xor(1)) ?? crash "adjacent face"
+							if other == root or $parent.get(other) != Ok(m) {
+								return empty
+							}
+							$parent = $parent.set(other, i) ?? []
+							$queue = $queue.append(other)
+						}
+						$half = $next.get($half) ?? crash "face successor"
+						$more = $half != start
+					}
+				}
+			}
+		}
+		var $dual = List.with_capacity(m)
+		missing = { key: I64.highest, item: m }
+		nil = { left: 0.U64, right: 0.U64, parent: 0.U64, forward: False, reverse: False, delta: 0.I64, along: missing, against: missing, key: 0.I64 }
+		var $nodes = List.repeat(nil, 1 + m + faces)
+		for i in 0..<m {
+			from = 1 + m + ($face.get(2 * i) ?? 0)
+			to = 1 + m + ($face.get(2 * i + 1) ?? 0)
+			$dual = $dual.append({ from, to })
+			if !(tree.get(i) ?? False) {
+				e = edges.get(i) ?? crash "original edge"
+				key = (ranks.get(e.to) ?? 0) - (ranks.get(e.from) ?? 0) - (spans.get(i) ?? 1).to_i64_wrap()
+				forward = $parent.get(to - 1 - m) == Ok(i)
+				node = {
+					..nil,
+					forward,
+					key,
+					parent: if (forward) from else to,
+					along: if forward {
+						{ key, item: i }
+					} else missing,
+					against: if (forward) missing else {
+						{ key, item: i }
+					},
+				}
+				$nodes = $nodes.set(i + 1, node) ?? []
+				$nodes = $nodes.set(if (forward) to else from, { ..nil, parent: i + 1 }) ?? []
+			}
+		}
+		{ edges: $dual, nodes: $nodes, path: List.repeat(0.U64, m + faces + 1) }
+	}
+
+	# The link-cut tree finds a crossing and updates its whole path
+	# in amortized logarithmic time per exchange. The number of
+	# exchanges and the primal path lengths still depend on the graph.
+	# Use a splay tree per preferred path. Slots
+	# 1..m hold the edges and later slots hold the faces. Slot zero
+	# denotes an empty subtree. Each minimum includes the original
+	# edge index to preserve the solver's tie order.
+	Branch : { left : U64, right : U64, parent : U64, forward : Bool, reverse : Bool, delta : I64, along : Entry, against : Entry, key : I64 }
+
+	min_entry : Entry, Entry -> Entry
+	min_entry = |a, b| if (LayeredRank.entry_before(a, b)) a else b
+
+	pull : List(Branch), U64, Branch, U64 -> Branch
+	pull = |nodes, i, node, m| {
+		l = nodes.get(node.left) ?? crash "left subtree"
+		r = nodes.get(node.right) ?? crash "right subtree"
+		along = LayeredRank.min_entry(l.along, r.along)
+		against = LayeredRank.min_entry(l.against, r.against)
+		if i > m {
+			{ ..node, along, against }
+		} else if node.forward {
+			{ ..node, along: LayeredRank.min_entry(along, { item: i - 1, key: node.key }), against }
+		} else {
+			{ ..node, along, against: LayeredRank.min_entry(against, { item: i - 1, key: node.key }) }
+		}
+	}
+
+	# Reverse before applying a lazy offset. Descendants have
+	# not yet seen either change, so reversing negates the
+	# outstanding offset and swaps the two minima.
+	adjust : Branch, Bool, I64, U64 -> Branch
+	adjust = |node, reverse, delta, m| {
+		base = if reverse {
+			{ ..node, left: node.right, right: node.left, along: node.against, against: node.along, forward: !node.forward, reverse: !node.reverse, delta: 0 - node.delta }
+		} else node
+		if delta == 0 {
+			base
+		} else {
+			along = base.along
+			against = base.against
+			key = if (base.forward) base.key + delta else base.key - delta
+			next_along = if (along.item == m) along else { ..along, key: along.key + delta }
+			next_against = if (against.item == m) against else { ..against, key: against.key - delta }
+			{ ..base, delta: base.delta + delta, key, along: next_along, against: next_against }
+		}
+	}
+
+	rotate : List(Branch), U64, U64 -> List(Branch)
+	rotate = |nodes, i, m| {
+		x = nodes.get(i) ?? crash "rotating node"
+		j = x.parent
+		y = nodes.get(j) ?? crash "parent"
+		k = y.parent
+		z = nodes.get(k) ?? crash "grandparent"
+		right = y.right == i
+		middle = if (right) x.left else x.right
+		var $nodes = nodes
+		if z.left == j {
+			$nodes = $nodes.set(k, { ..z, left: i }) ?? []
+		} else if z.right == j {
+			$nodes = $nodes.set(k, { ..z, right: i }) ?? []
+		}
+		if middle != 0 {
+			b = $nodes.get(middle) ?? crash "rotation branch"
+			$nodes = $nodes.set(middle, { ..b, parent: j }) ?? []
+		}
+		down = if right {
+			{ ..y, right: middle, parent: i }
+		} else {
+			{ ..y, left: middle, parent: i }
+		}
+		up = if right {
+			{ ..x, left: j, parent: k }
+		} else {
+			{ ..x, right: j, parent: k }
+		}
+		$nodes = $nodes.set(j, LayeredRank.pull($nodes, j, down, m)) ?? []
+		$nodes.set(i, LayeredRank.pull($nodes, i, up, m)) ?? []
+	}
+
+	# A path root has no parent inside its splay tree. Its
+	# parent link leads to the next path towards the root.
+	splay : Dual, U64 -> Dual
+	splay = |dual, i| {
+		{ edges, nodes, path } = dual
+		m = edges.len()
+		var $nodes = nodes
+		var $path = path
+		var $v = i
+		var $height = 0.U64
+		while True {
+			$path = $path.set($height, $v) ?? []
+			$height = $height + 1
+			x = $nodes.get($v) ?? crash "path node"
+			y = $nodes.get(x.parent) ?? crash "path parent"
+			if y.left != $v and y.right != $v {
+				break
+			}
+			$v = x.parent
+		}
+		# Push lazy reversals from the top before checking which
+		# child lies on the path. Each rotation removes one level.
+		for j in 0..<$height {
+			at = $path.get($height - 1 - j) ?? crash "ancestor"
+			x = $nodes.get(at) ?? crash "deferred path"
+			if x.reverse or x.delta != 0 {
+				for d in 0..<2 {
+					child = if (d == 0) x.left else x.right
+					if child != 0 {
+						y = $nodes.get(child) ?? crash "deferred child"
+						$nodes = $nodes.set(child, LayeredRank.adjust(y, x.reverse, x.delta, m)) ?? []
+					}
+				}
+				$nodes = $nodes.set(at, { ..x, reverse: False, delta: 0 }) ?? []
+			}
+		}
+		while $height > 1 {
+			if $height > 2 {
+				j = ($nodes.get(i) ?? crash "splay node").parent
+				y = $nodes.get(j) ?? crash "splay parent"
+				z = $nodes.get(y.parent) ?? crash "splay grandparent"
+				$nodes = LayeredRank.rotate($nodes, if ((y.left == i) == (z.left == j)) j else i, m)
+				$height = $height - 1
+			}
+			$nodes = LayeredRank.rotate($nodes, i, m)
+			$height = $height - 1
+		}
+		{ edges, nodes: $nodes, path: $path }
+	}
+
+	# Join preferred paths until i and the root share one tree.
+	# Replacing a right child leaves its parent link in place.
+	# It becomes the path link of the newly detached subtree.
+	expose : Dual, U64 -> Dual
+	expose = |dual, i| {
+		m = dual.edges.len()
+		var $dual = dual
+		var $prev = 0.U64
+		var $at = i
+		while $at != 0 {
+			{ edges, nodes, path } = LayeredRank.splay($dual, $at)
+			x = nodes.get($at) ?? crash "preferred path"
+			y = LayeredRank.pull(nodes, $at, { ..x, right: $prev }, m)
+			$dual = { edges, nodes: nodes.set($at, y) ?? [], path }
+			$prev = $at
+			$at = x.parent
+		}
+		LayeredRank.splay($dual, i)
+	}
+
+	# A primal cut is a cycle in the dual. Expose the path
+	# between the faces of the leaving edge. The edges going
+	# with this path oppose the leaving edge in the cycle.
+	dual_exchange : Dual, U64 -> { best : Entry, dual : Dual }
+	dual_exchange = |dual, out| {
+		m = dual.edges.len()
+		leaving = dual.edges.get(out) ?? crash "dual edge"
+		{ edges, nodes, path } = LayeredRank.expose(dual, leaving.from)
+		root = nodes.get(leaving.from) ?? crash "first face"
+		reversed = nodes.set(leaving.from, LayeredRank.adjust(root, True, 0, m)) ?? []
+		opened = LayeredRank.expose({ edges, nodes: reversed, path }, leaving.to)
+		best = (opened.nodes.get(leaving.to) ?? crash "second face").along
+		if best.item == m {
+			return { best, dual: opened }
+		}
+
+		# Cut the minimum edge and reverse both halves so that
+		# the replacement joins their former endpoints. Positive
+		# slack added after reversal subtracts from the original
+		# forward edges. The replacement starts at that slack.
+		parts = LayeredRank.splay(opened, best.item + 1)
+		x = parts.nodes.get(best.item + 1) ?? crash "minimum edge"
+		var $nodes = parts.nodes
+		for dir in 0..<2 {
+			child = if (dir == 0) x.left else x.right
+			y = $nodes.get(child) ?? crash "dual path"
+			updated = LayeredRank.adjust(y, True, best.key, m)
+			$nodes = $nodes.set(child, { ..updated, parent: out + 1 }) ?? []
+		}
+		replacement = LayeredRank.pull($nodes, out + 1, { ..x, key: best.key }, m)
+		$nodes = $nodes.set(out + 1, replacement) ?? []
+		{ best, dual: { edges: parts.edges, nodes: $nodes, path: parts.path } }
+	}
+
 	## Only the cycle closed by the entering edge changes. Keep
-	## potentially negative cuts in a heap keyed by edge index.
+	## potentially negative cuts in a set keyed by edge index.
 	## Discard stale entries when they reach the top.
 	incremental : U64, List({ from : U64, to : U64 }), List(F64), List(U64), List(I64), List(Bool), U64, U64 -> List(I64)
 	incremental = |count, edges, weights, spans, init_ranks, init_tree, cap, budget| {
@@ -855,40 +1233,48 @@ LayeredRank :: {}.{
 		outgoing = LayeredRank.adjacency(count, edges, True)
 		incoming = LayeredRank.adjacency(count, edges, False)
 		margin = scale.margin
-		{ parent, component, cuts, pending } = LayeredRank.initial_cuts(count, edges, init_tree, outgoing, incoming, weights, scale)
-		if pending.is_empty() {
+		{ parent, component, cuts, pending, first } = LayeredRank.initial_cuts(count, edges, init_tree, outgoing, incoming, weights, scale)
+		if (pending.get(0) ?? 0) == 0 {
 			return init_ranks
 		}
 		var $parent = parent
 		var $cuts = cuts
 		var $pending = pending
-		var $queued = List.repeat(False, m)
-		for entry in pending {
-			$queued = $queued.set(entry.item, True) ?? []
-		}
 		{ base, words } = SlotSet.empty(if (margin == 0) 0 else 2 * m)
 		var $words = words
 		var $inspection = 0.U64
 		var $tree = init_tree
 		var $ranks = init_ranks
 		var $seen = List.repeat(0.U64, count)
-		# The index is expendable. If a wide cut or many exchanges
-		# exhaust its linear budget, finish with two-sided scans.
-		# While indexed, only root ranks and crossing slacks matter.
-		{ rows, entries, slack } = LayeredRank.crossings(edges, spans, init_ranks, init_tree, parent, budget)
+		# A mesh can have many long cuts. Keep its crossing slacks
+		# in the dual tree instead of copying them into every cut.
+		# For small graphs the explicit lists are cheaper to build.
+		var $dual = if count >= 64 and cap > 0 and budget > 0 {
+			LayeredRank.dual_tree(count, edges, spans, init_ranks, init_tree)
+		} else {
+			{ edges: [], nodes: [], path: [] }
+		}
+		mesh = !$dual.edges.is_empty()
+		# Else try a bounded index. If it overflows, finish with
+		# two-sided scans. With either index we only update root
+		# ranks and reconstruct the rest after the last exchange.
+		{ rows, entries, slack } = if mesh {
+			{ rows: [], entries: [], slack: [] }
+		} else {
+			LayeredRank.crossings(edges, spans, init_ranks, init_tree, parent, budget)
+		}
 		var $indexed = !rows.is_empty()
 		var $entries = entries
 		var $rows = rows
 		var $slack = slack
-		var $marks = List.repeat(0.U64, m)
+		var $marks = List.repeat(0.U64, if ($indexed) m else 0)
 		var $stamp = 1.U64
-		var $queue = List.repeat(0.U64, count)
-		var $offset = List.repeat(0.I64, count)
+		var $queue = List.repeat(0.U64, if (mesh and margin == 0) 0 else count)
+		var $offset = List.repeat(0.I64, if (mesh) 0 else count)
 		var $steps = 0
-		while !$pending.is_empty() and $steps < cap {
-			out = ($pending.get(0) ?? crash "negative cut heap").item
-			$pending = LayeredRank.heap_pop($pending)
-			$queued = $queued.set(out, False) ?? []
+		while ($pending.get(0) ?? 0) != 0 and $steps < cap {
+			out = SlotSet.first_slot($pending, first)
+			$pending = SlotSet.toggle($pending, { base: first, slot: out })
 			delta = $cuts.get(out) ?? 0
 			# Each inspection can use two marks to check the sign,
 			# two to find a crossing and one for the common ancestor.
@@ -924,7 +1310,11 @@ LayeredRank :: {}.{
 				var $best = { key: 0.I64, item: m }
 				var $entry = row
 				root = component.get(leaving.to) ?? crash "component"
-				if !$indexed {
+				if mesh {
+					step = LayeredRank.dual_exchange($dual, out)
+					$best = step.best
+					$dual = step.dual
+				} else if !$indexed {
 					work = { seen: $seen, queue: $queue, ranks: $ranks, offset: $offset }
 					scan = LayeredRank.scan_cut(edges, spans, $tree, out, outgoing, incoming, root, work, stamp)
 					$best = scan.best
@@ -953,7 +1343,7 @@ LayeredRank :: {}.{
 					{ meet, seen } = LayeredRank.ancestor(edges, $parent, hit.from, hit.to, $seen, stamp + 2)
 					$seen = seen
 					detached_head = ($parent.get(leaving.to) ?? m) == out
-					if $indexed and !detached_head {
+					if ($indexed or mesh) and !detached_head {
 						$ranks = $ranks.set(root, ($ranks.get(root) ?? 0) + $best.key) ?? []
 					}
 					# Route -delta along the entering edge. Subtract it
@@ -978,9 +1368,8 @@ LayeredRank :: {}.{
 								before - delta
 							}
 							$cuts = $cuts.set(i, after) ?? []
-							if i != out and after < margin and !($queued.get(i) ?? False) {
-								$queued = $queued.set(i, True) ?? []
-								$pending = LayeredRank.heap_push($pending, { key: 0, item: i })
+							if i != out and after < margin {
+								$pending = SlotSet.insert($pending, first, i)
 							}
 							# A path cut changes by the leaving cut, with
 							# sign determined by path direction. Edges in
@@ -1043,7 +1432,7 @@ LayeredRank :: {}.{
 				}
 			}
 		}
-		if $indexed {
+		if $indexed or mesh {
 			LayeredRank.tree_ranks(count, edges, spans, $parent, $ranks)
 		} else {
 			for v in 0..<count {
@@ -1622,4 +2011,50 @@ expect {
 		and !LayeredRank.tight_paths_cover(initial, edges, spans, outgoing, [0, 1, 1, 1], 1)
 		and LayeredRank.rank(4, edges, [0, 1, 1, 1], spans) == [0, 2, 1, 3]
 		and LayeredRank.rank(4, edges.append({ from: 1, to: 3 }), [], spans) == [0, 2, 1, 3]
+}
+
+## Prim and Kruskal select the same source indices on ties. A
+## disconnected tight subgraph still needs the shifting forest.
+expect {
+	edges = [{ from: 1, to: 3 }, { from: 2, to: 3 }, { from: 0, to: 1 }, { from: 0, to: 2 }, { from: 0, to: 3 }]
+	initial = [0.I64, 1, 1, 2]
+	LayeredRank.tight_tree(4, edges, [], initial) == Some([True, True, True, False, False])
+		and LayeredRank.tight_tree(4, edges, [1, 1, 1, 1, 3], initial) == None
+		and LayeredRank.tight_tree(4, edges, [], [0, 1, 1, 3]) == None
+}
+
+## A valid degree pattern alone cannot prove the proposed order.
+## Both chords would cross the same face. Fall back to cut lists.
+expect {
+	chain = List.repeat(0, 4).map_with_index(|_, i| { from: i, to: i + 1 })
+	edges = chain.concat([{ from: 0, to: 4 }, { from: 1, to: 3 }])
+	LayeredRank.dual_tree(5, edges, [], [0, 1, 2, 3, 4], [True, True, True, True, False, False]).edges.is_empty()
+}
+
+## Compare the dynamic tree with explicit scans before normalizing.
+## Also compare after only three exchanges, before convergence.
+expect {
+	ids = List.repeat(0, 81).map_with_index(|_, i| i)
+	right = ids.keep_if(|i| i % 9 != 8).map(|i| { from: i, to: i + 1 })
+	down = ids.take_first(72).map(|i| { from: i, to: i + 9 })
+	grid = right.concat(down)
+	[grid, grid.rev()].all(
+		|edges| {
+			spans = edges.map_with_index(|_, i| if (i % 7 == 0) 2.U64 else 1)
+			init = LayeredRank.initial_ranks(81, edges, spans)
+			forest = LayeredRank.tight_forest(81, edges, spans, init.map(|r| r.to_i64_wrap()))
+			dual = LayeredRank.dual_tree(81, edges, spans, forest.ranks, forest.tree)
+			weights = edges.map_with_index(|_, i| ((i % 5) + 1).to_f64() / 10)
+			dual.edges.len() == edges.len() and [[], weights].all(
+				|costs| {
+					[3.U64, 908].all(
+						|cap| {
+							solve = |budget| LayeredRank.incremental(81, edges, costs, spans, forest.ranks, forest.tree, cap, budget)
+							solve(4 * edges.len()) == solve(0)
+						},
+					)
+				},
+			)
+		},
+	)
 }
