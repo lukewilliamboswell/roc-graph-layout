@@ -392,6 +392,67 @@ RouteCases := [].{
 		count
 	}
 
+	## Vary source widths to put the first elbow at different distances
+	## from the target. The control gives each source its own target.
+	fan : Str, U64 -> Route.Input
+	fan = |kind, n| {
+		separate = match kind {
+			"shared" => False
+			"separate" => True
+			_ => crash "unknown fan fixture"
+		}
+		ids = List.repeat({}, n).map_with_index(|_, i| i)
+		height = if (separate) 40.F64 else (n + 1).to_f64() * 6
+		sources = ids.map(|i| { width: 40.F64 + ((i * 137) % 29).to_f64(), height: 20.F64 })
+		destinations = List.repeat({ width: 64.F64, height }, if (separate) n else 1)
+		edges = ids.map(|i| { from: i, to: if (separate) n + i else n })
+		y = |i| 60 * (i + 1).to_f64() + height
+		positions = ids.map(|i| Geom.point(160, y(i))).concat(
+			if separate {
+				ids.map(|i| Geom.point(0, y(i) - 35))
+			} else {
+				[Geom.point(0, 0)]
+			},
+		)
+		attachments = ids.join_map(
+			|edge| [
+				{ edge, endpoint: From, attachment: On(Left) },
+				{ edge, endpoint: To, attachment: On(Right) },
+			],
+		)
+		{ ..Route.default_input, graph: { nodes: sources.concat(destinations), edges }, positions, attachments }
+	}
+
+	fan_settings : Route.Settings
+	fan_settings = { ..Route.default_settings, max_sweeps: 0 }
+
+	check_fan : Route.Input, List(Geom.Route) -> {}
+	check_fan = |input, routes| {
+		if routes.len() != input.graph.edges.len() {
+			crash "missing fan route"
+		}
+		var $previous = 0 - F64.highest
+		for i in 0..<routes.len() {
+			source = input.positions.get(i) ?? crash "missing source"
+			size = input.graph.nodes.get(i) ?? crash "missing source box"
+			edge = input.graph.edges.get(i) ?? crash "missing edge"
+			target = input.positions.get(edge.to) ?? crash "missing target"
+			box = input.graph.nodes.get(edge.to) ?? crash "missing target box"
+			match routes.get(i) {
+				Ok(Polyline([a, b, c, d])) => {
+					if a != Geom.point(source.x - size.width / 2, source.y) or d.x != target.x + box.width / 2 or (d.y - target.y).abs() > box.height / 2 or d.y <= $previous {
+						crash "fan port order or attachment changed"
+					}
+					if a.y != b.y or b.x != c.x or c.y != d.y or b.x >= a.x or c.x <= d.x {
+						crash "expected two orthogonal bends"
+					}
+					$previous = d.y
+				}
+				_ => crash "expected a two-bend fan route"
+			}
+		}
+	}
+
 	## The middle spans either nest, overlap in source order, or stay
 	## separate. Rotate each drawing to exercise the other axis.
 	elbows : Str, U64 -> Route.Input

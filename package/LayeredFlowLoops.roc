@@ -570,8 +570,8 @@ test_setup = |text| {
 
 ## Test helper: a's two self-loops (the second labelled) hidden, then put
 ## back after a and b were placed in layers 0 and 1.
-test_loops : {} -> { setup : LayeredFlowImport.Setup, hidden : LayeredFlowGraph.Model, restored : LayeredFlowGraph.Model }
-test_loops = |{}| {
+test_loops : () -> { setup : LayeredFlowImport.Setup, hidden : LayeredFlowGraph.Model, restored : LayeredFlowGraph.Model }
+test_loops = || {
 	setup = test_setup("flowchart LR\n    a --> a\n    a -->|retry| a\n    a --> b\n")
 	hidden = LayeredFlowLoops.hide(setup.model, 0)
 	a = setup.node_of.get(0) ?? 0
@@ -584,7 +584,7 @@ test_loops = |{}| {
 ## Hiding takes each self-loop out of the graph with the ports only it
 ## used, remembering its label.
 expect {
-	r = test_loops({})
+	r = test_loops()
 	m = r.hidden
 	a = LayeredFlowGraph.node(m, r.setup.node_of.get(0) ?? 0)
 	m.loops.len() == 2
@@ -599,7 +599,7 @@ expect {
 ## to right, are the second loop's source (49.6), the first loop's source
 ## (75.2) and target (100.8), then the second loop's target (126.4).
 expect {
-	r = test_loops({})
+	r = test_loops()
 	m = r.restored
 	a = LayeredFlowGraph.node(m, r.setup.node_of.get(0) ?? 0)
 	first = m.loops.get(0) ?? LayeredFlowLoops.blank

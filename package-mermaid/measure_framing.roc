@@ -20,7 +20,7 @@ main! = |args| {
 	}
 	items = $items
 	picture = { view: { x: 0, y: 0, width: n.to_f64() * 20, height: 32 }, items }
-	_ = Measure.start!({})
+	_ = Measure.start!()
 	observation = if mode == "zero" {
 		picture.items.len()
 	} else {

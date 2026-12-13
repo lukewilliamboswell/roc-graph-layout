@@ -30,7 +30,7 @@ main! = |args| {
 		}
 	}
 	source = $source
-	_ = Measure.start!({})
+	_ = Measure.start!()
 	observation = if operation == "zero" {
 		source.to_utf8().len()
 	} else if operation == "themed" {

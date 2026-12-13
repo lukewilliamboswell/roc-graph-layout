@@ -457,6 +457,8 @@ target = Star.suite([
 		run: |input| Metrics.stress(input.graph, input.positions, 40),
 		max_growth: Linear,
 	}),
+	fan("shared"),
+	fan("separate"),
 	elbow("nested"),
 	elbow("shifted"),
 	elbow("separate"),
@@ -851,6 +853,15 @@ tree_size = |result| match result {
 	Ok(value) => value.layout.positions.len() + value.depths.len()
 	Err(_) => crash "invalid benchmark input"
 }
+
+fan : Str -> Target
+fan = |fixture| Bench.workload({
+	name: "route fan ${fixture}",
+	max_growth: Linear,
+	cases: [16, 32, 64, 128, 256, 512, 1024],
+	setup: |n| RouteCases.fan(fixture, n),
+	run: |input| routed_count(input, RouteCases.fan_settings),
+})
 
 elbow : Str -> Target
 elbow = |fixture| Bench.workload({

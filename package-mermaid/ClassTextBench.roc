@@ -10,7 +10,7 @@ main! = |args| {
 	count = U64.from_str(args.get(2) ?? "100") ?? 100
 	labels = List.repeat(0, count).map_with_index(|_, i| "+capture${i.to_str()}() : Receipt")
 	style = { font: TextMeasure.inter, size: 14, line_height: 1.1, wrap: NoWrap, align: Start }
-	_ = Measure.start!({})
+	_ = Measure.start!()
 	observation = if operation == "zero" {
 		labels.len()
 	} else {

@@ -43,7 +43,7 @@ run_case! = |family, operation, source, fixture, n, seed| {
 	graph = graph_for(source, fixture, n, seed)
 	if family == "tree_tidy" {
 		tree = Generators.tree(fixture, n)
-		_ = Measure.start!({})
+		_ = Measure.start!()
 		result = Tree.layout(tree, Tree.default_settings)
 		match result {
 			Ok(value) => GeometryHash.layout(Measure.finish!(List.len(value.layout.positions) + List.len(value.layout.routes) + List.len(value.depths)), value.layout)
@@ -51,7 +51,7 @@ run_case! = |family, operation, source, fixture, n, seed| {
 		}
 	} else if family == "tree_radial" {
 		tree = Generators.tree(fixture, n)
-		_ = Measure.start!({})
+		_ = Measure.start!()
 		result = Tree.layout_radial(tree, Tree.default_radial_settings)
 		match result {
 			Ok(value) => GeometryHash.layout(Measure.finish!(List.len(value.layout.positions) + List.len(value.layout.routes) + List.len(value.depths)), value.layout)
@@ -68,7 +68,7 @@ run_case! = |family, operation, source, fixture, n, seed| {
 				Err(_) => crash "invalid unguided placement"
 			}
 			route_input = { ..Route.default_input, graph, positions: placed }
-			_ = Measure.start!({})
+			_ = Measure.start!()
 			match Route.layout(route_input, Route.default_settings) {
 				Ok(result) => {
 					measured = GeometryHash.layout(Measure.finish!(result.layout.routes.len()), result.layout)
@@ -81,7 +81,7 @@ run_case! = |family, operation, source, fixture, n, seed| {
 			}
 		} else if operation.starts_with("hints_") {
 			s = Generators.hinted_layout(graph, operation)
-			_ = Measure.start!({})
+			_ = Measure.start!()
 			result = Layered.layout_prepared(s.prepared, s.args)
 			GeometryHash.layout(Measure.finish!(result.layout.positions.len() + result.layout.routes.len() + result.layers.len()), result.layout)
 		} else if operation == "exact_gap" or operation == "exact_gap_control" {
@@ -91,14 +91,14 @@ run_case! = |family, operation, source, fixture, n, seed| {
 				0
 			}
 			settings = { ..Layered.default_exact_settings, effort_cap, routing: Straight }
-			_ = Measure.start!({})
+			_ = Measure.start!()
 			match Layered.prepare_exact(input, settings) {
 				Ok(_) => Measure.finish!(1)
 				Err(_) => crash "invalid exact gap input"
 			}
 		} else if operation.starts_with("prepare_") {
 			s = Generators.preparation(graph, operation)
-			_ = Measure.start!({})
+			_ = Measure.start!()
 			match Layered.prepare(s.input, s.settings) {
 				Ok(_) => Measure.finish!(1)
 				Err(_) => crash "invalid chain metadata"
@@ -107,7 +107,7 @@ run_case! = |family, operation, source, fixture, n, seed| {
 			match Layered.prepare(input, Layered.default_settings) {
 				Err(_) => crash "valid benchmark input failed preparation"
 				Ok(prepared) => {
-					_ = Measure.start!({})
+					_ = Measure.start!()
 					result = Layered.layout_prepared(prepared, Layered.default_run)
 					GeometryHash.layout(Measure.finish!(result.layout.positions.len() + result.layout.routes.len() + result.layers.len()), result.layout)
 				}
@@ -125,7 +125,7 @@ run_case! = |family, operation, source, fixture, n, seed| {
 			} else {
 				Layered.default_settings
 			}
-			_ = Measure.start!({})
+			_ = Measure.start!()
 			result = Layered.layout(input, settings, Layered.default_run)
 			match result {
 				Ok(value) => GeometryHash.layout(Measure.finish!(value.layout.positions.len() + value.layout.routes.len() + value.layers.len()), value.layout)
@@ -133,7 +133,7 @@ run_case! = |family, operation, source, fixture, n, seed| {
 			}
 		}
 	} else if family == "circular" {
-		_ = Measure.start!({})
+		_ = Measure.start!()
 		result = Graph.layout_circular(graph, Graph.default_circular_settings)
 		match result {
 			Ok(value) => GeometryHash.layout(Measure.finish!(List.len(value.layout.positions) + List.len(value.layout.routes) + List.len(value.order)), value.layout)
@@ -166,20 +166,20 @@ run_case! = |family, operation, source, fixture, n, seed| {
 		}
 		if operation == "place_prepared" or operation == "place_zero" or operation == "prepare_and_place" or hinted {
 			if operation == "prepare_and_place" {
-				_ = Measure.start!({})
+				_ = Measure.start!()
 			}
 			match ForceLayout.prepare_force(graph, settings) {
 				Err(_) => crash "invalid force benchmark input"
 				Ok(prepared) => {
 					if operation != "prepare_and_place" {
-						_ = Measure.start!({})
+						_ = Measure.start!()
 					}
 					result = ForceLayout.place_force(prepared, args)
 					GeometryHash.points(Measure.finish!(result.positions.len() + result.components.len() + result.convergence.iterations), result.positions)
 				}
 			}
 		} else {
-			_ = Measure.start!({})
+			_ = Measure.start!()
 			result = ForceLayout.layout_force(graph, settings, { ..ForceLayout.force_default_run, seed: seed.to_u32_wrap() })
 			match result {
 				Ok(value) => GeometryHash.layout(Measure.finish!(List.len(value.layout.positions) + List.len(value.layout.routes) + value.convergence.iterations), value.layout)
@@ -197,13 +197,13 @@ run_case! = |family, operation, source, fixture, n, seed| {
 			},
 		}
 		if operation == "prepare_exact" {
-			_ = Measure.start!({})
+			_ = Measure.start!()
 			match StressLayout.prepare_stress(graph, settings) {
 				Ok(_) => Measure.finish!(1)
 				Err(_) => crash "invalid exact stress input"
 			}
 		} else if operation == "exact_placement" or operation == "exact_five" {
-			_ = Measure.start!({})
+			_ = Measure.start!()
 			match StressLayout.prepare_stress(graph, settings) {
 				Ok(prepared) => {
 					result = StressLayout.place_stress(prepared, StressLayout.stress_default_run)
@@ -215,13 +215,13 @@ run_case! = |family, operation, source, fixture, n, seed| {
 			match StressLayout.prepare_stress(graph, settings) {
 				Err(_) => crash "valid benchmark input failed preparation"
 				Ok(prepared) => {
-					_ = Measure.start!({})
+					_ = Measure.start!()
 					result = StressLayout.place_stress(prepared, { ..StressLayout.stress_default_run, seed: seed.to_u32_wrap() })
 					GeometryHash.points(Measure.finish!(result.positions.len() + result.components.len() + result.convergence.iterations), result.positions)
 				}
 			}
 		} else {
-			_ = Measure.start!({})
+			_ = Measure.start!()
 			result = StressLayout.layout_stress(graph, settings, { ..StressLayout.stress_default_run, seed: seed.to_u32_wrap() })
 			match result {
 				Ok(value) => GeometryHash.layout(Measure.finish!(List.len(value.layout.positions) + List.len(value.layout.routes) + value.convergence.iterations), value.layout)
@@ -229,7 +229,7 @@ run_case! = |family, operation, source, fixture, n, seed| {
 			}
 		}
 	} else if family == "radial" {
-		_ = Measure.start!({})
+		_ = Measure.start!()
 		result = RadialLayout.layout_radial(graph, RadialLayout.radial_defaults)
 		match result {
 			Ok(value) => GeometryHash.layout(Measure.finish!(List.len(value.layout.positions) + List.len(value.layout.routes) + List.len(value.rings)), value.layout)
@@ -237,12 +237,12 @@ run_case! = |family, operation, source, fixture, n, seed| {
 		}
 	} else if family == "constrained" and operation == "validate" {
 		sample = Generators.validation(n, fixture)
-		_ = Measure.start!({})
+		_ = Measure.start!()
 		Measure.finish!(Generators.validate(sample))
 	} else if family == "constrained" and operation == "project" {
 		example = Generators.projection(n, fixture)
 		settings = { ..Constrained.default_settings, mode: Pivots(1), max_iterations: 0 }
-		_ = Measure.start!({})
+		_ = Measure.start!()
 		result = Constrained.layout(example.input, settings, example.args)
 		match result {
 			Ok(value) if value.unsatisfied.is_empty() => GeometryHash.layout(Measure.finish!(value.layout.positions.len()), value.layout)
@@ -251,7 +251,7 @@ run_case! = |family, operation, source, fixture, n, seed| {
 	} else if family == "constrained" {
 		if operation.starts_with("align_") or operation.starts_with("gap_") {
 			s = Generators.path_rules(graph, operation)
-			_ = Measure.start!({})
+			_ = Measure.start!()
 			value = Constrained.layout(s.input, s.settings, Constrained.default_run)
 			return match value {
 				Ok(placed) => GeometryHash.layout(Measure.finish!(placed.layout.positions.len() + placed.unsatisfied.len()), placed.layout)
@@ -268,7 +268,7 @@ run_case! = |family, operation, source, fixture, n, seed| {
 				1
 			},
 		}
-		_ = Measure.start!({})
+		_ = Measure.start!()
 		result = Constrained.layout(input, settings, { ..Constrained.default_run, seed: seed.to_u32_wrap() })
 		match result {
 			Ok(value) => GeometryHash.layout(Measure.finish!(value.layout.positions.len() + value.layout.routes.len() + value.convergence.iterations), value.layout)
@@ -276,17 +276,17 @@ run_case! = |family, operation, source, fixture, n, seed| {
 		}
 	} else if family == "overlap" {
 		input = Generators.overlap(fixture, n)
-		_ = Measure.start!({})
+		_ = Measure.start!()
 		result = Overlap.remove(input.positions, input.sizes, input.gap)
 		GeometryHash.points(Measure.finish!(result.len()), result)
 	} else if family == "pack" {
 		boxes = Generators.boxes(fixture, n)
-		_ = Measure.start!({})
+		_ = Measure.start!()
 		result = Pack.pack(boxes, Pack.default_settings)
 		GeometryHash.points(Measure.finish!(result.positions.len() + result.bounds.width.to_u64_wrap()), result.positions)
 	} else if family == "compound" {
 		input = CompoundCases.make(fixture, n)
-		_ = Measure.start!({})
+		_ = Measure.start!()
 		result = Compound.layout(input, Compound.default_run)
 		match result {
 			Ok(value) => {
@@ -305,7 +305,7 @@ run_case! = |family, operation, source, fixture, n, seed| {
 		}
 	} else if family == "metrics_separation" {
 		boxes = Generators.separation(fixture, n)
-		_ = Measure.start!({})
+		_ = Measure.start!()
 		Measure.finish!(Metrics.separation_violations(boxes.positions, boxes.sizes, 0))
 	} else if family == "metrics_stress" {
 		positions = if fixture.ends_with("_edges") {
@@ -313,12 +313,23 @@ run_case! = |family, operation, source, fixture, n, seed| {
 		} else {
 			Generators.positions(fixture, n)
 		}
-		_ = Measure.start!({})
+		_ = Measure.start!()
 		score = Metrics.stress(graph, positions, 40)
 		Measure.finish!(score.to_u64_wrap())
+	} else if family == "route" and operation == "fan" {
+		input = RouteCases.fan(fixture, n)
+		_ = Measure.start!()
+		match Route.layout(input, RouteCases.fan_settings) {
+			Ok(value) => {
+				measured = Measure.finish!(value.layout.routes.len())
+				RouteCases.check_fan(input, value.layout.routes)
+				GeometryHash.layout(measured, value.layout)
+			}
+			Err(_) => crash "invalid fan fixture"
+		}
 	} else if family == "route" and operation == "elbow" {
 		input = RouteCases.elbows(fixture, n)
-		_ = Measure.start!({})
+		_ = Measure.start!()
 		match Route.layout(input, RouteCases.elbow_settings) {
 			Ok(value) => {
 				measured = Measure.finish!(value.layout.routes.len())
@@ -329,7 +340,7 @@ run_case! = |family, operation, source, fixture, n, seed| {
 		}
 	} else if family == "route" and operation == "stops" {
 		input = RouteCases.stops(fixture, n)
-		_ = Measure.start!({})
+		_ = Measure.start!()
 		match Route.layout(input, RouteCases.stop_settings) {
 			Ok(value) => {
 				measured = Measure.finish!(value.layout.routes.len())
@@ -340,7 +351,7 @@ run_case! = |family, operation, source, fixture, n, seed| {
 		}
 	} else if family == "route" and operation == "validate" {
 		input = RouteCases.validation(fixture, n)
-		_ = Measure.start!({})
+		_ = Measure.start!()
 		problems = Route.validate(input, Route.default_settings)
 		measured = Measure.finish!(problems.len())
 		expected = if fixture == "blocked" and n > 1 {
@@ -361,7 +372,7 @@ run_case! = |family, operation, source, fixture, n, seed| {
 			"run" => Route.default_settings
 			_ => crash "unknown routing operation"
 		}
-		_ = Measure.start!({})
+		_ = Measure.start!()
 		match Route.layout(input, settings) {
 			Ok(value) => {
 				measured = GeometryHash.layout(Measure.finish!(value.layout.routes.len() + value.layout.positions.len()), value.layout)
@@ -380,7 +391,7 @@ run_case! = |family, operation, source, fixture, n, seed| {
 		}
 	} else {
 		routes = Generators.routes(fixture, n)
-		_ = Measure.start!({})
+		_ = Measure.start!()
 		value = if family == "metrics_bends" {
 			Metrics.bends(routes)
 		} else {
