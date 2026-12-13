@@ -27,9 +27,9 @@ import src/Site
 ## get smoke runs that only show they still work.
 ##
 ## Two compilers take part. `roc-stable`, pinned by Blueprint.roc, runs this
-## script and checks the other scripts. The package, the examples, the site,
-## the benchmarks and what a release would publish are checked with the `roc`
-## on PATH, which is meant to be the latest nightly.
+## script and checks the other scripts, including the Mermaid corpus
+## inspector. The packages, examples, site, benchmarks and release artifacts
+## use the `roc` on PATH, which is meant to be the latest nightly.
 main! = |args| {
 	if args.map(OsStr.display) == ["policy"] {
 		return check_policy!()
@@ -53,6 +53,7 @@ main! = |args| {
 		Err(err) => return Script.fail!(Str.inspect(err))
 	}
 	check_mermaid_package!(roc)?
+	check_mermaid_tools!(roc_stable)?
 	Script.command("scripts/star.roc").run!(["mermaid"])?
 	check_examples!(roc)?
 	check_release_artifacts!(roc)?
@@ -108,7 +109,7 @@ check_package! = |roc| {
 check_mermaid_package! = |roc| {
 	Script.section!("Mermaid package")?
 	Script.command("node").run!(["--test", "tools/mermaid-oracle/boundaries.test.mjs"])?
-	roc.run!(["fmt", "--check", "package-mermaid", "tools/mermaid-oracle"])?
+	roc.run!(["fmt", "--check", "package-mermaid"])?
 	check_mermaid_entry!(roc)?
 	roc.run!(["test", "package-mermaid/main.roc", "--opt=dev"])?
 	# Fuzz targets hold their contracts; the generated Oracle modules hold what
@@ -123,8 +124,14 @@ check_mermaid_package! = |roc| {
 			roc.run!(["test", Path.to_os_str(target), "--main=package-mermaid/main.roc", "--opt=dev"])?
 		}
 	}
+	Ok({})
+}
+
+check_mermaid_tools! = |roc_stable| {
+	Script.section!("Mermaid corpus tools, with the tooling compiler")?
+	roc_stable.run!(["fmt", "--check", "tools/mermaid-oracle"])?
 	for tool in Files.direct_roc_files!("tools/mermaid-oracle")? {
-		roc.run!(["check", Path.to_os_str(tool)])?
+		roc_stable.run!(["check", Path.to_os_str(tool)])?
 	}
 	Ok({})
 }
