@@ -291,30 +291,93 @@ SeparationGraph :: {}.{
 				$rows
 			}
 		}
-		for _ in 0..<size {
+		# An unchanged source cannot improve a rule a second time. Once
+		# the first pass finishes, queue only the affected outgoing rows
+		# in sweep order. This preserves the last change in every pass.
+		var $pending = { current: [], later: [] }
+		var $base = 0.U64
+		var $cursor = []
+		var $rows = { offsets: [], items: [] }
+		var $epoch = 0.U64
+		var $jump = []
+		var $path = []
+		for round in 0..<size {
+			if round == 1 {
+				# The first pass may already have found a contradiction.
+				# Build the queue only when a second pass is necessary.
+				{ base, words } = SlotSet.empty(ordered.len())
+				$base = base
+				var $initial = words
+				for slot in 0..<ordered.len() {
+					r = ordered.get(slot) ?? crash "missing initial rule"
+					prev = $pred.get(r.left) ?? ordered.len()
+					# Revisit a rule if the last update to its source
+					# followed it in the initial sweep.
+					if prev < ordered.len() and prev > slot {
+						$initial = SlotSet.insert($initial, base, slot)
+					}
+				}
+				$pending = { current: $initial, later: words }
+				$rows = EdgeIndex.build(size, ordered.map(|r| { from: r.left, to: r.right }), True)
+				$cursor = List.repeat({ round: 0.U64, start: 0.U64 }, size)
+				$jump = List.repeat({ epoch: size, stop: size }, size)
+				$path = List.with_capacity(size)
+			}
 			var $changed = size
-			for slot in 0..<ordered.len() {
+			var $next = 0.U64
+			while (round == 0 and $next < ordered.len()) or ($pending.current.first() ?? 0) != 0 {
+				slot = if round == 0 {
+					$next = $next + 1
+					$next - 1
+				} else {
+					hit = SlotSet.first_slot($pending.current, $base)
+					$pending = { current: SlotSet.toggle($pending.current, { base: $base, slot: hit }), later: $pending.later }
+					hit
+				}
 				r = ordered.get(slot) ?? crash "missing signed rule"
 				value = ($dist.get(r.left) ?? 0) + r.gap
 				if value > ($dist.get(r.right) ?? 0) {
 					$dist = $dist.set(r.right, value) ?? []
+					old = $pred.get(r.right) ?? ordered.len()
+					# Parallel rules change the diagnostic index but leave
+					# the path intact when they share a predecessor.
+					if old != ordered.len() and old != slot and (ordered.get(old) ?? crash "missing prior rule").left != r.left {
+						$epoch = round
+					}
 					$pred = $pred.set(r.right, slot) ?? []
 					$changed = r.right
+					if round > 0 {
+						row = EdgeIndex.items($rows, r.right)
+						cursor = $cursor.get(r.right) ?? crash "missing signed row"
+						update = SeparationGraph.schedule($pending, $base, row, cursor, round, slot)
+						$pending = update.pending
+						$cursor = $cursor.set(r.right, update.cursor) ?? []
+					}
 				}
 			}
 			if $changed == size {
 				break
 			}
-			# A last improvement can be downstream from a cycle. Following
-			# size predecessors enters the cycle or reaches an open path.
-			# An exact positive sum is a proof even in the first sweep.
+			$pending = { current: $pending.later, later: $pending.current }
+			# Follow predecessors until a cycle or the end of an open path.
+			# Remember open paths only. Extending one at its end leaves
+			# every shortcut to that end valid. Replacing a predecessor
+			# invalidates all shortcuts. Each step covers at least one
+			# link, so after size steps we must be inside a cycle. Sum
+			# the original rules to recover its exact sign and index.
 			var $node = $changed
 			for _ in 0..<size {
 				prev = $pred.get($node) ?? ordered.len()
 				if prev == ordered.len() {
 					break
 				}
-				$node = (ordered.get(prev) ?? crash "missing predecessor rule").left
+				if round > 0 {
+					$path = $path.append($node)
+				}
+				$node = match $jump.get($node) {
+					Ok(jump) if jump.epoch == $epoch => jump.stop
+					_ => (ordered.get(prev) ?? crash "missing predecessor rule").left
+				}
 			}
 			if $pred.get($node) != Ok(ordered.len()) {
 				entry = $node
@@ -333,7 +396,12 @@ SeparationGraph :: {}.{
 				if SeparationGraph.positive_ring(ordered, $cycle) {
 					return Some($last)
 				}
+			} else {
+				for v in $path {
+					$jump = $jump.set(v, { epoch: $epoch, stop: $node }) ?? []
+				}
 			}
+			$path = $path.drop_last($path.len())
 		}
 		None
 	}
@@ -576,4 +644,39 @@ expect {
 			{ index: 2, left: 0, right: 2, gap: -2 },
 			{ index: 3, left: 2, right: 0, gap: 3 },
 		]) == [1]
+}
+
+## In the second pass the path from 1 through 0 ends at 3.
+## The third pass replaces 0's predecessor with 1. Reusing the
+## path to 3 would miss the new cycle between 0 and 1.
+expect {
+	rules = [
+		{ left: 1, right: 2, gap: -1, index: 3 },
+		{ left: 1, right: 0, gap: 0, index: 5 },
+		{ left: 0, right: 1, gap: 1, index: 8 },
+		{ left: 3, right: 0, gap: 2, index: 11 },
+		{ left: 2, right: 3, gap: -8, index: 13 },
+	]
+	SeparationGraph.mixed_conflict(4, rules) == Some(8)
+}
+
+## A change travels through several words of pending slots.
+## The weaker chord shares the return rule with the long cycle.
+expect {
+	check = |closing| {
+		n = 140.U64
+		var $rules = []
+		for i in 0..<(n - 1) {
+			left = n - 2 - i
+			gap = if left % 2 == 0 {
+				1.F64
+			} else {
+				-1
+			}
+			$rules = $rules.append({ left, right: left + 1, gap, index: i })
+		}
+		rules = $rules.append({ left: 0, right: n - 2, gap: -1, index: n }).append({ left: n - 1, right: 0, gap: closing, index: n + 3 })
+		SeparationGraph.mixed_conflict(n, rules)
+	}
+	check(-1) == None and check(0) == Some(143)
 }
