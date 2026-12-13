@@ -320,7 +320,7 @@ of Mermaid syntax and font measurement.
 A crossing count cannot detect two connectors drawn on top of one
 another. Test path choice, track order and spacing separately. This
 division follows Wybrow, Marriott and Stuckey’s
-[Orthogonal Connector Routing](https://users.monash.edu/~mwybrow/papers/wybrow-gd-2009.pdf).
+[Orthogonal Connector Routing](https://people.eng.unimelb.edu.au/pstuckey/papers/gd09.pdf).
 Their optimality result concerns a single connector and a cost that
 increases with length and bends. Here the router also considers prior
 edges, soft guides and a bounded search region. A sweep can improve the
@@ -355,7 +355,20 @@ The bound applies to a single opening with a fixed order. It says
 nothing about the shortest approach to a port or a different path
 around a node. Keep those measurements separate.
 
-That spacing calculation assumes approaches through the face centers.
+For facing ports the interval sweep assumes approaches through the face
+centers. If the ports extend past each other, the path must turn back.
+Use the perpendicular opening between the clearance boxes when there
+is one. A path that starts and ends along the same axis and reverses
+direction between the boxes needs at least four bends.
+
+With compatible port order, put the return segments in reverse order
+across the opening. The port nearest the opening takes the shortest
+outward run. Each successive run on that face must extend at least
+one gap farther to stay separated. The order reverses at the other
+face. For `k` tracks at gap `g`, the two extensions of each path add
+up to `(k - 1) * g`. These lengths attain the lower bounds on both faces.
+This argument assumes the paths fit without meeting other obstacles.
+
 Check each actual port against the obstacles. Fall back to path search
 when it cannot use its track. An unobstructed track depends only on
 the boxes and ports, so another edge cannot change its selection.

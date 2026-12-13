@@ -1,11 +1,21 @@
 import RouteSort
 
-## Fit a bundle of ordered, equally spaced turns between facing ports.
-## The two approaches follow the centers of the node faces. Individual
-## ports can differ, so the caller still checks the actual three legs.
+## Fit ordered turns in an opening. The caller checks the complete
+## path from each actual port against the obstacles.
 RouteChannel :: {}.{
 	Interval : { low : F64, high : F64 }
 	Space : { mid : F64, width : F64 }
+
+	# A positive opening and at least two tracks are required. Adjacent
+	# tracks share one gap. Measure from the middle for the turn and
+	# from either end for the outward runs of a returning path.
+	track : F64, F64, { rank : U64, count : U64 } -> { offset : F64, before : F64, after : F64 }
+	track = |width, gap, parallel| {
+		steps = (parallel.count - 1).to_f64()
+		rank = parallel.rank.to_f64()
+		spacing = gap.min(width / steps)
+		{ offset: (rank - steps / 2) * spacing, before: rank * spacing, after: (steps - rank) * spacing }
+	}
 
 	# Project a clearance rectangle onto the axis along which turns
 	# slide. If it cuts the approach from the left, every turn beyond

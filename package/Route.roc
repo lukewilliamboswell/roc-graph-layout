@@ -779,9 +779,9 @@ RouteInternals :: {}.{
 		RouteChannel.widest(range, $blocked)
 	}
 
-	# Facing ports need a positive opening. parallel_path reduces
-	# the track spacing to fit. Keep the general path search for
-	# mandatory stops, group crossings and shared ports.
+	# Opposite port normals admit two turns when the escapes face
+	# each other and four when they pass each other. Keep general
+	# path search for mandatory stops, group crossings and shared ports.
 	channel_ends = |ctx, i, rank, edge, fan| {
 		input = ctx.input
 		if rank.count < 2 or edge.from == edge.to or fan.from.count > 1 or fan.to.count > 1 or !(ctx.portals.get(i) ?? []).is_empty() or !(ctx.waypoints.get(i) ?? []).is_empty() {
@@ -796,10 +796,11 @@ RouteInternals :: {}.{
 		ap = RouteInternals.escape_point(a, edge.from, input, ctx.settings.obstacle_gap)
 		bp = RouteInternals.escape_point(b, edge.to, input, ctx.settings.obstacle_gap)
 		along = (bp.x - ap.x) * a.outward.x + (bp.y - ap.y) * a.outward.y
-		if !along.is_finite() or along <= 0 {
+		if !along.is_finite() or along == 0 {
 			return Separate
 		}
-		Facing({ horizontal, a, b, ap, bp })
+		ends = { horizontal, a, b, ap, bp }
+		if (along > 0) Facing(ends) else Folded(ends)
 	}
 
 	# Visit edges by source. Index by destination and axis so each
@@ -821,8 +822,13 @@ RouteInternals :: {}.{
 			rank = ranks.get(i) ?? crash "missing track rank"
 			edge = edges.get(i) ?? crash "missing edge"
 			fan = fans.get(i) ?? crash "missing fan rank"
+			body = { from: edge.from, to: edge.to, endpoints: True, leg: Whole }
 			match RouteInternals.channel_ends(ctx, i, rank, edge, fan) {
 				Separate => {}
+				Folded(ends) => {
+					track = RouteInternals.folded_path(ctx, body, ends, rank)
+					$tracks = $tracks.set(i, track) ?? []
+				}
 				Facing(ends) => {
 					key = 2 * edge.to + (if (ends.horizontal) 0 else 1)
 					prior = $last.get(key) ?? crash "missing channel slot"
@@ -833,13 +839,45 @@ RouteInternals :: {}.{
 						$last = $last.set(key, { source: edge.from, space: value }) ?? []
 						value
 					}
-					body = { from: edge.from, to: edge.to, endpoints: True, leg: Whole }
 					track = RouteInternals.parallel_path(ctx, space, body, ends, rank)
 					$tracks = $tracks.set(i, track) ?? []
 				}
 			}
 		}
 		{ ..ctx, tracks: $tracks }
+	}
+
+	# When the escapes pass each other, the path has to turn back.
+	# Place the return segments in the opening between the boxes,
+	# in reverse port order. The port nearest that opening needs the
+	# shortest outward leg. At the other end this order reverses.
+	folded_path = |ctx, body, ends, parallel| {
+		{ a, b, ap, bp, horizontal } = ends
+		span = |id| {
+			box = ctx.node_boxes.get(id) ?? crash "missing channel box"
+			if (horizontal) (box.min_y, box.max_y) else (box.min_x, box.max_x)
+		}
+		(a_min, a_max) = span(body.from)
+		(b_min, b_max) = span(body.to)
+		forward = a_max < b_min
+		(low, high) = if (forward) (a_max, b_min) else (b_max, a_min)
+		width = high - low
+		if width <= 0 or !width.is_finite() {
+			return SearchPath
+		}
+		track = RouteChannel.track(width, ctx.settings.edge_gap, parallel)
+		turn = low / 2 + high / 2 - track.offset
+		extend = |point, normal, distance| {
+			x: point.x + normal.x * distance,
+			y: point.y + normal.y * distance,
+		}
+		x = extend(ap, a.outward, if (forward) track.after else track.before)
+		y = extend(bp, b.outward, if (forward) track.before else track.after)
+		bend = |point| if (horizontal) { ..point, y: turn } else { ..point, x: turn }
+		path = [ap, x, bend(x), bend(y), y, bp]
+		if turn >= low and turn <= high and RouteInternals.finite_point(x) and RouteInternals.finite_point(y) and RouteInternals.view_visible(ctx, body, path) {
+			Track(Polyline(RouteInternals.simplify([a.point, x, bend(x), bend(y), y, b.point])))
+		} else SearchPath
 	}
 
 	# Spread the middle segments of a bundle across the free channel.
@@ -855,9 +893,7 @@ RouteInternals :: {}.{
 		if across == 0 {
 			return SearchPath
 		}
-		steps = (parallel.count - 1).to_f64()
-		spacing = ctx.settings.edge_gap.min(space.width / steps)
-		offset = (parallel.rank.to_f64() - steps / 2) * spacing
+		offset = RouteChannel.track(space.width, ctx.settings.edge_gap, parallel).offset
 		turn = if (along > 0) == (across > 0) {
 			space.mid - offset
 		} else space.mid + offset
@@ -4346,6 +4382,43 @@ expect {
 		}
 	}
 	[1.F64, -1].all(|sign| check(36, sign) and check(44, sign) and check(48, sign))
+}
+
+## These ports extend past each other. The perpendicular opening is
+## eight units wide, so three return tracks fit four units apart.
+## Shuffle their port order, reflect either axis and reverse one edge.
+expect {
+	check = |horizontal, along, across| {
+		point = |x, y| if (horizontal) Geom.point(x * along, y * across) else Geom.point(y * across, x * along)
+		side = |sign| if (horizontal) (if (sign > 0) Right else Left) else (if (sign > 0) Bottom else Top)
+		edges = [{ from: 0.U64, to: 1.U64 }, { from: 1, to: 0 }, { from: 0, to: 1 }]
+		attachments = [0.75.F64, 0.25, 0.5].map_with_index(
+			|offset, edge| {
+				sign = if (edge == 1) 0 - along else along
+				at = if (across > 0) offset else 1 - offset
+				[
+					{ edge, endpoint: From, attachment: Fixed({ side: side(sign), offset: at }) },
+					{ edge, endpoint: To, attachment: Fixed({ side: side(0 - sign), offset: at }) },
+				]
+			},
+		).join()
+		input = {
+			..Route.default_input,
+			graph: { nodes: List.repeat({ width: 20, height: 20 }, 2), edges },
+			positions: [point(0, 0), point(8, 44)],
+			attachments,
+		}
+		match Route.layout(input, Route.default_settings) {
+			Err(_) => False
+			Ok(result) => result.layout.routes == [
+				Polyline([point(10, 5), point(18, 5), point(18, 18), point(-18, 18), point(-18, 49), point(-2, 49)]),
+				Polyline([point(-2, 39), point(-10, 39), point(-10, 26), point(26, 26), point(26, -5), point(10, -5)]),
+				Polyline([point(10, 0), point(22, 0), point(22, 22), point(-14, 22), point(-14, 44), point(-2, 44)]),
+			]
+		}
+	}
+	signs = [1.F64, -1]
+	[True, False].all(|horizontal| signs.all(|along| signs.all(|across| check(horizontal, along, across))))
 }
 
 ## Coincident interior channel segments receive stable lanes while route ends

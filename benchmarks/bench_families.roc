@@ -552,6 +552,8 @@ target = Star.suite([
 	route("parallel_walls", [30, 60, 120, 240, 300]),
 	route("parallel_bundle", [30, 60, 120, 240, 300]),
 	route("parallel_narrow", [30, 60, 120, 240, 300]),
+	route("parallel_return", [30, 60, 120, 240, 300, 600, 1200, 2400, 4800]),
+	route_with("parallel return without refinement", "parallel_return", [30, 60, 120, 240, 300, 600, 1200, 2400, 4800], { ..Route.default_settings, max_sweeps: 0 }),
 	route("parallel_reflected", [30, 60, 120, 240, 300]),
 	route_with("parallel bundle without refinement", "parallel_bundle", [30, 60, 120, 240, 300], { ..Route.default_settings, max_sweeps: 0 }),
 	route("loop_ports", [30, 60, 120]),

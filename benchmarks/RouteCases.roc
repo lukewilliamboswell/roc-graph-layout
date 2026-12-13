@@ -627,6 +627,22 @@ RouteCases := [].{
 			)
 			return { ..Route.default_input, graph: { nodes, edges }, positions, attachments: ends }
 		}
+		if fixture == "parallel_return" {
+			# The ports point past each other. A return segment must cross
+			# the eight-unit opening between the two clearance boxes.
+			edges = List.repeat({ from: 0.U64, to: 1.U64 }, n)
+			return {
+				..Route.default_input,
+				graph: { nodes: List.repeat({ width: 20, height: 20 }, 2), edges },
+				positions: [Geom.point(0, 0), Geom.point(8, 44)],
+				attachments: edges.map_with_index(
+					|_, edge| [
+						{ edge, endpoint: From, attachment: On(Right) },
+						{ edge, endpoint: To, attachment: On(Left) },
+					],
+				).join(),
+			}
+		}
 		if fixture == "parallel_bundle" or fixture == "parallel_reflected" or fixture == "parallel_narrow" {
 			# Only the narrow opening requires reduced spacing at every size.
 			end = match fixture {

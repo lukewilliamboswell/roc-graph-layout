@@ -25,6 +25,7 @@ target = Fuzz.target_with({
 		Fuzz.example({ name: "three tracks in an off-center opening", revision: "1", make: || [9, 0, 1, 2] }),
 		Fuzz.example({ name: "two openings with only one wide enough", revision: "1", make: || [9, 24, 195, 0] }),
 		Fuzz.example({ name: "parallel overlap", revision: "1", make: || [1, 1, 4] }),
+		Fuzz.example({ name: "three parallel return paths", revision: "1", make: || [11, 1, 0, 31] }),
 		Fuzz.example({ name: "coincident ports", revision: "1", make: || [2, 0, 20] }),
 		Fuzz.example({ name: "compact loop", revision: "1", make: || [2, 4, 20] }),
 		Fuzz.example({ name: "quarter-unit gap", revision: "1", make: || [2, 11, 20] }),
@@ -85,6 +86,9 @@ test = |bytes| {
 	}
 	if (bytes.first() ?? 0) % 16 == 10 {
 		check_approaches(a, b, bytes.get(3) ?? 10, bytes.get(4) ?? 80)
+	}
+	if (bytes.first() ?? 0) % 16 == 11 {
+		check_return(2 + (a % 8).to_u64(), b, (1 + (bytes.get(3) ?? 0).to_f64()) / 4)
 	}
 	Fuzz.keep
 }
@@ -789,6 +793,66 @@ check_parallel = |count, orientation, attachments| {
 		}
 	}
 	{}
+}
+
+## Opposite ports extend past each other. Check the four bends, the
+## opening, and the separation of all three sets of interior segments.
+check_return : U64, U8, F64 -> {}
+check_return = |count, flags, width| {
+	horizontal = flags % 2 == 0
+	sign = if (flags // 2 % 2 == 0) 1.F64 else -1.F64
+	direction = if (flags // 4 % 2 == 0) 1.F64 else -1.F64
+	point = |along, across| if (horizontal) Geom.point(sign * along, direction * across) else Geom.point(direction * across, sign * along)
+	along = |p| if (horizontal) p.x else p.y
+	across = |p| direction * (if (horizontal) p.y else p.x)
+	side = |s| if (horizontal) (if (s > 0) Right else Left) else (if (s > 0) Bottom else Top)
+	padding = 10 + Route.default_settings.obstacle_gap
+	edges = List.repeat({ from: 0.U64, to: 1.U64 }, count)
+	routes = routes_for({
+		..Route.default_input,
+		graph: { nodes: List.repeat({ width: 20, height: 20 }, 2), edges },
+		positions: [point(0, 0), point(8, 2 * padding + width)],
+		attachments: edges.map_with_index(
+			|_, edge| [
+				{ edge, endpoint: From, attachment: On(side(sign)) },
+				{ edge, endpoint: To, attachment: On(side(0 - sign)) },
+			],
+		).join(),
+	})
+	if Metrics.crossings(routes) != 0 or Metrics.bends(routes) != 4 * count {
+		crash "return paths cross or take a detour in ${Str.inspect(routes)}"
+	}
+	gap = Route.default_settings.edge_gap.min(width / (count - 1).to_f64())
+	var $prior = []
+	for route in routes {
+		match points_of(route) {
+			[_, a, b, c, d, _] => {
+				y = across(b)
+				if y < padding or y > padding + width or across(c) != y or along(a) != along(b) or along(c) != along(d) {
+					crash "return path left the opening in ${Str.inspect(route)}"
+				}
+				for (first, middle, last) in $prior {
+					if (along(a) - first).abs().min((y - middle).abs()).min((along(d) - last).abs()) + 0.000001 < gap {
+						crash "return tracks are too close in ${Str.inspect(routes)}"
+					}
+				}
+				$prior = $prior.append((along(a), y, along(d)))
+			}
+			_ => crash "expected four turns"
+		}
+	}
+	{}
+}
+
+expect {
+	for flags in 0.U64..<8 {
+		for n in 2.U64..=9 {
+			for width in [0.25.F64, 8, 48] {
+				check_return(n, flags.to_u8_wrap(), width)
+			}
+		}
+	}
+	True
 }
 
 ## The walls on the port rows bound the range of two-bend tracks.

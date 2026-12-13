@@ -1208,6 +1208,32 @@ work only when each stream is ordered. An inversion in either stream
 falls back to the full sort. The 4,096 native drawings were byte
 identical before and after the two ordering changes.
 
+When opposing ports extend past each other, the bundle can return
+through the opening between the boxes. The `parallel_return` case
+uses an eight-unit opening. At 30, 60, 120, 240 and 300 edges, general
+search and refinement took 37, 299, 1,009, 3,896 and 5,638 million
+instructions. Disabling refinement left superlinear growth in the
+first routes. Computing four ordered turns per edge brought the same
+series down to 1.22, 2.31, 4.53, 9.15 and 11.42 million.
+
+These are medians of nine optimized native runs at 300 edges.
+
+| Return path | Million instructions | ms | Allocations | Requested KiB | Peak KiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Search and refine | 5,638 | 412.80 | 243,796 | 549,318 | 887 |
+| Search only | 665 | 43.30 | 40,695 | 67,963 | 748 |
+| Ordered turns and refinement | 11.42 | 0.76 | 2,601 | 1,682 | 529 |
+| Ordered turns only | 11.33 | 0.74 | 2,599 | 1,668 | 529 |
+
+At 4,800 edges, ordered turns with refinement took 185 million
+instructions, 13.68 ms, 39,289 allocations, 23,815 KiB requested
+and 8,310 KiB peak. The fitted instruction exponent was 1.01. The
+two-turn control stayed at 4.67 million instructions for 300 edges.
+Across 4,096 Routing v1 drawings, crossings fell from 433 to 415 and
+shared segments from 25 to 21, with 54,847 bends in both runs. Total
+length rose by 97 units across the corpus. Two drawings gained parallel
+runs less than six units apart, and one gained a short approach.
+
 Two controls show why the choice of path still matters. Removing
 the playground's second routing attempt on open layered drawings
 added two crossings on seed 1494. Applying the larger clearance to

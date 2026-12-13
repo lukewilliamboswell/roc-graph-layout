@@ -218,8 +218,10 @@ the cost of routing three edges through an opening. Both grow by adding
 independent groups. In `route parallel_bundle` all edges use the same
 two nodes. The channel has room for the requested spacing at every
 declared size. In `route parallel_narrow`, the same edges share an
-eight-unit opening. Check both when changing conflict detection or
-the spacing between turns.
+eight-unit opening. In `route parallel_return`, the ports extend past
+each other and the same opening runs perpendicular to the ports. Each
+edge needs four bends. Compare with `route parallel return without refinement`
+to separate the cost of the first routes from the cost of later sweeps.
 
 For dense routing, compare `route dense` with `route dense guided`.
 Both start from the same node positions. Only the second supplies the
