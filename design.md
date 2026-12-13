@@ -527,6 +527,40 @@ operations in [Simple Topological Drawings of k-Planar Graphs](https://par.nsf.g
 explain how to remove a lens when the curves can move freely.
 Orthogonal connectors must also clear the boxes and meet fixed ports.
 
+### When an overlap hides a crossing
+
+Trace two paths from left to right through the same opening. If the
+upper path leaves below the other one, they must meet. Counting only
+proper crossings gives a shared track a misleading score of zero.
+[Edge Routing with Ordered Bundles](https://arxiv.org/pdf/1209.4227#page=10)
+distinguishes crossings forced by the paths from those we can avoid
+by choosing a different order.
+
+For two isolated, monotone, two-bend paths on four distinct rows,
+either order of their vertical tracks gives exactly one crossing
+when the port order reverses. Between the tracks, the first path’s
+exit runs alongside the second path’s entry. [RouteLanes](package/RouteLanes.roc)
+chooses the order with more space between those legs, keeping the
+existing order on a tie. The lane sweep already identifies each pair.
+Recording the limits of their common opening takes constant work per
+pair and at most one entry per edge.
+
+Only the first edge to move can reveal that crossing, and only if its
+turn stays strictly inside the common opening. The second edge then sees
+the crossing in the index. The ordinary obstacle and occupancy checks
+still apply. The argument does not cover larger bundles or paths that
+leave the opening.
+
+If the first turn exits on the row where the second enters, the
+horizontal legs can overlap instead. Exchanging the columns separates
+those legs. It leaves one crossing if the two outer rows lie on the
+same side of the shared row, zero otherwise. Require the requested
+gap between those rows and check the exchange against the same spacing
+constraints as a double crossing. On each axis, consider these contacts
+only if there are no double crossing candidates. A blocked contact can
+otherwise prevent an independent exchange. This priority can leave
+contacts unresolved.
+
 ### Removing two crossings together
 
 [RouteUncross](package/RouteUncross.roc) handles a lens between two
@@ -1191,10 +1225,15 @@ Moving just half that run would introduce a diagonal. Record the split
 until the next edit, then reconsider its neighbors too. Restore the
 point if the scan finishes first.
 
-Without these splits the scan makes a linear number of local queries.
-Revisiting an earlier split can require a longer scan. Query cost
-depends on nearby geometry and the spatial index. Paths that reverse
-on both axes still need a full check for distant intersections.
+At the first split, compact the array once. Keep two sets of links
+by index, one for the surviving points and one for the windows still
+to check in path order. Each edit adds at most six nearby windows
+and three at the previous split. Even when two distant peaks take
+turns cancelling steps, the intervening windows stay out of the queue.
+Since each edit removes at least two bends, the scan uses linear
+space and makes a linear number of local queries. Query cost depends
+on nearby geometry and the spatial index. Paths that reverse on both
+axes still need a full check for distant intersections.
 
 ## Determinism and numerics
 

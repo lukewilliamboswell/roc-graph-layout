@@ -4,6 +4,7 @@ import star.Bench
 import star.Star
 import star.Target
 import RouteApproach
+import RouteStaircase
 import RouteUncross
 import RouteWalls
 import RouteChannel
@@ -33,6 +34,9 @@ target = Star.suite([
 	approach(Clear),
 	approach(Reverse),
 	staircase,
+	peaks(One),
+	peaks(Two),
+	peaks(Distant),
 	neighbors(Dense),
 	neighbors(Staggered),
 	neighbors(Apart),
@@ -230,6 +234,38 @@ staircase = Bench.workload({
 		result = RouteApproach.space(routes, { positions: [], nodes: [], ties: { x: False, y: True }, spacing: { obstacle_gap: 8, edge_gap: 6 } })
 		result.len()
 	},
+})
+
+# The clearance predicate permits only exact cancellations. Two
+# peaks release each other's split after every edit. In the control
+# the second half only rises. Distant adds an unchanged middle run.
+peaks : [One, Two, Distant] -> Target
+peaks = |mode| Bench.workload({
+	name: match mode {
+		One => "straighten one peak"
+		Two => "straighten alternating peaks"
+		Distant => "straighten distant peaks"
+	},
+	max_growth: Linear,
+	cases: [16, 32, 64, 128, 256, 512],
+	setup: |n| {
+		pitch = 8 * n.to_f64()
+		var $ps = [Geom.point(0, 0)]
+		var $x = 0.F64
+		var $y = 0.F64
+		for phase in 0.U64..<3 {
+			if phase == 0 or phase == 2 or mode == Distant {
+				for i in 0.U64..<(2 * n) {
+					$x = $x + (if (phase == 1 or i == 0) pitch else 1)
+					$ps = $ps.append(Geom.point($x, $y))
+					$y = $y + (if ((phase == 2 and mode == One) or phase == 1 or i < n) pitch else -pitch)
+					$ps = $ps.append(Geom.point($x, $y))
+				}
+			}
+		}
+		{ points: $ps.append(Geom.point($x + pitch, $y)), limit: pitch / 2 }
+	},
+	run: |s| RouteStaircase.reduce(s.points, s.limit, |a, b, c| a == b or b == c).len(),
 })
 
 # Dense opens every line together. Apart closes each line before

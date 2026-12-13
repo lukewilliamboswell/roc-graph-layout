@@ -134,12 +134,17 @@ place_axis = |routes, { scene, axis, capacity }| {
 
 # For two interleaved vertical spans, each inner horizontal leg
 # crosses the other span. The outer legs must stay outside it.
-lens : { a : Track, b : Track, gap : F64 } -> Bool
-lens = |{ a, b, gap }| match (a.motion, b.motion) {
+# When the exit of the left turn and the entry of the right turn
+# lie on one row, their approaches coincide. Reverse the columns to
+# separate them. The two outer rows then need at least one gap.
+# If both lie on the same side of the shared row, the order on the
+# two faces differs and one crossing is unavoidable in this strip.
+is_exchange : { a : Track, b : Track, gap : F64, contacts : Bool } -> Bool
+is_exchange = |{ a, b, gap, contacts }| match (a.motion, b.motion) {
 	(Slide(u), Slide(v)) if u.edge != v.edge and u.right > b.x and v.left < a.x and a.x < b.x => {
 		rising = u.enter < v.enter and v.enter < u.exit and u.exit < v.exit
 		falling = u.enter > v.enter and v.enter > u.exit and u.exit > v.exit
-		(rising or falling) and (u.enter - v.exit).abs() >= gap
+		(rising or falling or (contacts and u.exit == v.enter)) and (u.enter - v.exit).abs() >= gap
 	}
 	# For nested detours the two crossings lie on the longer span.
 	# Exchanging their coordinates trades equal amounts of length.
@@ -341,17 +346,21 @@ resolve = |tracks, { obstacle_gap, edge_gap }| {
 			_ => True
 		},
 	)
-	# Nearby disjoint lines can hide a crossing in the margin
-	# sweep. Discover exchanges on actual overlaps only.
-	candidates = RouteNeighbors.overlapping(spans, n)
-	if !candidates.any(|p| lens({ a: at(p.a), b: at(p.b), gap: edge_gap })) {
+	# Discover exchanges on closed spans. A shared approach can
+	# connect turns that meet only at an endpoint. Ignore points
+	# during discovery, then include them when checking clearance.
+	# Prioritize removing double crossings. Asking the same solve
+	# to separate a blocked contact can cancel a feasible exchange.
+	candidates = RouteNeighbors.pairs(spans.keep_if(|s| s.high > s.low), { count: n, gap: 0 })
+	contacts = !candidates.any(|p| is_exchange({ a: at(p.a), b: at(p.b), gap: edge_gap, contacts: False }))
+	if contacts and !candidates.any(|p| is_exchange({ a: at(p.a), b: at(p.b), gap: edge_gap, contacts })) {
 		return []
 	}
 	{ walls, ranges } = movement(tracks, { obstacle_gap, approach })
 	var $slots = channel_slots(tracks, candidates, { gap: edge_gap, ranges })
 	var $changed = False
 	for { a, b } in candidates {
-		if lens({ a: at(a), b: at(b), gap: edge_gap }) {
+		if is_exchange({ a: at(a), b: at(b), gap: edge_gap, contacts }) {
 			if can_reverse(tracks, ranges, { a, b, gap: edge_gap }) {
 				$changed = True
 				u = $slots.get(a) ?? crash "missing first slot"
@@ -769,4 +778,19 @@ expect {
 	turn = |left, x, y| Polyline([p(left, y), p(x, y), p(x, y - 40), p(30, y - 40)])
 	paths = |a, b| [turn(0, a, 55), turn(0, b, 50), turn(10, 20, 65), turn(10, 21, 60)]
 	RouteUncross.place(paths(15, 18), { positions: [], nodes: [], spacing: { obstacle_gap: 8, edge_gap: 3 } }) == paths(17, 14)
+}
+
+## Two turns use the same row between their columns. With outer
+## rows on opposite sides they can separate without crossing. With
+## both above that row, separation reveals the inversion. Reject
+## swaps that would recreate the shared track on the other side.
+expect {
+	p = Geom.point
+	scene = { positions: [], nodes: [], spacing: { edge_gap: 6, obstacle_gap: 8 } }
+	paths = |a, b, row| [
+		Polyline([p(0, 0), p(a, 0), p(a, 20), p(100, 20)]),
+		Polyline([p(0, 20), p(b, 20), p(b, row), p(100, row)]),
+	]
+	place = |row| RouteUncross.place(paths(30, 70, row), scene)
+	place(40) == paths(76, 70, 40) and place(10) == paths(76, 70, 10) and place(0) == paths(30, 70, 0) and place(5) == paths(30, 70, 5)
 }

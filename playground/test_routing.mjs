@@ -17,6 +17,9 @@ function inspectRoutes(seed, paths, minGap = 0) {
   const parallel = [];
   const junctions = new Map();
   const crossingPairs = new Map();
+  const lines = new Set();
+  const overlaps = [];
+  const overlapEnds = new Set();
   let crossings = 0;
   let bends = 0;
   let short = 0;
@@ -52,7 +55,15 @@ function inspectRoutes(seed, paths, minGap = 0) {
           if (overlap >= 2 - tolerance) parallel.push({ pair, gap, overlap });
           continue;
         }
-        assert.ok(dx === 0 && dy === 0, pair + ' share a track');
+        if (dx > 0 || dy > 0) {
+          lines.add(dx > 0 ? 'h' + y : 'v' + x);
+          overlaps.push([s.edge, edge]);
+          // The two ends of this overlap can also meet perpendicular
+          // legs of the same two paths. Count that contact only once.
+          overlapEnds.add([s.edge, edge, x, y].join('/'));
+          overlapEnds.add([s.edge, edge, Math.min(s.x2, box.x2), Math.min(s.y2, box.y2)].join('/'));
+          continue;
+        }
         const [h, v] = s.y1 === s.y2 ? [s, box] : [box, s];
         if (h.x1 < x && x < h.x2 && v.y1 < y && y < v.y2) {
           crossings++;
@@ -67,8 +78,16 @@ function inspectRoutes(seed, paths, minGap = 0) {
       segments.push(box);
     }
   }
+  for (const end of overlapEnds) junctions.delete(end);
   const repeated = [...crossingPairs].filter(([, points]) => points.length > 1);
-  return { crossings, bends, short, parallel, repeated, junctions: [...junctions.values()] };
+  return { crossings, bends, short, parallel, repeated, shared: lines.size, overlaps, junctions: [...junctions.values()] };
+}
+
+function checkStats(seed, actual, stats) {
+  assert.deepEqual(actual.junctions, []);
+  assert.equal(actual.crossings, +stats[0], 'crossing count on seed ' + seed);
+  assert.equal(actual.shared, +stats[2], 'shared track count on seed ' + seed);
+  assert.deepEqual(actual.overlaps, [], 'routes share a segment on seed ' + seed);
 }
 
 // Measure every orthogonal leg against the input boxes. Counting
@@ -354,6 +373,8 @@ try {
       checkRepeated(actual, doubleCrossings.get(i + 1) ?? 0);
       repeated += actual.repeated.length;
       assert.equal(actual.crossings, card.crossings, card.seed + ' crossing count');
+      assert.deepEqual(actual.overlaps, [], card.seed + ' routes overlap');
+      assert.equal(actual.shared, card.shared, card.seed + ' shared track count');
       assert.equal(actual.bends, card.bends, card.seed + ' bend count');
       junctions.push(...actual.junctions);
       parallel.push(...actual.parallel);
@@ -406,12 +427,19 @@ try {
     // Crossing counts alone miss T-junctions and collinear overlaps.
     // Check every pair of segments in the reported graphs, fans and a feedback loop.
     const clearanceSeeds = [1984, 2460, 2474, 2938, 3649, 3882];
+    // Each pair once hid part of its route on another edge. Check
+    // both layer orders against the actual segments in the drawing.
+    const separated = [
+      [1129, 35, 1, 8], [1131, 27, 1, 3], [1241, 25, 1, 6], [1645, 27, 2, 4],
+      [1738, 33, 1, 2], [3175, 34, 1, 4], [3719, 24, 1, 6], [3970, 25, 1, 6],
+    ];
     const searchLimits = new Map([
+      ...separated.map(([seed, , crossings]) => [seed, crossings]),
       [83, 3], [107, 1], [375, 2], [1202, 0], [1302, 1], [2101, 0],
       [2862, 1], [3351, 1], [3688, 0], [3975, 1],
       ...clearanceSeeds.map((seed) => [seed, 0]),
     ]);
-    for (const [seed, budget, maxCrossings = 0, minGap = 0] of [
+    for (const [seed, budget, maxCrossings = 0, minGap = 0, searchGap = minGap] of [
       [3, 20],
       [7, 19],
       [9, 20],
@@ -424,7 +452,8 @@ try {
       [65, 16, 0, 3],
       [75, 2],
       [79, 18, 0, 5],
-      [83, 36, 4, 3],
+      // Crossing search trades one crossing for a tighter pair on 83.
+      [83, 36, 4, 3, 1],
       [107, 24, 1, 6],
       [39, 20],
       [51, 18],
@@ -441,6 +470,7 @@ try {
       [416, 20, 1],
       [417, 16],
       [534, 12, 1],
+      ...separated,
       [1180, 23, 1],
       [1202, 18],
       [1302, 26, 2],
@@ -472,7 +502,6 @@ try {
       const stats = await page.locator('#stats b').allTextContents();
       assert.ok(+stats[0] <= maxCrossings, 'unexpected crossings on seed ' + seed);
       assert.ok(+stats[1] <= budget);
-      assert.equal(stats[2], '0');
       const markers = await page.locator('#graph path[marker-end]').evaluateAll((paths) =>
         paths.map((path) => {
           const marker = document.getElementById(path.getAttribute('marker-end').slice(5, -1));
@@ -481,8 +510,7 @@ try {
       );
       assert.equal(markers.length, routes.length);
       const actual = inspectRoutes('#case/v1/' + seed, routes.map((r) => r.Polyline || r.Line), minGap);
-      assert.deepEqual(actual.junctions, []);
-      assert.equal(actual.crossings, +stats[0], 'crossing count on seed ' + seed);
+      checkStats(seed, actual, stats);
       const tips = [];
       for (const [edge, route] of routes.entries()) {
         const points = route.Polyline || route.Line;
@@ -511,14 +539,12 @@ try {
         const limit = searchLimits.get(seed);
         if (seed === 83 || seed === 107) assert.equal(+searched[0], limit);
         else assert.ok(+searched[0] <= limit, 'extra crossings with search on seed ' + seed);
-        assert.equal(+searched[2], 0);
         const scene = JSON.parse(await drawing());
         if (clearanceSeeds.includes(seed)) checkClearance(seed, scene, input, 8);
         const ordered = scene.routes.map((r) => r.Polyline || r.Line);
-        const checked = inspectRoutes('#case/v1/' + seed, ordered);
+        const checked = inspectRoutes('#case/v1/' + seed, ordered, searchGap);
         checkRepeated(checked, 0);
-        assert.deepEqual(checked.junctions, []);
-        assert.equal(checked.crossings, +searched[0]);
+        checkStats(seed, checked, searched);
         assert.equal(await page.locator('#sweeps').count(), 0);
         await page.selectOption('#search', { label: 'Sweeps' });
         await page.waitForFunction(
@@ -552,6 +578,9 @@ try {
         checkClearance(label, scene, input, obstacleGap);
         const { current, best, move } = bestSingleSlide(scene, input, { obstacleGap, edgeGap: 12 });
         const stats = await page.locator('#stats b').allTextContents();
+        const paths = scene.routes.map((r) => r.Polyline || r.Line);
+        const inspected = inspectRoutes(label, paths);
+        assert.equal(inspected.shared, +stats[2], label + ' shared track count');
         assert.equal(current, +stats[0], label + ' crossing count');
         assert.ok(+stats[2] <= (seed === 3653 ? 1 : 0), label + ' new shared track');
         assert.ok(current <= limit, label + ' crossing regression');
@@ -578,7 +607,9 @@ try {
       const scene = JSON.parse(await drawing());
       const paths = scene.routes.map((r) => r.Polyline || r.Line);
       const actual = inspectRoutes('471 gap ' + gap, paths);
+      assert.deepEqual(actual.overlaps, []);
       assert.deepEqual(actual.junctions, []);
+      assert.equal(actual.shared, 0);
       assert.ok(actual.bends <= 12);
       if (gap >= 34) assert.equal(actual.crossings, 0, 'seed 471 at layer gap ' + gap);
       checkClearance('471 gap ' + gap, scene, branch, 8);

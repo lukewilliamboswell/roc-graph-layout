@@ -62,8 +62,39 @@ RouteLanes :: {}.{
 		$grouped
 	}
 
-	place_line : List(F64), { segments : List(Segment), line : List(U64), gap : F64 } -> { coords : List(F64), touching : Bool }
-	place_line = |coords, { segments, line, gap }| {
+	# An isolated pair of turns has two possible track orders. For
+	# inverted ports both orders cross once. Between the tracks, the
+	# earlier turn's exit runs beside the later turn's entrance.
+	# Choose the larger clearance and keep the existing order on ties.
+	pair = |coords, windows, segments, i, j| {
+		a = segments.get(i) ?? crash "missing turn"
+		b = segments.get(j) ?? crash "missing neighbor"
+		match (RouteLanes.passage(segments, i, a), RouteLanes.passage(segments, j, b)) {
+			(Through(u), Through(v)) if a.edge != b.edge and RouteLanes.is_inverted(u, v) => {
+				x = coords.get(i) ?? crash "missing lane"
+				y = coords.get(j) ?? crash "missing lane"
+				first = (u.exit - v.enter).abs()
+				second = (v.exit - u.enter).abs()
+				out = if (x < y and first < second) or (y < x and second < first) {
+					(coords.set(i, y) ?? []).set(j, x) ?? []
+				} else coords
+				# When the lower edge index moves, its partner is still
+				# on the original line. The common opening bounds the
+				# moves that reveal their crossing.
+				edge = a.edge.min(b.edge)
+				limits = if windows.is_empty() {
+					last = segments.last() ?? crash "missing final segment"
+					List.repeat({ low: 0.F64, high: 0.F64 }, last.edge + 1)
+				} else windows
+				(out, limits.set(edge, { low: u.left.max(v.left), high: u.right.min(v.right) }) ?? [])
+			}
+			_ => (coords, windows)
+		}
+	}
+
+	place_line : List(F64), List(Window), { segments : List(Segment), line : List(U64), gap : F64 } -> { coords : List(F64), windows : List(Window), touching : Bool }
+	place_line = |coords, windows, { segments, line, gap }| {
+		var $windows = windows
 		var $result = coords
 		id_at = |k| line.get(k) ?? crash "missing segment on line"
 		first = segments.get(id_at(0)) ?? crash "missing first segment"
@@ -85,12 +116,16 @@ RouteLanes :: {}.{
 			$prev = s
 		}
 		if $latest < $earliest {
-			# Every pair overlaps, so the input rank is final.
+			# Each interval needs its own track.
 			for k in 0..<line.len() {
 				id = id_at(k)
 				$result = $result.set(id, RouteLanes.shift((segments.get(id) ?? crash "missing segment").coord, k, line.len(), gap)) ?? []
 			}
-			return { coords: $result, touching: False }
+			if line.len() == 2 {
+				(out, limits) = RouteLanes.pair($result, $windows, segments, id_at(0), id_at(1))
+				return { coords: out, windows: limits, touching: False }
+			}
+			return { coords: $result, windows: $windows, touching: False }
 		}
 
 		# Sweep starts and ends independently. When both streams
@@ -98,7 +133,7 @@ RouteLanes :: {}.{
 		n = line.len()
 		ordered = $forward or $backward
 		if ordered and $apart {
-			return { coords: $result, touching: $touching }
+			return { coords: $result, windows: $windows, touching: $touching }
 		}
 		lows = if (ordered) [] else RouteSort.by_value(line.map(|id| (segments.get(id) ?? crash "missing segment").low))
 		highs = if (ordered) [] else RouteSort.by_value(line.map(|id| (segments.get(id) ?? crash "missing segment").high))
@@ -149,9 +184,14 @@ RouteLanes :: {}.{
 					$result = $result.set(id, RouteLanes.shift(segment(index).coord, rank, $count, gap)) ?? []
 				}
 			}
+			if $limit == $start + 2 {
+				(out, limits) = RouteLanes.pair($result, $windows, segments, id_at(at(lows, $start)), id_at(at(lows, $start + 1)))
+				$result = out
+				$windows = limits
+			}
 			$start = $limit
 		}
-		{ coords: $result, touching: $touching }
+		{ coords: $result, windows: $windows, touching: $touching }
 	}
 
 	## The lane coordinate of every segment, index-aligned with `segments`,
@@ -160,10 +200,11 @@ RouteLanes :: {}.{
 	lanes = |segments, gap| RouteLanes.spread(segments, gap).coords
 
 	Ties : { x : Bool, y : Bool }
-	spread : List(Segment), F64 -> { order : List(U64), coords : List(F64), ties : Ties }
+	spread : List(Segment), F64 -> { order : List(U64), coords : List(F64), windows : List(Window), ties : Ties }
 	spread = |segments, gap| {
 		coords = segments.map(|segment| segment.coord)
 		order = RouteLanes.ordered_lines(segments, coords)
+		var $windows = []
 		var $columns = False
 		var $rows = False
 		var $result = coords
@@ -180,8 +221,9 @@ RouteLanes :: {}.{
 			}
 			if $end > $start + 1 {
 				line = order.sublist({ start: $start, len: $end - $start })
-				placed = RouteLanes.place_line($result, { segments, line, gap })
+				placed = RouteLanes.place_line($result, $windows, { segments, line, gap })
 				$result = placed.coords
+				$windows = placed.windows
 				if placed.touching {
 					$columns = $columns or !first.horizontal
 					$rows = $rows or first.horizontal
@@ -189,28 +231,41 @@ RouteLanes :: {}.{
 			}
 			$start = $end
 		}
-		{ order, coords: $result, ties: { x: $columns, y: $rows } }
+		{ order, coords: $result, windows: $windows, ties: { x: $columns, y: $rows } }
 	}
 
-	# Only slide the middle of a two-turn path whose outer legs
-	# advance in the same direction. Reject detours and fixed stops.
-	advance = |segments, i, mid| {
+	# Normalize a monotone two-bend path from left to right
+	# (or top to bottom), regardless of which end owns the arrow.
+	Passage : { left : F64, right : F64, enter : F64, exit : F64, forward : Bool }
+
+	passage : List(Segment), U64, Segment -> [None, Through(Passage)]
+	passage = |segments, i, mid| {
 		if mid.index != 1 or i == 0 or i + 1 >= segments.len() {
 			return None
 		}
-		first = segments.get(i - 1) ?? crash "missing first leg"
-		last = segments.get(i + 1) ?? crash "missing last leg"
-		if first.edge != mid.edge or last.edge != mid.edge or last.movable {
+		first = segments.get(i - 1) ?? crash "missing approach"
+		last = segments.get(i + 1) ?? crash "missing departure"
+		if first.edge != mid.edge or last.edge != mid.edge or last.movable or first.horizontal == mid.horizontal or last.horizontal == mid.horizontal or first.high <= first.low or last.high <= last.low {
 			return None
 		}
 		if first.high == mid.coord and last.low == mid.coord {
-			Forward(first.low, last.high)
+			Through({ left: first.low, right: last.high, enter: first.coord, exit: last.coord, forward: True })
 		} else if first.low == mid.coord and last.high == mid.coord {
-			Backward(last.low, first.high)
+			Through({ left: last.low, right: first.high, enter: last.coord, exit: first.coord, forward: False })
 		} else {
 			None
 		}
 	}
+
+	# Strictly inverted port orders force one crossing in either
+	# track order. Equal rows can leave a shared approach instead.
+	is_inverted : Passage, Passage -> Bool
+	is_inverted = |a, b| {
+		((a.enter < b.enter and a.exit > b.exit) or (a.enter > b.enter and a.exit < b.exit))
+			and a.enter != b.exit and a.exit != b.enter
+	}
+
+	Window : { low : F64, high : F64 }
 
 	# At a crossing, separate opposite turns so readers can follow
 	# both lines. The router checks both proposed moves for obstacles.
@@ -225,12 +280,12 @@ RouteLanes :: {}.{
 			distance = b.coord - a.coord
 			near = a.horizontal == b.horizontal and distance > 0 and distance < gap
 			if near and a.low < b.high and b.low < a.high and $coords.get(i) == Ok(a.coord) and $coords.get(j) == Ok(b.coord) {
-				match (RouteLanes.advance(segments, i, a), RouteLanes.advance(segments, j, b)) {
-					(Forward(start, _), Backward(_, end)) | (Backward(start, _), Forward(_, end)) => {
+				match (RouteLanes.passage(segments, i, a), RouteLanes.passage(segments, j, b)) {
+					(Through(u), Through(v)) if u.forward != v.forward => {
 						step = (gap - distance) / 2
 						low = a.coord - step
 						high = b.coord + step
-						if low >= start + clearance and high <= end - clearance and low.is_finite() and high.is_finite() {
+						if low >= u.left + clearance and high <= v.right - clearance and low.is_finite() and high.is_finite() {
 							$coords = $coords.set(i, low) ?? []
 							$coords = $coords.set(j, high) ?? []
 						}
@@ -340,11 +395,11 @@ RouteLanes :: {}.{
 
 	## Suggest a track even for distinct lines in a fan. The router
 	## still checks escapes, obstacles, fixed stops and crossings.
-	route_lanes : List(Segment), { nodes : List({ width : F64, height : F64 }), edges : List({ from : U64, to : U64 }) }, F64, F64 -> { coords : List(F64), ties : Ties }
+	route_lanes : List(Segment), { nodes : List({ width : F64, height : F64 }), edges : List({ from : U64, to : U64 }) }, F64, F64 -> { coords : List(F64), windows : List(Window), ties : Ties }
 	route_lanes = |segments, graph, gap, clearance| {
 		placed = RouteLanes.spread(segments, gap)
 		if gap == 0 or graph.edges.len() < 2 or segments.len() < 6 or placed.order.len() < 2 {
-			return { coords: placed.coords, ties: placed.ties }
+			return { coords: placed.coords, ties: placed.ties, windows: placed.windows }
 		}
 		var $coords = RouteLanes.opposed(segments, placed.order, gap, clearance, placed.coords)
 		# Link each terminal leg to the fan at its node. A two-bend
@@ -448,7 +503,7 @@ RouteLanes :: {}.{
 				$coords = RouteLanes.fan($increasing, sign, gap, clearance, $limit, $coords)
 			}
 		}
-		{ coords: $coords, ties: placed.ties }
+		{ coords: $coords, ties: placed.ties, windows: placed.windows }
 	}
 }
 

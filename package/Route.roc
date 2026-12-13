@@ -3769,13 +3769,24 @@ RouteInternals :: {}.{
 		_ => False
 	}
 
+	# A pair of overlapping turns with inverted ends already encodes
+	# a crossing. Separate them only within the common opening, where
+	# the two turns will consume that crossing themselves.
+	crossing_limit = |budget, window, route| match (window, route) {
+		(Ok({ low, high }), Polyline([_, a, b, _])) if low < high => {
+			x = if (a.x == b.x) a.x else a.y
+			if (low < x and x < high) budget + 1 else budget
+		}
+		_ => budget
+	}
+
 	## Spread overlapping tracks. For a single movable segment, try both
-	## directions and reject any move that increases the crossing count.
+	## directions and reject any move that adds an avoidable crossing.
 	## Later moves see the accepted geometry of earlier edges.
 	nudge_all : Context, List(Geom.Route), RouteIndex.Segments -> { routes : List(Geom.Route), others : RouteIndex.Segments, ties : RouteLanes.Ties }
 	nudge_all = |ctx, routes, index| {
 		segments = RouteInternals.segment_records(routes)
-		{ coords, ties } = RouteLanes.route_lanes(segments, ctx.input.graph, ctx.settings.edge_gap, ctx.settings.obstacle_gap)
+		{ coords, ties, windows } = RouteLanes.route_lanes(segments, ctx.input.graph, ctx.settings.edge_gap, ctx.settings.obstacle_gap)
 		var $others = index
 		var $moved = False
 		var $checked = False
@@ -3816,7 +3827,9 @@ RouteInternals :: {}.{
 						(exterior(route), exterior(candidate))
 					} else (route, candidate)
 					budget = RouteInternals.crossings_up_to(before, $others, edge_index, U64.highest)
-					clear = RouteInternals.crossings_up_to(after, $others, edge_index, budget) <= budget
+					window = windows.get(edge_index)
+					limit = RouteInternals.crossing_limit(budget, window, after)
+					clear = RouteInternals.crossings_up_to(after, $others, edge_index, limit) <= limit
 						and !RouteInternals.lane_occupied(after, $others, edge_index)
 						and !(crosses_group_boundary and RouteInternals.extension_occupied(before, after, $others, edge_index))
 					if clear {
@@ -3829,7 +3842,8 @@ RouteInternals :: {}.{
 							alternate = RouteInternals.nudge_one(ctx, route, edge_index, edge, owned, lanes.set(1, opposite) ?? [])
 							# A blocked reflection keeps the original route. Its
 							# shared lane needs no further occupancy check.
-							if alternate != route and RouteInternals.crossings_up_to(alternate, $others, edge_index, budget) <= budget and !RouteInternals.lane_occupied(alternate, $others, edge_index) {
+							other_limit = RouteInternals.crossing_limit(budget, window, alternate)
+							if alternate != route and RouteInternals.crossings_up_to(alternate, $others, edge_index, other_limit) <= other_limit and !RouteInternals.lane_occupied(alternate, $others, edge_index) {
 								$chosen = alternate
 							}
 						}

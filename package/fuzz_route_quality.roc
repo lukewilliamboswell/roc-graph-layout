@@ -17,6 +17,8 @@ import RouteWalls
 ## can meet the same length, bend and clearance requirements.
 target = Fuzz.target_with({
 	examples: [
+		Fuzz.example({ name: "inverted ports sharing their middle track", revision: "1", make: || [6, 3, 8, 5] }),
+		Fuzz.example({ name: "alternating peaks release distant turns", revision: "1", make: || [5, 192, 6, 3] }),
 		Fuzz.example({ name: "wall starting inside a track and wall covering its lower end", revision: "1", make: || [6, 5, 0, 8, 12, 8, 2, 3, 4, 4, 7, 6, 12] }),
 		Fuzz.example({ name: "reconsider a short jog after a blocked turn", revision: "1", make: || [5, 13, 19, 4, 2, 28, 16, 11, 6] }),
 		Fuzz.example({ name: "short runs between opposite steps", revision: "1", make: || [5, 96, 3, 31, 19, 7, 51, 10, 19, 7, 51, 10, 19, 7] }),
@@ -103,10 +105,14 @@ test = |bytes| {
 	}
 	if (bytes.first() ?? 0) % 16 == 5 {
 		check_staircase(a, b, bytes.drop_first(3))
+		if a >= 128 {
+			check_peaks(a, 2 + (b % 7).to_u64())
+		}
 	}
 	if (bytes.first() ?? 0) % 16 == 6 {
 		check_exchange({ left: 3 + a % 4, right: 3 + b % 4, gap: 1 + (bytes.get(3) ?? 0) % 3 })
 		check_uncross({ flags: a, extra: b, offset: bytes.get(3) ?? 0 })
+		check_inversion(a, b)
 		check_wall_limits(bytes.drop_first(1))
 		check_turn_order(if (a % 2 == 0) permutations else four_permutations, b.to_u64(), a // 2)
 	}
@@ -442,6 +448,29 @@ check_staircase = |flags, size, lengths| {
 		key = if (narrow) turn.x + turn.y else a.x + turn.y + b.x
 		key.abs() % 5 != (flags % 5).to_f64()
 	}
+	compare_scan(points, clear)
+}
+
+# Alternating cancellations at two separated peaks release a split
+# at the other peak. Vary the number and orientation of the steps.
+check_peaks : U8, U64 -> {}
+check_peaks = |flags, size| {
+	p = |x, y| if (flags % 2 == 0) Geom.point(x, y) else Geom.point(y, -x)
+	var $points = [p(0, 0)]
+	for k in 0.U64..<(2 + (flags % 3).to_u64()) {
+		x = 32 * (k + 1).to_f64()
+		for i in 0..<(2 * size) {
+			level = (i.min(2 * size - i)).to_f64()
+			y = if (flags % 4 < 2) 32.F64 else -32.F64
+			column = x + i.to_f64()
+			$points = $points.append(p(column, y * level)).append(p(column, y * (if (i < size) level + 1 else level - 1)))
+		}
+	}
+	compare_scan($points.append(p(192, 0)), |a, b, c| a == b or b == c)
+}
+
+compare_scan : List(Geom.Point), (Geom.Point, Geom.Point, Geom.Point -> Bool) -> {}
+compare_scan = |points, clear| {
 	var $expected = points
 	for _ in 0..<points.len() {
 		ps = $expected
@@ -488,6 +517,7 @@ check_staircase = |flags, size, lengths| {
 
 expect {
 	for flags in 0.U8..<32 {
+		check_peaks(flags, 4)
 		check_staircase(flags, 19, [4, 2, 28, 16, 11, 6])
 		check_staircase(flags + 96, 3, [31, 19, 7, 51, 10, 19, 7, 51, 10, 19, 7])
 		check_staircase(flags + 32, 6, [1, 3, 2, 35, 4, 7, 5, 39, 6])
@@ -543,6 +573,22 @@ check_uncross = |{ flags, extra, offset }| {
 	}
 	if turn(0) - turn(step) < 6 {
 		crash "uncrossing left the staggered turns too close"
+	}
+	# At equal inner rows the two legs run together. Their outer
+	# rows determine whether separating them reveals a crossing.
+	for row in [step / 2, 2 * step] {
+		leg = |x, from, to| Polyline([point({ x: 0, y: from }), point({ x, y: from }), point({ x, y: to }), point({ x: width, y: to })])
+		u = leg(track, 0, step)
+		v = leg(width - track, step, row)
+		orders = if (swap) [v, u] else [u, v]
+		resolved = RouteUncross.place(orders, { positions: [], nodes: [], spacing: input.spacing })
+		column = |i| {
+			turn_point = points_of(resolved.get(i) ?? crash "missing path").get(1) ?? crash "missing turn"
+			sx * (if (transpose) turn_point.y else turn_point.x)
+		}
+		if (if (swap) column(1) - column(0) else column(0) - column(1)) < 6 or Metrics.crossings(resolved) != (if (row < step) 1 else 0) {
+			crash "terminal legs shared a track or crossed unnecessarily"
+		}
 	}
 	# Two paths leave and return to the same side. The pair has
 	# less than the requested spacing. Trading the existing tracks
@@ -2070,6 +2116,64 @@ expect {
 	for flags in 0.U64..<64 {
 		check_opening(0, (64 + flags).to_u8_wrap(), 0)
 		check_opening(49, (192 + flags).to_u8_wrap(), 0)
+	}
+	True
+}
+
+# Inverted port order forces exactly one crossing in this opening.
+# A shared track would hide it. Reverse either path independently.
+check_inversion : U8, U8 -> {}
+check_inversion = |flags, extra| {
+	transpose = flags % 2 == 1
+	point = |x, y| if (transpose) Geom.point(y, x) else Geom.point(x, y)
+	start = if (transpose) Bottom else Right
+	finish = if (transpose) Top else Left
+	size = if (transpose) { width: 80.F64, height: 20.F64 } else { width: 20.F64, height: 80.F64 }
+	width = 80 + extra.to_f64()
+	middle = width / 2
+	reverse = |i| if (i == 0) flags % 4 >= 2 else flags % 8 >= 4
+	ids = if (flags % 16 < 8) [0.U64, 1] else [1.U64, 0]
+	edges = ids.map(|i| if (reverse(i)) { from: 1.U64, to: 0.U64 } else { from: 0.U64, to: 1.U64 })
+	row = |i| if (i == 0) -20.F64 else 20.F64
+	attachments = ids.map_with_index(
+		|i, edge| [
+			{ edge, endpoint: if (reverse(i)) To else From, attachment: Fixed({ side: start, offset: 0.5 + row(i) / 80 }) },
+			{ edge, endpoint: if (reverse(i)) From else To, attachment: Fixed({ side: finish, offset: 0.5 - row(i) / 160 }) },
+		],
+	).join_map(|pair| pair)
+	guides = ids.map_with_index(
+		|i, edge| {
+			ps = [point(middle, row(i)), point(middle, -row(i) / 2)]
+			{ edge, points: if (reverse(i)) ps.rev() else ps }
+		},
+	)
+	input = { ..Route.default_input, graph: { nodes: [size, size], edges }, positions: [point(-10, 0), point(width + 10, 0)], attachments, guides }
+	settings = { ..Route.default_settings, max_sweeps: 0 }
+	draw = || match Route.layout(input, settings) {
+		Ok(result) => result.layout.routes
+		Err(_) => crash "valid inverted pair rejected"
+	}
+	routes = draw()
+	if routes != draw() or routes.len() != 2 or Metrics.crossings(routes) != 1 {
+		crash "inverted pair must cross exactly once"
+	}
+	var $previous = 0.F64
+	for edge in 0.U64..<2 {
+		i = ids.get(edge) ?? crash "missing source"
+		path = points_of(routes.get(edge) ?? crash "missing inverted pair")
+		ps = if (reverse(i)) path.rev() else path
+		bend = ps.get(1) ?? crash "missing bend"
+		x = if (transpose) bend.y else bend.x
+		if ps != [point(0, row(i)), point(x, row(i)), point(x, -row(i) / 2), point(width, -row(i) / 2)] or (edge == 1 and (x - $previous).abs() < settings.edge_gap) {
+			crash "inverted pair lost its port or separation"
+		}
+		$previous = x
+	}
+}
+
+expect {
+	for flags in 0.U8..<16 {
+		check_inversion(flags, 100)
 	}
 	True
 }

@@ -1575,6 +1575,57 @@ zero-gap control held at 4.84 million instructions at 512 steps.
 | 256 | 211.08 → 3.72 M | 14.11 → 0.223 | 12,500 → 393 | 19.6 MiB → 384 KiB | 134.8 → 125.1 KiB |
 | 512 | 841.41 → 7.52 M | 56.97 → 0.468 | 27,000 → 640 | 81.4 MiB → 851 KiB | 282.9 → 271.3 KiB |
 
+### Alternating cancellations
+
+Two peaks can take turns losing a pair of opposite steps. Restarting
+at the previous split scanned the unchanged space between them after
+each edit. The [linked scan](design.md#straightening-a-monotone-path)
+keeps the order of a full restart with linear work for a constant-time
+clearance test. Use the three `straighten` workloads in
+[bench_channel](package/bench_channel.roc) to isolate that work.
+The test accepts only complete cancellations. Size counts steps up
+one peak. The measurements compare optimized Roc 0.1.0 with `ca7fec7`
+on Apple Silicon.
+
+| Peaks | Size | Instructions (M) | Time (µs) | Allocations | Requested (KiB) | Peak live (KiB) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Two | 128 | 5.01 → 0.224 | 227 → 21.6 | 3 → 2 | 16.1 → 40.1 | 16.1 → 40.1 |
+| Two | 256 | 19.82 → 0.385 | 871 → 31.8 | 3 → 2 | 32.1 → 80.1 | 32.1 → 80.1 |
+| Two | 512 | 78.64 → 0.771 | 3,500 → 61.3 | 3 → 2 | 64.1 → 160.1 | 64.1 → 160.1 |
+| Two distant | 512 | 208.94 → 0.923 | 10,160 → 83.0 | 3 → 2 | 176.1 → 272.1 | 128.1 → 272.1 |
+| One | 512 | 0.516 → 0.360 | 27.0 → 32.1 | 4 → 2 | 216.0 → 224.1 | 152.0 → 224.1 |
+
+Links cost memory and the single peak control took longer. Paths
+that never split keep the array scan. A native comparison against
+full restarts matched every coordinate on 100,000 generated paths
+with each of Roc 0.1.0 and nightly `baadc6a`.
+
+### Separating reversed port pairs
+
+Compare [two turns on one track](design.md#when-an-overlap-hides-a-crossing)
+with guides six units apart. Each pair reverses port order. The
+two outputs must have a crossing, unchanged ports and two bends per
+edge. The table compares optimized nightly `baadc6a` with `ca7fec7`
+using roc-star 0.10.0 on Apple Silicon. Times are medians of nine
+runs per size. The control also varied in elapsed time.
+
+| Guides | Edges | Instructions (M) | Time (ms) | Allocations (thousands) | Requested (MiB) | Peak live (MiB) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Together | 512 | 35.48 → 35.27 | 4.72 → 4.86 | 13.7 → 10.7 | 2.8 → 3.6 | 0.73 → 0.97 |
+| Together | 1,024 | 71.74 → 71.75 | 11.27 → 10.49 | 27.3 → 21.2 | 5.6 → 6.9 | 1.5 → 1.9 |
+| Together | 2,048 | 145.36 → 145.71 | 22.28 → 21.10 | 57.5 → 45.3 | 11.0 → 13.6 | 2.9 → 4.1 |
+| Apart | 2,048 | 107.87 → 107.75 | 17.87 → 15.78 | 35.0 | 9.2 | 2.6 |
+
+On 4,096 Routing v1 seeds, each layer order lost eight shared segments
+and gained six proper crossings. Each new crossing replaces a shared
+segment between the same edges. On 16,384 additional seeds per order,
+Sweeps lost 34 shared segments and gained 23 crossings. Crossing
+search lost 31 and gained 21. All 2,048 sparse controls matched.
+There were no extra bends or repeated crossings. In each order the
+final approach on one edge of seed 9271 shortened from 14 to 11.5
+units. Reserving extra space before separating the turns left that
+short approach in place and retained more overlaps.
+
 ### Moving turns beside different walls
 
 Keep the ordered and trapped controls through 65,536 pairs.

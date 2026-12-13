@@ -883,8 +883,71 @@ RouteCases := [].{
 		}
 	}
 
+	# Two turns share a column. Inverting their port order forces
+	# one crossing when the tracks separate. The control starts
+	# the turns on distinct tracks.
+	paired_turns : Str, U64 -> Route.Input
+	paired_turns = |fixture, count| {
+		n = count // 2 + count % 2
+		positions = List.repeat({}, n).map_with_index(
+			|_, i| {
+				y = i.to_f64() * 200
+				[Geom.point(-10, y), Geom.point(110, y)]
+			},
+		).join_map(|pair| pair)
+		edges = List.repeat({}, count).map_with_index(
+			|_, i| {
+				from = 2 * (i // 2)
+				{ from, to: from + 1 }
+			},
+		)
+		offset = |i| if (i % 2 == 0) 0.25.F64 else 0.75
+		attachments = edges.map_with_index(
+			|_, edge| [
+				{ edge, endpoint: From, attachment: Fixed({ side: Right, offset: offset(edge) }) },
+				{ edge, endpoint: To, attachment: Fixed({ side: Left, offset: 0.75 - offset(edge) / 2 }) },
+			],
+		).join_map(|pair| pair)
+		guides = edges.map_with_index(
+			|_, edge| {
+				x = if (fixture == "guided_separate") 47 + 6 * (edge % 2).to_f64() else 50
+				y = (edge // 2).to_f64() * 200
+				step = (offset(edge) - 0.5) * 80
+				{ edge, points: [Geom.point(x, y + step), Geom.point(x, y - step / 2)] }
+			},
+		)
+		{ ..Route.default_input, positions, graph: { nodes: List.repeat({ width: 20, height: 80 }, 2 * n), edges }, attachments, guides }
+	}
+
+	check_pairs : U64, List(Geom.Route) -> {}
+	check_pairs = |n, routes| {
+		if routes.len() != n {
+			crash "missing guided turn"
+		}
+		var $previous = 0.F64
+		for i in 0..<n {
+			y = (i // 2).to_f64() * 200
+			step = if (i % 2 == 0) -20.F64 else 20
+			x = match routes.get(i) {
+				Ok(Polyline([_, a, _, _])) => a.x
+				_ => crash "expected two bends"
+			}
+			if x < 14 or x > 86 or (i % 2 == 1 and (x - $previous).abs() < 6) {
+				crash "lost approach or shared turn"
+			}
+			expected = Polyline([Geom.point(0, y + step), Geom.point(x, y + step), Geom.point(x, y - step / 2), Geom.point(100, y - step / 2)])
+			if routes.get(i) != Ok(expected) {
+				crash "inverted pair changed ports"
+			}
+			$previous = x
+		}
+	}
+
 	make : Str, U64 -> Route.Input
 	make = |fixture, n| {
+		if fixture == "guided_inverted" or fixture == "guided_separate" {
+			return RouteCases.paired_turns(fixture, n)
+		}
 		if fixture == "guided_triples" {
 			return RouteCases.joint_turns(n)
 		}
@@ -1262,6 +1325,23 @@ expect {
 			match Route.layout(RouteCases.make("guided_triples", n), settings) {
 				Ok(result) => RouteCases.check_joint(n, settings, result.layout.routes)
 				Err(_) => crash "valid interleaved triples rejected"
+			}
+		}
+	}
+	True
+}
+
+expect {
+	for fixture in ["guided_inverted", "guided_separate"] {
+		for n in [0.U64, 1, 2, 5, 16] {
+			match Route.layout(RouteCases.make(fixture, n), { ..Route.default_settings, max_sweeps: 0 }) {
+				Ok(value) => {
+					RouteCases.check_pairs(n, value.layout.routes)
+					if Metrics.crossings(value.layout.routes) != n // 2 {
+						crash "one crossing per inverted pair"
+					}
+				}
+				Err(_) => crash "invalid inverted pair"
 			}
 		}
 	}
