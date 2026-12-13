@@ -892,11 +892,11 @@ LayeredRank :: {}.{
 	# adjacent index is horizontal and a larger jump is vertical. This
 	# includes rectangular meshes with holes, in either edge direction.
 	# Each directed half-edge leads to the next around its face.
-	Dual : { edges : List({ from : U64, to : U64 }), nodes : List(Branch), path : List(U64) }
+	Dual : { edges : List({ from : U64, to : U64 }), nodes : List(Branch) }
 
 	dual_tree : U64, List({ from : U64, to : U64 }), List(U64), List(I64), List(Bool) -> Dual
 	dual_tree = |count, edges, spans, ranks, tree| {
-		empty = { edges: [], nodes: [], path: [] }
+		empty = { edges: [], nodes: [] }
 		m = edges.len()
 		if m > 2 * count {
 			return empty
@@ -1002,7 +1002,7 @@ LayeredRank :: {}.{
 				$nodes = $nodes.set(if (forward) to else from, node) ?? []
 			}
 		}
-		{ edges: $dual, nodes: $nodes, path: List.repeat(0.U64, faces + 1) }
+		{ edges: $dual, nodes: $nodes }
 	}
 
 	# The link-cut tree finds a crossing and updates its whole path
@@ -1059,55 +1059,70 @@ LayeredRank :: {}.{
 		}
 	}
 
+	push_child : List(Branch), U64, Branch, U64 -> List(Branch)
+	push_child = |nodes, child, parent, m| {
+		if child == 0 {
+			return nodes
+		}
+		v = nodes.get(child) ?? crash "deferred child"
+		nodes.set(child, LayeredRank.adjust(v, parent.reverse, parent.delta, m)) ?? []
+	}
+
 	# A path root has no parent inside its splay tree. Its
 	# parent link leads to the next path towards the root.
-	splay : Dual, U64 -> Dual
+	# Return the promoted node separately. Both callers change
+	# its children before writing it back at i.
+	splay : Dual, U64 -> { edges : List({ from : U64, to : U64 }), nodes : List(Branch), root : Branch }
 	splay = |dual, i| {
-		{ edges, nodes, path } = dual
+		{ edges, nodes } = dual
 		m = edges.len()
 		var $nodes = nodes
-		var $path = path
-		var $v = i
-		var $height = 0.U64
-		while True {
-			x = $nodes.get($v) ?? crash "path node"
-			y = $nodes.get(x.parent) ?? crash "path parent"
-			root = y.left != $v and y.right != $v
-			if root and $height == 0 and !x.reverse and x.delta == 0 {
-				return { edges, nodes: $nodes, path: $path }
-			}
-			$path = $path.set($height, $v) ?? []
-			$height = $height + 1
-			if root {
-				break
-			}
-			$v = x.parent
-		}
-		# Push lazy reversals from the top before checking which
-		# child lies on the path. Each rotation removes one level.
-		for j in 0..<$height {
-			at = $path.get($height - 1 - j) ?? crash "ancestor"
-			x = $nodes.get(at) ?? crash "deferred path"
-			if x.reverse or x.delta != 0 {
-				for d in 0..<2 {
-					child = if (d == 0) x.left else x.right
-					if child != 0 {
-						y = $nodes.get(child) ?? crash "deferred child"
-						$nodes = $nodes.set(child, LayeredRank.adjust(y, x.reverse, x.delta, m)) ?? []
-					}
-				}
-				$nodes = $nodes.set(at, { ..x, reverse: False, delta: 0 }) ?? []
-			}
-		}
+
 		# Promote i two levels at a time. Its subtree has the old
 		# grandparent's exact path order, so it inherits both minima.
 		# Only the descending nodes need fresh minima. Their parent
 		# still points at the old path until its own turn to descend.
 		var $old = i
-		while $height > 1 {
-			x = $nodes.get(i) ?? crash "promoted face"
-			j = x.parent
-			y = $nodes.get(j) ?? crash "parent"
+		var $x = $nodes.get(i) ?? crash "promoted face"
+		while True {
+			j = $x.parent
+			parent = $nodes.get(j) ?? crash "parent"
+			if parent.left != $old and parent.right != $old {
+				# A root reached without rotating may still carry
+				# changes for its children.
+				if $x.reverse or $x.delta != 0 {
+					$nodes = LayeredRank.push_child($nodes, $x.left, $x, m)
+					$nodes = LayeredRank.push_child($nodes, $x.right, $x, m)
+				}
+				$x = { ..$x, reverse: False, delta: 0 }
+				break
+			}
+			k = parent.parent
+			grand = $nodes.get(k) ?? crash "grandparent"
+			twice = grand.left == j or grand.right == j
+			# Push only through this pair of rotations. An offset
+			# above them still applies to the same whole subtree.
+			# A reversal above them would mirror both turns,
+			# preserving whether they have the same direction.
+			# Leave both changes pending until reaching the ancestor.
+			var $y = parent
+			if twice and (grand.reverse or grand.delta != 0) {
+				child = if (grand.left == j) grand.right else grand.left
+				$nodes = LayeredRank.push_child($nodes, child, grand, m)
+				$y = LayeredRank.adjust(parent, grand.reverse, grand.delta, m)
+			}
+			if $y.reverse or $y.delta != 0 {
+				child = if ($y.left == $old) $y.right else $y.left
+				$nodes = LayeredRank.push_child($nodes, child, $y, m)
+				$x = LayeredRank.adjust($x, $y.reverse, $y.delta, m)
+			}
+			if $x.reverse or $x.delta != 0 {
+				$nodes = LayeredRank.push_child($nodes, $x.left, $x, m)
+				$nodes = LayeredRank.push_child($nodes, $x.right, $x, m)
+			}
+			x = { ..$x, reverse: False, delta: 0 }
+			y = { ..$y, reverse: False, delta: 0 }
+			z = if (twice) { ..grand, reverse: False, delta: 0 } else y
 			right = y.right == $old
 			b = if (right) x.left else x.right
 			# The edge before a moving subtree and the edge after it
@@ -1117,13 +1132,6 @@ LayeredRank :: {}.{
 				$nodes = $nodes.set(b, { ..inner, parent: j, gap: x.gap, forward: x.forward }) ?? []
 			}
 			near = if (b == 0) x else inner
-			k = y.parent
-			twice = $height > 2
-			z = if twice {
-				$nodes.get(k) ?? crash "grandparent"
-			} else {
-				y
-			}
 			# For two turns in the same direction, the old grandparent
 			# descends under the parent. For opposite turns the two
 			# become siblings. A final single turn only moves the parent.
@@ -1158,11 +1166,13 @@ LayeredRank :: {}.{
 			$nodes = $nodes.set(j, LayeredRank.pull($nodes, middle)) ?? []
 			left = if (right) j else if (twice and !same) k else x.left
 			next_right = if (!right) j else if (twice and !same) k else x.right
-			$nodes = $nodes.set(i, { ..x, left, right: next_right, parent: z.parent, along: z.along, against: z.against, gap: z.gap, forward: z.forward }) ?? []
+			$x = { ..x, left, right: next_right, parent: z.parent, along: z.along, against: z.against, gap: z.gap, forward: z.forward }
 			$old = k
-			$height = $height - 2
+			if !twice {
+				break
+			}
 		}
-		{ edges, nodes: $nodes, path: $path }
+		{ edges, nodes: $nodes, root: $x }
 	}
 
 	# Join preferred paths until i and the root share one tree.
@@ -1175,10 +1185,9 @@ LayeredRank :: {}.{
 		var $prev = 0.U64
 		var $at = i
 		while $at != 0 {
-			{ edges, nodes, path } = LayeredRank.splay($dual, $at)
-			x = nodes.get($at) ?? crash "preferred path"
+			{ edges, nodes, root: x } = LayeredRank.splay($dual, $at)
 			y = LayeredRank.pull(nodes, { ..x, right: $prev })
-			$dual = { edges, nodes: nodes.set($at, y) ?? [], path }
+			$dual = { edges, nodes: nodes.set($at, y) ?? [] }
 			$prev = $at
 			$at = x.parent
 		}
@@ -1192,10 +1201,10 @@ LayeredRank :: {}.{
 	dual_exchange = |dual, out| {
 		m = dual.edges.len()
 		leaving = dual.edges.get(out) ?? crash "dual edge"
-		{ dual: { edges, nodes, path }, top } = LayeredRank.expose(dual, leaving.from)
+		{ dual: { edges, nodes }, top } = LayeredRank.expose(dual, leaving.from)
 		root = nodes.get(top) ?? crash "first face"
 		reversed = nodes.set(top, LayeredRank.adjust(root, True, 0, m)) ?? []
-		{ dual: opened, top: second } = LayeredRank.expose({ edges, nodes: reversed, path }, leaving.to)
+		{ dual: opened, top: second } = LayeredRank.expose({ edges, nodes: reversed }, leaving.to)
 		best = (opened.nodes.get(second) ?? crash "second face").along
 		if best.item == m {
 			return { best, dual: opened }
@@ -1209,7 +1218,7 @@ LayeredRank :: {}.{
 		# suffix takes the opposite offset.
 		at = (opened.edges.get(best.item) ?? crash "minimum edge").to
 		parts = LayeredRank.splay(opened, at)
-		x = parts.nodes.get(at) ?? crash "minimum edge head"
+		x = parts.root
 		y = parts.nodes.get(x.left) ?? crash "cut prefix"
 		missing = { key: I64.highest, item: m }
 		prefix = LayeredRank.adjust({ ..y, gap: missing, parent: 0 }, False, 0 - best.key, m)
@@ -1218,7 +1227,7 @@ LayeredRank :: {}.{
 		replacement = { ..suffix, parent: leaving.from, gap: { key: best.key, item: out }, forward: True }
 		var $nodes = parts.nodes.set(x.left, prefix) ?? []
 		$nodes = $nodes.set(at, replacement) ?? []
-		{ best, dual: { edges: parts.edges, nodes: $nodes, path: parts.path } }
+		{ best, dual: { edges: parts.edges, nodes: $nodes } }
 	}
 
 	## Only the cycle closed by the entering edge changes. Keep
@@ -1252,7 +1261,7 @@ LayeredRank :: {}.{
 		var $dual = if count >= 64 and cap > 0 and budget > 0 {
 			LayeredRank.dual_tree(count, edges, spans, init_ranks, init_tree)
 		} else {
-			{ edges: [], nodes: [], path: [] }
+			{ edges: [], nodes: [] }
 		}
 		mesh = !$dual.edges.is_empty()
 		# Else try a bounded index. If it overflows, finish with
@@ -2044,7 +2053,7 @@ expect {
 }
 
 ## Compare the dynamic tree with explicit scans before normalizing.
-## Also compare after only three exchanges, before convergence.
+## Also compare intermediate states with short exchange budgets.
 expect {
 	ids = List.repeat(0, 81).map_with_index(|_, i| i)
 	right = ids.keep_if(|i| i % 9 != 8).map(|i| { from: i, to: i + 1 })
@@ -2059,7 +2068,7 @@ expect {
 			weights = edges.map_with_index(|_, i| ((i % 5) + 1).to_f64() / 10)
 			dual.edges.len() == edges.len() and [[], weights].all(
 				|costs| {
-					[3.U64, 908].all(
+					[3.U64, 19, 908].all(
 						|cap| {
 							solve = |budget| LayeredRank.incremental(81, edges, costs, spans, forest.ranks, forest.tree, cap, budget)
 							solve(4 * edges.len()) == solve(0)
