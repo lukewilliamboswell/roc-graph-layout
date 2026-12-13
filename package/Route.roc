@@ -742,7 +742,7 @@ RouteInternals :: {}.{
 	# Spread the middle segments of a bundle across the free channel.
 	# For a rightward, downward edge the top port must turn last.
 	# Reflecting either axis reverses that order, reflecting both keeps it.
-	parallel_path = |a, b, ap, bp, parallel, gap| {
+	parallel_path = |ctx, body, a, b, ap, bp, parallel, gap| {
 		horizontal = a.outward.x != 0
 		dx = bp.x - ap.x
 		dy = bp.y - ap.y
@@ -760,19 +760,44 @@ RouteInternals :: {}.{
 		if a.outward.x + b.outward.x != 0 or a.outward.y + b.outward.y != 0 or dx * a.outward.x + dy * a.outward.y <= span or across == 0 or gap == 0 {
 			return []
 		}
+		start = if (horizontal) ap.x else ap.y
+		end = if (horizontal) bp.x else bp.y
+		center = start / 2 + end / 2
+		direction = if (along > 0) 1.F64 else -1.F64
+		path = |turn| if horizontal {
+			[a.point, ap, { x: turn, y: ap.y }, { x: turn, y: bp.y }, bp, b.point]
+		} else {
+			[a.point, ap, { x: ap.x, y: turn }, { x: bp.x, y: turn }, bp, b.point]
+		}
+		# Use a common probe through the centers of the two faces so a
+		# neighbor that blocks one lane shifts the whole bundle together.
+		from = ctx.input.positions.get(body.from) ?? crash "missing source position"
+		to = ctx.input.positions.get(body.to) ?? crash "missing destination position"
+		clear = |turn| {
+			probe = if horizontal {
+				[{ x: start, y: from.y }, { x: turn, y: from.y }, { x: turn, y: to.y }, { x: end, y: to.y }]
+			} else {
+				[{ x: from.x, y: start }, { x: from.x, y: turn }, { x: to.x, y: turn }, { x: to.x, y: end }]
+			}
+			RouteInternals.view_visible(ctx, body, probe)
+		}
 		offset = parallel.rank.to_f64() * gap - span / 2
 		shift = if (along > 0) == (across > 0) {
 			0 - offset
-		} else {
-			offset
+		} else offset
+		# Keep room for the final approach. Try full spacing first,
+		# allowing a turn at the source escape before halving the gap.
+		# The caller checks the actual ports even when the probe fits.
+		for scale in [1.F64, 0.5] {
+			radius = span / 2 * scale
+			inset = (radius + gap * scale).min(F64.abs(along) / 2)
+			for mid in [center, start + direction * inset, end - direction * inset, start + direction * radius] {
+				if clear(mid - radius) and clear(mid + radius) {
+					return path(mid + shift * scale)
+				}
+			}
 		}
-		if horizontal {
-			x = ap.x / 2 + bp.x / 2 + shift
-			[a.point, ap, { x, y: ap.y }, { x, y: bp.y }, bp, b.point]
-		} else {
-			y = ap.y / 2 + bp.y / 2 + shift
-			[a.point, ap, { x: ap.x, y }, { x: bp.x, y }, bp, b.point]
-		}
+		path(center + shift)
 	}
 
 	## Try the middle of the channel between facing ports. A single
@@ -2651,7 +2676,7 @@ RouteInternals :: {}.{
 			af = RouteInternals.fan_point(ap, a, endpoint_fan.from, settings.edge_gap)
 			bf = RouteInternals.fan_point(bp, b, endpoint_fan.to, settings.edge_gap)
 			if parallel.count > 1 and endpoint_fan.from.count == 1 and endpoint_fan.to.count == 1 {
-				track = RouteInternals.parallel_path(a, b, ap, bp, parallel, settings.edge_gap)
+				track = RouteInternals.parallel_path(ctx, body, a, b, ap, bp, parallel, settings.edge_gap)
 				if !track.is_empty() and RouteInternals.view_visible(ctx, body, track.drop_first(1).drop_last(1)) {
 					return RouteInternals.untracked(Polyline(RouteInternals.simplify(track)))
 				}
@@ -4558,6 +4583,40 @@ expect {
 				(local_x * local_x) / 100 + (local_y * local_y) / 25 > 0.999999 and (local_x * local_x) / 100 + (local_y * local_y) / 25 < 1.000001 and ends.from.side == Right
 			}
 			Err(_) => False
+		}
+		Err(_) => False
+	}
+}
+
+## A neighbor leaves only four units between the two clearance zones.
+## Use that space to separate the turns without reversing their order.
+expect {
+	input = {
+		..Route.default_input,
+		graph: { nodes: [{ width: 48, height: 28 }, { width: 80, height: 40 }, { width: 64, height: 34 }], edges: List.repeat({ from: 0, to: 2 }, 2) },
+		positions: [{ x: 24, y: 69 }, { x: 108, y: 69 }, { x: 150, y: 133 }],
+	}
+	match Route.layout(input, Route.default_settings) {
+		Ok(result) => match result.layout.routes {
+			[Polyline([_, a, _, _]), Polyline([_, b, _, _])] => b.x >= 56 and a.x > b.x and a.x <= 60
+			_ => False
+		}
+		Err(_) => False
+	}
+}
+
+## A wider node beside the destination blocks the first centered track.
+## All three leftward routes must move together to preserve their spacing.
+expect {
+	input = {
+		..Route.default_input,
+		graph: { nodes: [{ width: 48, height: 34 }, { width: 80, height: 40 }, { width: 48, height: 24 }], edges: List.repeat({ from: 0, to: 2 }, 3) },
+		positions: [{ x: 444, y: 78 }, { x: 348, y: 78 }, { x: 348, y: 139 }],
+	}
+	match Route.layout(input, Route.default_settings) {
+		Ok(result) => match result.layout.routes {
+			[Polyline([_, a, _, _]), Polyline([_, b, _, _]), Polyline([_, c, _, _])] => a.x > 396 and b.x - a.x == Route.default_settings.edge_gap and c.x - b.x == Route.default_settings.edge_gap
+			_ => False
 		}
 		Err(_) => False
 	}
