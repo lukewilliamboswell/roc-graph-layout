@@ -1442,35 +1442,66 @@ last 77 shared segment pairs. Visible crossings rose from 1,018 to 1,088,
 exactly one per inverted pair. Each of the 71 exchanged pairs added two
 bends without increasing path length.
 
-Reusing tracks changed 237 sparse drawings relative to `ccc7e41`.
-The smallest gap between turns whose spans meet increased in 231
+Reusing tracks changed 240 sparse drawings relative to `ccc7e41`.
+The smallest gap between turns whose spans meet increased in 234
 drawings and stayed the same in the rest. Parallel pairs less than
-three units apart for at least two units fell from 603 to 448.
-Sixty-three drawings had fewer close pairs and 19 had more. For
+three units apart for at least two units fell from 603 to 441.
+Sixty-five drawings had fewer close pairs and 19 had more. For
 example, drawing 904 gained two close pairs even though its smallest
 gap doubled from 1.33 to 2.67 units. Approaches of at most 12 units
-rose from 1,879 to 1,884. Ports, crossings, bends and total length
+rose from 1,879 to 1,885. Ports, crossings, bends and total length
 stayed fixed. All 4,096 default Routing v1 drawings matched byte
 for byte.
 
+Three sparse drawings needed interleaved directions to gain space.
+In drawings 584, 901 and 1718 the smallest gaps grew from 1.14 to
+1.33, 2.4 to 4 and 1.33 to 2 units respectively. Placing turns at
+their earliest feasible positions left 444 close pairs across the
+corpus, including two new ones in drawing 584. Centering each turn
+between its earliest and latest positions avoided both new pairs.
+
 The [channel workloads](package/bench_channel.roc) measure ordering and
 placement after fixing the ports. On Apple Silicon with Roc nightly
-`2026-12-13-baadc6a`, all ten series passed the linear instruction
+`2026-12-13-baadc6a`, all eleven series passed the linear instruction
 check from 384 to 12,288 turns. Resolving the remaining dependencies
 can still take O(k log k) work in the worst case.
 
 | Largest input | Time | Instructions (M) | Allocations | Requested (MiB) | Peak (MiB) |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Separate triples | 2.21 ms | 39.69 | 61,500 | 5.8 | 1.8 |
-| Triples joined by one enclosing span | 1.66 ms | 25.33 | 12,300 | 5.1 | 2.5 |
-| Interleaved spans | 2.40 ms | 30.95 | 12,300 | 5.1 | 2.5 |
-| Exchanged pairs | 1.02 ms | 18.38 | 18,400 | 3.3 | 2.0 |
-| Cycle through all turns | 1.29 ms | 21.32 | 12,300 | 5.9 | 2.5 |
-| Dense control with no blocked pair | 566 µs | 9.65 | 12,300 | 2.6 | 1.5 |
-| Chain of touching spans | 904 µs | 14.08 | 12,300 | 3.6 | 2.0 |
-| Joined exchanges | 1.48 ms | 22.46 | 12,300 | 5.7 | 2.9 |
-| Mirrored exchanges | 1.63 ms | 24.23 | 12,300 | 6.0 | 2.9 |
-| Enclosed disjoint spans | 935 µs | 14.87 | 12,300 | 2.7 | 2.0 |
+| Separate triples | 2.22 ms | 39.95 | 61,500 | 5.8 | 1.8 |
+| Triples joined by one enclosing span | 2.30 ms | 33.93 | 12,300 | 7.1 | 2.5 |
+| Interleaved spans | 2.38 ms | 31.09 | 12,300 | 5.1 | 2.5 |
+| Exchanged pairs | 1.11 ms | 18.90 | 18,400 | 3.3 | 2.0 |
+| Cycle through all turns | 1.31 ms | 21.35 | 12,300 | 5.9 | 2.5 |
+| Dense control with no blocked pair | 581 µs | 9.86 | 12,300 | 2.6 | 1.5 |
+| Chain of touching spans | 899 µs | 14.02 | 12,300 | 3.6 | 2.0 |
+| Joined exchanges | 1.49 ms | 22.48 | 12,300 | 6.1 | 2.8 |
+| Mirrored exchanges | 1.66 ms | 24.30 | 12,300 | 6.4 | 2.8 |
+| Enclosed disjoint spans | 936 µs | 14.82 | 12,300 | 2.7 | 2.0 |
+| Enclosed pairs with mixed directions | 1.57 ms | 23.80 | 12,300 | 4.5 | 2.3 |
+
+In `channel mixed`, 12,288 inner turns and one enclosing turn need
+only two gaps. The fixed order now fits the requested six units
+instead of dividing 64 units among 12,288 gaps. On `ece48ca` the
+same input took 921 µs, 14.93 million instructions, 12,300 allocations,
+2.6 MiB requested and 1.8 MiB peak. Joined triples also pay for the
+extra passes, up from 1.66 ms and 5.1 MiB requested. The dense
+control bypasses compaction and took 565 µs before the change.
+
+The public `route-elbow-mixed` fixture alternates ties between high
+and low rows. After timing, check every port, the crossing count and
+the requested gap within each pair. Rotating the input gave identical
+allocation counters and took 85.18 ms at 8,000 edges. The separate
+control took 85.85 ms at that size. Times are medians of three
+optimized runs after one warmup.
+
+| Mixed edges | Time | Allocations | Reallocations | Requested (MiB) | Peak (MiB) |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 500 | 4.20 ms | 3,088 | 1,086 | 2.05 | 0.75 |
+| 1,000 | 9.59 ms | 6,088 | 2,100 | 4.29 | 1.62 |
+| 2,000 | 20.41 ms | 12,088 | 4,111 | 8.38 | 3.26 |
+| 4,000 | 41.98 ms | 24,088 | 8,123 | 16.64 | 6.67 |
+| 8,000 | 85.04 ms | 48,088 | 16,134 | 32.87 | 13.54 |
 
 On `ccc7e41`, joined and mirrored exchanges took 1.42 and 1.52 ms.
 Enclosed disjoint spans took 866 µs with 2.3 MiB requested and

@@ -15,6 +15,7 @@ target = Fuzz.target_with({
 		Fuzz.example({ name: "mixed turns across one channel", revision: "1", make: || [12, 6, 5, 2, 1, 7, 4, 3, 0] }),
 		Fuzz.example({ name: "six turning edges with two aligned rows", revision: "1", make: || [13, 2, 9, 3, 1, 10, 4, 1, 7, 6, 5, 8, 10] }),
 		Fuzz.example({ name: "six turns in a dependency cycle", revision: "1", make: || [13, 0, 1, 3, 5, 7, 9, 2, 4, 6, 8, 9, 0] }),
+		Fuzz.example({ name: "shared rows forcing interleaved turns", revision: "1", make: || [13, 3, 2, 5, 6, 0, 1, 3, 7, 5, 8] }),
 		Fuzz.example({ name: "disjoint exchanges under an enclosing turn", revision: "1", make: || [13, 0, 1, 5, 7, 11, 12, 5, 1, 11, 7] }),
 		Fuzz.example({ name: "nested turns with aligned ports", revision: "1", make: || [13, 0, 1, 2, 3, 2, 0] }),
 		Fuzz.example({ name: "short and long connections along a row", revision: "1", make: || [16, 0, 0] }),
@@ -811,7 +812,7 @@ has_order = |paths| {
 	True
 }
 
-Span : { x : F64, low : F64, high : F64, split : Bool }
+Span : { x : F64, low : F64, high : F64 }
 
 # Build the full set of ordering constraints from the finished drawing.
 # Every overlapping pair must stay in left-to-right order. A chain of
@@ -823,7 +824,7 @@ check_spacing = |routes, requested| {
 		pts = points_of(route)
 		for (a, b) in segments(pts) {
 			if a.x == b.x {
-				$spans = $spans.append({ x: a.x, low: a.y.min(b.y), high: a.y.max(b.y), split: pts.len() == 6 })
+				$spans = $spans.append({ x: a.x, low: a.y.min(b.y), high: a.y.max(b.y) })
 			}
 		}
 	}
@@ -835,14 +836,12 @@ check_spacing = |routes, requested| {
 	while $start < by_row.len() {
 		var $end = $start
 		var $high = (by_row.get($start) ?? crash "missing first span").high
-		var $split = False
 		while $end < by_row.len() {
 			span = by_row.get($end) ?? crash "missing span"
 			if span.low > $high {
 				break
 			}
 			$high = $high.max(span.high)
-			$split = $split or span.split
 			$end = $end + 1
 		}
 		if $end > $start + 1 {
@@ -850,13 +849,9 @@ check_spacing = |routes, requested| {
 			var $prior = []
 			var $longest = 0.U64
 			var $gap = F64.highest
-			var $low_tie = False
-			var $high_tie = False
 			for span in group {
 				var $length = 1.U64
 				for (other, length) in $prior {
-					$low_tie = $low_tie or span.low == other.low
-					$high_tie = $high_tie or span.high == other.high
 					if span.low <= other.high and other.low <= span.high {
 						$length = $length.max(length + 1)
 						$gap = $gap.min(span.x - other.x)
@@ -865,12 +860,8 @@ check_spacing = |routes, requested| {
 				$prior = $prior.append((span, $length))
 				$longest = $longest.max($length)
 			}
-			# With ties at both ends, some two-bend solutions must
-			# interleave directions. The sweep only covers two runs.
-			if $split or !$low_tie or !$high_tie {
-				if $longest < 2 or $gap + 1e-10 < requested.min(64 / ($longest - 1).to_f64()) {
-					crash "turns missed their spacing bound"
-				}
+			if $longest < 2 or $gap + 1e-10 < requested.min(64 / ($longest - 1).to_f64()) {
+				crash "turns missed their spacing bound"
 			}
 		}
 		$start = $end
@@ -982,6 +973,14 @@ expect {
 		and check_turns([5, 2, 4], [0, 1, 3]) == Solved
 		and check_turns([0, 1, 4, 6], [8, 2, 1, 7]) == Solved
 }
+
+## The first pair shares a high row, the second a low row. Both
+## pairs fit on two tracks, with a third for the enclosing turn.
+expect check_turns([3, 2, 5, 6, 0], [1, 3, 7, 5, 8]) == Solved
+
+## Two separated triples require the exact dependency order. Neither
+## triple should consume the other's tracks.
+expect check_turns([0, 1, 2, 4, 5, 6, -1], [3, 2, 0, 7, 6, 4, 8]) == Solved
 
 ## An enclosing turn joins disjoint exchanges in a narrow opening.
 ## Reversing the gaps between rows changes which direction splits.

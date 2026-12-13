@@ -453,34 +453,47 @@ RouteCases := [].{
 		}
 	}
 
-	## The middle spans either nest, overlap in source order, or stay
-	## separate. Rotate each drawing to exercise the other axis.
+	## Rotate each drawing to exercise the other axis. In the narrow
+	## channel, alternate which port row the two turns of a pair share.
 	elbows : Str, U64 -> Route.Input
 	elbows = |kind, n| {
 		rotated = kind.ends_with("_rotated")
+		mixed = kind == "mixed" or kind == "mixed_rotated"
+		distance = if (mixed) 92.F64 else 50000
 		ids = List.repeat({}, n).map_with_index(|_, i| i)
 		last = n.to_f64() * 40
 		positions = ids.join_map(
 			|i| {
-				x = i.to_f64() * 40
-				target = match kind {
-					"nested" | "nested_rotated" => last * 2 - x
-					"shifted" | "shifted_rotated" => last + x
-					"separate" | "separate_rotated" => x + 20
-					"exchange" | "exchange_rotated" => if (i % 2 == 0) x + 40 else x - 40
-					# In each triple the first turn encloses the other two.
-					# The middle path has to follow both other turns.
-					"aligned" | "aligned_rotated" => match i % 3 {
-						0 => x + 100
-						1 => x + 40
-						_ => x - 80
+				(x, target) = if mixed {
+					base = (i // 2).to_f64() * 120
+					if (i + 1 == n) (-40.F64, 2 * last) else match i % 4 {
+						0 => (base + 80, base)
+						1 => (base + 40, base + 80)
+						2 => (base, base + 80)
+						_ => (base + 40, base)
 					}
-					_ => crash "unknown elbow fixture"
+				} else {
+					row = i.to_f64() * 40
+					end = match kind {
+						"nested" | "nested_rotated" => last * 2 - row
+						"shifted" | "shifted_rotated" => last + row
+						"separate" | "separate_rotated" => row + 20
+						"exchange" | "exchange_rotated" => if (i % 2 == 0) row + 40 else row - 40
+						# In each triple the first turn encloses the other two.
+						# The middle path has to follow both other turns.
+						"aligned" | "aligned_rotated" => match i % 3 {
+							0 => row + 100
+							1 => row + 40
+							_ => row - 80
+						}
+						_ => crash "unknown elbow fixture"
+					}
+					(row, end)
 				}
 				if rotated {
-					[Geom.point(0, x), Geom.point(50000, target)]
+					[Geom.point(0, x), Geom.point(distance, target)]
 				} else {
-					[Geom.point(x, 0), Geom.point(target, 50000)]
+					[Geom.point(x, 0), Geom.point(target, distance)]
 				}
 			},
 		)
@@ -518,12 +531,17 @@ RouteCases := [].{
 		# spans preserve every pair. A shared track can hide a crossing.
 		n = routes.len()
 		exchanged = kind.starts_with("exchange")
+		mixed = kind.starts_with("mixed")
 		expected = if exchanged {
 			# Each swap needs one crossing and one extra pair of bends.
 			if Metrics.bends(routes) != 2 * n + 2 * (n // 2) {
 				crash "swapped ports need one dogleg per pair"
 			}
 			n // 2
+		} else if mixed and n > 0 {
+			# The last turn encloses all others. Each complete pair
+			# contributes one more inverted pair of ports.
+			n - 1 + (n - 1) // 2
 		} else if kind.starts_with("aligned") {
 			# All pairs within a triple are inverted. The last group
 			# contributes one crossing if it contains two turns.
@@ -548,10 +566,14 @@ RouteCases := [].{
 				Ok(Polyline(ps)) if ps.len() == 4 or (exchanged and ps.len() == 6) => ps
 				_ => crash "expected an elbow at each end of the middle span"
 			}
-			if kind.starts_with("shifted") {
+			if mixed or kind.starts_with("shifted") {
 				turn = points.get(1) ?? crash "missing turn"
 				track = if (kind.ends_with("_rotated")) turn.x else turn.y
-				if track >= $previous {
+				if mixed {
+					if i % 2 == 1 and i + 1 < n and (track - $previous).abs() < RouteCases.elbow_settings.edge_gap {
+						crash "paired turns lost the requested gap"
+					}
+				} else if track >= $previous {
 					crash "overlapping spans require strictly ordered tracks"
 				}
 				$previous = track
@@ -925,8 +947,8 @@ expect {
 }
 
 expect {
-	for kind in ["nested", "shifted", "separate", "nested_rotated", "shifted_rotated", "separate_rotated"] {
-		input = RouteCases.elbows(kind, 8)
+	for kind in ["nested", "shifted", "separate", "nested_rotated", "shifted_rotated", "separate_rotated", "mixed", "mixed_rotated"] {
+		input = RouteCases.elbows(kind, 16)
 		match Route.layout(input, RouteCases.elbow_settings) {
 			Ok(value) => RouteCases.check_elbows(kind, input, value.layout.routes)
 			Err(_) => crash "invalid elbow fixture"

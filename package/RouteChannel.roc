@@ -1,5 +1,6 @@
 import Geom
 import RouteSort
+import RouteTracks
 
 ## Fit ordered turns in an opening. The caller checks the complete
 ## path from each actual port against the obstacles.
@@ -97,7 +98,8 @@ RouteChannel :: {}.{
 			count = $end - $start
 			# A common row forces distinct tracks. Otherwise try
 			# reusing tracks when the requested spacing does not fit.
-			choice = if count > 1 and $min_high < at($end - 1).low and gap > width / (count - 1).to_f64() {
+			crowded = count > 1 and $min_high < at($end - 1).low and gap > width / (count - 1).to_f64()
+			choice = if crowded {
 				run_order(shifts, at, $start, $end)
 			} else Merge
 			match choice {
@@ -111,12 +113,14 @@ RouteChannel :: {}.{
 					}
 				}
 				Merge => {
+					var $ordered = []
 					var $front = $start
 					var $back = $end
 					var $previous = 0 - F64.highest
 					# The first blocked rank starts a suffix in exact dependency
 					# order. The emitted prefix already obeys every requirement.
 					var $tail = []
+					var $pending = []
 					var $offset = count
 					for rank in 0..<count {
 						while $front < $end and at($front).direction == Increasing {
@@ -125,14 +129,15 @@ RouteChannel :: {}.{
 						while $back > $start and at($back - 1).direction == Decreasing {
 							$back = $back - 1
 						}
-						edge = if rank >= $offset {
-							$tail.get(rank - $offset) ?? crash "missing resolved turn"
+						next_turn = if rank >= $offset {
+							index = $tail.get(rank - $offset) ?? crash "missing resolved rank"
+							$pending.get(index) ?? crash "missing resolved turn"
 						} else if $front < $end and ($done.get(dependency($front)) ?? False) {
 							$front = $front + 1
-							at($front - 1).edge
+							at($front - 1)
 						} else if $back > $start and ($done.get(dependency($back - 1)) ?? False) {
 							$back = $back - 1
-							at($back).edge
+							at($back)
 						} else {
 							var $remaining = List.with_capacity(count - rank)
 							for i in $start..<$end {
@@ -157,28 +162,48 @@ RouteChannel :: {}.{
 										}
 									}
 								}
-								Ordered(edges) => {
-									$tail = edges
+								Ordered(tail) => {
+									$tail = tail
+									$pending = $remaining
 									$offset = rank
-									edges.first() ?? crash "empty resolved order"
+									$pending.get(tail.first() ?? crash "empty resolved order") ?? crash "missing first turn"
 								}
 							}
 						}
-						x = if (count == 1) center else center + RouteChannel.track(width, gap, { rank, count }).offset
-						# Rounding must not merge adjacent tracks or move a turn past the opening.
-						if !(x > $previous and x >= opening.low and x <= opening.high) {
-							return General
-						}
-						$previous = x
+						edge = next_turn.edge
 						$done = $done.set(edge, True) ?? []
-						moved = match routes.get(edge) {
-							Ok(Polyline([a, b, c, d])) => {
-								slide = |p| if (horizontal) { ..p, x } else { ..p, y: x }
-								Polyline([a, slide(b), slide(c), d])
+						if crowded {
+							if rank == 0 {
+								$ordered = List.with_capacity(count)
 							}
-							_ => crash "missing two-bend route"
+							$ordered = $ordered.append(next_turn)
+						} else {
+							x = if (count == 1) center else center + RouteChannel.track(width, gap, { rank, count }).offset
+							# Rounding must not merge adjacent tracks or move a turn past the opening.
+							if !(x > $previous and x >= opening.low and x <= opening.high) {
+								return General
+							}
+							$previous = x
+							moved = match routes.get(edge) {
+								Ok(Polyline([a, b, c, d])) => {
+									slide = |p| if (horizontal) { ..p, x } else { ..p, y: x }
+									Polyline([a, slide(b), slide(c), d])
+								}
+								_ => crash "missing two-bend route"
+							}
+							$out = $out.set(edge, moved) ?? []
 						}
-						$out = $out.set(edge, moved) ?? []
+					}
+					# A cycle placed the whole component, leaving only
+					# a partial order here. Otherwise assign all ranks.
+					if $ordered.len() == count {
+						plan = RouteTracks.compact($ordered.map(|item| item.low), $ordered.map(|item| item.high))
+						match place_tracks($out, { turns: $ordered, shifts: [], horizontal, opening, gap }, plan.count, Ordered(plan.half_steps)) {
+							General => return General
+							Placed(paths) => {
+								$out = paths
+							}
+						}
 					}
 				}
 			}
@@ -394,17 +419,25 @@ doglegs = |routes, group| {
 # A connected group of at least two turns needs at least two tracks.
 # Two turns always intersect and can reach this phase only on a cycle.
 place_runs : List(Geom.Route), Group, RouteChannel.Direction -> [Placed(List(Geom.Route)), General]
-place_runs = |routes, { turns, shifts, horizontal, opening, gap }, last_direction| {
-	center = opening.low / 2 + opening.high / 2
-	width = opening.high - opening.low
+place_runs = |routes, group, last_direction| {
+	turns = group.turns
 	# Two mutually blocked turns form a chain of three spans.
 	# They cannot reuse any track, so no sweep is needed.
 	(count, plan) = if turns.len() == 2 {
-		(3.U64, Exchange)
+		(3.U64, Exchange(last_direction))
 	} else {
-		swept = compact(turns, shifts, last_direction)
-		(swept.count, Swept(swept.depths))
+		swept = compact(turns, group.shifts, last_direction)
+		(swept.count, Swept(last_direction, swept.depths))
 	}
+	place_tracks(routes, group, count, plan)
+}
+
+Plan : [Exchange(RouteChannel.Direction), Swept(RouteChannel.Direction, List(U64)), Ordered(List(U64))]
+
+place_tracks : List(Geom.Route), Group, U64, Plan -> [Placed(List(Geom.Route)), General]
+place_tracks = |routes, { turns, shifts, horizontal, opening, gap }, count, plan| {
+	center = opening.low / 2 + opening.high / 2
+	width = opening.high - opening.low
 	track = |rank| center + RouteChannel.track(width, gap, { rank, count }).offset
 	first = track(0)
 	if !(first >= opening.low and first < opening.high) {
@@ -421,15 +454,30 @@ place_runs = |routes, { turns, shifts, horizontal, opening, gap }, last_directio
 	var $out = routes
 	for i in 0..<turns.len() {
 		turn = turns.get(i) ?? crash "missing channel turn"
-		rank = match plan {
-			Exchange => if (turn.direction == last_direction) 2 else 1
-			Swept(depths) => {
+		x = match plan {
+			Ordered(half_steps) => {
+				steps = half_steps.get(i) ?? crash "missing track position"
+				lower = track(steps // 2)
+				if steps % 2 == 0 {
+					lower
+				} else {
+					upper = track(steps // 2 + 1)
+					mid = lower / 2 + upper / 2
+					# Stay in [lower, upper) even if the midpoint rounds
+					# up. A turn one full step later then stays distinct.
+					if (mid >= lower and mid < upper) mid else lower
+				}
+			}
+			Exchange(last_direction) => track(if (turn.direction == last_direction) 2 else 1)
+			Swept(last_direction, depths) => {
 				level = depths.get(i) ?? crash "missing turn depth"
-				if (turn.direction == last_direction) count - level else level - 1
+				track(if (turn.direction == last_direction) count - level else level - 1)
 			}
 		}
-		x = track(rank)
-		step = if (!shifts.is_empty() and turn.direction == last_direction) (shifts.get(turn.edge) ?? crash "missing port shift") else Stay
+		step = match plan {
+			Ordered(_) => Stay
+			Exchange(last_direction) | Swept(last_direction, _) => if (!shifts.is_empty() and turn.direction == last_direction) (shifts.get(turn.edge) ?? crash "missing port shift") else Stay
+		}
 		moved = match $out.get(turn.edge) {
 			Ok(Polyline([a, b, c, d])) => {
 				slide = |p| if (horizontal) { ..p, x } else { ..p, y: x }
@@ -561,7 +609,7 @@ resolve = |turns| {
 				} else {
 					$stack = $stack.drop_last(1)
 					$state = $state.set(i, Done) ?? []
-					$order = $order.append((turns.get(i) ?? crash "missing ordered turn").edge)
+					$order = $order.append(i)
 					var $slot = base + span.start
 					$tree = $tree.set($slot, empty) ?? []
 					while $slot > 1 {

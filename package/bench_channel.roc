@@ -7,9 +7,9 @@ import RouteChannel
 import Geom
 
 ## Measure track assignment with fixed ports, independently of path finding.
-target = Star.suite([channel(Separate), channel(Connected), channel(Dense), channel(Exchanged), channel(Chain), channel(Interleaved), channel(Cycle), channel(Joined), channel(Mirrored), channel(Enclosed)])
+target = Star.suite([channel(Separate), channel(Connected), channel(Dense), channel(Exchanged), channel(Chain), channel(Interleaved), channel(Cycle), channel(Joined), channel(Mirrored), channel(Enclosed), channel(Mixed)])
 
-Shape : [Separate, Connected, Dense, Exchanged, Chain, Interleaved, Cycle, Joined, Mirrored, Enclosed]
+Shape : [Separate, Connected, Dense, Exchanged, Chain, Interleaved, Cycle, Joined, Mirrored, Enclosed, Mixed]
 
 channel : Shape -> Target
 channel = |shape| Bench.workload({
@@ -24,11 +24,12 @@ channel = |shape| Bench.workload({
 		Joined => "channel joined"
 		Mirrored => "channel mirrored"
 		Enclosed => "channel enclosed"
+		Mixed => "channel mixed"
 	},
 	max_growth: Linear,
 	cases: [384.U64, 768, 1536, 3072, 6144, 12288],
 	setup: |n| {
-		count = if (shape == Enclosed or shape == Connected or shape == Joined or shape == Mirrored) n + 1 else n
+		count = if (shape == Mixed or shape == Enclosed or shape == Connected or shape == Joined or shape == Mirrored) n + 1 else n
 		pairs = List.repeat({}, count).map_with_index(
 			|_, i| {
 				base = (i // 3).to_f64() * 4
@@ -54,6 +55,16 @@ channel = |shape| Bench.workload({
 					}
 					# All inner spans fit on one track, with no shifts.
 					Enclosed => if (i == n) (-1.F64, 2 * n.to_f64()) else (2 * s, 2 * s + 1)
+					# A tie at each end forces the directions to interleave.
+					# The long turn joins otherwise disjoint pairs.
+					Mixed => {
+						a = (i // 2).to_f64() * 4
+						if (i == n) (-1.F64, 3 * n.to_f64()) else if i < n // 2 {
+							if (i % 2 == 0) (a + 2, a) else (a + 1, a + 2)
+						} else {
+							if (i % 2 == 0) (a, a + 2) else (a + 1, a)
+						}
+					}
 					Exchanged => (s, if (i % 2 == 0) s + 1 else s - 1)
 					Dense => (s, s + n.to_f64())
 					Chain => (s, s + 1)

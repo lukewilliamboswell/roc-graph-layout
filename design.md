@@ -599,12 +599,35 @@ its own side preserves every required gap. Each span enters and leaves
 a stack at most once, so the sweep takes linear time and space after
 sorting.
 
-Use the sweep for groups with split turns and for crowded two-bend
-groups that allow either direction to go entirely first. A row common
-to every turn already forces distinct tracks. When a two-bend order
-must interleave the directions, the router keeps separate tracks.
-The spacing bound fixes the chosen order of overlapping spans. A
-different order can change both the bound and the number of close pairs.
+Use the two stacks for split turns and for crowded two-bend groups
+that allow one direction to go entirely first. A row common to every
+turn already forces distinct tracks.
+
+When the directions must interleave, [RouteTracks](package/RouteTracks.roc)
+solves the same constraints in the chosen turn order. Give each turn
+the earliest position allowed by the turns before it. In units of one
+gap, this is zero for an independent turn or one plus the greatest
+position of any earlier turn it meets. A chain ending at that turn
+requires at least this much room, so the greatest position over all
+turns gives the minimum width in gaps.
+
+Keep the greatest depth at each row as runs of constant depth. Sort
+endpoints together, putting starts before ends on ties so a shared
+endpoint counts as an overlap. Read the maximum over the runs a turn
+covers, then replace that range with the new depth. Each turn adds
+at most two boundaries and each boundary can be erased only once.
+[SlotSet](package/SlotSet.roc) finds the next boundary in at most
+eleven levels of 64-bit words. Each pass takes linear time and space
+after sorting, even when every pair of turns overlaps.
+
+Read the order backwards to find the latest positions within that
+width. The average of the earliest and latest positions preserves
+every separation inequality, since both assignments satisfy it.
+This centers turns with room to move. The largest uniform gap is
+the opening width divided by the required number of gaps, capped
+at the requested spacing. The bound fixes the order of overlapping
+spans. Another order can change both the bound and the number of
+close pairs.
 
 #### Facing ports that extend past each other
 
