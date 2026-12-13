@@ -290,11 +290,17 @@ MetricsInternals :: {}.{
 			},
 		)
 		finishes = RouteSort.by(n, |i, j| at(i).right < at(j).right)
+		Count(MetricsInternals.inversions(starts, finishes, |i| at(i).right))
+	}
+
+	inversions : List(U64), List(U64), (U64 -> F64) -> U64
+	inversions = |starts, finishes, height| {
+		n = starts.len()
 		var $ranks = List.repeat(0.U64, n)
 		var $rank = 0.U64
 		var $previous = 0.F64
 		for i in finishes {
-			y = at(i).right
+			y = height(i)
 			if y != $previous {
 				$rank = $rank + 1
 			}
@@ -310,7 +316,7 @@ MetricsInternals :: {}.{
 			$counts = PrefixCounts.add($counts, rank, 1)
 			$seen = $seen + 1
 		}
-		Count($total)
+		$total
 	}
 
 	# Keep the orientation test for extreme coordinates. In this range
@@ -783,6 +789,70 @@ MetricsInternals :: {}.{
 		Count($total)
 	}
 
+	# Rows can still determine the crossing count when different node
+	# widths stagger the ports. Trim each line to the common strip.
+	# Adjacent lines must stay on opposite sides of their midpoint
+	# height throughout the trimmed part. Checking the inner edge is
+	# enough by linearity. This also keeps nonadjacent lines apart.
+	staggered_crossings : List(Segment), F64, F64 -> [General, Count(U64)]
+	staggered_crossings = |segments, left, right| {
+		if left >= right {
+			return General
+		}
+		var $previous = (segments.first() ?? crash "nonempty strip").route
+		for s in segments.drop_first(1) {
+			if s.route == $previous {
+				return General
+			}
+			$previous = s.route
+		}
+		forward = |s| {
+			if s.a.x < s.b.x {
+				s
+			} else {
+				{ route: s.route, a: s.b, b: s.a }
+			}
+		}
+		at = |i| forward(segments.get(i) ?? crash "missing strip segment")
+		separated = |order, x, height| {
+			var $prior = at(order.first() ?? crash "nonempty strip")
+			for i in order.drop_first(1) {
+				s = at(i)
+				a = height($prior)
+				b = height(s)
+				# Midpoints add at most one significant bit to the
+				# differences, so the products still fit in 53 bits.
+				p = { x, y: (a + b) * 0.5 }
+				if a >= b or MetricsInternals.orient($prior.a, $prior.b, p) <= 0 or MetricsInternals.orient(s.a, s.b, p) >= 0 {
+					return False
+				}
+				$prior = s
+			}
+			True
+		}
+		starts = RouteSort.by_value(segments.map(|s| forward(s).a.y))
+		if !separated(starts, left, |s| s.a.y) {
+			return General
+		}
+		finishes = RouteSort.by_value(segments.map(|s| forward(s).b.y))
+		if !separated(finishes, right, |s| s.b.y) {
+			return General
+		}
+		Count(MetricsInternals.inversions(starts, finishes, |i| at(i).b.y))
+	}
+
+	dense_crossings : List(Segment), RouteIndex.Bounds, F64 -> [General, Count(U64)]
+	dense_crossings = |segments, shared, span| {
+		match MetricsInternals.bundle_crossings(segments) {
+			Count(total) => return Count(total)
+			General => {}
+		}
+		match MetricsInternals.staggered_crossings(segments, shared.min_x, shared.max_x) {
+			Count(total) => Count(total)
+			General => MetricsInternals.convex_crossings(segments, span)
+		}
+	}
+
 	diagonal_crossings : List(Segment) -> [General, Count(U64)]
 	diagonal_crossings = |segments| {
 		# On a 1/256-unit grid with scaled magnitudes below 2^25, the
@@ -814,10 +884,7 @@ MetricsInternals :: {}.{
 		}
 		# No two boxes can be pruned if they all cover a common area.
 		if $exact and $shared.min_x < $shared.max_x and $shared.min_y < $shared.max_y {
-			match MetricsInternals.bundle_crossings(segments) {
-				Count(total) => return Count(total)
-				General => return MetricsInternals.convex_crossings(segments, span)
-			}
+			return MetricsInternals.dense_crossings(segments, $shared, span)
 		}
 		by_x = $extent.max_x - $extent.min_x >= $extent.max_y - $extent.min_y
 		low = |s| if by_x {
@@ -865,16 +932,29 @@ MetricsInternals :: {}.{
 			if $i == segments.len() {
 				return Count($count)
 			}
-			match MetricsInternals.bundle_crossings(segments) {
-				Count(total) => return Count(total)
-				General => {}
-			}
-			match MetricsInternals.convex_crossings(segments, span) {
+			match MetricsInternals.dense_crossings(segments, $shared, span) {
 				Count(total) => return Count(total)
 				General => {}
 			}
 		}
 		Count(MetricsInternals.range_crossings(segments.len(), at, $exact))
+	}
+
+	pair_crossings : List(Segment) -> U64
+	pair_crossings = |segments| {
+		var $total = 0.U64
+		for i in 0..<segments.len() {
+			s = segments.get(i) ?? crash "missing segment"
+			var $j = i + 1
+			while $j < segments.len() {
+				t = segments.get($j) ?? crash "missing later segment"
+				if s.route != t.route and MetricsInternals.proper_crossing(s.a, s.b, t.a, t.b) {
+					$total = $total + 1
+				}
+				$j = $j + 1
+			}
+		}
+		$total
 	}
 
 	# Index eight adjacent segments together. Each internal node
@@ -1507,19 +1587,7 @@ Metrics :: {}.{
 				General => {}
 			}
 		}
-		var $total = 0.U64
-		for i in 0..<segments.len() {
-			s = segments.get(i) ?? crash "missing segment"
-			var $j = i + 1
-			while $j < segments.len() {
-				t = segments.get($j) ?? crash "missing later segment"
-				if s.route != t.route and MetricsInternals.proper_crossing(s.a, s.b, t.a, t.b) {
-					$total = $total + 1
-				}
-				$j = $j + 1
-			}
-		}
-		$total
+		MetricsInternals.pair_crossings(segments)
 	}
 
 	## How many corners the reader's eye must follow along the edges.
@@ -1854,16 +1922,8 @@ expect {
 	)
 	path = Polyline([p(-8, -4), p(8, 4), p(8, 4), p(-8, 4), p(8, -4)])
 	routes = lines.append(path)
-	segments = MetricsInternals.flatten(routes)
-	var $expected = 0.U64
-	for a in segments {
-		for b in segments {
-			if a.route < b.route and MetricsInternals.proper_crossing(a.a, a.b, b.a, b.b) {
-				$expected = $expected + 1
-			}
-		}
-	}
-	Metrics.crossings(routes) == $expected and Metrics.crossings(routes.rev()) == $expected
+	expected = MetricsInternals.pair_crossings(MetricsInternals.flatten(routes))
+	Metrics.crossings(routes) == expected and Metrics.crossings(routes.rev()) == expected
 }
 
 ## Every ascending line meets every descending line. A final short
@@ -1882,6 +1942,30 @@ expect {
 	)
 	contact = Line(p(0.5, 0.5), p(1, 0))
 	Metrics.crossings(lines) == 24 * 24 and Metrics.crossings(lines.append(contact)) == 24 * 24
+}
+
+## Staggered ports can leave the row order intact or let two
+## lines cross before the common strip. Include reversed routes.
+expect {
+	for offset in [2.F64, 48] {
+		lines = List.repeat({}, 37).map_with_index(
+			|_, i| {
+				x = (i % 3).to_f64() * offset
+				a = Geom.point(x, i.to_f64() * 4)
+				b = Geom.point(222 - x, ((i * 17) % 37).to_f64() * 4)
+				if i % 2 == 0 {
+					Line(a, b)
+				} else {
+					Line(b, a)
+				}
+			},
+		)
+		expected = MetricsInternals.pair_crossings(MetricsInternals.flatten(lines))
+		if Metrics.crossings(lines) != expected or Metrics.crossings(lines.rev()) != expected {
+			crash "staggered crossing count changed"
+		}
+	}
+	True
 }
 
 ## No routes means no crossings.
