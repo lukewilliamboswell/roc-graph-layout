@@ -2041,31 +2041,61 @@ RouteInternals :: {}.{
 	)
 
 	route_leg : Context, View, Geom.Point, Geom.Point, Prior -> List(Geom.Point)
-	route_leg = |ctx, view, start, finish, prior| {
+	route_leg = |ctx, view, start, finish, prior| match RouteInternals.plan_leg(ctx, view, start, finish, prior) {
+		Elbow(turn) => [start, turn, finish]
+		Detour(found) => found.points
+	}
+
+	# Each elbow fits the rectangle between the stops. A detour may
+	# also depend on tracks anywhere in the windows it searched.
+	plan_leg : Context, View, Geom.Point, Geom.Point, Prior -> [Elbow(Geom.Point), Detour({ points : List(Geom.Point), window : Bounds })]
+	plan_leg = |ctx, view, start, finish, prior| {
 		settings = ctx.settings
-		hv = [start, { x: finish.x, y: start.y }, finish]
-		vh = [start, { x: start.x, y: finish.y }, finish]
-		hv_clear = RouteInternals.view_visible(ctx, view, hv)
-		vh_clear = RouteInternals.view_visible(ctx, view, vh)
+		hv = { x: finish.x, y: start.y }
+		vh = { x: start.x, y: finish.y }
+		skip = RouteInternals.skips(ctx, view)
+		clear = |turn| !RouteInternals.segment_blocked(ctx, view, start, turn, skip) and !RouteInternals.segment_blocked(ctx, view, turn, finish, skip)
+		hv_clear = clear(hv)
+		vh_clear = clear(vh)
 		if hv_clear and vh_clear {
-			if RouteInternals.path_cost(hv, prior, settings, None) <= RouteInternals.path_cost(vh, prior, settings, None) {
-				hv
+			# Keep path_cost's addition order, even with fractional penalties.
+			# A zero-length leg can touch tracks. Like path_cost, treat it
+			# as vertical when deciding whether to charge for a bend.
+			dx = (finish.x - start.x).abs()
+			dy = (finish.y - start.y).abs()
+			penalty = settings.shared_path_penalty
+			bend = if start.x == finish.x {
+				0
 			} else {
-				vh
+				settings.bend_penalty
+			}
+			cost = |first, second, a, b| first + a.to_f64() * penalty + second + bend + b.to_f64() * penalty
+			total = |turn, first, second| cost(first, second, RouteInternals.hits(start, turn, prior, settings), RouteInternals.hits(turn, finish, prior, settings))
+			counts = if penalty != 0 and start.x != finish.x and start.y != finish.y {
+				RouteIndex.direct_hits(prior.segments, { from: start, to: finish, excluded: prior.excluded })
+			} else {
+				Scan
+			}
+			horizontal = match counts {
+				Cached(h) => cost(dx, dy, h.from_y, h.to_x) <= cost(dy, dx, h.from_x, h.to_y)
+				Scan => total(hv, dx, dy) <= total(vh, dy, dx)
+			}
+			if horizontal {
+				Elbow(hv)
+			} else {
+				Elbow(vh)
 			}
 		} else if hv_clear {
-			hv
+			Elbow(hv)
 		} else if vh_clear {
-			vh
+			Elbow(vh)
 		} else {
-			searched = RouteInternals.search_path(ctx, view, start, finish, prior, Widen).points
-			if searched.is_empty() {
-				# No clear path exists (or none within the search bound): keep the
-				# leg orthogonal and direct.
-				hv
-			} else {
-				searched
+			searched = RouteInternals.search_path(ctx, view, start, finish, prior, Widen)
+			if searched.points.is_empty() {
+				# Keep the direct elbow when the search finds no clear path.
+				return Detour({ ..searched, points: [start, hv, finish] })
 			}
+			Detour(searched)
 		}
 	}
 
@@ -2132,14 +2162,24 @@ RouteInternals :: {}.{
 	}
 
 	route_through = |ctx, view, start, finish, waypoints, prior| {
-		stops = waypoints.append(finish)
-		stops.fold(
-			{ points: [start], current: start },
-			|state, stop| {
-				leg = RouteInternals.route_leg(ctx, view, state.current, stop, prior)
-				{ points: state.points.concat(leg.drop_first(1)), current: stop }
-			},
-		).points
+		var $points = List.with_capacity(2 * waypoints.len() + 3).append(start)
+		var $window = RouteIndex.segment_extent(start, finish)
+		var $current = start
+		for i in 0..=waypoints.len() {
+			stop = waypoints.get(i) ?? finish
+			match RouteInternals.plan_leg(ctx, view, $current, stop, prior) {
+				Elbow(turn) => {
+					$window = RouteIndex.enclose($window, RouteIndex.segment_extent($current, stop))
+					$points = $points.append(turn).append(stop)
+				}
+				Detour(found) => {
+					$window = RouteIndex.enclose($window, found.window)
+					$points = $points.concat(found.points.drop_first(1))
+				}
+			}
+			$current = stop
+		}
+		{ points: $points, window: $window }
 	}
 
 	port_loop : Terminal, Geom.Point, Geom.Point, F64 -> List(Geom.Point)
@@ -2281,16 +2321,16 @@ RouteInternals :: {}.{
 			af = RouteInternals.fan_point(ap, a, endpoint_fan.from, settings.edge_gap)
 			bf = RouteInternals.fan_point(bp, b, endpoint_fan.to, settings.edge_gap)
 			through = RouteInternals.route_through(ctx, body, af, bf, waypoints, prior)
-			RouteInternals.untracked(Polyline(RouteInternals.simplify_preserving([a.point, ap, af].concat(through.drop_first(1)).concat([bf, bp, b.point]), waypoints)))
+			{ route: Polyline(RouteInternals.simplify_preserving([a.point, ap, af].concat(through.points.drop_first(1)).concat([bf, bp, b.point]), waypoints)), region: Search(through.window) }
 		} else if portals.is_empty() and !guides.is_empty() {
 			ap = RouteInternals.escape_point(a, edge.from, input, settings.obstacle_gap)
 			bp = RouteInternals.escape_point(b, edge.to, input, settings.obstacle_gap)
 			af = RouteInternals.fan_point(ap, a, endpoint_fan.from, settings.edge_gap)
 			bf = RouteInternals.fan_point(bp, b, endpoint_fan.to, settings.edge_gap)
 			through = RouteInternals.route_through(ctx, body, af, bf, guides, prior)
-			candidate = RouteInternals.simplify([a.point, ap, af].concat(through.drop_first(1)).concat([bf, bp, b.point]))
+			candidate = RouteInternals.simplify([a.point, ap, af].concat(through.points.drop_first(1)).concat([bf, bp, b.point]))
 			if RouteInternals.guided_path_valid(ctx, candidate, edge, a, b) and RouteInternals.terminal_path_valid(ctx, candidate, edge, a, b) {
-				RouteInternals.untracked(Polyline(candidate))
+				{ route: Polyline(candidate), region: Search(through.window) }
 			} else {
 				RouteInternals.route_one(ctx, index, edge, parallel, endpoint_fan, prior, False, previous)
 			}
@@ -4081,4 +4121,40 @@ expect {
 		Nested(_) => Route.validate(input, settings) == [BlockedWaypoint(1)]
 		_ => False
 	}
+}
+
+## Compare each elbow with the full cost in path order. Include
+## fractional penalties and zero-length legs that touch another route.
+expect {
+	p = Geom.point
+	grid = { min_x: 0.F64, min_y: 0.F64, cell_width: 100.F64, cell_height: 100.F64, rows: 1.U64, columns: 1.U64 }
+	others = RouteIndex.set_route(RouteIndex.empty(Cells(grid), 2), 0, [p(5, 5), p(25, 5), p(25, 20)])
+	prior = { segments: others, excluded: 1.U64 }
+	settings = { ..Route.default_settings, shared_path_penalty: 0.7, bend_penalty: 0.1 }
+	input = { ..Route.default_input, graph: { nodes: List.repeat({ width: 2, height: 2 }, 2), edges: [] }, positions: [p(-100, 0), p(100, 0)] }
+	ctx = RouteInternals.prepare(input, settings)
+	view = { from: 0.U64, to: 1.U64, endpoints: True, leg: Whole }
+	stops = [p(5, 5), p(25, 5), p(5, 20), p(25, 20)]
+	stops.all(
+		|a| stops.all(
+			|b| {
+				hv = [a, p(b.x, a.y), b]
+				vh = [a, p(a.x, b.y), b]
+				cost = |path| RouteInternals.path_cost(path, prior, settings, None)
+				RouteInternals.route_leg(ctx, view, a, b, prior) == (if (cost(hv) <= cost(vh)) hv else vh)
+			},
+		),
+	)
+}
+
+## A detour between two stops may read segments well outside the
+## rectangle between the route's endpoints. Keep that search window.
+expect {
+	p = Geom.point
+	input = { ..Route.default_input, graph: { nodes: List.repeat({ width: 10, height: 10 }, 3), edges: [{ from: 0, to: 2 }] }, positions: [p(0, 0), p(100, 0), p(200, 0)] }
+	ctx = RouteInternals.prepare(input, Route.default_settings)
+	prior = { segments: RouteIndex.segments(1), excluded: 0.U64 }
+	view = { from: 0.U64, to: 2.U64, endpoints: True, leg: Whole }
+	through = RouteInternals.route_through(ctx, view, p(20, 0), p(180, 0), [p(50, 0), p(150, 0)], prior)
+	through.window.min_y < 0 and through.window.max_y > 0 and through.window.min_x <= 20 and through.window.max_x >= 180
 }

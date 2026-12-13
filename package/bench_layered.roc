@@ -57,6 +57,8 @@ target = Star.suite([
 	# Both long detours exercise the search window and its retry policy.
 	route("dense", [125, 250, 500, 1000, 1250, 1500, 2000]),
 	route("dense without refinement", doubling),
+	guided_dense(4),
+	guided_dense(0),
 	prepare("wide", doubling),
 	place("wide", doubling),
 	route("wide", large),
@@ -318,6 +320,30 @@ route = |shape, cases| Bench.workload({
 	) {
 		Ok(value) => value.layout.routes.len()
 		Err(_) => crash "invalid benchmark input"
+	},
+})
+
+## Give the router the same intermediate points as the full layered
+## drawing. Compare with the same positions without guides and with
+## refinement disabled.
+guided_dense : U64 -> Target
+guided_dense = |sweeps| Bench.workload({
+	name: if sweeps == 0 {
+		"route dense guided without refinement"
+	} else {
+		"route dense guided"
+	},
+	max_growth: Linear,
+	cases: doubling,
+	setup: |n| {
+		g = graph("dense", n)
+		placed = Layered.layout_prepared(prepared(g, straight), Layered.default_run)
+		guides = placed.layer_points.map_with_index(|points, edge| { edge, points })
+		{ ..Route.default_input, graph: input(g).graph, positions: placed.layout.positions, guides }
+	},
+	run: |i| match Route.layout(i, { ..Route.default_settings, max_sweeps: sweeps }) {
+		Ok(value) => value.layout.routes.len()
+		Err(_) => crash "invalid guided route input"
 	},
 })
 
