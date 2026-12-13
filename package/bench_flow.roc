@@ -75,6 +75,8 @@ target = Star.suite(
 		["partial", "touch", "unequal", "unbalanced", "critical", "dense", "dense bundles"].map(advancing_lanes),
 	).concat(
 		["bands", "opposing", "asymmetric", "separate", "staggered", "reversed", "shuffle branches", "shuffle bands", "shuffle opposing", "shuffle separate", "shuffle staggered"].map(mixed_lanes),
+	).concat(
+		["cycle", "interleaved", "acyclic"].map(tied_lanes),
 	).concat(["ordered", "reverse", "ties", "equal", "mixed"].map(port_positions)).append(
 		Bench.workload({
 			name: "place and route independent copies",
@@ -415,6 +417,51 @@ mixed_lanes = |kind| Bench.workload({
 	run: |segs| match LayeredFlowRoute.lane_dependencies(segs, 0.2, 4, LayeredFlowRandom.from_seed(1)) {
 		Some(done) => done.gap.deps.len()
 		None => crash "mixed port benchmark fell back to pair scoring"
+	},
+})
+
+# Each third nests its far ends. The middle third has two
+# ports at both ends. Opposing directions form a cycle whose
+# tied choices span one or more thirds of the source list.
+tied_lanes : Str -> Target
+tied_lanes = |kind| Bench.workload({
+	name: "lane dependencies tied ${kind}",
+	max_growth: Linear,
+	cases: [384.U64, 768, 1536, 3072, 6144, 12288, 24576],
+	setup: |n| LayeredFlowRoute.upto(n).map(
+		|i| {
+			x = if kind == "interleaved" {
+				157 * i % n
+			} else {
+				i
+			}
+			block = n // 3
+			y = (x // block) * block + block - 1 - x % block
+			mid = x // block == 1
+			a = (8 * x).to_f64()
+			b = (16 * n + 8 * y).to_f64()
+			low = if mid {
+				[a, a + 1]
+			} else {
+				[a]
+			}
+			high = if mid {
+				[b - 1, b]
+			} else {
+				[b]
+			}
+			LayeredFlowRoute.with_extent(
+				if mid or kind == "acyclic" {
+					{ ..LayeredFlowRoute.no_segment, incoming: high, outgoing: low }
+				} else {
+					{ ..LayeredFlowRoute.no_segment, incoming: low, outgoing: high }
+				},
+			)
+		},
+	),
+	run: |segs| match LayeredFlowRoute.lane_dependencies(segs, 0.2, 4, LayeredFlowRandom.from_seed(1)) {
+		Some(done) => done.gap.deps.len()
+		None => crash "tied port benchmark fell back to pair scoring"
 	},
 })
 

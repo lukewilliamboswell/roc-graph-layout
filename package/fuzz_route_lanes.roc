@@ -158,8 +158,34 @@ check_port_groups = |bytes| {
 		4.F64
 	}
 	seed = LayeredFlowRandom.from_seed(byte(41).to_i64_wrap() - 127)
+	check_dependencies(segs, threshold, seed, mode >= 14)
+	if byte(1) % 8 == 0 {
+		# Three runs form a weighted cycle. Within each run all
+		# active members tie, including after a random removal.
+		block = 2 + byte(0) % 6
+		count = 3 * block
+		tied = RouteSort.by(count, |i, j| byte(2 + i) < byte(2 + j)).map(
+			|i| {
+				a = (8 * i).to_f64()
+				b = (16 * count + 8 * ((i // block) * block + block - 1 - i % block)).to_f64()
+				LayeredFlowRoute.with_extent(
+					if i // block == 1 {
+						{ ..LayeredFlowRoute.no_segment, incoming: [b - 1, b], outgoing: [a, a + 1] }
+					} else {
+						{ ..LayeredFlowRoute.no_segment, incoming: [a], outgoing: [b] }
+					},
+				)
+			},
+		)
+		check_dependencies(tied, 4, seed, True)
+	}
+	{}
+}
+
+check_dependencies : List(LayeredFlowRoute.Segment), F64, LayeredFlowRandom.Random, Bool -> {}
+check_dependencies = |segs, threshold, seed, require_order| {
 	match LayeredFlowRoute.lane_dependencies(segs, 0.2, threshold, seed) {
-		None if mode >= 14 => crash "separated port groups fell back to pair scoring"
+		None if require_order => crash "separated port groups fell back to pair scoring"
 		None => {}
 		Some(done) => {
 			full = LayeredFlowRoute.dependencies(segs, 0.2, threshold).gap
@@ -216,6 +242,7 @@ test! = |bytes| {
 
 target = Fuzz.target_with!({
 	examples: [
+		Fuzz.example({ name: "interleaved tied cycle choices", revision: "1", make: || [3, 8, 5, 14, 9, 2, 13, 1, 8, 6, 7, 0, 3, 10, 12, 4, 11] }),
 		Fuzz.example({ name: "mixed directions with shuffled far ends", revision: "1", make: || [8, 15, 0, 1, 2, 3, 4, 5, 0, 3, 2, 1, 2].concat(List.repeat(0, 13)).concat([2, 1, 0, 0, 1, 2]).concat(List.repeat(0, 10)).concat([3, 7, 2, 9, 1, 5, 0, 6, 4, 10, 8]) }),
 		Fuzz.example({ name: "opposing mixed port counts", revision: "1", make: || [5, 12, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 1, 0, 1, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 1] }),
 		Fuzz.example({ name: "crowded groups on both sides", revision: "1", make: || [5, 0] }),

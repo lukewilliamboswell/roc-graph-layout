@@ -96,10 +96,196 @@ LayeredFlowScores :: {}.{
 		tree.len()
 	}
 
+	# In a run of balanced lanes with consecutive, reversed end
+	# ranks, members of one band tie each other and agree against
+	# every outsider. Keep one score per such group. Bound the
+	# group count so that even the full table of counts by source
+	# index stays linear in the number of lanes.
+	tied_runs : Lanes, LayeredFlowRandom.Random -> [Some({ lanes : List(U64), random : LayeredFlowRandom.Random }), None]
+	tied_runs = |data, seed| {
+		{ order, classes, ids, base, ranks, .. } = data
+		n = order.len()
+		rank = |i| ranks.get(i) ?? crash "missing end"
+		kind = |i| ids.get(i) ?? crash "missing band"
+		band = |i| classes.get(kind(i)) ?? crash "missing port count"
+		var $groups = []
+		var $runs = []
+		var $classes = []
+		var $start = 0.U64
+		for i in 0..<n {
+			c = band(i)
+			if c.low != c.high {
+				return None
+			}
+			if i > 0 and rank(i) + 1 != rank(i - 1) {
+				$start = $classes.len()
+			}
+			var $group = $start
+			while $group < $classes.len() and $classes.get($group) != Ok(kind(i)) {
+				$group = $group + 1
+			}
+			if $group == $classes.len() {
+				if $group >= 8 {
+					return None
+				}
+				$classes = $classes.append(kind(i))
+				$runs = $runs.append(i)
+			}
+			$groups = $groups.append($group)
+		}
+		width = $runs.len()
+		if width >= n {
+			return None
+		}
+		# Every pair in different runs either advances together
+		# or nests. Within a run all pairs have zero net weight.
+		runs = $runs
+		at = |k| runs.get(k) ?? crash "missing representative"
+		var $weights = List.with_capacity(width * width)
+		for g in 0..<width {
+			for h in 0..<width {
+				a = at(g)
+				b = at(h)
+				w = band(a).low + band(b).low
+				$weights = $weights.append(
+					if g < h and rank(a) < rank(b) {
+						w
+					} else if g > h and rank(a) > rank(b) {
+						0 - w
+					} else {
+						0
+					},
+				)
+			}
+		}
+		weights = $weights
+		weight = |i, j| weights.get(i * width + j) ?? crash "missing group weight"
+		# Associate every live source index with its group. Each
+		# subtree counts members of each group separately, so a
+		# draw can include interleaved members of several groups.
+		index = |i| order.get(i) ?? crash "missing lane"
+		source = RouteSort.by(n, |i, j| index(i) < index(j))
+		groups = $groups
+		member = |i| groups.get(source.get(i) ?? crash "missing source") ?? crash "missing group"
+		var $tree = List.repeat(0.U64, 2 * base * width)
+		for i in 0..<n {
+			$tree = $tree.set((base + i) * width + member(i), 1) ?? []
+		}
+		for k in 1..<base {
+			row = (base - k) * width
+			for g in 0..<width {
+				$tree = $tree.set(row + g, ($tree.get(2 * row + g) ?? 0) + ($tree.get(2 * row + width + g) ?? 0)) ?? []
+			}
+		}
+		bit = |g| (1.U64).shl_wrap(g.to_u8_wrap())
+		var $queued = 0.U64
+		var $sinks = []
+		var $sources = []
+		var $sink_head = 0.U64
+		var $source_head = 0.U64
+		var $random = seed
+		var $changed = True
+		for _ in 0..<n {
+			# Only the last deletion from a group can create
+			# new sinks or sources. Enqueue these in input order.
+			var $winners = 0.U64
+			var $choices = 0.U64
+			if $changed or ($sink_head == $sinks.len() and $source_head == $sources.len()) {
+				var $best = I64.lowest
+				var $to_sink = 0.U64
+				var $to_source = 0.U64
+				for g in 0..<width {
+					count = $tree.get(width + g) ?? 0
+					if count > 0 and $queued.bitwise_and(bit(g)) == 0 {
+						var $score = 0.I64
+						var $has_in = False
+						var $has_out = False
+						for h in 0..<width {
+							total = weight(g, h) * ($tree.get(width + h) ?? 0).to_i64_wrap()
+							$score = $score + total
+							$has_in = $has_in or total < 0
+							$has_out = $has_out or total > 0
+						}
+						if !$has_out {
+							$to_sink = $to_sink.bitwise_or(bit(g))
+						} else if !$has_in {
+							$to_source = $to_source.bitwise_or(bit(g))
+						} else if $score > $best {
+							$best = $score
+							$winners = bit(g)
+							$choices = count
+						} else if $score == $best {
+							$winners = $winners.bitwise_or(bit(g))
+							$choices = $choices + count
+						}
+					}
+				}
+				ready = $to_sink.bitwise_or($to_source)
+				if ready != 0 {
+					$queued = $queued.bitwise_or(ready)
+					for i in 0..<n {
+						g = member(i)
+						if ready.bitwise_and(bit(g)) != 0 and $tree.get((base + i) * width + g) == Ok(1) {
+							if $to_sink.bitwise_and(bit(g)) != 0 {
+								$sinks = $sinks.append(i)
+							} else {
+								$sources = $sources.append(i)
+							}
+						}
+					}
+				}
+			}
+			i = if $sink_head < $sinks.len() {
+				$sink_head = $sink_head + 1
+				$sinks.get($sink_head - 1) ?? crash "missing sink"
+			} else if $source_head < $sources.len() {
+				$source_head = $source_head + 1
+				$sources.get($source_head - 1) ?? crash "missing source"
+			} else {
+				# Tied cycle choices are visited in reverse input order.
+				(random, draw) = LayeredFlowRandom.next_int($random, $choices)
+				$random = random
+				var $pick = draw
+				var $node = 1.U64
+				while $node < base {
+					right = 2 * $node + 1
+					var $count = 0.U64
+					for g in 0..<width {
+						if $winners.bitwise_and(bit(g)) != 0 {
+							$count = $count + ($tree.get(right * width + g) ?? 0)
+						}
+					}
+					if $pick < $count {
+						$node = right
+					} else {
+						$pick = $pick - $count
+						$node = right - 1
+					}
+				}
+				$sources = $sources.append($node - base)
+				$source_head = $source_head + 1
+				$node - base
+			}
+			g = member(i)
+			var $node = base + i
+			while $node > 0 {
+				row = $node * width + g
+				$tree = $tree.set(row, ($tree.get(row) ?? crash "missing live group") - 1) ?? []
+				$node = $node // 2
+			}
+			$changed = $tree.get(width + g) == Ok(0)
+		}
+		Some({ lanes: $sources.concat($sinks.rev()).map(|i| index(source.get(i) ?? crash "missing lane")), random: $random })
+	}
+
 	# The caller supplies one permutation of each endpoint order
 	# and at most six bands. All state is keyed by start rank.
 	resolve : Lanes, LayeredFlowRandom.Random -> [Some({ lanes : List(U64), random : LayeredFlowRandom.Random }), None]
 	resolve = |data, seed| {
+		match LayeredFlowScores.tied_runs(data, seed) {
+			Some(done) => return Some(done)
+			None => {}
+		}
 		{ order, classes, ids, base, ranks, .. } = data
 		n = order.len()
 		width = classes.len()
