@@ -383,6 +383,43 @@ The bound applies to a single opening with a fixed order. It says
 nothing about the shortest approach to a port or a different path
 around a node. Keep those measurements separate.
 
+### Ordering turns across an open channel
+
+When all paths cross the same empty strip between two parallel faces,
+[RouteChannel](package/RouteChannel.roc) can place their turns together.
+Read each path from left to right, rotating the drawing if needed.
+Require distinct ports on each face and straight or two-bend paths.
+A straight path already crosses exactly the turns that span its row.
+
+Project each vertical segment onto the vertical axis. Group the closed
+intervals that overlap, including through a chain of neighbors. Separate
+groups can reuse the same tracks. Within each group, assign a distinct
+track to each turn. This can use more tracks than the maximum number of
+intervals across any cut, the
+[channel density](https://people.csail.mit.edu/rivest/pubs/RF88.pdf#page=2).
+In a crowded group the actual spacing can fall below the requested gap.
+
+For turns that advance toward larger row coordinates, put the one with
+the larger starting coordinate further left. For turns toward smaller
+coordinates, put the one with the smaller ending coordinate further left.
+These orders prevent two paths whose endpoints keep their order from
+crossing twice. Turns in opposite directions with overlapping interiors
+have reversed endpoints and cross once on distinct tracks.
+
+When a left port and a right port share a row, the path from the left
+must turn before the path to the right. This is the
+[vertical constraint in channel routing](https://publications.csail.mit.edu/lcs/pubs/pdf/MIT-LCS-TR-291.pdf#page=92)
+with the axes exchanged. Merge the two orders by taking a ready turn
+from the head of either list. Two cursors visit each turn once after
+the coordinate sorts. If both heads are blocked, the constraints form
+a cycle. Discard the entire proposal and use the general router. Do the
+same if rounding merges tracks or moves one outside the opening.
+
+A successful assignment gives exactly one crossing per inverted port
+pair and no shared segments. The proof fixes the ports and confines the
+paths to this strip. It leaves the choice of node order, detours and
+routing through multiple layers to other phases.
+
 For facing ports the interval sweep assumes approaches through the face
 centers. If the ports extend past each other, the path must turn back.
 Use the perpendicular opening between the clearance boxes when there

@@ -1380,6 +1380,29 @@ still has 16 bends and zero crossings. The two incoming edges use
 separate ports. The route quality target varies clearance, spread
 and direction and checks both default and explicit settings.
 
+### Ordering a single open channel
+
+Compare joint placement with the general lane pass on `7606ea6`.
+On Apple Silicon with Roc `nightly-2026-12-13-baadc6a` and roc-star
+0.10.0, all three optimized series passed the linear instruction
+check from 16 through 1,024 edges. Each size had five samples.
+The separate control has no overlapping middle spans.
+
+| 1,024 edges | Instructions (M) | Time (ms) | Allocations | Requested (MiB) | Peak (MiB) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Nested | 45.90 → 31.93 | 3.41 → 2.30 | 18,600 → 8,368 | 6.2 → 5.4 | 2.3 → 2.3 |
+| Shifted | 50.26 → 31.25 | 3.66 → 2.20 | 18,600 → 8,368 | 8.7 → 5.4 | 4.3 → 2.3 |
+| Separate | 33.60 → 32.74 | 2.34 → 2.43 | 7,332 → 8,357 | 4.3 → 4.0 | 1.5 → 1.4 |
+
+The shifted spans cost 9.64, 15.52 and 31.25 million instructions at
+256, 512 and 1,024 edges. The benefit comes from placing interacting
+turns together. On separate spans the ordering work adds allocations
+and the largest control took 0.09 ms longer. Check crossings against
+port order and test shared segments separately. Route coordinates can
+change even when the bend count and total length stay fixed.
+
+### Obstacle and lane indices
+
 Compare the six `route elbow` workloads through 8,000 edges. They
 interleave source and destination IDs in two rows or columns. Grouping
 the obstacles in input order can make almost every pair of bounds span

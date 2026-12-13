@@ -11,6 +11,7 @@ import RouteApproach
 ## can meet the same length, bend and clearance requirements.
 target = Fuzz.target_with({
 	examples: [
+		Fuzz.example({ name: "mixed turns across one channel", revision: "1", make: || [12, 6, 5, 2, 1, 7, 4, 3, 0] }),
 		Fuzz.example({ name: "short and long connections along a row", revision: "1", make: || [16, 0, 0] }),
 		Fuzz.example({ name: "three branches joining a shared trunk", revision: "1", make: || [4, 0, 32] }),
 		Fuzz.example({ name: "shared source with fixed branch ports", revision: "1", make: || [4, 11, 8] }),
@@ -89,6 +90,17 @@ test = |bytes| {
 	}
 	if (bytes.first() ?? 0) % 16 == 11 {
 		check_return(2 + (a % 8).to_u64(), b, (1 + (bytes.get(3) ?? 0).to_f64()) / 4)
+	}
+	if (bytes.first() ?? 0) % 16 == 12 {
+		n = 2 + (a % 7).to_u64()
+		var $order = List.repeat({}, n).map_with_index(|_, i| i)
+		for i in 1..<n {
+			j = (bytes.get(i + 1) ?? 0).to_u64() % (i + 1)
+			x = $order.get(i) ?? crash "missing port"
+			y = $order.get(j) ?? crash "missing port"
+			$order = ($order.set(i, y) ?? []).set(j, x) ?? []
+		}
+		check_channel($order, b % 2 == 0, b % 4 >= 2)
 	}
 	Fuzz.keep
 }
@@ -717,6 +729,75 @@ expect {
 			check_walls(flags.to_u8_wrap(), [0, 0, 0, 0])
 			check_walls(flags.to_u8_wrap(), [240, 240, 0, 0])
 			check_walls(flags.to_u8_wrap(), [240, 240, 240, 240])
+		}
+	}
+	True
+}
+
+# Place one port per node on two parallel faces. Stagger opposite
+# ports so every permutation admits a drawing without shared tracks.
+# A pair whose order changes must cross exactly once in this strip.
+check_channel : List(U64), Bool, Bool -> {}
+check_channel = |permutation, rotated, reversed| {
+	point = |x, y| if (rotated) Geom.point(y, x) else Geom.point(x, y)
+	n = permutation.len()
+	ids = permutation.map_with_index(|_, i| i)
+	row = |i| 40 * i.to_f64()
+	positions = ids.map(|i| point(0, row(i))).concat(ids.map(|i| point(80, row(i) + 20)))
+	edges = permutation.map_with_index(|j, i| if (reversed) { from: n + j, to: i } else { from: i, to: n + j })
+	left = if (rotated) Bottom else Right
+	right = if (rotated) Top else Left
+	attachments = ids.join_map(
+		|edge| [
+			{ edge, endpoint: From, attachment: On(if (reversed) right else left) },
+			{ edge, endpoint: To, attachment: On(if (reversed) left else right) },
+		],
+	)
+	input = { ..Route.default_input, graph: { nodes: List.repeat({ width: 12, height: 12 }, n * 2), edges }, positions, attachments }
+	routes = routes_with(input, { ..Route.default_settings, max_sweeps: 0, shared_path_penalty: 0 })
+	var $prior = []
+	for i in 0..<n {
+		j = permutation.get(i) ?? crash "missing target"
+		path = points_of(routes.get(i) ?? crash "missing channel route")
+		points = match path {
+			[a, b, c, d] if reversed => [d, c, b, a]
+			_ => path
+		}
+		track = match points {
+			[a, b, c, d] if a == point(6, row(i)) and d == point(74, row(j) + 20) => {
+				x = if (rotated) b.y else b.x
+				if !(x >= 14 and x <= 66) or b != point(x, row(i)) or c != point(x, row(j) + 20) {
+					crash "channel turn outside the opening"
+				}
+				{ x, low: row(i).min(row(j) + 20), high: row(i).max(row(j) + 20), j, points }
+			}
+			_ => crash "channel route changed ports or bend count"
+		}
+		for prev in $prior {
+			if track.x == prev.x and track.low <= prev.high and prev.low <= track.high {
+				crash "overlapping channel tracks"
+			}
+			if Metrics.crossings([Polyline(prev.points), Polyline(points)]) != (if (prev.j > j) 1 else 0) {
+				crash "channel crossing disagreed with port order"
+			}
+		}
+		$prior = $prior.append(track)
+	}
+	{}
+}
+
+# Exhaust all 24 port orders, including mixed turn directions.
+expect {
+	for a in 0..<4 {
+		for b in 0..<3 {
+			for c in 0..<2 {
+				rest = [0.U64, 1, 2, 3].keep_if(|i| i != a)
+				second = rest.get(b) ?? crash "missing second port"
+				pair = rest.keep_if(|i| i != second)
+				order = [a, second, pair.get(c) ?? crash "missing third port", pair.get(1 - c) ?? crash "missing fourth port"]
+				check_channel(order, False, False)
+				check_channel(order, True, True)
+			}
 		}
 	}
 	True

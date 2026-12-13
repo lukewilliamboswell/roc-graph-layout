@@ -506,6 +506,13 @@ RouteCases := [].{
 		if routes.len() != input.graph.edges.len() {
 			crash "missing elbow route"
 		}
+		# Nested spans reverse every pair of ports. Shifted and separate
+		# spans preserve every pair. A shared track can hide a crossing.
+		n = routes.len()
+		expected = if (kind.starts_with("nested") and n > 1) n * (n - 1) // 2 else 0
+		if Metrics.crossings(routes) != expected {
+			crash "elbow crossings disagree with the fixed port order"
+		}
 		port = |i, offset| {
 			center = input.positions.get(i) ?? crash "missing elbow endpoint"
 			if kind.ends_with("_rotated") {
@@ -514,10 +521,19 @@ RouteCases := [].{
 				Geom.point(center.x, center.y + offset)
 			}
 		}
+		var $previous = F64.highest
 		for i in 0..<routes.len() {
 			points = match routes.get(i) {
-				Ok(Polyline(ps)) if ps.len() >= 4 => ps
+				Ok(Polyline(ps)) if ps.len() == 4 => ps
 				_ => crash "expected an elbow at each end of the middle span"
+			}
+			if kind.starts_with("shifted") {
+				turn = points.get(1) ?? crash "missing turn"
+				track = if (kind.ends_with("_rotated")) turn.x else turn.y
+				if track >= $previous {
+					crash "overlapping spans require strictly ordered tracks"
+				}
+				$previous = track
 			}
 			if points.first() != Ok(port(2 * i, 6)) or points.last() != Ok(port(2 * i + 1, -6)) {
 				crash "elbow left its fixed ports"

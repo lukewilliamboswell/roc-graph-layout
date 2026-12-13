@@ -3807,9 +3807,72 @@ RouteInternals :: {}.{
 		RouteInternals.nudge_all(ctx, routes, others).routes
 	}
 
+	# Detect one obstacle-free strip containing only straight paths and
+	# two-bend paths. A shared port, a detour or a fixed stop needs the
+	# general solver. Straight paths cross every turn that spans them.
+	open_channel : Context, List(Geom.Route) -> [Placed(List(Geom.Route)), General]
+	open_channel = |ctx, routes| {
+		input = ctx.input
+		if routes.len() < 2 or ctx.settings.edge_gap == 0 or !input.groups.is_empty() or !input.waypoints.is_empty() or !input.shared_ends.is_empty() or ctx.guides.any(|ps| !ps.is_empty()) {
+			return General
+		}
+		(a, b, d) = match routes.first() {
+			Ok(Polyline([p, q, .., r])) => (p, q, r)
+			Ok(Polyline([p, q])) | Ok(Line(p, q)) => (p, q, q)
+			_ => return General
+		}
+		horizontal = a.y == b.y
+		along = |p| if (horizontal) p.x else p.y
+		across = |p| if (horizontal) p.y else p.x
+		left = along(a).min(along(d))
+		right = along(a).max(along(d))
+		opening = { low: left + ctx.settings.obstacle_gap, high: right - ctx.settings.obstacle_gap }
+		if !(left < opening.low and opening.low < opening.high and opening.high < right) {
+			return General
+		}
+		var $near = List.with_capacity(routes.len())
+		var $far = List.with_capacity(routes.len())
+		var $turns = []
+		for i in 0..<routes.len() {
+			(start, finish) = match routes.get(i) {
+				Ok(Polyline([s, u, v, f])) if across(s) == across(u) and across(v) == across(f) and along(u) == along(v) and along(u) > left and along(u) < right and across(s) != across(f) => (s, f)
+				Ok(Polyline([s, f])) | Ok(Line(s, f)) if across(s) == across(f) => (s, f)
+				_ => return General
+			}
+			(p, q) = if (along(start) < along(finish)) (start, finish) else (finish, start)
+			if along(p) != left or along(q) != right {
+				return General
+			}
+			u = across(p)
+			v = across(q)
+			$near = $near.append(u)
+			$far = $far.append(v)
+			if u != v {
+				$turns = $turns.append({ edge: i, low: u.min(v), high: u.max(v), increasing: u < v })
+			}
+		}
+		if $turns.len() < 2 {
+			return General
+		}
+		for box in ctx.node_boxes {
+			enters = if (horizontal) box.max_x > opening.low and box.min_x < opening.high else box.max_y > opening.low and box.min_y < opening.high
+			if enters {
+				return General
+			}
+		}
+		match RouteChannel.predecessors($near, $far) {
+			General => General
+			Ordered(before) => RouteChannel.place($turns, before, routes, horizontal, opening, ctx.settings.edge_gap)
+		}
+	}
+
 	## Lane separation followed by jog removal.
 	tidy : Context, List(Geom.Route), RouteIndex.Segments -> List(Geom.Route)
 	tidy = |ctx, routes, index| {
+		match RouteInternals.open_channel(ctx, routes) {
+			Placed(placed) => return placed
+			General => {}
+		}
 		{ routes: nudged, others } = RouteInternals.nudge_all(ctx, routes, index)
 		if nudged.all(|route| RouteInternals.route_points(route).len() < 5) {
 			return nudged
