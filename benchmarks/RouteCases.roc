@@ -774,11 +774,10 @@ RouteCases := [].{
 	# Interleave independent groups of three turns in the same columns.
 	# The guides choose the reverse of the crossing-free order.
 	joint_turns : U64 -> Route.Input
-	joint_turns = |edges_count| {
-		if edges_count % 3 != 0 {
-			crash "expected complete triples"
-		}
-		n = edges_count // 3
+	joint_turns = |edge_count| {
+		# The smoke run overrides the sizes. Its final channel
+		# may have only one or two of the three turns.
+		n = edge_count // 3 + (if (edge_count % 3 == 0) 0 else 1)
 		ids = List.repeat({}, n).map_with_index(|_, i| i)
 		positions = ids.join_map(
 			|i| {
@@ -786,18 +785,21 @@ RouteCases := [].{
 				[Geom.point(-10, y), Geom.point(110, y + 60)]
 			},
 		)
-		edges = ids.join_map(|i| List.repeat({ from: 2 * i, to: 2 * i + 1 }, 3))
-		attachments = ids.join_map(
-			|i| [0.U64, 1, 2].join_map(
-				|j| {
-					offset = (j + 1).to_f64() / 4
-					edge = 3 * i + j
-					[
-						{ edge, endpoint: From, attachment: Fixed({ side: Right, offset }) },
-						{ edge, endpoint: To, attachment: Fixed({ side: Left, offset }) },
-					]
-				},
-			),
+		edge_ids = List.repeat({}, edge_count).map_with_index(|_, i| i)
+		edges = edge_ids.map(
+			|i| {
+				from = 2 * (i // 3)
+				{ from, to: from + 1 }
+			},
+		)
+		attachments = edge_ids.join_map(
+			|edge| {
+				offset = (edge % 3 + 1).to_f64() / 4
+				[
+					{ edge, endpoint: From, attachment: Fixed({ side: Right, offset }) },
+					{ edge, endpoint: To, attachment: Fixed({ side: Left, offset }) },
+				]
+			},
 		)
 		guides = edges.map_with_index(
 			|_, edge| {
@@ -814,10 +816,27 @@ RouteCases := [].{
 		if routes.len() != n {
 			crash "missing joint turn"
 		}
+		var $previous = 0.F64
 		for i in 0..<n {
 			base = (i // 3).to_f64() * 160 + (i % 3).to_f64() * 10
 			offset = 20 * (i % 3).to_f64()
-			x = if (settings.max_sweeps == 0) 30 + offset else 70 - offset
+			x = match routes.get(i) {
+				Ok(Polyline([_, bend, _, _])) => bend.x
+				_ => crash "expected a single turn column"
+			}
+			if settings.max_sweeps == 0 {
+				if x != 30 + offset {
+					crash "lost the original guide order"
+				}
+			} else {
+				if i % 3 != 0 and $previous - x < settings.edge_gap {
+					crash "turns crossed or lost separation"
+				}
+				if i // 3 < n // 3 and x != 70 - offset {
+					crash "a full triple lost its original spread"
+				}
+			}
+			$previous = x
 			expected = Polyline([Geom.point(0, base - 10), Geom.point(x, base - 10), Geom.point(x, base + 50), Geom.point(100, base + 50)])
 			if routes.get(i) != Ok(expected) {
 				crash "unexpected joint turn at edge ${i.to_str()}"
@@ -1199,7 +1218,7 @@ expect {
 }
 
 expect {
-	for n in [3.U64, 6, 24] {
+	for n in [0.U64, 1, 2, 3, 6, 7, 8, 24] {
 		for settings in [Route.default_settings, { ..Route.default_settings, max_sweeps: 0 }] {
 			match Route.layout(RouteCases.make("guided_triples", n), settings) {
 				Ok(result) => RouteCases.check_joint(n, settings, result.layout.routes)

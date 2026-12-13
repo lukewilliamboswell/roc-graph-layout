@@ -283,8 +283,8 @@ resolve = |tracks, { obstacle_gap, edge_gap }| {
 		return []
 	}
 	# Prefer clearance even between tracks whose spans only come
-	# close. If it cannot fit, retain clearance where spans meet
-	# and preserve only order between disjoint spans.
+	# close. If it cannot fit, preserve clearance where spans
+	# meet and order nearby approaches that could overlap.
 	constraints = { tracks, spans, pairs, slots: $slots, edge_gap, margin, approach }
 	full = project(constraints, Preferred)
 	if !full.is_empty() {
@@ -346,9 +346,10 @@ project : Constraints, [Preferred, Required({ clearance : List(RouteNeighbors.Pa
 project = |{ tracks, spans, pairs, slots, edge_gap, margin, approach }, level| {
 	n = tracks.len()
 	at = |i| tracks.get(i) ?? crash "missing constraint track"
-	# The span sweep links consecutive slots on the common row.
-	# Redirect external links to the ends of each block so every
-	# omitted ordering constraint still has a path.
+	# The sweep supplies a path between consecutive slots on
+	# the common row. Redirect external links to the ends of
+	# the block. If such a path went through an outside track,
+	# it now forms a cycle and the placement is rejected.
 	slot_at = |i| slots.get(i) ?? crash "missing track slot"
 	# Keep the clearance links first. The remaining links carry
 	# order only, even when they duplicate a clearance link.

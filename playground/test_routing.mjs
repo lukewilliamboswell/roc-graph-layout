@@ -71,6 +71,28 @@ function inspectRoutes(seed, paths, minGap = 0) {
   return { crossings, bends, short, parallel, repeated, junctions: [...junctions.values()] };
 }
 
+// Measure every orthogonal leg against the input boxes. Counting
+// crossings alone would accept a turn inside a node's clearance.
+function checkClearance(label, scene, input, gap) {
+  for (const [edge, route] of scene.routes.entries()) {
+    const path = route.Polyline || route.Line;
+    const { from, to } = input.edges[edge];
+    for (const [node, { x, y }] of scene.positions.entries()) {
+      if (node === from || node === to) continue;
+      const { width, height } = input.nodes[node];
+      for (let i = 1; i < path.length; i++) {
+        const a = path[i - 1], b = path[i];
+        const dx = Math.max(Math.min(a.x, b.x) - x, x - Math.max(a.x, b.x)) - width / 2;
+        const dy = Math.max(Math.min(a.y, b.y) - y, y - Math.max(a.y, b.y)) - height / 2;
+        assert.ok(
+          Math.max(dx, dy) >= gap - tolerance,
+          label + ' edge ' + edge + ' entered the clearance around ' + input.labels[node],
+        );
+      }
+    }
+  }
+}
+
 function checkRepeated({ repeated }, limit) {
   if (repeated.length > limit || repeated.some(([, points]) => points.length > 2))
     assert.fail('Repeated crossings exceed the limit of ' + limit + ' double crossings. ' + JSON.stringify(repeated));
@@ -264,10 +286,11 @@ try {
     }
     // Crossing counts alone miss T-junctions and collinear overlaps.
     // Check every pair of segments in the reported graphs, fans and a feedback loop.
+    const clearanceSeeds = [1984, 2460, 2474, 2938, 3649, 3882];
     const searchLimits = new Map([
       [83, 3], [107, 1], [375, 2], [1202, 0], [1302, 1], [2101, 0],
       [2862, 1], [3351, 1], [3688, 0], [3975, 1],
-      [1984, 0], [2460, 0], [2474, 0], [2938, 0], [3649, 0], [3882, 0],
+      ...clearanceSeeds.map((seed) => [seed, 0]),
     ]);
     for (const [seed, budget, maxCrossings = 0, minGap = 0] of [
       [3, 20],
@@ -357,6 +380,8 @@ try {
         assert.equal(actual.short, 0, 'seed ' + seed + ' has a short approach');
       if (searchLimits.has(seed)) {
         checkRepeated(actual, 0);
+        const input = JSON.parse(await page.locator('#draft').inputValue());
+        if (clearanceSeeds.includes(seed)) checkClearance(seed, JSON.parse(await drawing()), input, 8);
         await page.selectOption('#search', { label: 'Crossing search' });
         const proof = await Promise.race([
           page.waitForFunction(() => document.querySelector('#orderProof')?.textContent.startsWith('Minimum proved')),
@@ -368,7 +393,9 @@ try {
         if (seed === 83 || seed === 107) assert.equal(+searched[0], limit);
         else assert.ok(+searched[0] <= limit, 'extra crossings with search on seed ' + seed);
         assert.equal(+searched[2], 0);
-        const ordered = JSON.parse(await drawing()).routes.map((r) => r.Polyline || r.Line);
+        const scene = JSON.parse(await drawing());
+        if (clearanceSeeds.includes(seed)) checkClearance(seed, scene, input, 8);
+        const ordered = scene.routes.map((r) => r.Polyline || r.Line);
         const checked = inspectRoutes('#case/v1/' + seed, ordered);
         checkRepeated(checked, 0);
         assert.deepEqual(checked.junctions, []);
@@ -387,8 +414,9 @@ try {
     await page.waitForFunction(() =>
       document.querySelector('#title').textContent === 'Seed 471' && document.querySelector('#graph'),
     );
-    for (const gap of [24, 34]) {
-      if (gap === 34) {
+    const branch = JSON.parse(await page.locator('#draft').inputValue());
+    for (const gap of [24, 32, 33, 34, 35, 36, 38]) {
+      if (gap !== 24) {
         const prior = await drawing();
         await page.fill('#layer_gap', String(gap));
         await page.locator('#layer_gap').blur();
@@ -399,18 +427,8 @@ try {
       const actual = inspectRoutes('471 gap ' + gap, paths);
       assert.deepEqual(actual.junctions, []);
       assert.ok(actual.bends <= 12);
-      if (gap === 34) assert.equal(actual.crossings, 0);
-      const { x, y } = scene.positions[2];
-      const { width, height } = JSON.parse(await page.locator('#draft').inputValue()).nodes[2];
-      for (const edge of [0, 4, 5]) {
-        const path = paths[edge];
-        for (let i = 1; i < path.length; i++) {
-          const a = path[i - 1], b = path[i];
-          const dx = Math.max(Math.min(a.x, b.x) - x, x - Math.max(a.x, b.x)) - width / 2;
-          const dy = Math.max(Math.min(a.y, b.y) - y, y - Math.max(a.y, b.y)) - height / 2;
-          assert.ok(Math.max(dx, dy) >= 8 - tolerance, 'edge ' + edge + ' entered the clearance around C');
-        }
-      }
+      if (gap >= 34) assert.equal(actual.crossings, 0, 'seed 471 at layer gap ' + gap);
+      checkClearance('471 gap ' + gap, scene, branch, 8);
     }
     // Moving a fan can introduce crossings with an unrelated edge.
     for (const [seed, limit] of [[2285, 4], [2816, 5]]) {
