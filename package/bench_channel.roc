@@ -5,10 +5,11 @@ import star.Star
 import star.Target
 import RouteApproach
 import RouteChannel
+import RouteNeighbors
 import Geom
 
 ## Measure track assignment with fixed ports, independently of path finding.
-target = Star.suite([channel(Separate), channel(Connected), channel(Dense), channel(Exchanged), channel(Chain), channel(Interleaved), channel(Cycle), channel(Joined), channel(Mirrored), channel(Enclosed), channel(Mixed), channel(Blocked), channel(Offset), approach(Contact), approach(Apart), approach(Aligned), approach(Clear), approach(Reverse)])
+target = Star.suite([channel(Separate), channel(Connected), channel(Dense), channel(Exchanged), channel(Chain), channel(Interleaved), channel(Cycle), channel(Joined), channel(Mirrored), channel(Enclosed), channel(Mixed), channel(Blocked), channel(Offset), approach(Contact), approach(Apart), approach(Remote), approach(Aligned), approach(Clear), approach(Reverse), neighbors(Dense), neighbors(Staggered), neighbors(Apart)])
 
 Shape : [Separate, Connected, Dense, Exchanged, Chain, Interleaved, Cycle, Joined, Mirrored, Enclosed, Mixed, Blocked, Offset]
 
@@ -112,13 +113,14 @@ channel = |shape| Bench.workload({
 
 # Vary the number of equal-coordinate rows independently of
 # the number of touching corners. Clear has no short approaches.
-Corners : [Contact, Apart, Aligned, Clear, Reverse]
+Corners : [Contact, Apart, Remote, Aligned, Clear, Reverse]
 
 approach : Corners -> Target
 approach = |shape| Bench.workload({
 	name: match shape {
 		Contact => "approach touching"
 		Apart => "approach separate"
+		Remote => "approach remote"
 		Aligned => "approach aligned"
 		Clear => "approach long"
 		Reverse => "approach reverse"
@@ -140,19 +142,52 @@ approach = |shape| Bench.workload({
 			} else {
 				8.F64
 			}
-			u = if shape == Apart {
+			u = if shape == Apart or shape == Remote {
 				x + 46
 			} else {
 				x + 40
 			}
 			$routes = $routes.append(Polyline([Geom.point(x, y + 40), Geom.point(x, y), Geom.point(x + 40, y), Geom.point(x + 40, y - h)]))
 			$routes = $routes.append(Polyline([Geom.point(u, y + 40), Geom.point(u, y), Geom.point(x + 80, y), Geom.point(x + 80, y - 32)]))
-			$positions = $positions.append(Geom.point(x + 72, y + 20.5))
+			wall = if (shape == Remote) x + 112 else x + 72
+			$positions = $positions.append(Geom.point(wall, y + 20.5))
 		}
 		{ routes: if (shape == Reverse) $routes.rev() else $routes, positions: $positions, nodes: List.repeat({ width: 16.F64, height: 20.F64 }, n) }
 	},
 	run: |{ routes, positions, nodes }| {
-		result = RouteApproach.space(routes, { positions, nodes, ties: { x: False, y: shape != Apart }, spacing: { obstacle_gap: 8, edge_gap: 6 } })
+		result = RouteApproach.space(routes, { positions, nodes, ties: { x: False, y: shape != Apart and shape != Remote }, spacing: { obstacle_gap: 8, edge_gap: 6 } })
 		result.len()
 	},
+})
+
+# Dense opens every line together. Apart closes each line before
+# the next opens, so both sort the same number of spans.
+Neighbors : [Dense, Staggered, Apart]
+
+neighbors : Neighbors -> Target
+neighbors = |shape| Bench.workload({
+	name: match shape {
+		Dense => "neighbors dense"
+		Staggered => "neighbors staggered"
+		Apart => "neighbors apart"
+	},
+	max_growth: Linear,
+	cases: [1024.U64, 2048, 4096, 8192, 16384, 32768],
+	setup: |n| {
+		count = if (shape == Staggered) (n + 1) // 2 else n
+		spans = List.repeat({}, n).map_with_index(
+			|_, i| {
+				(line, low) = match shape {
+					Dense => (i, 0.F64)
+					Apart => (i, 4 * i.to_f64())
+					# Two spans per line, in order 1, 0, 3, 2, ...
+					# The last exit on an interior line exposes a pair.
+					Staggered => ((i // 2).bitwise_xor(1).min(count - 1), i.to_f64())
+				}
+				{ line, low, high: low + 2 }
+			},
+		)
+		{ spans, count }
+	},
+	run: |{ spans, count }| RouteNeighbors.pairs(spans, { count, gap: 1 }).len(),
 })

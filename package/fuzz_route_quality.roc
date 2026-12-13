@@ -6,6 +6,7 @@ import Metrics
 import Route
 import RouteApproach
 import RouteChannel
+import RouteNeighbors
 
 ## Measure the finished drawing, including port assignment, lane separation
 ## and refinement. These small scenes have known solutions. Different paths
@@ -44,6 +45,7 @@ target = Fuzz.target_with({
 		Fuzz.example({ name: "leaving a branch through its side", revision: "1", make: || [24, 7, 0, 255] }),
 		Fuzz.example({ name: "branch offset rounds below its port", revision: "1", make: || [8, 24, 51, 0] }),
 		Fuzz.example({ name: "touching corners in a narrow opening", revision: "1", make: || [14, 5, 6, 0, 10] }),
+		Fuzz.example({ name: "parallel spans sharing a line and touching a point", revision: "1", make: || [15, 2, 26, 65, 43, 192, 201] }),
 		Fuzz.example({ name: "two approaches competing for the same gap", revision: "1", make: || [10, 0, 0, 59, 80] }),
 	],
 	name: "graph-layout-route-quality",
@@ -94,6 +96,7 @@ test = |bytes| {
 	}
 	if (bytes.first() ?? 0) % 16 == 10 {
 		check_approaches(a, b, bytes.get(3) ?? 10, bytes.get(4) ?? 80)
+		check_span_clearance(a, b)
 	}
 	if (bytes.first() ?? 0) % 16 == 11 {
 		check_return(2 + (a % 8).to_u64(), b, (1 + (bytes.get(3) ?? 0).to_f64()) / 4)
@@ -130,7 +133,72 @@ test = |bytes| {
 	if (bytes.first() ?? 0) % 16 == 14 {
 		check_contacts({ flags: a, size: 2 + (b % 11).to_u64(), left: bytes.get(3) ?? 0, right: bytes.get(4) ?? 10 })
 	}
+	if (bytes.first() ?? 0) % 16 == 15 {
+		spans = bytes.drop_first(2).take_first(16).map(
+			|v| {
+				low = ((v // 8) % 8).to_f64()
+				{ line: (v % 8).to_u64(), low, high: low + (v // 64).to_f64() }
+			},
+		)
+		check_neighbors(spans, { count: 8, gap: (a % 7).to_f64() / 2 })
+	}
 	Fuzz.keep
+}
+
+# Enumerate every nearby pair directly. The sparse result may omit a
+# pair only when a path of increasing line indices connects its ends.
+check_neighbors : List(RouteNeighbors.Span), { count : U64, gap : F64 } -> {}
+check_neighbors = |spans, settings| {
+	result = RouteNeighbors.pairs(spans, settings)
+	if result.len() > 2 * spans.len() or result != RouteNeighbors.pairs(spans, settings) {
+		crash "unstable or oversized neighbor list"
+	}
+	var $near = []
+	for x in spans {
+		for y in spans {
+			if x.line < y.line and x.low.max(y.low) - x.high.min(y.high) <= settings.gap {
+				$near = $near.append({ a: x.line, b: y.line })
+			}
+		}
+	}
+	for pair in result {
+		if !$near.contains(pair) {
+			crash "neighbor pair has no nearby spans"
+		}
+	}
+	for source in 0..<settings.count {
+		var $reached = [source]
+		for line in source..<settings.count {
+			if $reached.contains(line) {
+				for pair in result {
+					if pair.a == line {
+						$reached = $reached.append(pair.b)
+					}
+				}
+			}
+		}
+		for pair in $near {
+			if pair.a == source and !$reached.contains(pair.b) {
+				crash "missing increasing path between nearby spans"
+			}
+		}
+	}
+}
+
+## A second span keeps the middle line active when the first ends.
+## Its new span reaches the last point only with a one-unit gap.
+expect {
+	spans = [
+		{ line: 2, low: 3, high: 3 },
+		{ line: 1, low: 0, high: 1 },
+		{ line: 3, low: 5, high: 5 },
+		{ line: 0, low: 0, high: 3 },
+		{ line: 1, low: 1, high: 4 },
+	]
+	check_neighbors([], { count: 0, gap: 0 })
+	check_neighbors(spans, { count: 4, gap: 0 })
+	check_neighbors(spans.rev(), { count: 4, gap: 1 })
+	True
 }
 
 ## fuzz regression: multiplying the step by eleven puts the last
@@ -357,6 +425,41 @@ points_of = |route| {
 	points
 }
 
+# The short leg needs more room, but only a wall near the
+# middle span can stop it. Check both axes and both directions.
+check_span_clearance : U8, U8 -> {}
+check_span_clearance = |flags, offset| {
+	sign = if (flags % 2 == 0) 1.F64 else -1.F64
+	p = |u, v| if (flags % 4 < 2) Geom.point(sign * u, v) else Geom.point(v, sign * u)
+	gap = 6 + (flags // 4).to_f64() / 4
+	near = gap - 3
+	start = offset.to_f64() / 2 - 32
+	wall = gap + 1
+	path = |x| Polyline([p(0, 0), p(x, 0), p(x, 64), p(80, 64)])
+	before = [path(near)]
+	input = {
+		positions: [p(wall + 1, start + 1)],
+		nodes: [{ width: 2, height: 2 }],
+		spacing: { obstacle_gap: gap / 2, edge_gap: gap / 2 },
+		ties: { x: False, y: False },
+	}
+	expected = if (start > 64 + gap or start + 2 < 0 - gap) gap else near
+	after = RouteApproach.space(before, input)
+	if after != [path(expected)] or after != RouteApproach.space(before, input) {
+		crash "wall proximity disagrees with approach spacing"
+	}
+	{}
+}
+
+expect {
+	for flags in 0.U8..<4 {
+		for offset in [0.U8, 48, 120, 204, 205] {
+			check_span_clearance(flags, offset)
+		}
+	}
+	True
+}
+
 # A four-bend route shares a turn coordinate with a two-bend route.
 # Compare all coordinate pairs directly, including the fixed box sides.
 # Preserving each separation up to the requested gap also protects
@@ -374,7 +477,10 @@ check_approaches = |flags, offsets, spacing, wall| {
 		Polyline([p(0, 0), p(a, 0), p(a, 20), p(width, 20)]),
 		Polyline([p(width, 10), p(b, 10), p(b, -20), p(a, -20), p(a, -40), p(0, -40)]),
 	]
-	space = || RouteApproach.space(before, { positions: [p(side + 2, 60)], nodes: [{ width: 4, height: 4 }], spacing: { obstacle_gap: gap / 2, edge_gap: gap / 2 }, ties: { x: True, y: True } })
+	# Cover the whole span with the wall so every pair of
+	# coordinates in this example really is constrained.
+	box = if (flags % 4 < 2) { width: 4.F64, height: 124.F64 } else { width: 124.F64, height: 4.F64 }
+	space = || RouteApproach.space(before, { positions: [p(side + 2, -10)], nodes: [box], spacing: { obstacle_gap: gap / 2, edge_gap: gap / 2 }, ties: { x: True, y: True } })
 	after = space()
 	if after != space() or after.len() != before.len() or Metrics.bends(after) != Metrics.bends(before) {
 		crash "approach spacing changed on repetition or lost a bend"
@@ -386,7 +492,7 @@ check_approaches = |flags, offsets, spacing, wall| {
 			crash "approach spacing moved a port or changed a route's point count"
 		}
 	}
-	walls = [p(side, 58), p(side + 4, 62)]
+	walls = [p(side, -72), p(side + 4, 52)]
 	coords = |routes| walls.concat(routes.join_map(points_of))
 	pairs = coords(before).map2(coords(after), |old, new| (old, new))
 	ordered = |x, y, u, v| if x == y {

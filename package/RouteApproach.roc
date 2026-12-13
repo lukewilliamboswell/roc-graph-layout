@@ -1,7 +1,8 @@
 import Geom
 import RouteSort
+import RouteNeighbors
 
-## Keep distinct coordinate lines in order. On a free line, separate
+## Keep nearby segments in order. On a free line, separate
 ## touching runs when their incident legs determine a consistent order.
 RouteApproach :: {}.{
 	project : List(Mark), { walls : U64, spacing : Spacing, may_touch : Bool } -> List(F64)
@@ -17,6 +18,7 @@ RouteApproach :: {}.{
 		var $previous_value = 0.F64
 		var $previous_goal = 0.F64
 		var $i = 0.U64
+		var $blocked = False
 		var $changed = False
 		while $i < marks.len() {
 			start = $i
@@ -45,32 +47,46 @@ RouteApproach :: {}.{
 				{ low: 0, high: goal.min(value) }
 			} else divide({ a: $previous_value, b: value, left: $previous_goal, right: goal, gap })
 			if start > 0 and left > $previous_value {
+				$changed = True
 				for k in $previous_start..<start {
 					$out = $out.set(index(k), left) ?? []
 				}
-				$changed = True
 			}
 			to = if ($i == marks.len() and goal > value) goal else right
 			if to != value {
+				$changed = True
 				for k in start..<$i {
 					$out = $out.set(index(k), to) ?? []
 				}
-				$changed = True
+			}
+			# If the spans on these lines are near, their separation is
+			# required. Only a distant neighbor can hide more room.
+			if !$blocked and start > 0 and (to > goal or left < $previous_goal) {
+				$blocked = !nearby(marks, { order, first: $previous_start, middle: start, end: $i, gap })
 			}
 			$previous_start = start
 			$previous_value = value
 			$previous_goal = goal
 		}
-		if !$rows.is_empty() {
-			moved = separate($out, { marks, order, rows: $rows, walls, spacing })
-			if ($changed or moved != values) moved else []
-		} else if ($changed) $out else []
+		placed = if $blocked {
+			relax($out, { marks, order, walls, gap })
+		} else $out
+		if $rows.is_empty() {
+			if ($changed or ($blocked and placed != values)) placed else []
+		} else {
+			# Remote lines can exchange order. Read the new order
+			# before computing openings for touching corners.
+			moved = if $blocked {
+				separate_projected(placed, { marks, walls, spacing })
+			} else separate(placed, { marks, order, rows: $rows, walls, spacing })
+			if (moved == values) [] else moved
+		}
 	}
 
 	axis = |routes, { positions, nodes, spacing, horizontal, count, may_touch }| {
 		gap = spacing.obstacle_gap + spacing.edge_gap
 		coord = |p| if (horizontal) p.x else p.y
-		fixed = |value| { value, goal: value, along: 0, fixed: True }
+		across = |p| if (horizontal) p.y else p.x
 		var $marks = List.with_capacity(count)
 		var $needed = may_touch
 
@@ -78,6 +94,9 @@ RouteApproach :: {}.{
 			center = coord(positions.get(i) ?? crash "missing center")
 			node = nodes.get(i) ?? crash "missing node"
 			half = if (horizontal) node.width / 2 else node.height / 2
+			along = across(positions.get(i) ?? crash "missing center")
+			radius = if (horizontal) node.height / 2 else node.width / 2
+			fixed = |value| { value, goal: value, along: along - radius, end: along + radius, fixed: True }
 			$marks = $marks.append(fixed(center - half)).append(fixed(center + half))
 		}
 		for route in routes {
@@ -95,7 +114,11 @@ RouteApproach :: {}.{
 								$goal = if (port < value) port + gap else port - gap
 							}
 						}
-						$marks = $marks.append({ value, along: if (horizontal) point.y else point.x, goal: $goal, fixed: i == 0 or i == last })
+						prior = if i == 0 {
+							point
+						} else points.get(i - 1) ?? crash "missing preceding turn"
+						end = if (coord(prior) == value) across(prior) else across(point)
+						$marks = $marks.append({ value, along: across(point), end, goal: $goal, fixed: i == 0 or i == last })
 					}
 				}
 				_ => return routes
@@ -156,6 +179,132 @@ RouteApproach :: {}.{
 	}
 }
 
+# A single nearby pair proves the line constraint is needed. Advance
+# past the earlier end. Unsorted spans can miss a witness, in which
+# case the full sweep checks them. Each line is scanned at most twice.
+nearby : List(Mark), { order : List(U64), first : U64, middle : U64, end : U64, gap : F64 } -> Bool
+nearby = |marks, { order, first, middle, end, gap }| {
+	at = |k| marks.get(order.get(k) ?? crash "missing order") ?? crash "missing span"
+	var $i = first
+	var $j = middle
+	while $i < middle and $j < end {
+		a = at($i)
+		b = at($j)
+		if a.along.min(a.end) - b.along.max(b.end) > gap {
+			$j = $j + 1
+		} else if b.along.min(b.end) - a.along.max(a.end) > gap {
+			$i = $i + 1
+		} else {
+			return True
+		}
+	}
+	False
+}
+
+separate_projected = |values, { marks, walls, spacing }| {
+	order = RouteSort.by_value(values)
+	id = |k| order.get(k) ?? crash "missing order"
+	at = |k| values.get(id(k)) ?? crash "missing value"
+	var $rows = []
+	var $i = 0.U64
+	while $i < order.len() {
+		start = $i
+		value = at(start)
+		var $fixed = False
+		while $i < order.len() {
+			if at($i) != value {
+				break
+			}
+			$fixed = $fixed or (marks.get(id($i)) ?? crash "missing point").fixed
+			$i = $i + 1
+		}
+		if !$fixed and $i >= start + 4 and ($i - start) % 2 == 0 {
+			$rows = $rows.append({ start, end: $i })
+		}
+	}
+	separate(values, { marks, order, rows: $rows, walls, spacing })
+}
+
+# Allow only moves that transfer length from one incident leg to
+# the other. Walls and ports remain anchored. A perpendicular segment
+# is represented by its two ends, so the same constraints preserve
+# intersections as well as clearance to parallel segments.
+relax : List(F64), { marks : List(Mark), order : List(U64), walls : U64, gap : F64 } -> List(F64)
+relax = |values, { marks, order, walls, gap }| {
+	id = |i| order.get(i) ?? crash "missing sorted point"
+	at = |i| values.get(i) ?? crash "missing coordinate"
+	mark = |i| marks.get(i) ?? crash "missing mark"
+	var $lines = []
+	var $spans = List.with_capacity(marks.len())
+	var $needed = False
+	var $i = 0.U64
+	while $i < order.len() {
+		first = $i
+		value = at(id(first))
+		line = $lines.len()
+		var $fixed = False
+		var $lo = value
+		var $hi = value
+		while $i < order.len() {
+			k = id($i)
+			if at(k) != value {
+				break
+			}
+			m = mark(k)
+			$fixed = $fixed or m.fixed
+			if m.goal < m.value {
+				$lo = $lo.min(m.goal)
+			} else if m.goal > m.value {
+				$hi = $hi.max(m.goal)
+			}
+			# Stable order puts the endpoints of a run together.
+			# A port pins its line, including a run ending there.
+			if k >= walls and !m.fixed {
+				if at(k - 1) == value and !mark(k - 1).fixed {
+					a = at(k - 2)
+					b = at(k + 1)
+					$fixed = $fixed or a.min(b) >= value or a.max(b) <= value
+				}
+			}
+			$spans = $spans.append({ line, low: m.along.min(m.end), high: m.along.max(m.end) })
+			$i = $i + 1
+		}
+		goal = if ($fixed or ($lo < value and $hi > value)) value else if ($hi > value) $hi else $lo
+		$needed = $needed or goal != value
+		$lines = $lines.append({ value, goal, first, end: $i })
+	}
+	if !$needed {
+		return values
+	}
+	lines = $lines
+	pairs = RouteNeighbors.pairs($spans, { count: lines.len(), gap })
+	var $limits = lines.map(|l| l.goal)
+	for pair in pairs {
+		a = lines.get(pair.a) ?? crash "missing lower line"
+		b = lines.get(pair.b) ?? crash "missing upper line"
+		bound = divide({ a: a.value, b: b.value, left: a.goal, right: b.goal, gap })
+		if a.goal > a.value {
+			prior = $limits.get(pair.a) ?? crash "missing upper limit"
+			$limits = $limits.set(pair.a, prior.min(bound.low)) ?? []
+		}
+		if b.goal < b.value {
+			prior = $limits.get(pair.b) ?? crash "missing lower limit"
+			$limits = $limits.set(pair.b, prior.max(bound.high)) ?? []
+		}
+	}
+	var $out = values
+	for i in 0..<lines.len() {
+		line = lines.get(i) ?? crash "missing line"
+		to = $limits.get(i) ?? crash "missing limit"
+		if to != line.value {
+			for k in line.first..<line.end {
+				$out = $out.set(id(k), to) ?? []
+			}
+		}
+	}
+	$out
+}
+
 # Use the room between adjacent lines once. Keep the requested
 # separation, or the whole existing gap if it is smaller. When
 # two lines want the same space, split it equally and let either
@@ -194,7 +343,7 @@ Row : { start : U64, end : U64 }
 
 Spacing : { obstacle_gap : F64, edge_gap : F64 }
 
-Mark : { value : F64, along : F64, goal : F64, fixed : Bool }
+Mark : { value : F64, along : F64, end : F64, goal : F64, fixed : Bool }
 
 Window : { low : F64, high : F64, center : F64, gap : F64 }
 

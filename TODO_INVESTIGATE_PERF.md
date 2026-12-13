@@ -1421,8 +1421,56 @@ check compared every pair of segments on different edges before and
 after the moves. Intersections, their endpoint contacts and segment
 directions stayed the same. No route entered an unrelated box. The
 experiment used quadratic pair enumeration outside the package. A
-sweep over neighboring spans would need to reproduce these constraints
-and account for the regressions before replacing the current pass.
+sweep can omit a pair if the remaining constraints imply its lower
+bound. Omitting a pair can change the division of spare space.
+
+### Measuring the nearby span sweep
+
+Hold the playground's final paths fixed on `4ab0564` to isolate
+spacing. The all-pairs experiment then reduces short approaches from
+1,707 to 1,510 on the same 2,326 drawings. It increases total route
+length by 1,001 units on 59 drawings. Pinning lines where a path
+doubles back leaves 1,538 short approaches without lengthening paths.
+All 12 earlier regressions occurred when dropping the playground's
+second path choice at the same time.
+
+The [sweep](design.md#when-a-distant-line-blocks-an-approach) also
+leaves 1,538. It improves 167 drawings and worsens none on this
+measure. Seventeen drawings have different coordinates from the
+length-preserving reference. For example, three parallel lines
+at 0, 16 and 17 can request 7, 16 and 10 with a gap of 10.
+The last two must stay put. The first can move to 6. Dividing the
+space between 0 and 17 directly would cap the move at 3.5, even
+though the third line cannot use its share.
+
+Across all 4,096 Routing v1 drawings, 466 changed and short approaches
+fell from 2,336 to 2,167. Check each changed path against the original
+for fixed endpoints, length within 0.0000001 units, segment directions,
+crossings and contacts. Check unrelated boxes separately. All checks
+passed on optimized Roc 0.1.0. The 2,048 sparse drawings were unchanged.
+Chromium measured 315 short approaches on 143 of the first 512 cards
+in both versions of the playground.
+
+On Apple Silicon with Roc `nightly-2026-12-13-baadc6a` and roc-star
+0.10.0, all 22 channel and spacing series passed the linear instruction
+check over six sizes. These measurements use five samples per size.
+
+| Workload | Instructions (M) | Time (ms) | Allocations | Requested (MiB) | Peak (MiB) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Separate, 8,192 pairs on `4ab0564` | 20.31 | 1.07 | 5 | 6.9 | 4.4 |
+| Separate, always sweep | 96.88 | 7.44 | 37 | 21.1 | 11.9 |
+| Separate, check spans first | 22.83 | 1.26 | 5 | 8.1 | 5.0 |
+| Remote, 8,192 pairs | 102.89 | 8.62 | 16,423 | 23.5 | 11.9 |
+| Dense, 32,768 spans | 8.57 | 0.51 | 10 | 3.0 | 1.5 |
+| Staggered, 32,768 spans | 11.28 | 0.85 | 10 | 2.8 | 1.3 |
+| Apart, 32,768 spans | 16.56 | 0.93 | 10 | 3.0 | 1.5 |
+
+The separate control still pays for recording the transverse span
+of each mark. Moving the walls away forces the sweep and rebuilding
+the moved polylines. At 2,048, 4,096 and 8,192 pairs this requests
+6.0, 11.8 and 23.5 MiB. The last three series isolate the active set
+and neighbor constraints. Even with all spans active, each insertion
+emits at most two pairs.
 
 ### Separating corners that touch
 
