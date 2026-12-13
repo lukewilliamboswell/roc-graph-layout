@@ -1184,6 +1184,30 @@ the same. Short final approaches rose from 2,336 to 2,342 across the
 same 1,186 affected drawings. Check seed 354 for the tradeoff. The
 shared track disappears but one more approach is 12 units or shorter.
 
+For parallel edges, measure port ordering with `parallel_bundle`,
+`parallel_reflected` and `parallel_narrow`. The last has only eight
+units available for all the turns. On the reflected case, one five-run
+sample exceeded the linear instruction budget and a 15-run repeat passed.
+The order of the endpoints explains why a full comparison sort still
+did extra work. Sources and destinations each arrive in order, but
+their interleaving alternates between nodes.
+
+The table shows the medians of 15 optimized native runs for 300 edges
+in the narrow opening. Check 30, 60, 120 and 240 edges as controls.
+
+| Work done | Million instructions | ms | Allocations | Requested KiB | Peak KiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Sort both ends together (`c729985`) | 6.47 | 0.38 | 1,375 | 1,135 | 333 |
+| Skip ordering a fan with one opposite node | 6.43 | 0.38 | 1,369 | 1,117 | 333 |
+| Also merge ordered source and destination ports | 4.67 | 0.28 | 1,365 | 1,088 | 333 |
+
+At 300 edges the reflected case fell from 6.21 to 4.41 million
+instructions. Disabling refinement on the wide bundle still showed
+the improvement, from 6.12 to 4.32 million. The merge uses linear
+work only when each stream is ordered. An inversion in either stream
+falls back to the full sort. The 4,096 native drawings were byte
+identical before and after the two ordering changes.
+
 Two controls show why the choice of path still matters. Removing
 the playground's second routing attempt on open layered drawings
 added two crossings on seed 1494. Applying the larger clearance to

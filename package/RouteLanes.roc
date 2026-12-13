@@ -303,7 +303,8 @@ RouteLanes :: {}.{
 		if branches.len() < 2 {
 			return coords
 		}
-		origin = (branches.first() ?? crash "missing branch").origin
+		first = branches.first() ?? crash "missing branch"
+		origin = first.origin
 		base = origin + clearance
 		room = limit - clearance - base
 		if room <= 0 or !room.is_finite() {
@@ -316,23 +317,25 @@ RouteLanes :: {}.{
 		if shared and ((branches.len() - 1).to_f64() * gap > limit - origin or branches.any(|b| b.detour)) {
 			return coords
 		}
+		# A bundle with one opposite node keeps its existing lanes.
+		if branches.all(|b| b.other == first.other) {
+			return coords
+		}
 		order = RouteSort.by_value(branches.map(|b| b.near))
 		at = |k| branches.get(order.get(k) ?? crash "missing rank") ?? crash "missing branch"
-		first = at(0)
-		var $prev = first
+		var $prev = at(0)
 		var $out_of_order = False
 		var $crowded = False
-		var $parallel = True
 		var $sum = 0.F64
 		var $last_start = F64.highest
 
 		# Neighboring tracks must overlap and both ends must advance in
-		# the same order. Leave parallel edges to ordinary spacing.
+		# the same order.
 		for k in 0..<order.len() {
 			b = at(k)
 			$sum = $sum + (b.limit - clearance - base)
 			$last_start = $last_start.min(b.limit - clearance - k.to_f64() * gap)
-			if b.origin != first.origin {
+			if b.origin != origin {
 				return coords
 			}
 
@@ -340,7 +343,6 @@ RouteLanes :: {}.{
 				if b.near <= $prev.near or b.far <= $prev.far or b.far >= $prev.near {
 					return coords
 				}
-				$parallel = $parallel and b.other == first.other
 				here = coords.get(b.middle) ?? crash "missing lane"
 				before = coords.get($prev.middle) ?? crash "missing lane"
 				if sign * (here - before) <= 0 {
@@ -350,9 +352,6 @@ RouteLanes :: {}.{
 				}
 			}
 			$prev = b
-		}
-		if $parallel {
-			return coords
 		}
 		count = order.len().to_f64()
 		# Nearly coincident tracks can already be in the right order.
@@ -580,5 +579,7 @@ expect {
 		leg(1, 2, True, 30, 25, 50, False),
 	]
 	graph = { nodes: List.repeat({ width: 10, height: 10 }, 3), edges: [{ from: 0, to: 1 }, { from: 0, to: 2 }] }
+	parallel = { ..graph, edges: List.repeat({ from: 0, to: 1 }, 2) }
 	RouteLanes.route_lanes(segments, graph, 6, 8) == [50, 21, 10, 60, 27, 30]
+		and RouteLanes.route_lanes(segments, parallel, 6, 8) == segments.map(|s| s.coord)
 }

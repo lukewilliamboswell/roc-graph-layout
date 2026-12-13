@@ -1757,7 +1757,7 @@ RouteInternals :: {}.{
 				da > db
 			}
 		}
-		places = RoutePorts.ranks(
+		places = RoutePorts.endpoint_ranks(
 			uses.len(),
 			|a, b| (at(a)).slot < (at(b)).slot,
 			|a, b| (at(a)).slot == (at(b)).slot,
@@ -1996,7 +1996,7 @@ RouteInternals :: {}.{
 			ub = at(b)
 			ua.node == ub.node and ua.side == ub.side and ua.role == ub.role and ua.point == ub.point
 		}
-		places = RoutePorts.ranks(uses.len(), group_before, same_group, |a, b| RouteInternals.port_order(at(a), at(b)) == Before)
+		places = RoutePorts.endpoint_ranks(uses.len(), group_before, same_group, |a, b| RouteInternals.port_order(at(a), at(b)) == Before)
 		input.graph.edges.map_with_index(|_, i| { from: places.get(i * 2) ?? { rank: 0, count: 1 }, to: places.get(i * 2 + 1) ?? { rank: 0, count: 1 } })
 	}
 
