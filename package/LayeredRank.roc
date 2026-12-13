@@ -583,6 +583,37 @@ LayeredRank :: {}.{
 		{ parent: $parent, component: $component, pending: $pending, first }
 	}
 
+	# Check nearby ancestors before writing traversal marks. Keeping
+	# a fixed number of indices in locals avoids a second work list.
+	# The first match on the right climb is the lowest common ancestor.
+	# Roots and hidden midpoints lead outside the node range. If the
+	# climbs do not meet here, run the full search from both starts.
+	short_ancestor : List(Link), U64, U64 -> U64
+	short_ancestor = |parent, left, right| {
+		n = parent.len()
+		up = |v| match parent.get(v) {
+			Ok(link) => link.up
+			Err(_) => n
+		}
+		a = up(left)
+		b = up(a)
+		c = up(b)
+		d = up(c)
+		e = up(d)
+		f = up(e)
+		var $v = right
+		for _ in 0..<7 {
+			if $v == left or $v == a or $v == b or $v == c or $v == d or $v == e or $v == f {
+				return $v
+			}
+			$v = up($v)
+			if $v >= n {
+				break
+			}
+		}
+		n
+	}
+
 	# Walk up alternating branches until they meet. A short cycle
 	# costs just its path length, even deep in a tree.
 	ancestor : List(Link), U64, U64, List(U64), U64 -> { meet : U64, resume : U64, seen : List(U64) }
@@ -1542,7 +1573,16 @@ LayeredRank :: {}.{
 					} else {
 						leaving.to
 					}
-					path = LayeredRank.ancestor($parent, from_start, to_start, $seen, stamp + 2)
+					near = if compact {
+						LayeredRank.short_ancestor($parent, from_start, to_start)
+					} else {
+						count
+					}
+					path = if near < count {
+						{ meet: near, resume: to_start, seen: $seen }
+					} else {
+						LayeredRank.ancestor($parent, from_start, to_start, $seen, stamp + 2)
+					}
 					$seen = path.seen
 					var $ancestor = path.meet
 					var $resume = path.resume
@@ -2403,4 +2443,19 @@ expect {
 	split.pending == SlotSet.insert(pending, base, 7)
 		and split.seen == [0, 9, 9]
 		and split.parent == [root, { ..reversed, edge: 8, other: 7 }, { up: 1, edge: 3, other: 1, outgoing: True, cut: -5 }]
+}
+
+## The nearest shared parent wins even when the left climb has
+## room for several more ancestors. Leave hidden links and longer
+## paths for the marked traversal.
+expect {
+	link = |up| { up, edge: 0.U64, outgoing: True, cut: 0.F64, other: U32.highest }
+	parents = [1.U64, 2, 3, 4, 5, 6, 7, 8, 11, 2, 13].map(link)
+	LayeredRank.short_ancestor(parents, 0, 9) == 2
+		and LayeredRank.short_ancestor(parents, 9, 0) == 2
+		and LayeredRank.short_ancestor(parents, 0, 6) == 6
+		and LayeredRank.short_ancestor(parents, 0, 7) == 11
+		and LayeredRank.short_ancestor(parents, 7, 0) == 11
+		and LayeredRank.short_ancestor(parents, 10, 9) == 11
+		and LayeredRank.short_ancestor(parents, 9, 10) == 11
 }
