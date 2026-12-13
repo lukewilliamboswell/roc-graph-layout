@@ -265,6 +265,16 @@ Generators := [].{
 		} else if name == "deep" {
 			# A chain with a skip edge every node: long edges and many layers.
 			Generators.indices(n - 1).map(|i| { from: i, to: i + 1 }).concat(Generators.indices(n).keep_if(|i| i + 5 < n).map(|i| { from: i, to: i + 5 }))
+		} else if name == "grid_pair" or name == "grid_interleaved" {
+			# Preserve the edge order, changing only the node indices.
+			half = n // 2
+			component = Generators.graph("grid_dag", half, seed)
+			id = |v, copy| if name == "grid_interleaved" {
+				v * 2 + copy
+			} else {
+				v + copy * half
+			}
+			[0.U64, 1].join_map(|copy| component.edges.map(|edge| { from: id(edge.from, copy), to: id(edge.to, copy) }))
 		} else if name == "grid_dag" {
 			# The scale cases are square. A partial last row is valid too.
 			width = n.to_f64().sqrt().to_u64_wrap().max(1)
@@ -373,6 +383,18 @@ Generators := [].{
 				{ input: { ..base, layer_constraints }, settings: straight }
 			}
 			"prepare_plain" => { input: base, settings: straight }
+			"prepare_pair_first" | "prepare_pair_mixed" => {
+				half = ids.len() // 2
+				selected = ids.take_first(half).keep_if(
+					|i| if operation == "prepare_pair_first" {
+						i == 0
+					} else {
+						i % 7 == 0
+					},
+				)
+				min_spans = selected.concat(selected.map(|i| i + half)).map(|edge| { edge, span: 2 })
+				{ input: { ..base, min_spans }, settings: straight }
+			}
 			"prepare_grid_first" | "prepare_grid_mixed" => {
 				selected = if operation == "prepare_grid_first" {
 					ids.take_first(1)
@@ -720,6 +742,12 @@ Generators := [].{
 					0.1.F64
 				} else if shape == "inward_turns" or shape.ends_with("varied") {
 					0.1.F64 + (j % 3).to_f64() / 10
+				} else if shape == "inward_tail" or shape == "inward_tail_control" {
+					if j == 1 {
+						1.F64
+					} else {
+						(j.min(n - 2) - 1).to_f64() * 1.0e-100
+					}
 				} else if shape == "inward_rising" {
 					j.to_f64() / 10
 				} else if shape == "inward_falling" {
@@ -784,7 +812,16 @@ Generators := [].{
 		}
 		hints = ids.map(
 			|i| Geom.point(
-				if move_all {
+				if shape == "inward_tail" or shape == "inward_tail_control" {
+					# Move the final base one unit to hide the tiny offsets in the control.
+					if i == 0 {
+						0 - n.to_f64() * 4
+					}
+					else if i + 1 == n {
+						n.to_f64() * 2 + (if (shape == "inward_tail") 3 else 4)
+					}
+					else 2
+				} else if move_all {
 					node(i).to_f64() * 6
 				} else if shape == "backward_aligned" or shape == "backward_zigzag" {
 					node(i).to_f64() / 100

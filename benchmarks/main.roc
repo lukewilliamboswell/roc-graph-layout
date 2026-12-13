@@ -7,6 +7,7 @@ app [main!] {
 
 import pf.Measure
 import GeometryHash
+import CompoundCases
 import pf.Stdout
 import layout.Compound
 import layout.Constrained
@@ -290,10 +291,7 @@ run_case! = |family, operation, source, fixture, n, seed| {
 		result = Pack.pack(boxes, Pack.default_settings)
 		GeometryHash.points(Measure.finish!(result.positions.len() + result.bounds.width.to_u64_wrap()), result.positions)
 	} else if family == "compound" {
-		boxes = List.repeat({ width: 24, height: 16 }, n)
-		children = List.repeat(0, n).map_with_index(|_, i| Node(i))
-		root = Group({ children, algorithm: Rows({ gap: 4 }), insets: Compound.uniform_insets(16), header: None, min_width: 0, min_height: 0 })
-		input = { ..Compound.default_input, graph: { nodes: boxes, edges: [] }, root }
+		input = CompoundCases.make(fixture, n)
 		_ = Measure.start!({})
 		result = Compound.layout(input, Compound.default_run)
 		match result {
@@ -395,6 +393,8 @@ main! = |args| {
 	telemetry = run_case!(family, operation, source, fixture, n, seed)
 	m = if family == "metrics_separation" or (family == "constrained" and (operation == "project" or operation == "validate")) {
 		0
+	} else if family == "compound" {
+		CompoundCases.make(fixture, n).graph.edges.len()
 	} else if family == "route" and operation == "stops" {
 		1
 	} else if family == "route" and fixture.starts_with("depth_") {

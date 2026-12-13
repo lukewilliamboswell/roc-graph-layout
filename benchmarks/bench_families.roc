@@ -22,6 +22,7 @@ import Generators
 import GeometryHash
 import GroupedCases
 import RouteCases
+import CompoundCases
 
 ## Measure public layouts on generated inputs. Size counts nodes for graph
 ## layouts, edges for routes and crossings, and boxes for packing.
@@ -145,6 +146,8 @@ target = Star.suite([
 	projection("inward_band"),
 	projection("inward_range"),
 	projection("inward_scatter"),
+	projection("inward_tail"),
+	projection("inward_tail_control"),
 	projection("inward_rising"),
 	projection("inward_falling"),
 	projection("inward_irregular"),
@@ -235,16 +238,25 @@ target = Star.suite([
 		name: "compound rows",
 		max_growth: Linear,
 		cases: small,
-		setup: |n| {
-			children = Generators.indices(n).map(|i| Node(i))
-			root = Group({ children, algorithm: Rows({ gap: 4 }), insets: Compound.uniform_insets(16), header: None, min_width: 0, min_height: 0 })
-			{ ..Compound.default_input, graph: { nodes: Generators.boxes("equal", n), edges: [] }, root }
-		},
+		setup: |n| CompoundCases.make("equal", n),
 		run: |input| match Compound.layout(input, Compound.default_run) {
 			Ok(value) => value.layout.positions.len() + value.groups.len()
 			Err(_) => crash "invalid compound benchmark input"
 		},
 	}),
+	compound_case("plain"),
+	compound_case("attached"),
+	compound_case("attached_reverse"),
+	compound_case("nested"),
+	compound_case("nested_edges"),
+	compound_case("nested_ports"),
+	compound_case("one_edge"),
+	compound_case("flat_edges"),
+	compound_case("tree"),
+	compound_case("tree_reverse"),
+	compound_case("tree_binary"),
+	compound_case("radial"),
+	compound_case("chain"),
 	force_case("disconnected", "disconnected", False, 1),
 	Bench.workload({
 		name: "force disconnected including preparation",
@@ -636,6 +648,18 @@ validation = |shape| Bench.workload({
 	cases: [250.U64, 500, 1000, 2000, 4000, 8000],
 	setup: |n| Generators.validation(n, shape),
 	run: Generators.validate,
+})
+
+compound_case : Str -> Target
+compound_case = |kind| Bench.workload({
+	name: "compound ${kind}",
+	max_growth: Linear,
+	cases: small.concat([4000, 8000]),
+	setup: |n| CompoundCases.make(kind, n),
+	run: |input| match Compound.layout(input, Compound.default_run) {
+		Ok(value) => value.layout.positions.len() + value.groups.len() + value.layout.routes.len()
+		Err(_) => crash "invalid compound benchmark input"
+	},
 })
 
 projection : Str -> Target
