@@ -323,11 +323,11 @@ LayeredPreferences :: {}.{
 	# in the reverse traversal). One new rule propagates only the bits
 	# missing from its destination. Each vertex enters the queue once
 	# for this update because the same bits travel along every path.
-	propagate = |known, queue, root, bits, heads, links, forward| {
+	propagate = |known, queue, root, bits, heads, links, forward, covered_by| {
 		var $known = known
 		var $queue = queue
 		old = $known.get(root) ?? 0
-		if old.bitwise_or(bits) != old {
+		if old.bitwise_or(bits) != old and old.bitwise_and(covered_by) == 0 {
 			$known = $known.set(root, old.bitwise_or(bits)) ?? []
 			$queue = $queue.set(0, root) ?? []
 			var $head = 0.U64
@@ -349,7 +349,7 @@ LayeredPreferences :: {}.{
 						link.incoming
 					}
 					prior = $known.get(w) ?? 0
-					if prior.bitwise_or(bits) != prior {
+					if prior.bitwise_or(bits) != prior and prior.bitwise_and(covered_by) == 0 {
 						$known = $known.set(w, prior.bitwise_or(bits)) ?? []
 						$queue = $queue.set($tail, w) ?? []
 						$tail = $tail + 1
@@ -530,8 +530,10 @@ LayeredPreferences :: {}.{
 			$index = hard.len()
 		}
 		# Propagating a new bit can touch the entire active tree.
+		# Increase the sampling threshold gradually as trees grow.
+		# Earlier samples can stop a reverse pass partway through.
 		sample_step = if $defer_children {
-			16 + node_count // 2048
+			16 + node_count // 16384
 		} else 32
 		for rule in (if ($defer_children) preferred else rules) {
 			# Look for a path in the opposite direction to this candidate.
@@ -689,7 +691,7 @@ LayeredPreferences :: {}.{
 				} else {
 					$upstream.get(target) ?? 0
 				}
-				f = LayeredPreferences.propagate($upstream, $queue, start, bits, $outgoing_heads, $links, True)
+				f = LayeredPreferences.propagate($upstream, $queue, start, bits, $outgoing_heads, $links, True, 0)
 				$upstream = f.known
 				finish = if sampling {
 					$meeting
@@ -701,7 +703,12 @@ LayeredPreferences :: {}.{
 				} else {
 					$downstream.get(source) ?? 0
 				}
-				b = LayeredPreferences.propagate($downstream, f.queue, finish, back_bits, $incoming_heads, $links, False)
+				# A predecessor that reaches a sample on the way to
+				# finish already has a certificate for every successor
+				# of finish. The forward pass carries that sample to
+				# new successors, so stop the reverse pass there.
+				covered_by = $upstream.get(finish) ?? 0
+				b = LayeredPreferences.propagate($downstream, f.queue, finish, back_bits, $incoming_heads, $links, False, covered_by)
 				$downstream = b.known
 				$queue = b.queue
 				if sampling {
@@ -930,6 +937,24 @@ expect {
 	extend = [{ before: 600, after: 0 }, { before: 599, after: 601 }]
 	preferred = links.append({ before: 599, after: 0 }).concat(extend).append({ before: 601, after: 600 })
 	LayeredPreferences.accept(602, hard, preferred) == hard.concat(links).concat(extend)
+}
+
+## Each failed return along a long path records a meeting point.
+## Joining the two paths can stop the second mark at the first one.
+## Returns across both marks and across only the second still fail.
+expect {
+	hard = Paths.indices_up_to(600).map(|i| { before: 2 * i, after: 2 * i + 1 })
+	path = |start| Paths.indices_up_to(299).map(|i| { before: start + 2 * i + 1, after: start + 2 * i + 2 })
+	paths = path(0).concat(path(600))
+	join = { before: 599, after: 600 }
+	preferred = paths.concat([
+		{ before: 599, after: 0 },
+		{ before: 1199, after: 600 },
+		join,
+		{ before: 1199, after: 0 },
+		{ before: 1199, after: 599 },
+	])
+	LayeredPreferences.accept(1200, hard, preferred) == hard.concat(paths).append(join)
 }
 
 ## After 1 → 2, the child 3 of 1 is still inactive. Reject 2 → 4
