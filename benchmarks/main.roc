@@ -188,11 +188,11 @@ run_case! = |family, operation, source, fixture, n, seed| {
 		}
 	} else if family == "stress" {
 		settings = Generators.stress_settings(operation, n)
-		if operation == "prepare_exact" or operation == "prepare_extreme" {
+		if operation.starts_with("prepare_") {
 			_ = Measure.start!()
 			match StressLayout.prepare_stress(graph, settings) {
 				Ok(_) => Measure.finish!(1)
-				Err(_) => crash "invalid exact stress input"
+				Err(_) => crash "invalid stress preparation"
 			}
 		} else if operation == "exact_placement" or operation == "exact_five" {
 			_ = Measure.start!()
@@ -250,6 +250,14 @@ run_case! = |family, operation, source, fixture, n, seed| {
 		match result {
 			Ok(value) if value.unsatisfied.is_empty() => GeometryHash.layout(Measure.finish!(value.layout.positions.len()), value.layout)
 			_ => crash "invalid rule projection"
+		}
+	} else if family == "constrained" and operation.starts_with("prepare_pinned_") {
+		base = Generators.stress_settings(operation, n)
+		settings = { ..Constrained.default_settings, pins: base.pins, mode: base.mode, max_iterations: base.max_iterations }
+		_ = Measure.start!()
+		match Constrained.prepare({ graph, constraints: [] }, settings) {
+			Ok(_) => Measure.finish!(1)
+			Err(_) => crash "invalid constrained preparation"
 		}
 	} else if family == "constrained" {
 		if operation.starts_with("align_") or operation.starts_with("gap_") {

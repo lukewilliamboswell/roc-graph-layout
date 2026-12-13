@@ -436,7 +436,9 @@ ConstrainedInternals :: {}.{
 	axis_analysis : List(Constrained.Constraint), List({ node : U64, x : F64, y : F64 }), U64, [X, Y] -> ConstrainedInternals.AxisAnalysis
 	axis_analysis = |constraints, pins, node_count, axis| {
 		var $aligned = False
-		var $restricted = !pins.is_empty()
+		# Pins alone cannot conflict. With no other rule on this axis
+		# apply_rules writes each winning pin directly.
+		var $restricted = False
 		for constraint in constraints {
 			match constraint {
 				Align(rule) if ConstrainedInternals.same_axis(rule.axis, axis) and rule.nodes.len() > 1 => {
@@ -461,7 +463,7 @@ ConstrainedInternals :: {}.{
 		}
 		# Alignment alone needs only the representatives. With no
 		# bounds or gaps there is nothing to intersect or propagate.
-		if !$restricted {
+		if !$restricted and pins.is_empty() {
 			return { root_of, separations: [], intervals: [], problems: [] }
 		}
 		separations = ConstrainedInternals.merged_separations(constraints, root_of, axis)
@@ -731,7 +733,7 @@ ConstrainedInternals :: {}.{
 	## rules are feasible.
 	apply_rules : List({ x : F64, y : F64 }), ConstrainedInternals.Rules -> List({ x : F64, y : F64 })
 	apply_rules = |positions, rules| {
-		if rules.axis_x.root_of.is_empty() and rules.axis_y.root_of.is_empty() {
+		if rules.pin_at.is_empty() and rules.axis_x.root_of.is_empty() and rules.axis_y.root_of.is_empty() {
 			return positions.map(|p| { x: 0.0 + p.x, y: 0.0 + p.y })
 		}
 		xs = ConstrainedInternals.project_axis(positions, X, rules.axis_x)
@@ -837,12 +839,6 @@ ConstrainedPrepared := {
 				nodes = input.graph.nodes
 				edges = input.graph.edges
 				unit = StressKernel.unit_length_of(nodes, edges, settings.node_gap)
-				distances = if settings.max_iterations == 0 {
-					AllPairs(StressKernel.empty_table)
-				} else {
-					StressKernel.build_distances(Paths.adjacency(node_count, edges), unit, settings.mode)
-				}
-
 				# Both projection and stress treat missing pin slots as free.
 				pin_at = if settings.pins.is_empty() {
 					[]
@@ -852,6 +848,12 @@ ConstrainedPrepared := {
 						|acc, pin| acc.set(pin.node, Pin({ x: pin.x, y: pin.y })) ?? [],
 					)
 				}
+				distances = if settings.max_iterations == 0 or StressKernel.fixed_pairs(edges, unit, pin_at) {
+					AllPairs(StressKernel.empty_table)
+				} else {
+					StressKernel.build_distances(Paths.adjacency(node_count, edges), unit, settings.mode)
+				}
+
 				rules = {
 					pin_at,
 					axis_x: ConstrainedInternals.axis_rules_of(analysis_x, node_count),
@@ -1835,4 +1837,20 @@ expect {
 		ConstrainedInternals.axis_analysis(rules, pins, 6, X).problems
 	}
 	check(True) == [UnsatisfiableSeparation(1)] and check(False) == [UnsatisfiableSeparation(1)]
+}
+
+## With every connected pair fixed, an isolated node still follows its rules.
+expect {
+	input = {
+		graph: { nodes: List.repeat({ width: 1, height: 1 }, 3), edges: [{ from: 0, to: 1 }] },
+		constraints: [Inside({ axis: X, nodes: [2], low: 9, high: 12 })],
+	}
+	pins = [{ node: 0, x: 2, y: 4 }, { node: 1, x: 6, y: 8 }]
+	args = { ..Constrained.default_run, hints: List.repeat({ x: 0, y: 1 }, 3) }
+	settings = { ..Constrained.default_settings, pins, mode: Pivots(3) }
+	match Constrained.layout(input, settings, args) {
+		Err(_) => False
+		Ok(r) => r.convergence == { iterations: 1, converged: True } and r.unsatisfied == []
+			and r.layout.positions == [{ x: 2, y: 4 }, { x: 6, y: 8 }, { x: 9, y: 1 }]
+	}
 }

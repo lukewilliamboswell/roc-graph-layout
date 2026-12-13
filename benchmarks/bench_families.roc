@@ -207,6 +207,12 @@ target = Star.suite([
 			Err(_) => crash "invalid extreme gap"
 		},
 	}),
+	prepare_distances("stress", "dense", "prepare_pinned_exact"),
+	prepare_distances("stress", "path", "prepare_pinned_pivots"),
+	prepare_distances("constrained", "dense", "prepare_pinned_exact"),
+	prepare_distances("constrained", "path", "prepare_pinned_pivots"),
+	prepare_distances("stress", "binary", "prepare_two_hops"),
+	prepare_distances("stress", "comb", "prepare_fifty_hops"),
 	prepare_exact("path"),
 	prepare_exact("folded_path"),
 	prepare_exact("cycle"),
@@ -571,6 +577,30 @@ score_dense = |shape| Bench.workload({
 	cases: [32.U64, 64, 128, 256, 512],
 	setup: |n| { graph: dense_graph(shape, n), positions: Generators.positions("grid", n) },
 	run: |s| Metrics.stress(s.graph, s.positions, 40),
+})
+
+# Keep preparation inside the measurement. Repeated placement alone
+# cannot detect a distance table built before the first iteration.
+prepare_distances : Str, Str, Str -> Target
+prepare_distances = |family, shape, operation| Bench.workload({
+	name: "${family} ${shape} ${operation}",
+	max_growth: Linear,
+	cases: [256.U64, 512, 1024, 2048, 4096, 8192, 16384],
+	setup: |n| { graph: Generators.graph(shape, n, 0), settings: Generators.stress_settings(operation, n) },
+	run: |s| {
+		if family == "constrained" {
+			settings = { ..Constrained.default_settings, pins: s.settings.pins, mode: s.settings.mode, max_iterations: s.settings.max_iterations }
+			match Constrained.prepare({ graph: s.graph, constraints: [] }, settings) {
+				Ok(_) => 1
+				Err(_) => crash "invalid constrained preparation"
+			}
+		} else {
+			match StressLayout.prepare_stress(s.graph, s.settings) {
+				Ok(_) => 1
+				Err(_) => crash "invalid stress preparation"
+			}
+		}
+	},
 })
 
 prepare_exact : Str -> Target

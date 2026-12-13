@@ -67,7 +67,25 @@ StressKernel :: {}.{
 		}
 	}
 
-	## No distances contribute when there are no iterations or no pairs.
+	# When every non-loop edge has fixed endpoints, every reachable
+	# pair stays fixed. Isolated nodes can still move under projection.
+	# Keep the real distances outside this range since a nonfinite
+	# objective can change convergence. Here each distance is between
+	# 1e-40 and 1e60 even at 2^64 hops. A squared relative error stays
+	# below 1e201, with at most 2^64 weight on each of < 2^128 pairs.
+	fixed_pairs : List({ from : U64, to : U64 }), F64, List(PinSlot) -> Bool
+	fixed_pairs = |edges, unit, pin_at| {
+		if pin_at.is_empty() or unit < 1e-40 or unit > 1e40 {
+			return False
+		}
+		fixed = |i| match pin_at.get(i) ?? Free {
+			Free => False
+			Pin(p) => p.x.abs() <= 1e40 and p.y.abs() <= 1e40
+		}
+		edges.all(|e| e.from == e.to or (fixed(e.from) and fixed(e.to)))
+	}
+
+	## No distances are needed if the objective is constant and finite.
 	empty_table : ExactTable
 	empty_table = { corridors: [], junction_hops: [], rows: [], members: [], values: [], sparse: { offsets: [], neighbors: [] }, forest: empty_forest, unit: 0, terms: 0 }
 
@@ -466,6 +484,74 @@ StressKernel :: {}.{
 		}
 	}
 
+	# Count pairs within a hop limit in one tree's preorder slice.
+	# Process children before parents. A branch stores at slot d how many
+	# nodes are at least d levels below its root. The difference between
+	# adjacent slots gives the number at exactly one depth.
+	tree_terms : List(U64), U64, U64, F64 -> F64
+	tree_terms = |depths, base, count, unit| {
+		# One hop fits. Test the product itself to match distance rounding.
+		var $limit = 1.U64
+		var $hi = count
+		while $limit + 1 < $hi {
+			mid = ($limit + $hi) // 2
+			if F64.is_finite(mid.to_f64() * unit) {
+				$limit = mid
+			} else {
+				$hi = mid
+			}
+		}
+		limit = $limit
+		empty = { start: count, len: 0.U64 }
+		var $stack = List.repeat({ depth: 0.U64, branch: empty }, count)
+		var $top = 0.U64
+		var $suffix = List.repeat(0.U64, count)
+		var $pairs = 0.F64
+		for i in 0..<count {
+			at = count - 1 - i
+			depth = depths.get(base + at) ?? crash "missing tree depth"
+			var $merged = empty
+			while $top > 0 {
+				child = $stack.get($top - 1) ?? crash "missing child"
+				if child.depth <= depth {
+					break
+				}
+				$top = $top - 1
+				(long, short) = if child.branch.len > $merged.len {
+					(child.branch, $merged)
+				} else {
+					($merged, child.branch)
+				}
+				# Opposite branches meet through two edges at this node.
+				# Count before merging so a pair never uses one child twice.
+				for d in 0..<short.len.min(limit - 1) {
+					here = $suffix.get(short.start + d) ?? 0
+					deeper = if (d + 1 < short.len) $suffix.get(short.start + d + 1) ?? 0 else 0
+					beyond = limit - 1 - d
+					far = if (beyond < long.len) $suffix.get(long.start + beyond) ?? 0 else 0
+					$pairs = $pairs + (here - deeper).to_f64() * (($suffix.get(long.start) ?? 0) - far).to_f64()
+				}
+				# Each merged slot is discarded forever. Each node adds
+				# just one new slot, so all merges together take linear time.
+				for d in 0..<short.len {
+					sum = ($suffix.get(long.start + d) ?? 0) + ($suffix.get(short.start + d) ?? 0)
+					$suffix = $suffix.set(long.start + d, sum) ?? []
+				}
+				$merged = long
+			}
+			descendants = if ($merged.len > 0) $suffix.get($merged.start) ?? 0 else 0
+			distant = if ($merged.len > limit) $suffix.get($merged.start + limit) ?? 0 else 0
+			$pairs = $pairs + (descendants - distant).to_f64()
+			# Each child occupies its own subtree's slots. Preorder leaves
+			# at least one slot before the retained child for its parent.
+			start = if ($merged.len == 0) at else $merged.start - 1
+			$suffix = $suffix.set(start, 1 + descendants) ?? []
+			$stack = $stack.set($top, { depth, branch: { start, len: $merged.len + 1 } }) ?? []
+			$top = $top + 1
+		}
+		$pairs
+	}
+
 	## Group members once, preserving source order within each component.
 	## Rows stay indexed by source even when components are interleaved.
 	exact_table : Paths.Adjacency, F64, { labels : List(U64), count : U64 } -> ExactTable
@@ -530,6 +616,7 @@ StressKernel :: {}.{
 
 		# Roots and children each enter the stack once. In a tree, a
 		# node's only previously visited neighbor is its parent.
+		var $partial = []
 		var $depths = List.with_capacity($trees)
 		var $stack = List.repeat({ node: 0.U64, parent: n, depth: 0.U64 }, $trees)
 		var $terms = 0.F64
@@ -561,6 +648,8 @@ StressKernel :: {}.{
 				} else if !F64.is_finite(2 * unit) {
 					# Only direct neighbors contribute. A tree has count - 1 edges.
 					$terms = $terms + (count - 1).to_f64()
+				} else {
+					$partial = $partial.append({ base, count })
 				}
 			} else if first.shape == Stream or first.shape == Corridor {
 				count = (ends.get(c + 1) ?? 0) - (ends.get(c) ?? 0)
@@ -607,22 +696,15 @@ StressKernel :: {}.{
 			}
 		}
 		{ corridors, junction_hops } = StressKernel.index_corridors(adj, $members, $rows, $hop_count)
-		forest = StressKernel.index_forest($depths)
-		# Only extreme units can overflow, in which case we must count
-		# the finite distances explicitly. No pair table is needed.
-		if $trees > 0 and F64.is_finite(2 * unit) and !F64.is_finite($trees.to_f64() * unit) {
-			for row in $rows {
-				if row.shape == Tree and !F64.is_finite((row.stop - row.start - 1).to_f64() * unit) {
-					for k in (row.here + 1)..<row.stop {
-						j = $members.get(k) ?? crash "missing tree member"
-						other = $rows.get(j) ?? crash "missing tree row"
-						if F64.is_finite(StressKernel.tree_hops(forest, { a: row.offset, b: other.offset }).to_f64() * unit) {
-							$terms = $terms + 1
-						}
-					}
-				}
+		depths = $depths
+		# The previous pair traversal added one at a time. In binary64
+		# those additions stop changing the total once it reaches 2^53.
+		for tree in $partial {
+			if $terms < 9007199254740992 {
+				$terms = ($terms + StressKernel.tree_terms(depths, tree.base, tree.count, unit)).min(9007199254740992)
 			}
 		}
+		forest = StressKernel.index_forest(depths)
 		rows = $rows
 		members = $members
 		if $pairs == 0 and !$count_stream {
@@ -1428,4 +1510,37 @@ expect {
 	adj = Paths.adjacency(5, edges)
 	table = StressKernel.exact_table(adj, 1, Paths.components(adj))
 	table.values == [2, 1, 1, 1, 1, 1, 1, 2, 2, 2]
+}
+
+## The smaller branch can be either child. Count pairs across different
+## branches, ancestors and leaves with unrelated trees on both sides.
+expect {
+	depths = [0, 1, 0, 1, 2, 3, 2, 1, 2, 1, 0, 1]
+	# Edges of the middle tree connect 0 to 1, 5 and 7, 1 to 2 and 4,
+	# 2 to 3, and 5 to 6. Use an independent pair enumeration.
+	forest = StressKernel.index_forest(depths)
+	var $same = True
+	for hops in 1..<9.U64 {
+		unit = F64.highest / hops.to_f64()
+		var $expected = 0.F64
+		for a in 2..<10.U64 {
+			for b in (a + 1)..<10.U64 {
+				if F64.is_finite(StressKernel.tree_hops(forest, { a, b }).to_f64() * unit) {
+					$expected = $expected + 1
+				}
+			}
+		}
+		$same = $same and StressKernel.tree_terms(depths, 2, 8, unit) == $expected
+	}
+	$same
+}
+
+## A free endpoint or an unsafe scale still needs the actual objective.
+expect {
+	edges = [{ from: 0, to: 1 }, { from: 2, to: 2 }]
+	pin = Pin(Geom.point(0, 1))
+	StressKernel.fixed_pairs(edges, 1, [pin, pin, Free])
+		and !StressKernel.fixed_pairs(edges, 1, [pin, Free, pin])
+		and !StressKernel.fixed_pairs(edges, F64.highest, [pin, pin, Free])
+		and !StressKernel.fixed_pairs(edges, 1, [pin, Pin(Geom.point(F64.highest, 0)), Free])
 }

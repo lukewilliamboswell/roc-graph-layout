@@ -180,8 +180,11 @@ or cycle determines its distance to any other node in that component.
 For other trees, use the depth of each endpoint and their lowest
 common ancestor to compute the number of hops. A preorder index with
 range minima gives constant-time queries in linear space. Preparing a
-tree or simple cycle takes linear time when all scaled distances fit.
-If some overflow, count the finite terms separately for convergence.
+tree or simple cycle takes linear time. If some tree distances overflow,
+find the last hop count whose product stays finite. Walk the preorder
+backwards, counting pairs that meet at each parent. Merge the shorter
+depth counts into the longer ones and reuse the longer list for the
+parent. Each depth slot is created once and discarded at most once.
 Parallel edges contribute to the distance unit. Count distinct neighbors
 when finding hop distances. In a component of size n, two nonadjacent
 nodes have only n − 2 possible neighbors between them. If their degrees
@@ -213,6 +216,12 @@ for reuse across iterations.
 Each exact step visits unordered pairs once to compute both endpoint
 updates and the current error. Keep each node's sums in source order.
 Check the error again after the last update.
+
+When every edge between distinct nodes has both endpoints pinned, each
+reachable pair stays fixed. Skip the distance table if the coordinate
+and unit bounds guarantee a finite objective. A free isolated node can
+still follow its constraints. For extreme values, evaluate the objective
+because overflow can prevent convergence.
 
 Pivot mode stores rows from selected nodes and adjusts their weights to
 represent nearby nodes. Reuse the distance tables across runs with

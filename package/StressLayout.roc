@@ -348,7 +348,12 @@ StressPrepared := {
 			comps = Paths.components(adj)
 			unit = StressKernel.unit_length_of(spec.nodes, spec.edges, settings.node_gap)
 
-			distances = if settings.max_iterations == 0 {
+			pin_at = settings.pins.fold(
+				List.repeat(Free, node_count),
+				|acc, pin| acc.set(pin.node, Pin({ x: pin.x, y: pin.y })) ?? [],
+			)
+
+			distances = if settings.max_iterations == 0 or (!settings.pins.is_empty() and StressKernel.fixed_pairs(spec.edges, unit, pin_at)) {
 				AllPairs(StressKernel.empty_table)
 			} else {
 				match settings.mode {
@@ -356,11 +361,6 @@ StressPrepared := {
 					Pivots(_) => StressKernel.build_distances(adj, unit, settings.mode)
 				}
 			}
-
-			pin_at = settings.pins.fold(
-				List.repeat(Free, node_count),
-				|acc, pin| acc.set(pin.node, Pin({ x: pin.x, y: pin.y })) ?? [],
-			)
 
 			prepared : StressPrepared
 			prepared = {
@@ -936,4 +936,28 @@ expect {
 			placed.positions == [{ x: 0 - 128.0, y: 0 - 128.0 }, { x: 0.0, y: 0.0 }, { x: 0.0, y: 0.0 }, { x: 0.0, y: 0.0 }]
 		}
 	}
+}
+
+## The last pin wins before deciding whether distances can change.
+## A free isolated node retains its hint even when all pivots are selected.
+expect {
+	spec = { nodes: List.repeat({ width: 2, height: 2 }, 3), edges: [{ from: 0, to: 1 }, { from: 2, to: 2 }] }
+	pins = [{ node: 0, x: 1, y: 2 }, { node: 1, x: 4, y: 5 }, { node: 0, x: -0.0, y: 3 }]
+	args = { seed: 0.U32, hints: List.repeat({ x: 7.F64, y: 11.F64 }, 3) }
+	var $same = True
+	for mode in [Exact, Pivots(3)] {
+		settings = { ..StressPrepared.defaults, mode, pins }
+		match StressPrepared.build(spec, settings) {
+			Err(_) => {
+				$same = False
+			}
+			Ok(p) => {
+				result = p.place(args)
+				$same = $same and result.convergence == { iterations: 1, converged: True }
+					and result.positions == [{ x: 0, y: 3 }, { x: 4, y: 5 }, { x: 7, y: 11 }]
+					and (result.positions.get(0) ?? crash "pin").x.to_bits() == (-0.0.F64).to_bits()
+			}
+		}
+	}
+	$same
 }

@@ -541,10 +541,13 @@ Generators := [].{
 	stress_settings = |operation, n| {
 		defaults = StressLayout.stress_defaults
 		match operation {
-			"exact_pinned" => {
+			"exact_pinned" | "prepare_pinned_exact" | "prepare_pinned_pivots" => {
 				pins = Generators.indices(n).map(|i| { node: i, x: (i * 173 % 709).to_f64(), y: (i * 101 % 1301).to_f64() })
-				{ ..defaults, mode: Exact, pins, max_iterations: 5 }
+				mode = if (operation == "prepare_pinned_pivots") Pivots(n) else Exact
+				{ ..defaults, mode, pins, max_iterations: 5 }
 			}
+			"prepare_two_hops" => { ..defaults, mode: Exact, node_gap: F64.highest / 2, max_iterations: 1 }
+			"prepare_fifty_hops" => { ..defaults, mode: Exact, node_gap: F64.highest / 50, max_iterations: 1 }
 			"prepare_extreme" => { ..defaults, mode: Exact, node_gap: F64.highest, max_iterations: 1 }
 			_ => {
 				..defaults,

@@ -80,7 +80,11 @@ test = |bytes| {
 			check_distances(graph, F64.highest / 3)
 		}
 		forest = links.keep_if(|e| byte_at(bytes, e.to + 2) % 13 != 12)
-		check_distances({ nodes: List.repeat({}, count), edges: forest }, 0.1)
+		tree_graph = { nodes: List.repeat({}, count), edges: forest }
+		check_distances(tree_graph, 0.1)
+		# Vary the last hop distance whose product stays finite.
+		limit = 2 + (byte_at(bytes, 3) % 21).to_f64()
+		check_distances(tree_graph, F64.highest / limit)
 	}
 	# Compare both sides of the two-hop threshold, sometimes
 	# repeating edges to make raw degrees misleading.
