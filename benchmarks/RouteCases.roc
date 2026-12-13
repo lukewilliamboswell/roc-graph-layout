@@ -2,7 +2,8 @@ import layout.Geom
 import layout.Metrics
 import layout.Route
 
-## The two benchmark drivers use the same geometry. Size counts edges.
+## The two benchmark drivers use the same geometry. Size counts edges
+## unless the case varies the stops on a single route.
 RouteCases := [].{
 
 	## Validate rows of waypoints inside groups or individual rules on a fan.
@@ -286,6 +287,48 @@ RouteCases := [].{
 				crash "unexpected group crossing"
 			}
 		}
+	}
+
+	## One edge with n intermediate stops. The final point shares the
+	## last stop’s row so the route can always enter from the left.
+	stops : Str, U64 -> Route.Input
+	stops = |fixture, n| {
+		row = fixture.ends_with("_row")
+		y = |i| if row {
+			0.F64
+		} else {
+			(i % 2).to_f64() * 32
+		}
+		points = List.repeat({}, n).map_with_index(|_, i| Geom.point((i + 1).to_f64() * 32, y(i + 1)))
+		graph = { nodes: List.repeat({ width: 8.F64, height: 8.F64 }, 2), edges: [{ from: 0.U64, to: 1.U64 }] }
+		positions = [Geom.point(0, 0), Geom.point((n + 1).to_f64() * 32, y(n))]
+		rules = [{ edge: 0.U64, points }]
+		if fixture.starts_with("guide_") {
+			{ ..Route.default_input, graph, positions, guides: rules }
+		} else {
+			{ ..Route.default_input, graph, positions, waypoints: rules }
+		}
+	}
+
+	## Suppress lane assignment and repeated sweeps to isolate the path.
+	stop_settings : Route.Settings
+	stop_settings = { ..Route.default_settings, edge_gap: 0, max_sweeps: 0 }
+
+	check_stops = |fixture, n, routes| {
+		count = match routes.first() {
+			Ok(Polyline(ps)) => ps.len()
+			Ok(Line(_, _)) => 2.U64
+			_ => crash "expected one orthogonal route"
+		}
+		expected = match fixture {
+			"guide_row" => 2.U64
+			"waypoints_row" => n + 2
+			_ => 2 * n + 2
+		}
+		if count != expected {
+			crash "expected ${expected.to_str()} points in ${fixture}, got ${count.to_str()}"
+		}
+		count
 	}
 
 	make : Str, U64 -> Route.Input

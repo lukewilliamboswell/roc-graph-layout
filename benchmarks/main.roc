@@ -313,6 +313,17 @@ run_case! = |family, operation, source, fixture, n, seed| {
 		_ = Measure.start!({})
 		score = Metrics.stress(graph, positions, 40)
 		Measure.finish!(score.to_u64_wrap())
+	} else if family == "route" and operation == "stops" {
+		input = RouteCases.stops(fixture, n)
+		_ = Measure.start!({})
+		match Route.layout(input, RouteCases.stop_settings) {
+			Ok(value) => {
+				measured = Measure.finish!(value.layout.routes.len())
+				_ = RouteCases.check_stops(fixture, n, value.layout.routes)
+				GeometryHash.layout(measured, value.layout)
+			}
+			Err(_) => crash "valid stops rejected"
+		}
 	} else if family == "route" and operation == "validate" {
 		input = RouteCases.validation(fixture, n)
 		_ = Measure.start!({})
@@ -373,6 +384,8 @@ main! = |args| {
 	telemetry = run_case!(family, operation, source, fixture, n, seed)
 	m = if family == "metrics_separation" or (family == "constrained" and (operation == "project" or operation == "validate")) {
 		0
+	} else if family == "route" and operation == "stops" {
+		1
 	} else if family == "route" and fixture.starts_with("depth_") {
 		if fixture == "depth_members" or fixture == "depth_empty" {
 			0

@@ -398,6 +398,10 @@ target = Star.suite([
 		run: |input| Metrics.stress(input.graph, input.positions, 40),
 		max_growth: Linear,
 	}),
+	stops("guide_steps"),
+	stops("guide_row"),
+	stops("waypoints_steps"),
+	stops("waypoints_row"),
 	route_validation("plain"),
 	route_validation("waypoints"),
 	route_validation("blocked"),
@@ -756,6 +760,27 @@ tree_size = |result| match result {
 	Ok(value) => value.layout.positions.len() + value.depths.len()
 	Err(_) => crash "invalid benchmark input"
 }
+
+stops : Str -> Target
+stops = |fixture| Bench.workload({
+	name: "route stops ${fixture}",
+	max_growth: Linear,
+	cases: [125, 250, 500, 1000, 2000, 4000, 8000, 16000],
+	setup: |n| RouteCases.stops(fixture, n),
+	run: |input| match Route.layout(input, RouteCases.stop_settings) {
+		Ok(value) => value.layout.routes.len()
+		Err(_) => crash "valid stops rejected"
+	},
+})
+
+expect ["guide_steps", "guide_row", "waypoints_steps", "waypoints_row"].all(
+	|kind| [8.U64, 125, 256].all(
+		|n| match Route.layout(RouteCases.stops(kind, n), RouteCases.stop_settings) {
+			Ok(value) => RouteCases.check_stops(kind, n, value.layout.routes) >= 2
+			Err(_) => False
+		},
+	),
+)
 
 route_validation : Str -> Target
 route_validation = |kind| Bench.workload({

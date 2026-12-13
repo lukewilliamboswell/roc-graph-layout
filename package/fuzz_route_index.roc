@@ -3,6 +3,7 @@ app [target] { star: platform "https://github.com/lukewilliamboswell/roc-star/re
 import star.Fuzz
 import star.Star
 import RouteIndex
+import OrthogonalSweep
 
 ## The router's spatial indices answer exactly what a scan of every box or
 ## every route segment would. Boxes (coarse coordinates, so shared edges,
@@ -270,8 +271,49 @@ work = |s| {
 	)
 }
 
+# Draw an orthogonal walk, including zero-length steps and retraced
+# intervals. Compare the sweep with every nonadjacent pair. A contact
+# only at the end of a segment does not count as a crossing.
+walk = |bytes| {
+	var $points = [{ x: 0.F64, y: 0.F64 }]
+	var $p = { x: 0.F64, y: 0.F64 }
+	for i in 0..<bytes.len().min(96) {
+		code = (bytes.get(i) ?? 0).to_u64()
+		step = (code % 17).to_f64() - 8
+		$p = if code % 2 == 0 {
+			{ ..$p, x: $p.x + step }
+		} else {
+			{ ..$p, y: $p.y + step }
+		}
+		$points = $points.append($p)
+	}
+	$points
+}
+
+simple_by_pairs : List(RouteIndex.Point) -> Bool
+simple_by_pairs = |points| {
+	lines = segments_of(points).map(|s| RouteIndex.segment_extent(s.c, s.d))
+	for i in 0..<lines.len() {
+		a = lines.get(i) ?? crash "missing first segment"
+		for j in (i + 2)..<lines.len().max(i + 2) {
+			b = lines.get(j) ?? crash "missing second segment"
+			cross = a.min_x < b.max_x and b.min_x < a.max_x and a.min_y < b.max_y and b.min_y < a.max_y
+			dx = a.max_x.min(b.max_x) - a.min_x.max(b.min_x)
+			dy = a.max_y.min(b.max_y) - a.min_y.max(b.min_y)
+			if cross or (dx >= 0 and dy >= 0 and dx + dy > 0) {
+				return False
+			}
+		}
+	}
+	True
+}
+
 test! : List(U8) => Fuzz.Outcome
 test! = |bytes| {
+	path = walk(bytes)
+	if OrthogonalSweep.simple(path) != simple_by_pairs(path) {
+		crash "a self-intersection check disagrees with a full scan of ${Str.inspect(path)}"
+	}
 	small = shape(bytes, 1)
 	if !check(small) {
 		crash "a spatial index disagrees with a full scan"
@@ -295,6 +337,7 @@ test! = |bytes| {
 
 target = Fuzz.target_with!({
 	examples: [
+		Fuzz.example({ name: "walk through an earlier leg", revision: "1", make: || [14, 29, 4, 19] }),
 		Fuzz.example({
 			name: "replace and remove crossing routes",
 			revision: "1",

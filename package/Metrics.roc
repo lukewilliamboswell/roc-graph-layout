@@ -1,3 +1,4 @@
+import OrthogonalSweep
 import Geom
 import Paths
 import PrefixCounts
@@ -325,202 +326,6 @@ MetricsInternals :: {}.{
 	safe_axis : F64 -> Bool
 	safe_axis = |v| v == 0 or (v.abs() >= 1.0e-120 and v.abs() <= 1.0e150)
 
-	# Rows are ordered by y, with one slot per horizontal segment. Find
-	# the end of the prefix below y, optionally including exact ties.
-	row_limit : List(F64), F64, Bool -> U64
-	row_limit = |rows, y, inclusive| {
-		var $lo = 0.U64
-		var $hi = rows.len()
-		while $lo < $hi {
-			mid = ($lo + $hi) // 2
-			row = rows.get(mid) ?? crash "row_limit checks a row inside its search interval"
-			if row < y or (inclusive and row == y) {
-				$lo = mid + 1
-			} else {
-				$hi = mid
-			}
-		}
-		$lo
-	}
-
-	# If row starts and ends both follow height order, the rows
-	# spanning a column form one contiguous interval. Intersect that
-	# interval with the heights strictly inside the vertical segment.
-	# Four cursors suffice when both vertical extents follow x order.
-	ordered_sweep : List(Segment), { horizontal : List(U64), vertical : List(U64) } -> [Count(U64), General]
-	ordered_sweep = |segments, { horizontal, vertical }| {
-		at = |i| segments.get(i) ?? crash "segment index from sweep"
-		ascending = |indices, project| {
-			first = project(at(indices.first() ?? crash "nonempty orientation"))
-			last = project(at(indices.last() ?? crash "nonempty orientation"))
-			ordered = if first.key > last.key or first.lo > last.lo or first.hi > last.hi {
-				indices.rev()
-			} else {
-				indices
-			}
-			var $prev = project(at(ordered.first() ?? crash "nonempty orientation"))
-			for i in ordered {
-				next = project(at(i))
-				if next.key < $prev.key or next.lo < $prev.lo or next.hi < $prev.hi {
-					return []
-				}
-				$prev = next
-			}
-			ordered
-		}
-		rows = ascending(horizontal, |s| { key: s.a.y, lo: s.a.x.min(s.b.x), hi: s.a.x.max(s.b.x) })
-		if rows.is_empty() {
-			return General
-		}
-		columns = ascending(vertical, |s| { key: s.a.x, lo: s.a.y.min(s.b.y), hi: s.a.y.max(s.b.y) })
-		if columns.is_empty() {
-			return General
-		}
-		row = |i| at(rows.get(i) ?? crash "row cursor within the sweep")
-		var $open = 0.U64
-		var $closed = 0.U64
-		var $below = 0.U64
-		var $through = 0.U64
-		var $total = 0.U64
-		for i in columns {
-			s = at(i)
-			while $open < rows.len() {
-				h = row($open)
-				if h.a.x.min(h.b.x) >= s.a.x {
-					break
-				}
-				$open = $open + 1
-			}
-			while $closed < $open {
-				h = row($closed)
-				if h.a.x.max(h.b.x) > s.a.x {
-					break
-				}
-				$closed = $closed + 1
-			}
-			while $below < rows.len() and row($below).a.y <= s.a.y.min(s.b.y) {
-				$below = $below + 1
-			}
-			while $through < rows.len() and row($through).a.y < s.a.y.max(s.b.y) {
-				$through = $through + 1
-			}
-			start = $below.max($closed)
-			stop = $through.min($open)
-			if start < stop {
-				$total = $total + (stop - start)
-			}
-		}
-		Count($total)
-	}
-
-	# Count horizontal/vertical pairs in a range of segments. Before
-	# querying a column, open only rows starting strictly to its left
-	# and close every row ending at or before it. Exclude ties on y too.
-	sweep : List(Segment), U64, U64 -> U64
-	sweep = |segments, start, stop| {
-		at = |i| segments.get(i) ?? crash "sweep uses a range of segment indices"
-		var $row_count = 0.U64
-		for i in start..<stop {
-			s = at(i)
-			if s.a.x != s.b.x {
-				$row_count = $row_count + 1
-			}
-		}
-		if $row_count == 0 or $row_count == stop - start {
-			return 0
-		}
-		var $horizontal = List.with_capacity($row_count)
-		var $vertical = List.with_capacity(stop - start - $row_count)
-		for i in start..<stop {
-			s = at(i)
-			if s.a.x != s.b.x {
-				$horizontal = $horizontal.append(i)
-			} else if s.a.y != s.b.y {
-				$vertical = $vertical.append(i)
-			}
-		}
-		if $vertical.is_empty() {
-			return 0
-		}
-
-		horizontal = $horizontal
-		vertical = $vertical
-		match MetricsInternals.ordered_sweep(segments, { horizontal, vertical }) {
-			Count(total) => return total
-			General => {}
-		}
-		# If every row spans every column and vice versa, no order
-		# is needed. Strict bounds exclude contacts at either end.
-		spans = |lines, points, axis| {
-			var $lo = 0 - F64.highest
-			var $hi = F64.highest
-			for i in lines {
-				s = at(i)
-				a = axis(s.a)
-				b = axis(s.b)
-				$lo = $lo.max(a.min(b))
-				$hi = $hi.min(a.max(b))
-				if $lo >= $hi {
-					return False
-				}
-			}
-			for i in points {
-				p = axis(at(i).a)
-				if p <= $lo or p >= $hi {
-					return False
-				}
-			}
-			True
-		}
-		if spans(horizontal, vertical, |p| p.x) and spans(vertical, horizontal, |p| p.y) {
-			return horizontal.len() * vertical.len()
-		}
-		segment_at = |i| at(horizontal.get(i) ?? crash "row order indexes horizontal segments")
-		order = RouteSort.by(horizontal.len(), |i, j| segment_at(i).a.y < segment_at(j).a.y)
-		row_at = |i| segment_at(order.get(i) ?? crash "events index sorted horizontal segments")
-		rows = order.map(|i| segment_at(i).a.y)
-		start_x = |i| {
-			s = row_at(i)
-			s.a.x.min(s.b.x)
-		}
-		end_x = |i| {
-			s = row_at(i)
-			s.a.x.max(s.b.x)
-		}
-		column_at = |i| at(vertical.get(i) ?? crash "column order indexes vertical segments")
-		starts = RouteSort.by(horizontal.len(), |i, j| start_x(i) < start_x(j))
-		ends = RouteSort.by(horizontal.len(), |i, j| end_x(i) < end_x(j))
-		columns = RouteSort.by(vertical.len(), |i, j| column_at(i).a.x < column_at(j).a.x)
-		var $active = PrefixCounts.create(horizontal.len())
-		var $opened = 0.U64
-		var $closed = 0.U64
-		var $total = 0.U64
-		for i in columns {
-			s = column_at(i)
-			x = s.a.x
-			while $opened < starts.len() {
-				row = starts.get($opened) ?? crash "start index within sorted rows"
-				if start_x(row) >= x {
-					break
-				}
-				$active = PrefixCounts.add($active, row, 1)
-				$opened = $opened + 1
-			}
-			while $closed < ends.len() {
-				row = ends.get($closed) ?? crash "end index within sorted rows"
-				if end_x(row) > x {
-					break
-				}
-				$active = PrefixCounts.add($active, row, -1)
-				$closed = $closed + 1
-			}
-			lo = MetricsInternals.row_limit(rows, s.a.y.min(s.b.y), True)
-			hi = MetricsInternals.row_limit(rows, s.a.y.max(s.b.y), False)
-			$total = $total + (PrefixCounts.before($active, hi) - PrefixCounts.before($active, lo)).to_u64_wrap()
-		}
-		$total
-	}
-
 	# A route can cross itself. Deduct exactly those pairs, using the
 	# same sweep for long routes so that one long path stays O(n log n).
 	orthogonal_crossings : List(Segment) -> [General, Count(U64)]
@@ -535,7 +340,7 @@ MetricsInternals :: {}.{
 					return General
 				}
 		}
-		all = MetricsInternals.sweep(segments, 0, segments.len())
+		all = OrthogonalSweep.sweep(segments, 0, segments.len())
 		if all == 0 {
 			return Count(0)
 		}
@@ -549,7 +354,7 @@ MetricsInternals :: {}.{
 				$stop = $stop + 1
 			}
 			if $stop - $start > 16 {
-				$own = $own + MetricsInternals.sweep(segments, $start, $stop)
+				$own = $own + OrthogonalSweep.sweep(segments, $start, $stop)
 			} else {
 				for i in $start..<$stop {
 					a = at(i)

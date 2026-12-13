@@ -1,3 +1,4 @@
+import OrthogonalSweep
 import EdgeRoutes
 import Geom
 import RouteGrid
@@ -884,26 +885,55 @@ RouteInternals :: {}.{
 		},
 	)
 
-	simplify_preserving = |points, preserved| points.fold(
-		[],
-		|acc, p| if acc.is_empty() {
-			[p]
-		} else {
-			last = acc.get(acc.len() - 1) ?? { x: F64.nan, y: F64.nan }
-			if p == last {
-				acc
-			} else if acc.len() >= 2 {
-				before = acc.get(acc.len() - 2) ?? last
-				if ((before.x == last.x and last.x == p.x) or (before.y == last.y and last.y == p.y)) and !preserved.contains(last) {
-					(acc.drop_last(1)).append(p)
-				} else {
-					acc.append(p)
-				}
-			} else {
-				acc.append(p)
+	# Sort both lists together. Stable coordinate order puts a
+	# preserved point first among all occurrences of the same point.
+	protected_points : List(Geom.Point), List(Geom.Point) -> List(Bool)
+	protected_points = |points, preserved| {
+		all = preserved.concat(points)
+		at = |i| all.get(i) ?? crash "missing point in coordinate order"
+		by_y = RouteSort.by_value(all.map(|p| p.y))
+		order = RouteSort.by_value(by_y.map(|i| at(i).x))
+		var $protected = List.repeat(False, points.len())
+		var $last = { x: F64.nan, y: F64.nan }
+		for k in order {
+			i = by_y.get(k) ?? crash "missing sorted point"
+			if i < preserved.len() {
+				$last = at(i)
+			} else if at(i) == $last {
+				$protected = $protected.set(i - preserved.len(), True) ?? []
 			}
-		},
-	)
+		}
+		$protected
+	}
+
+	simplify_preserving = |points, preserved| {
+		var $protected = []
+		var $queries = 0.U64
+		var $out = List.with_capacity(points.len())
+		for i in 0..<points.len() {
+			p = points.get(i) ?? crash "missing point"
+			if $out.last() != Ok(p) {
+				if $out.len() >= 2 {
+					last = $out.last() ?? crash "missing last point"
+					before = $out.get($out.len() - 2) ?? crash "missing penultimate point"
+					if (before.x == last.x and last.x == p.x) or (before.y == last.y and last.y == p.y) {
+						# Keep a few direct checks for paths that turn at nearly
+						# every stop. Only collinear points need a lookup.
+						$queries = $queries + 1
+						if $queries == 8 and preserved.len() > 32 {
+							$protected = RouteInternals.protected_points(points, preserved)
+						}
+						# The last value equals the previous input, even after duplicates.
+						if !($protected.get(i - 1) ?? preserved.contains(last)) {
+							$out = $out.drop_last(1)
+						}
+					}
+				}
+				$out = $out.append(p)
+			}
+		}
+		$out
+	}
 
 	reverse_points = |points| points.fold([], |acc, point| [point].concat(acc))
 
@@ -1019,37 +1049,28 @@ RouteInternals :: {}.{
 		}
 	}
 
-	proper_segment_intersection = |a, b, c, d| {
-		if a.x == b.x and c.y == d.y {
-			c.x > a.x.min(b.x) and c.x < a.x.max(b.x) and a.y > c.y.min(d.y) and a.y < c.y.max(d.y)
-		} else if a.y == b.y and c.x == d.x {
-			a.x > c.x.min(d.x) and a.x < c.x.max(d.x) and c.y > a.y.min(b.y) and c.y < a.y.max(b.y)
-		} else if a.x == b.x and c.x == d.x and a.x == c.x {
-			a.y.min(b.y) < c.y.max(d.y) and a.y.max(b.y) > c.y.min(d.y)
-		} else if a.y == b.y and c.y == d.y and a.y == c.y {
-			a.x.min(b.x) < c.x.max(d.x) and a.x.max(b.x) > c.x.min(d.x)
-		} else {
-			False
+	simple_path : List(Geom.Point) -> Bool
+	simple_path = |points| {
+		if points.len() > 24 {
+			return OrthogonalSweep.simple(points)
 		}
+		at = |i| points.get(i) ?? crash "path segment outside points"
+		if points.len() < 4 {
+			return True
+		}
+		for i in 0..<(points.len() - 3) {
+			a = at(i)
+			b = at(i + 1)
+			for j in (i + 2)..<(points.len() - 1) {
+				c = at(j)
+				d = at(j + 1)
+				if RouteInternals.proper_crossing(a, b, c, d) or RouteInternals.shared_length(a, b, c, d) > 0 {
+					return False
+				}
+			}
+		}
+		True
 	}
-
-	simple_path = |points| points.fold_with_index(
-		True,
-		|simple, a, i| match points.get(i + 1) {
-			Err(_) => simple
-			Ok(b) => points.fold_with_index(
-				simple,
-				|clear, c, j| if j <= i + 1 {
-					clear
-				} else {
-					match points.get(j + 1) {
-						Ok(d) => clear and !RouteInternals.proper_segment_intersection(a, b, c, d)
-						Err(_) => clear
-					}
-				},
-			)
-		},
-	)
 
 	overlaps_box : { x : F64, y : F64 }, F64, F64, { min_x : F64, min_y : F64, max_x : F64, max_y : F64 }, F64 -> Bool
 	overlaps_box = |p, width, height, box, gap| p.x + width / 2 + gap > box.min_x and p.x - width / 2 - gap < box.max_x and p.y + height / 2 + gap > box.min_y and p.y - height / 2 - gap < box.max_y
@@ -4123,6 +4144,22 @@ expect {
 	}
 }
 
+## A vertical leg through an earlier horizontal leg crosses the route.
+## A guide may yield to a simpler path. A waypoint must remain.
+expect {
+	p = Geom.point
+	stops = [p(40, 0), p(40, 60), p(20, 60), p(20, -40), p(80, -40), p(80, 0)]
+	input = { ..Route.default_input, graph: { nodes: List.repeat({ width: 10, height: 10 }, 2), edges: [{ from: 0, to: 1 }] }, positions: [p(0, 0), p(100, 0)] }
+	draw = |i| match Route.layout(i, Route.default_settings) {
+		Ok(result) => RouteInternals.route_points(result.layout.routes.first() ?? crash "missing route")
+		Err(_) => crash "valid stops rejected"
+	}
+	rules = [{ edge: 0.U64, points: stops }]
+	path = [p(5, 0)].concat(stops).append(p(95, 0))
+	draw({ ..input, guides: rules }) == draw(input) and draw({ ..input, waypoints: rules }) == path
+		and !RouteInternals.simple_path(path) and !RouteInternals.simple_path(path.rev())
+}
+
 ## Compare each elbow with the full cost in path order. Include
 ## fractional penalties and zero-length legs that touch another route.
 expect {
@@ -4157,4 +4194,15 @@ expect {
 	view = { from: 0.U64, to: 2.U64, endpoints: True, leg: Whole }
 	through = RouteInternals.route_through(ctx, view, p(20, 0), p(180, 0), [p(50, 0), p(150, 0)], prior)
 	through.window.min_y < 0 and through.window.max_y > 0 and through.window.min_x <= 20 and through.window.max_x >= 180
+}
+
+## A protected coordinate may occur more than once in a path. Preserve
+## every visit, even when the waypoint and the visit differ in zero sign.
+expect {
+	p = Geom.point
+	row = List.repeat({}, 65).map_with_index(|_, i| p(i.to_f64(), 0))
+	stops = row.keep_if(|q| q.x.to_u64_wrap() % 2 == 0).map(|q| p(q.x, -0.F64)).rev()
+	path = row.concat(row.rev())
+	expected = stops.rev().concat(stops.drop_first(1))
+	RouteInternals.simplify_preserving(path, stops) == expected
 }
