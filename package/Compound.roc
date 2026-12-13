@@ -488,7 +488,7 @@ CompoundInternals :: {}.{
 	# Group and member ranges are contiguous in preorder. Diagnostics
 	# for settings precede the children. Algorithm checks follow them.
 	Frame : { value : Compound, parent : U64, start : U64, end : U64, next : U64 }
-	Walk : { groups : List(Frame), members : List(U64), problems : List(Problem), outgoing : EdgeIndex.Table }
+	Walk : { groups : List(Frame), members : List(U64), problems : List(Problem), splits : Splits }
 
 	walk : Input -> Walk
 	walk = |input| {
@@ -496,7 +496,7 @@ CompoundInternals :: {}.{
 		var $groups = [{ value: input.root, parent: 0.U64, start: 0.U64, end: 0.U64, next: 0.U64 }]
 		var $members = []
 		var $issues = CompoundInternals.group_settings(input.root, 0)
-		var $outgoing = { offsets: [], items: [] }
+		var $splits = Unbuilt
 		var $scratch = []
 		var $stack = [(0.U64, 0.U64)]
 		while !$stack.is_empty() {
@@ -529,10 +529,10 @@ CompoundInternals :: {}.{
 					match spec.algorithm {
 						Rows(_) | Columns(_) => {}
 						_ => {
-							if $outgoing.offsets.is_empty() and index != 0 {
-								$outgoing = EdgeIndex.build(count, input.graph.edges, True)
+							if index != 0 and $splits == Unbuilt {
+								$splits = CompoundInternals.split_index(input)
 							}
-							local = CompoundInternals.project_children(index, $groups, $members, input.graph, $outgoing, $scratch)
+							local = CompoundInternals.project_children(index, $groups, $members, input.graph, $splits, $scratch, False)
 							$issues = $issues.concat(CompoundInternals.algorithm_problems(frame.value, count, input.graph.edges, index, next, local))
 							$scratch = local.owners.by_node
 						}
@@ -540,7 +540,7 @@ CompoundInternals :: {}.{
 				}
 			}
 		}
-		{ groups: $groups, members: $members, problems: $issues, outgoing: $outgoing }
+		{ groups: $groups, members: $members, problems: $issues, splits: $splits }
 	}
 
 	group_settings : Compound, U64 -> List(Problem)
@@ -796,7 +796,10 @@ CompoundInternals :: {}.{
 		Group(group) = group_value
 		sizes = input.graph.nodes
 		edges = input.graph.edges
-		labels = input.edge_labels
+		labels = match group.algorithm {
+			LayeredSweep(_) | LayeredExact(_) => input.edge_labels
+			_ => []
+		}
 		hints = args.hints
 		seed = args.seed
 		match group.algorithm {
@@ -804,7 +807,14 @@ CompoundInternals :: {}.{
 			Columns(payload) => CompoundInternals.linear_positions(proxy_nodes, payload.gap, True)
 			_ => {
 				{ owners, indexed_local_edges } = projection
-				local_hints = owners.partitions.map(|members| CompoundInternals.member_hint(members, hints))
+				local_hints = if hints.len() != sizes.len() {
+					[]
+				} else {
+					match group.algorithm {
+						TreeTidy(_) | TreeRadial(_) | GraphCircular(_) | GraphRadial(_) | LayeredExact(_) => []
+						_ => owners.partitions.map(|members| CompoundInternals.member_hint(members, hints))
+					}
+				}
 				pins = match group.algorithm {
 					GraphForce(payload) => payload.pins
 					GraphStress(payload) => payload.pins
@@ -1017,7 +1027,7 @@ CompoundInternals :: {}.{
 			}
 			boxes = $boxes
 			proxy = boxes.map(|box| { width: box.width, height: box.height })
-			projection = CompoundInternals.project_children(index, walked.groups, walked.members, input.graph, walked.outgoing, $scratch)
+			projection = CompoundInternals.project_children(index, walked.groups, walked.members, input.graph, walked.splits, $scratch, args.hints.len() == sizes.len())
 			points = CompoundInternals.proxy_positions_for(value, proxy, input, args, index, projection)
 			$scratch = projection.owners.by_node
 			{ geometry, center, header_height } = CompoundInternals.local_geometry(value, proxy, points)
@@ -1164,16 +1174,159 @@ CompoundInternals :: {}.{
 		},
 	).positions
 
+	# Each edge can join different children in exactly one group. Process
+	# it at the later endpoint in preorder, while that group is open.
+	Branch : { group : U64, child : U64 }
+	Splits : [Unbuilt, Invalid, Indexed({ rows : EdgeIndex.Table, links : List({ group : U64, from : U64, to : U64 }), positions : List(U64) })]
+
+	split_index : Input -> Splits
+	split_index = |input| {
+		edges = input.graph.edges
+		count = input.graph.nodes.len()
+		outgoing = EdgeIndex.build(count, edges, True)
+		incoming = EdgeIndex.build(count, edges, False)
+		# A self link denotes an open group. Its child is the branch
+		# currently being visited. A closed group points to its parent.
+		root : Branch
+		root = { group: 0.U64, child: 0.U64 }
+		var $parents = [root]
+		var $owners = List.repeat(root, count)
+		var $positions = List.repeat(count, count)
+		var $seen = 0.U64
+		var $links = List.repeat({ group: U64.highest, from: 0.U64, to: 0.U64 }, edges.len())
+		var $stack = [(input.root, 0.U64, 0.U64)]
+		while !$stack.is_empty() {
+			(value, index, i) = $stack.last() ?? crash "missing open group"
+			$stack = $stack.drop_last(1)
+			Group(spec) = value
+			match spec.children.get(i) {
+				Ok(item) => {
+					$stack = $stack.append((value, index, i + 1))
+					at = { group: index, child: i }
+					$parents = $parents.set(index, at) ?? []
+					match item {
+						Nested(nested) => {
+							child = $parents.len()
+							$parents = $parents.append({ group: child, child: 0 })
+							$stack = $stack.append((nested, child, 0))
+						}
+						Node(v) => {
+							# Duplicate and missing references need the local
+							# first-occurrence rule to report all problems.
+							if v >= count or ($positions.get(v) ?? 0) != count {
+								return Invalid
+							}
+							$positions = $positions.set(v, $seen) ?? []
+							$seen = $seen + 1
+							$owners = $owners.set(v, at) ?? []
+							for source in [True, False] {
+								row = if (source) outgoing else incoming
+								for edge in EdgeIndex.items(row, v) {
+									e = edges.get(edge) ?? crash "missing incident edge"
+									u = if (source) e.to else e.from
+									if u != v and ($positions.get(u) ?? count) != count {
+										# The first open ancestor contains both endpoints.
+										# Compress closed links to its immediate child.
+										start = $owners.get(u) ?? crash "missing earlier child"
+										var $left = start
+										var $right = $parents.get(start.group) ?? crash "missing owner"
+										while $right.group != $left.group {
+											$left = $right
+											$right = $parents.get($left.group) ?? crash "missing ancestor"
+										}
+										var $cursor = start.group
+										while $cursor != $left.group {
+											parent = $parents.get($cursor) ?? crash "missing parent"
+											$parents = $parents.set($cursor, $left) ?? []
+											$cursor = parent.group
+										}
+										$owners = $owners.set(u, $left) ?? []
+										from = if (source) $right.child else $left.child
+										to = if (source) $left.child else $right.child
+										$links = $links.set(edge, { group: $left.group, from, to }) ?? []
+									}
+								}
+							}
+						}
+					}
+				}
+				Err(_) => {
+					if !$stack.is_empty() {
+						(_, parent, next) = $stack.last() ?? crash "missing parent"
+						$parents = $parents.set(index, { group: parent, child: next - 1 }) ?? []
+					}
+				}
+			}
+		}
+		# Bucketing in input order preserves parallel edges and tree
+		# sibling order. Missing endpoints and loops have no group.
+		links = $links
+		rows = EdgeIndex.build($parents.len(), links.map(|x| { from: x.group, to: x.group }), True)
+		Indexed({ rows, links, positions: $positions })
+	}
+
 	# Reuse a single node table for every group in a pass. The group
 	# index distinguishes live entries from previous groups' children.
-	Owners : { group : U64, by_node : List({ group : U64, child : U64 }), by_group : List(U64), partitions : List(List(U64)) }
+	Owners : { group : U64, by_node : List(Branch), by_group : List(U64), partitions : List(List(U64)), ranges : List({ end : U64, next : U64 }), start : U64, positions : List(U64) }
 	Projection : { owners : Owners, indexed_local_edges : List({ edge : U64, from : U64, to : U64 }) }
 
-	project_children = |index, frames, members, graph, outgoing, scratch| {
+	project_children = |index, frames, members, graph, splits, scratch, hinted| {
 		frame = frames.get(index) ?? crash "missing group"
 		Group(spec) = frame.value
 		match spec.algorithm {
-			Rows(_) | Columns(_) => return { owners: { group: index, by_node: scratch, by_group: [], partitions: [] }, indexed_local_edges: [] }
+			Rows(_) | Columns(_) => return { owners: { group: index, by_node: scratch, by_group: [], partitions: [], ranges: [], start: 0, positions: [] }, indexed_local_edges: [] }
+			_ => {}
+		}
+		# A group without local rules only needs the edges. A position
+		# hint or target can also require the original member ranges.
+		match splits {
+			Indexed(table) => {
+				indexed_local_edges = EdgeIndex.items(table.rows, index).map(
+					|edge| {
+						link = table.links.get(edge) ?? crash "missing group link"
+						{ edge, from: link.from, to: link.to }
+					},
+				)
+				needs_targets = match spec.algorithm {
+					GraphForce(p) => !p.pins.is_empty()
+					GraphStress(p) => !p.pins.is_empty()
+					ConstrainedStress(p) => !p.pins.is_empty() or !p.constraints.is_empty()
+					LayeredSweep(p) => !p.same_layers.is_empty() or !p.sibling_order.is_empty()
+					LayeredExact(p) => !p.same_layers.is_empty() or !p.sibling_order.is_empty()
+					_ => False
+				}
+				needs_members = hinted and match spec.algorithm {
+					GraphForce(_) | GraphStress(_) | ConstrainedStress(_) | LayeredSweep(_) => True
+					_ => False
+				}
+				if !needs_members and !needs_targets {
+					return { owners: { group: index, by_node: scratch, by_group: [], partitions: [], ranges: [], start: 0, positions: [] }, indexed_local_edges }
+				}
+				# Immediate children occupy consecutive intervals of both
+				# preorder lists. Empty groups can have equal end positions.
+				var $ranges = List.with_capacity(spec.children.len())
+				var $parts = []
+				var $child_group = index + 1
+				var $end = frame.start
+				for child in spec.children {
+					before = $end
+					match child {
+						Node(_) => {
+							$end = $end + 1
+						}
+						Nested(_) => {
+							entry = frames.get($child_group) ?? crash "missing child"
+							$child_group = entry.next
+							$end = entry.end
+						}
+					}
+					$ranges = $ranges.append({ end: $end, next: $child_group })
+					if needs_members {
+						$parts = $parts.append(members.sublist({ start: before, len: $end - before }))
+					}
+				}
+				return { owners: { group: index, by_node: scratch, by_group: [], partitions: $parts, ranges: $ranges, start: frame.start, positions: table.positions }, indexed_local_edges }
+			}
 			_ => {}
 		}
 		count = graph.nodes.len()
@@ -1181,7 +1334,7 @@ CompoundInternals :: {}.{
 		var $partitions = []
 		var $by_group = []
 		var $next = index + 1
-		var $unique = True
+
 		for child in spec.children {
 			i = $partitions.len()
 			nodes = match child {
@@ -1199,40 +1352,16 @@ CompoundInternals :: {}.{
 					Ok(old) if old.group != index => {
 						$by_node = $by_node.set(node, { group: index, child: i }) ?? []
 					}
-					_ => {
-						$unique = False
-					}
+					_ => {}
 				}
 			}
 			$partitions = $partitions.append(nodes)
 		}
-		owners = { group: index, by_node: $by_node, by_group: $by_group, partitions: $partitions }
-		# Disjoint groups see only their own outgoing edges. Restore
-		# source order for tree siblings, local rules and tie breaks.
-		# Scan globally for a large group or invalid membership, where an
-		# edge can itself mention a missing node.
-		var $indices = []
-		if $unique and frame.end - frame.start < count // 2 and !outgoing.offsets.is_empty() {
-			for nodes in owners.partitions {
-				for node in nodes {
-					$indices = $indices.concat(EdgeIndex.items(outgoing, node))
-				}
-			}
-		} else {
-			$indices = graph.edges.map_with_index(|_, i| i)
-		}
-		indices = $indices
-		at = |i| indices.get(i) ?? crash "missing edge index"
-		# Use the linear numeric sort only when every edge index
-		# converts exactly. The comparison path also handles tiny lists.
-		order = if indices.len() >= 256 and graph.edges.len() <= 9007199254740992 {
-			RouteSort.by_value(indices.map(|edge| edge.to_f64()))
-		} else {
-			RouteSort.by(indices.len(), |a, b| at(a) < at(b))
-		}
+		owners = { group: index, by_node: $by_node, by_group: $by_group, partitions: $partitions, ranges: [], start: 0, positions: [] }
+		# The root of a flat input and malformed memberships use
+		# the original edge order directly.
 		var $edges = []
-		for i in order {
-			edge = at(i)
+		for edge in 0..<graph.edges.len() {
 			item = graph.edges.get(edge) ?? crash "missing edge"
 			match (CompoundInternals.child_of(owners, item.from), CompoundInternals.child_of(owners, item.to)) {
 				(Some(from), Some(to)) if from != to => {
@@ -1245,18 +1374,44 @@ CompoundInternals :: {}.{
 	}
 
 	child_of : Owners, U64 -> [Some(U64), None]
-	child_of = |owners, node| match owners.by_node.get(node) {
-		Ok(owner) => if (owner.group == owners.group) Some(owner.child) else None
-		# Preserve independent diagnostics when both a member and an edge
-		# refer to the same missing node.
-		Err(_) => match owners.partitions.find_first_index(|members| members.contains(node)) {
-			Ok(i) => Some(i)
-			Err(_) => None
+	child_of = |owners, node| {
+		if !owners.ranges.is_empty() {
+			i = owners.positions.get(node) ?? U64.highest
+			if i < owners.start {
+				return None
+			}
+			return CompoundInternals.in_range(owners.ranges, i, False)
 		}
+		match owners.by_node.get(node) {
+			Ok(owner) => if (owner.group == owners.group) Some(owner.child) else None
+			# Preserve independent diagnostics when both a member and an edge
+			# refer to the same missing node.
+			Err(_) => match owners.partitions.find_first_index(|members| members.contains(node)) {
+				Ok(i) => Some(i)
+				Err(_) => None
+			}
+		}
+	}
+
+	in_range = |ranges, key, group| {
+		var $lo = 0.U64
+		var $hi = ranges.len()
+		while $lo < $hi {
+			mid = $lo + ($hi - $lo) // 2
+			item = ranges.get(mid) ?? crash "missing child interval"
+			end = if (group) item.next else item.end
+			if key < end {
+				$hi = mid
+			} else {
+				$lo = mid + 1
+			}
+		}
+		if ($lo < ranges.len()) Some($lo) else None
 	}
 
 	target_owner = |owners, group_index, target| match target {
 		Node(node) => CompoundInternals.child_of(owners, node)
+		Group(index) if index > group_index and !owners.ranges.is_empty() => CompoundInternals.in_range(owners.ranges, index, True)
 		Group(index) if index > group_index => match owners.by_group.get(index - group_index - 1) {
 			Ok(i) => Some(i)
 			Err(_) => None
@@ -2109,4 +2264,34 @@ expect {
 		}
 		Err(_) => False
 	}
+}
+
+## Multiple edges can leave the same subtree after its parent closes.
+## The direct branch changes each time, even when the node is cached.
+expect {
+	Group(base) = Compound.default_group
+	g = |children| Group({ ..base, children })
+	root = g([Nested(g([Nested(g([Node(2), Node(3)])), Node(1)])), Nested(g([])), Node(0), Nested(g([Node(4)]))])
+	edges = [{ from: 2, to: 4 }, { from: 1, to: 2 }, { from: 2, to: 0 }, { from: 3, to: 2 }, { from: 0, to: 2 }, { from: 0, to: 0 }, { from: 4, to: 3 }, { from: 2, to: 0 }]
+	input = { ..Compound.default_input, root, graph: { nodes: List.repeat({ width: 1, height: 1 }, 5), edges } }
+	match CompoundInternals.split_index(input) {
+		Indexed(table) => {
+			link = |i| table.links.get(i)
+			EdgeIndex.items(table.rows, 0) == [0, 2, 4, 6, 7] and EdgeIndex.items(table.rows, 1) == [1] and EdgeIndex.items(table.rows, 2) == [3] and
+				link(0) == Ok({ group: 0, from: 0, to: 3 }) and link(1) == Ok({ group: 1, from: 1, to: 0 }) and link(2) == Ok({ group: 0, from: 0, to: 2 }) and link(3) == Ok({ group: 2, from: 1, to: 0 }) and link(4) == Ok({ group: 0, from: 2, to: 0 }) and link(6) == Ok({ group: 0, from: 3, to: 0 })
+		}
+		_ => False
+	}
+}
+
+## Empty child intervals contain groups but no members. Group and
+## node references still select the same immediate child after them.
+expect {
+	Group(base) = Compound.default_group
+	layer = LayeredSweep({ ..Compound.default_layered, sibling_order: [{ before: Group(1), after: Node(1) }] })
+	root = Group({ ..base, algorithm: layer, children: [Nested(Group(base)), Nested(Group({ ..base, algorithm: layer, children: [Node(0), Nested(Group(base))] })), Node(1)] })
+	input = { ..Compound.default_input, root, graph: { nodes: List.repeat({ width: 1, height: 1 }, 2), edges: [] } }
+	walked = CompoundInternals.walk(input)
+	owners = CompoundInternals.project_children(0, walked.groups, walked.members, input.graph, walked.splits, [], False).owners
+	[Group(0), Group(1), Group(2), Group(3), Group(4), Node(0), Node(1), Node(2)].map(|target| CompoundInternals.target_owner(owners, 0, target)) == [None, Some(0), Some(1), Some(1), None, Some(1), Some(2), None]
 }
