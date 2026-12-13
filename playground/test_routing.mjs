@@ -55,6 +55,24 @@ try {
         .evaluate((el) => getComputedStyle(el).gridTemplateColumns.split(' ').length),
       4,
     );
+    await page.click('#append');
+    await finished(512);
+    assert.equal(await page.locator('.mini svg').count(), 512);
+    const batch = await page.locator('.tile').evaluateAll((tiles) =>
+      tiles.map((tile) => ({
+        seed: tile.querySelector('.preview').hash,
+        crossings: Number(tile.dataset.crossings),
+        shared: Number(tile.dataset.shared),
+        bends: Number(tile.dataset.bends),
+      })),
+    );
+    for (const [i, card] of batch.entries()) assert.equal(card.seed, '#case/v1/' + (i + 1));
+    // Allow improvements without updating a screenshot or blessing new totals.
+    for (const [key, limit] of Object.entries({ crossings: 167, shared: 72, bends: 6867 })) {
+      const total = batch.reduce((sum, card) => sum + card[key], 0);
+      console.log('Routing v1 seeds 1–512', key, total);
+      assert.ok(total <= limit, key + ' exceeded ' + limit + ' across seeds 1–512');
+    }
     // Crossing counts alone miss T-junctions and collinear overlaps.
     // Check every pair of segments in the reported graphs and a feedback loop.
     for (const [seed, budget] of [
@@ -144,9 +162,6 @@ try {
     assert.equal(await drawing(), expected);
     await page.click('#returnLab');
     await finished(256);
-    await page.click('#append');
-    await finished(512);
-    assert.equal(await page.locator('.mini svg').count(), 512);
     await page.fill('#firstSeed', '4294967295');
     await page.press('#firstSeed', 'Enter');
     await page.waitForSelector('a[href="#case/v1/4294967295"]');

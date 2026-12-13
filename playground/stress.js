@@ -255,9 +255,11 @@ function receiveTile(reply, result) {
     metric.textContent = 'Layout error';
     card.risk = true;
   } else {
-    const { drawing: d, crossings } = result.Ok;
+    const { drawing: d, crossings, bends } = result.Ok;
     paint(box, { d, edges: entry.doc.graph.edges }, entry.mode, entry.title, 's' + entry.seed + '-');
     const count = sharedTracks(d.routes);
+    // A card can have several problems even when its caption shows only one.
+    Object.assign(card.tile.dataset, { crossings, bends, shared: count });
     card.shared = count > 0;
     card.cross = Number(crossings) > 0;
     card.tight = d.routes.some(({ Polyline: p }) => {

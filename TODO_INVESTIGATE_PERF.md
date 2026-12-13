@@ -12,8 +12,10 @@ live set while requesting gigabytes over a run.
 On Apple Silicon with Roc `nightly-2026-12-13-baadc6a`, roc-star 0.10.0
 and `--opt=speed`, all 2,233 scale cases completed with 6,711 measured samples.
 Repeated samples agreed on results, allocation counters and 1,556 geometry
-fingerprints. All 6,585 previous observations and 1,514 shared fingerprints
-matched `b6f7c5f`.
+fingerprints. All 6,711 observations matched `762bfcf`. Of the 1,556
+fingerprints, 34 changed in layered layouts and unguided routing.
+Straight layered layouts also return the intermediate points used to
+guide longer edges.
 
 All 612 growth checks passed across 4,087 cases. The instruction limits
 cover 604 linear, six n log n and two quadratic workloads.
@@ -55,15 +57,15 @@ concurrently, so prefer instructions to elapsed time for comparisons.
 | circular reverse_hubs (families) | 125–2,000 | 0.99 | — | 3.05 | 0.53 | 0.18 |
 | circular collision_hubs (families) | 512–8,192 | 1.02 | — | 7.17 | 1.32 | 0.44 |
 | radial collision_hubs (families) | 512–8,192 | 1.01 | — | 32.51 | 5.03 | 0.99 |
-| grouped nested star (families) | 50–800 | 1.00 | — | 177.23 | 17.90 | 4.92 |
-| grouped model order (families) | 12–192 | 1.00 | — | 283.93 | 31.97 | 8.71 |
-| grouped model order default seed (families) | 12–192 | 1.00 | — | 283.46 | 31.93 | 8.71 |
-| grouped mixed labels (families) | 51–801 | 1.00 | — | 87.61 | 10.15 | 2.80 |
-| grouped end labels (families) | 51–801 | 1.00 | — | 87.16 | 10.10 | 2.80 |
-| grouped label control (families) | 51–801 | 1.00 | — | 79.73 | 7.85 | 2.14 |
-| grouped incoming ports (families) | 65–1,025 | 1.00 | — | 104.44 | 10.66 | 2.92 |
-| grouped reversed ports (families) | 65–1,025 | 1.00 | — | 104.12 | 10.66 | 2.92 |
-| grouped parallel ports (families) | 65–1,025 | 1.00 | — | 109.42 | 11.10 | 2.75 |
+| grouped nested star (families) | 50–800 | 1.00 | — | 177.10 | 17.90 | 4.92 |
+| grouped model order (families) | 12–192 | 1.00 | — | 284.07 | 31.97 | 8.71 |
+| grouped model order default seed (families) | 12–192 | 1.00 | — | 283.38 | 31.93 | 8.71 |
+| grouped mixed labels (families) | 51–801 | 1.00 | — | 87.50 | 10.15 | 2.80 |
+| grouped end labels (families) | 51–801 | 1.00 | — | 87.18 | 10.10 | 2.80 |
+| grouped label control (families) | 51–801 | 1.00 | — | 79.32 | 7.85 | 2.14 |
+| grouped incoming ports (families) | 65–1,025 | 1.00 | — | 104.64 | 10.66 | 2.92 |
+| grouped reversed ports (families) | 65–1,025 | 1.00 | — | 103.65 | 10.66 | 2.92 |
+| grouped parallel ports (families) | 65–1,025 | 1.01 | — | 110.21 | 11.10 | 2.75 |
 | hints wide reflow (families) | 125–2,000 | 0.99 | — | 15.55 | 4.64 | 0.44 |
 | hints wide reverse (families) | 125–2,000 | 0.99 | — | 15.81 | 4.82 | 0.44 |
 | hints wide hard (families) | 125–2,000 | 0.99 | — | 17.87 | 5.55 | 0.61 |
@@ -204,30 +206,30 @@ concurrently, so prefer instructions to elapsed time for comparisons.
 | constrained path, 16 pivots (families) | 125–2,000 | 0.99 | — | 10.92 | 0.97 | 0.46 |
 | compound rows (families) | 125–2,000 | 0.97 | 435.59 | 2.27 | 0.50 | 0.24 |
 | compound plain (families) | 125–8,000 | 0.99 | — | 16.81 | 2.92 | 0.91 |
-| compound attached (families) | 125–8,000 | 1.00 | — | 52.28 | 3.63 | 0.91 |
-| compound attached_reverse (families) | 125–8,000 | 1.07 | — | 100.70 | 3.69 | 0.91 |
-| compound nested (families) | 125–8,000 | 0.99 | — | 80.97 | 20.23 | 7.79 |
-| compound nested_edges (families) | 125–8,000 | 1.01 | — | 4,769.28 | 673.00 | 42.26 |
-| compound nested_ports (families) | 125–8,000 | 1.01 | — | 741.15 | 84.96 | 21.91 |
-| compound one_edge (families) | 125–8,000 | 0.97 | — | 168.26 | 27.37 | 8.86 |
-| compound flat_edges (families) | 125–8,000 | 1.01 | — | 177.84 | 21.66 | 6.67 |
-| compound tree (families) | 125–8,000 | 1.01 | — | 85.93 | 34.35 | 7.02 |
-| compound tree_reverse (families) | 125–8,000 | 1.01 | — | 86.16 | 34.35 | 7.02 |
-| compound tree_binary (families) | 125–8,000 | 1.00 | — | 126.40 | 26.85 | 5.55 |
-| compound radial (families) | 125–8,000 | 1.01 | — | 89.51 | 34.35 | 7.02 |
-| compound chain (families) | 125–8,000 | 1.00 | — | 91.75 | 21.88 | 3.98 |
+| compound attached (families) | 125–8,000 | 1.00 | — | 52.29 | 3.63 | 0.91 |
+| compound attached_reverse (families) | 125–8,000 | 1.07 | — | 100.68 | 3.69 | 0.91 |
+| compound nested (families) | 125–8,000 | 0.99 | — | 81.51 | 20.23 | 7.79 |
+| compound nested_edges (families) | 125–8,000 | 1.01 | — | 4,767.85 | 672.56 | 41.43 |
+| compound nested_ports (families) | 125–8,000 | 1.01 | — | 741.74 | 83.87 | 21.71 |
+| compound one_edge (families) | 125–8,000 | 0.97 | — | 167.73 | 27.37 | 8.86 |
+| compound flat_edges (families) | 125–8,000 | 1.01 | — | 176.80 | 21.41 | 6.48 |
+| compound tree (families) | 125–8,000 | 1.01 | — | 85.53 | 34.35 | 7.02 |
+| compound tree_reverse (families) | 125–8,000 | 1.01 | — | 85.64 | 34.35 | 7.02 |
+| compound tree_binary (families) | 125–8,000 | 1.00 | — | 126.25 | 26.85 | 5.55 |
+| compound radial (families) | 125–8,000 | 1.01 | — | 88.84 | 34.35 | 7.02 |
+| compound chain (families) | 125–8,000 | 1.00 | — | 91.29 | 21.88 | 3.98 |
 | compound deep (families) | 32–512 | 1.01 | — | 4.07 | 1.25 | 0.48 |
-| compound comb (families) | 32–512 | 1.01 | — | 4.68 | 1.33 | 0.49 |
-| compound reverse (families) | 32–512 | 1.01 | — | 4.68 | 1.33 | 0.49 |
-| compound fraction (families) | 32–512 | 1.08 | — | 6.88 | 1.33 | 0.49 |
-| compound empty (families) | 32–512 | 0.99 | — | 4.07 | 1.25 | 0.48 |
-| compound branches (families) | 32–512 | 1.00 | — | 24.71 | 3.17 | 0.53 |
+| compound comb (families) | 32–512 | 1.01 | — | 4.69 | 1.33 | 0.49 |
+| compound reverse (families) | 32–512 | 1.01 | — | 4.69 | 1.33 | 0.49 |
+| compound fraction (families) | 32–512 | 1.08 | — | 6.83 | 1.33 | 0.49 |
+| compound empty (families) | 32–512 | 1.01 | — | 4.06 | 1.25 | 0.48 |
+| compound branches (families) | 32–512 | 1.00 | — | 24.72 | 3.17 | 0.53 |
 | compound deep_tree (families) | 32–1,024 | 1.01 | — | 46.82 | 7.24 | 1.54 |
-| compound deep_reverse (families) | 32–1,024 | 1.01 | — | 46.85 | 7.24 | 1.53 |
-| compound deep_layered (families) | 32–1,024 | 1.01 | — | 151.46 | 12.71 | 1.54 |
-| compound deep_circular (families) | 32–1,024 | 1.03 | — | 39.20 | 5.53 | 1.54 |
-| compound deep_edgeless (families) | 32–1,024 | 1.03 | — | 33.58 | 4.97 | 1.50 |
-| compound deep_star (families) | 32–1,024 | 1.01 | — | 46.83 | 7.24 | 1.54 |
+| compound deep_reverse (families) | 32–1,024 | 1.01 | — | 46.86 | 7.24 | 1.53 |
+| compound deep_layered (families) | 32–1,024 | 1.01 | — | 151.34 | 12.71 | 1.54 |
+| compound deep_circular (families) | 32–1,024 | 1.03 | — | 39.19 | 5.53 | 1.54 |
+| compound deep_edgeless (families) | 32–1,024 | 1.03 | — | 33.57 | 4.97 | 1.50 |
+| compound deep_star (families) | 32–1,024 | 1.01 | — | 46.85 | 7.24 | 1.54 |
 | compound deep_decimal (families) | 32–1,024 | 1.05 | — | 17.76 | 3.12 | 1.04 |
 | force star, zero iterations (families) | 4,000–64,000 | 0.93 | — | 21.21 | 14.96 | 6.14 |
 | force star, one iteration (families) | 4,000–64,000 | 1.11 | — | 460.70 | 32.41 | 18.16 |
@@ -354,67 +356,67 @@ concurrently, so prefer instructions to elapsed time for comparisons.
 | metrics stress bipartite_edges (families) | 256–65,536 | 0.98 | — | 18.31 | 1.08 | 1.07 |
 | metrics stress parallel_cycle_edges (families) | 256–65,536 | 0.98 | — | 30.27 | 1.09 | 1.07 |
 | metrics disconnected stress (families) | 1,000–16,000 | 1.02 | 7.02 | 6.55 | 1.12 | 0.83 |
-| route elbow nested (families) | 500–8,000 | 1.00 | — | 426.24 | 50.93 | 19.39 |
-| route elbow shifted (families) | 500–8,000 | 1.02 | — | 473.29 | 67.13 | 35.56 |
-| route elbow separate (families) | 500–8,000 | 1.00 | — | 276.20 | 33.67 | 12.91 |
-| route elbow nested_rotated (families) | 500–8,000 | 1.00 | — | 426.55 | 50.93 | 19.39 |
-| route elbow shifted_rotated (families) | 500–8,000 | 1.02 | — | 472.92 | 67.13 | 35.56 |
-| route elbow separate_rotated (families) | 500–8,000 | 1.02 | — | 285.30 | 33.67 | 12.91 |
-| route stops guide_steps (families) | 125–16,000 | 0.99 | — | 104.11 | 18.81 | 8.26 |
+| route elbow nested (families) | 500–8,000 | 1.00 | — | 431.21 | 50.87 | 19.20 |
+| route elbow shifted (families) | 500–8,000 | 1.02 | — | 477.88 | 67.07 | 35.37 |
+| route elbow separate (families) | 500–8,000 | 1.00 | — | 277.83 | 33.61 | 12.72 |
+| route elbow nested_rotated (families) | 500–8,000 | 1.00 | — | 429.07 | 50.87 | 19.20 |
+| route elbow shifted_rotated (families) | 500–8,000 | 1.02 | — | 475.23 | 67.07 | 35.37 |
+| route elbow separate_rotated (families) | 500–8,000 | 1.01 | — | 286.99 | 33.61 | 12.72 |
+| route stops guide_steps (families) | 125–16,000 | 0.99 | — | 104.65 | 18.81 | 8.26 |
 | route stops guide_row (families) | 125–16,000 | 0.97 | — | 54.58 | 2.06 | 1.54 |
-| route stops waypoints_steps (families) | 125–16,000 | 0.99 | — | 110.15 | 17.92 | 8.14 |
-| route stops waypoints_row (families) | 125–16,000 | 0.99 | — | 95.32 | 14.26 | 4.33 |
+| route stops waypoints_steps (families) | 125–16,000 | 0.99 | — | 110.07 | 17.92 | 8.14 |
+| route stops waypoints_row (families) | 125–16,000 | 0.99 | — | 95.06 | 14.26 | 4.32 |
 | route validation plain (families) | 125–16,000 | 0.92 | — | 1.14 | 0.00 | 0.00 |
-| route validation waypoints (families) | 125–16,000 | 1.00 | — | 94.68 | 2.70 | 1.42 |
-| route validation blocked (families) | 125–16,000 | 1.00 | — | 95.03 | 3.49 | 1.77 |
-| route validation waypoints_deep (families) | 125–16,000 | 1.00 | — | 221.75 | 14.06 | 5.45 |
-| route validation waypoints_split (families) | 125–16,000 | 1.00 | — | 252.70 | 14.06 | 5.45 |
-| route validation groups (families) | 125–16,000 | 1.00 | — | 111.14 | 1.82 | 0.53 |
-| route validation nested (families) | 125–16,000 | 1.00 | — | 111.36 | 1.82 | 0.53 |
+| route validation waypoints (families) | 125–16,000 | 1.00 | — | 94.67 | 2.70 | 1.42 |
+| route validation blocked (families) | 125–16,000 | 1.00 | — | 95.04 | 3.49 | 1.77 |
+| route validation waypoints_deep (families) | 125–16,000 | 1.00 | — | 221.87 | 14.06 | 5.45 |
+| route validation waypoints_split (families) | 125–16,000 | 1.00 | — | 253.11 | 14.06 | 5.45 |
+| route validation groups (families) | 125–16,000 | 1.00 | — | 111.15 | 1.82 | 0.53 |
+| route validation nested (families) | 125–16,000 | 1.00 | — | 111.37 | 1.82 | 0.53 |
 | route validation fan (families) | 125–16,000 | 0.93 | — | 1.86 | 0.16 | 0.16 |
 | route validation pairs (families) | 125–16,000 | 0.98 | — | 8.12 | 0.18 | 0.18 |
-| route validation attachments (families) | 125–16,000 | 1.00 | — | 74.81 | 0.82 | 0.38 |
-| route groups_plain (families) | 125–16,000 | 1.00 | — | 315.52 | 39.75 | 14.20 |
-| route groups_shared (families) | 125–16,000 | 1.00 | — | 451.43 | 49.26 | 18.94 |
-| route groups_deep (families) | 125–16,000 | 1.00 | — | 445.74 | 49.26 | 18.94 |
-| route groups_extra (families) | 125–16,000 | 1.01 | — | 480.64 | 49.33 | 18.82 |
-| route groups_distant (families) | 125–16,000 | 1.03 | — | 598.10 | 49.26 | 18.94 |
-| route groups_split (families) | 125–16,000 | 1.01 | — | 575.77 | 49.27 | 18.94 |
-| route groups_siblings (families) | 125–16,000 | 1.01 | — | 466.93 | 48.52 | 18.47 |
-| route groups_outside (families) | 125–16,000 | 1.00 | — | 356.01 | 48.19 | 18.67 |
-| route groups_crossed (families) | 125–16,000 | 1.01 | — | 714.82 | 83.74 | 26.14 |
-| route groups_wide (families) | 125–16,000 | 1.01 | — | 711.58 | 83.24 | 26.16 |
-| route groups_shuffled (families) | 125–16,000 | 1.01 | — | 877.32 | 83.87 | 26.14 |
-| route groups_banks (families) | 125–16,000 | 0.99 | — | 490.69 | 49.99 | 18.94 |
-| route groups_concentric (families) | 125–16,000 | 1.01 | — | 500.84 | 49.99 | 18.94 |
-| route groups_portal (families) | 125–2,000 | 1.01 | — | 752.23 | 136.78 | 8.03 |
-| route groups_portal_far (families) | 125–2,000 | 1.00 | — | 765.17 | 138.36 | 8.53 |
-| route groups_portal_clear (families) | 125–2,000 | 1.02 | — | 107.19 | 12.10 | 3.75 |
-| route groups_portal_span (families) | 500–16,000 | 0.84 | — | 2,298.36 | 324.34 | 66.08 |
-| route groups_offset (families) | 125–16,000 | 1.01 | — | 502.34 | 49.99 | 18.94 |
+| route validation attachments (families) | 125–16,000 | 1.00 | — | 74.93 | 0.82 | 0.38 |
+| route groups_plain (families) | 125–16,000 | 1.00 | — | 316.18 | 39.37 | 13.82 |
+| route groups_shared (families) | 125–16,000 | 1.00 | — | 453.59 | 48.87 | 18.56 |
+| route groups_deep (families) | 125–16,000 | 1.00 | — | 448.37 | 48.87 | 18.56 |
+| route groups_extra (families) | 125–16,000 | 1.01 | — | 482.30 | 48.95 | 18.44 |
+| route groups_distant (families) | 125–16,000 | 1.03 | — | 602.59 | 48.87 | 18.56 |
+| route groups_split (families) | 125–16,000 | 1.01 | — | 577.76 | 48.88 | 18.56 |
+| route groups_siblings (families) | 125–16,000 | 1.01 | — | 470.61 | 48.14 | 18.08 |
+| route groups_outside (families) | 125–16,000 | 1.01 | — | 361.27 | 47.80 | 18.29 |
+| route groups_crossed (families) | 125–16,000 | 1.01 | — | 720.12 | 82.46 | 25.12 |
+| route groups_wide (families) | 125–16,000 | 1.01 | — | 716.41 | 81.96 | 25.13 |
+| route groups_shuffled (families) | 125–16,000 | 1.01 | — | 882.77 | 82.59 | 25.12 |
+| route groups_banks (families) | 125–16,000 | 0.99 | — | 494.78 | 49.61 | 18.56 |
+| route groups_concentric (families) | 125–16,000 | 1.01 | — | 503.00 | 49.61 | 18.56 |
+| route groups_portal (families) | 125–2,000 | 1.01 | — | 754.21 | 136.75 | 7.91 |
+| route groups_portal_far (families) | 125–2,000 | 1.00 | — | 766.32 | 138.32 | 8.40 |
+| route groups_portal_clear (families) | 125–2,000 | 1.02 | — | 107.40 | 11.94 | 3.63 |
+| route groups_portal_span (families) | 500–16,000 | 0.84 | — | 2,310.18 | 324.08 | 65.06 |
+| route groups_offset (families) | 125–16,000 | 1.01 | — | 502.80 | 49.61 | 18.56 |
 | route depth_roots (families) | 64–8,192 | 0.88 | — | 11.31 | 2.05 | 1.11 |
-| route depth_sparse (families) | 64–8,192 | 0.88 | — | 10.52 | 2.05 | 1.11 |
-| route depth_empty (families) | 64–8,192 | 0.86 | — | 3.31 | 1.64 | 0.98 |
-| route depth_deep (families) | 64–8,192 | 0.89 | — | 10.23 | 1.84 | 0.98 |
+| route depth_sparse (families) | 64–8,192 | 0.88 | — | 10.50 | 2.05 | 1.11 |
+| route depth_empty (families) | 64–8,192 | 0.87 | — | 3.31 | 1.64 | 0.98 |
+| route depth_deep (families) | 64–8,192 | 0.90 | — | 10.23 | 1.84 | 0.98 |
 | route depth_members (families) | 64–8,192 | 1.01 | — | 36.51 | 4.47 | 2.82 |
-| route shared_port (families) | 125–8,000 | 1.02 | — | 603.06 | 53.61 | 18.49 |
-| route shared port without refinement (families) | 125–8,000 | 0.99 | — | 326.31 | 46.37 | 18.49 |
-| route shared port without penalty (families) | 125–8,000 | 1.01 | — | 467.44 | 50.30 | 18.49 |
-| route shared port without gap (families) | 125–8,000 | 1.02 | — | 486.48 | 49.82 | 18.48 |
-| route parallel_tracks (families) | 30–120 | 0.96 | 2.99 | 2.21 | 0.37 | 0.14 |
-| route loop_ports (families) | 30–120 | 0.98 | 8.90 | 6.86 | 0.66 | 0.20 |
-| route loop_blocked (families) | 125–1,000 | 1.01 | — | 30.52 | 3.68 | 1.28 |
-| route loop_clear (families) | 125–1,000 | 1.01 | — | 30.66 | 3.68 | 1.28 |
-| route portal_align_flex (families) | 125–2,000 | 1.01 | — | 112.45 | 13.73 | 4.29 |
-| route portal_align_reverse (families) | 125–2,000 | 1.01 | — | 112.51 | 13.76 | 4.29 |
-| route portal_align_center (families) | 125–2,000 | 1.01 | — | 112.37 | 13.73 | 4.29 |
-| route portal_align_fixed (families) | 125–2,000 | 1.01 | — | 112.34 | 13.73 | 4.29 |
-| route jog_blocked (families) | 32–256 | 0.99 | — | 16.95 | 1.54 | 0.48 |
-| route jog_clear (families) | 32–256 | 0.99 | — | 19.77 | 1.60 | 0.49 |
-| route jog_unguided (families) | 32–256 | 1.00 | — | 31.77 | 4.81 | 0.48 |
+| route shared_port (families) | 125–8,000 | 1.02 | — | 606.09 | 55.05 | 18.30 |
+| route shared port without refinement (families) | 125–8,000 | 0.99 | — | 332.40 | 47.81 | 18.30 |
+| route shared port without penalty (families) | 125–8,000 | 1.02 | — | 474.42 | 51.75 | 18.30 |
+| route shared port without gap (families) | 125–8,000 | 1.02 | — | 488.29 | 49.43 | 18.29 |
+| route parallel_tracks (families) | 30–120 | 0.96 | 2.99 | 2.49 | 0.41 | 0.14 |
+| route loop_ports (families) | 30–120 | 0.98 | 8.90 | 6.89 | 0.66 | 0.20 |
+| route loop_blocked (families) | 125–1,000 | 1.01 | — | 30.72 | 3.67 | 1.26 |
+| route loop_clear (families) | 125–1,000 | 1.01 | — | 30.83 | 3.67 | 1.26 |
+| route portal_align_flex (families) | 125–2,000 | 1.01 | — | 113.35 | 13.60 | 4.16 |
+| route portal_align_reverse (families) | 125–2,000 | 1.01 | — | 113.86 | 13.63 | 4.16 |
+| route portal_align_center (families) | 125–2,000 | 1.01 | — | 114.18 | 13.60 | 4.16 |
+| route portal_align_fixed (families) | 125–2,000 | 1.00 | — | 113.30 | 13.60 | 4.16 |
+| route jog_blocked (families) | 32–256 | 0.99 | — | 17.09 | 1.56 | 0.48 |
+| route jog_clear (families) | 32–256 | 0.99 | — | 19.92 | 1.61 | 0.49 |
+| route jog_unguided (families) | 32–256 | 1.00 | — | 31.83 | 4.81 | 0.47 |
 | layers wide (flow) | 50–800 | 0.99 | 44.37 | 16.03 | 1.51 | 0.52 |
 | labels wide (flow) | 50–3,200 | 1.01 | — | 18.23 | 4.86 | 1.82 |
-| layout wide (flow) | 50–800 | 0.99 | 514.75 | 75.91 | 6.62 | 1.68 |
+| layout wide (flow) | 50–800 | 0.99 | 514.75 | 75.93 | 6.62 | 1.68 |
 | label order ordered (flow) | 512–32,768 | 1.00 | — | 0.52 | 0.00 | 0.00 |
 | label order reverse (flow) | 512–32,768 | 0.97 | — | 0.75 | 0.52 | 0.52 |
 | label order ties (flow) | 512–32,768 | 0.98 | — | 1.42 | 0.52 | 0.52 |
@@ -431,10 +433,10 @@ concurrently, so prefer instructions to elapsed time for comparisons.
 | placement index scattered (flow) | 128–16,384 | 0.99 | — | 0.80 | 0.13 | 0.13 |
 | placement index blocked (flow) | 128–16,384 | 0.99 | — | 1.60 | 0.16 | 0.16 |
 | labels mixed wide (flow) | 50–3,200 | 1.01 | — | 19.02 | 4.97 | 1.82 |
-| port order wide (flow) | 128–16,384 | 1.02 | — | 109.06 | 11.40 | 10.22 |
-| port order incoming (flow) | 128–16,384 | 1.02 | — | 119.25 | 11.54 | 10.22 |
-| port order reverse (flow) | 128–16,384 | 1.00 | — | 103.09 | 11.60 | 10.29 |
-| port order parallel (flow) | 128–16,384 | 1.00 | — | 106.96 | 11.47 | 10.29 |
+| port order wide (flow) | 128–16,384 | 1.02 | — | 109.95 | 11.40 | 10.22 |
+| port order incoming (flow) | 128–16,384 | 1.02 | — | 120.02 | 11.54 | 10.22 |
+| port order reverse (flow) | 128–16,384 | 1.00 | — | 103.96 | 11.60 | 10.29 |
+| port order parallel (flow) | 128–16,384 | 1.00 | — | 107.56 | 11.47 | 10.29 |
 | lane dependencies ordered (flow) | 64–2,048 | 1.00 | — | 0.16 | 0.07 | 0.07 |
 | lane dependencies reverse (flow) | 64–2,048 | 0.97 | — | 3.28 | 0.31 | 0.08 |
 | lane dependencies ties (flow) | 64–2,048 | 1.00 | — | 2.61 | 0.31 | 0.08 |
@@ -511,14 +513,14 @@ concurrently, so prefer instructions to elapsed time for comparisons.
 | port positions equal (flow) | 8,192–65,536 | 1.00 | — | 0.39 | 0.00 | 0.00 |
 | port positions mixed (flow) | 8,192–65,536 | 1.00 | — | 8.79 | 1.57 | 1.57 |
 | place and route independent copies (flow) | 8–64 | 1.00 | 162.00 | 139.67 | 14.28 | 3.07 |
-| layout grid (layered) | 125–16,000 | 1.03 | — | 1,085.00 | 150.17 | 42.89 |
-| layout dag (layered) | 125–16,000 | 1.05 | — | 2,587.23 | 320.53 | 29.28 |
-| layout dense (layered) | 125–4,000 | 1.03 | — | 7,928.64 | 545.52 | 72.83 |
-| layout wide (layered) | 125–2,000 | 1.04 | 70,592.61 | 163.55 | 27.84 | 9.52 |
-| layout deep (layered) | 125–16,000 | 1.02 | — | 3,667.44 | 326.16 | 52.64 |
+| layout grid (layered) | 125–16,000 | 1.03 | — | 1,123.77 | 152.18 | 42.14 |
+| layout dag (layered) | 125–16,000 | 1.02 | — | 1,890.48 | 202.99 | 29.29 |
+| layout dense (layered) | 125–4,000 | 1.06 | — | 8,056.28 | 530.42 | 72.92 |
+| layout wide (layered) | 125–2,000 | 1.04 | 70,592.61 | 166.14 | 28.82 | 9.42 |
+| layout deep (layered) | 125–16,000 | 1.04 | — | 3,654.78 | 317.95 | 44.86 |
 | prepare dag (layered) | 125–16,000 | 1.06 | — | 164.61 | 13.67 | 4.84 |
-| route dag (layered) | 125–16,000 | 1.06 | — | 1,444.07 | 168.92 | 22.66 |
-| route dag without refinement (layered) | 125–16,000 | 1.03 | — | 793.07 | 110.75 | 22.66 |
+| route dag (layered) | 125–16,000 | 1.06 | — | 1,466.39 | 170.14 | 22.18 |
+| route dag without refinement (layered) | 125–16,000 | 1.03 | — | 820.59 | 111.97 | 22.18 |
 | search staggered (layered) | 125–2,000 | 0.84 | — | 3.16 | 1.00 | 0.43 |
 | search nested (layered) | 125–2,000 | 0.87 | — | 4.54 | 1.20 | 0.65 |
 | search tracks (layered) | 125–2,000 | 0.91 | — | 7.11 | 1.84 | 0.91 |
@@ -534,13 +536,13 @@ concurrently, so prefer instructions to elapsed time for comparisons.
 | lane ranks mixed (layered) | 512–16,384 | 1.03 | — | 14.83 | 1.84 | 1.05 |
 | lane ranks lines (layered) | 512–16,384 | 1.02 | — | 2.84 | 0.52 | 0.39 |
 | lane ranks pairs (layered) | 512–16,384 | 1.00 | — | 3.40 | 0.52 | 0.52 |
-| route grid (layered) | 125–16,000 | 1.04 | — | 830.68 | 112.35 | 39.46 |
-| route deep (layered) | 125–16,000 | 1.07 | — | 1,945.01 | 130.87 | 39.20 |
-| route dense (layered) | 125–2,000 | 1.06 | — | 2,683.95 | 100.97 | 21.59 |
-| route dense without refinement (layered) | 125–2,000 | 1.05 | — | 706.21 | 55.07 | 18.74 |
-| route dense guided (layered) | 125–2,000 | 1.02 | — | 3,088.87 | 142.43 | 33.31 |
-| route dense guided without refinement (layered) | 125–2,000 | 1.04 | — | 1,239.50 | 97.40 | 33.42 |
-| route wide (layered) | 125–16,000 | 1.05 | — | 1,189.61 | 176.40 | 72.06 |
+| route grid (layered) | 125–16,000 | 1.04 | — | 862.94 | 114.36 | 38.70 |
+| route deep (layered) | 125–16,000 | 1.06 | — | 1,989.02 | 134.41 | 38.43 |
+| route dense (layered) | 125–2,000 | 1.06 | — | 2,773.17 | 105.19 | 21.21 |
+| route dense without refinement (layered) | 125–2,000 | 1.05 | — | 800.25 | 64.41 | 23.39 |
+| route dense guided (layered) | 125–2,000 | 1.06 | — | 3,135.07 | 134.79 | 33.35 |
+| route dense guided without refinement (layered) | 125–2,000 | 1.06 | — | 1,106.01 | 92.76 | 33.76 |
+| route wide (layered) | 125–16,000 | 1.05 | — | 1,214.94 | 183.32 | 71.29 |
 | orient dag (layered) | 125–8,000 | 1.00 | — | 1.45 | 0.35 | 0.34 |
 | orient dag_cycles (layered) | 125–8,000 | 1.00 | — | 6.09 | 0.97 | 0.58 |
 | orient ring (layered) | 125–8,000 | 1.01 | — | 5.13 | 0.84 | 0.52 |
@@ -601,9 +603,9 @@ concurrently, so prefer instructions to elapsed time for comparisons.
 | edge routes star (paths) | 1,000–64,000 | 0.96 | — | 7.79 | 2.56 | 2.56 |
 | edge routes star reverse (paths) | 1,000–64,000 | 0.96 | — | 7.66 | 2.56 | 2.56 |
 | edge routes binary (paths) | 1,000–64,000 | 0.96 | — | 7.79 | 2.56 | 2.56 |
-| edge routes parallel (paths) | 1,000–64,000 | 0.99 | — | 37.03 | 9.73 | 8.19 |
-| edge routes last duplicate (paths) | 1,000–64,000 | 0.96 | — | 9.25 | 5.12 | 3.58 |
-| edge routes disordered (paths) | 1,000–64,000 | 0.97 | — | 9.32 | 5.12 | 3.58 |
+| edge routes parallel (paths) | 1,000–64,000 | 0.99 | — | 37.04 | 9.73 | 8.19 |
+| edge routes last duplicate (paths) | 1,000–64,000 | 0.96 | — | 9.11 | 5.12 | 3.58 |
+| edge routes disordered (paths) | 1,000–64,000 | 0.96 | — | 9.12 | 5.12 | 3.58 |
 | edge routes loops (paths) | 1,000–64,000 | 0.99 | — | 30.21 | 11.26 | 11.26 |
 
 Most layered workloads count nodes. The two `exact gap parallel`
@@ -1169,6 +1171,29 @@ The control with reversed hints alone took 1.25 and 1.22 ms.
 
 ## Routing quality and cost
 
+Use the [playground replay test](playground/README.md#check-seed-replay)
+to compare the same 512 graphs across builds. The v1 generator fixes
+the graph, node sizes, direction and settings for each seed. From
+`1f17bb3` to `77e3a51`, crossings fell from 453 to 167, shared tracks
+from 80 to 72 and bends from 7,050 to 6,867. Total path length rose
+from 584,719 to 590,630 units. No seed gained a crossing or shared
+track, but 25 gained bends. There were still crossings in 92 drawings.
+
+Inspect seeds 3, 7, 9, 20 and 23 for bypasses and edges converging
+on one face. Together these went from 16 crossings to zero and 88
+bends to 83. In seed 163 a return path competes with an incoming edge.
+Ordering the turns next to the shared node also works when one path
+continues through more turns. Sorting only paths with two bends left
+two crossings in that drawing.
+
+For the cost of including longer paths, compare `219eb59` and
+`77e3a51`. In the 2,000-node dense guided case, instructions rose
+from 3.12 to 3.14 billion and calls from 577,832 to 595,311.
+Requested memory rose from 133.2 to 134.8 MB and peak live memory
+stayed at 33.3 MB. Elapsed time rose from 567 to 651 ms during
+concurrent builds. Without guides the same size took 503 and 489 ms,
+with 2.77 billion instructions and 643,272 calls in both runs.
+
 For a merge between facing ports, check both straight approaches.
 With 74 units between layers, each default path into `build` now turns
 37 units from the box in all four directions. The two horizontal
@@ -1582,7 +1607,7 @@ control uses the same boxes and ports.
 Use the [routing quality tests](package/fuzz_route_quality.roc)
 to check the drawing itself. Run the fixed regressions first, then vary
 the gaps, port order and obstacles with coverage instrumentation.
-One of the 15 scenes sends two edges into the same box. With facing
+One of the 22 scenes sends two edges into the same box. With facing
 ports and an obstacle gap of half the distance between layers, check
 that both routes turn midway across the gap. Each needs two bends,
 no crossings and equal straight runs at the start and end. Test all

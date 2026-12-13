@@ -46,7 +46,11 @@ presets or example SVGs, rerun only `python3 pack.py`.
 With Playwright and Chromium installed, run `node playground/test_routing.mjs`
 from the repository root. The test checks standalone and hosted copies,
 navigation during rendering, flags, seed wraparound, graph replay at
-different window sizes, and all 16 examples.
+different window sizes, and all 16 examples. It prints the crossing,
+shared track and bend totals for seeds 1–512 and fails if any total
+increases beyond its limit. The same totals can hide a worse drawing.
+For seeds 3, 7, 9, 20, 23 and 163 it also checks individual segments
+for crossings, touches and overlaps, and checks arrowhead clearance.
 
 ## Legacy app
 
