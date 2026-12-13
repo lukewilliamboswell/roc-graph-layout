@@ -9,9 +9,12 @@ StressKernel :: {}.{
 	# Members of each component in input order occupy [start, stop).
 	# Offset holds a walk position, hub code or tree preorder index. For a
 	# general component it starts the distances to all later members.
-	Shape : [Path, Cycle, Hubs, Tree, Stream, General]
+	Shape : [Path, Cycle, Hubs, Tree, Corridor, Stream, General]
 	Row : { start : U64, here : U64, stop : U64, offset : U64, shape : Shape }
-	ExactTable : { rows : List(Row), members : List(U64), values : List(F64), sparse : Paths.Adjacency, forest : Forest, unit : F64, terms : F64 }
+	# left and right locate junction rows. forward and back give the
+	# number of hops to the corresponding exits along this path.
+	CorridorPosition : { leader : U64, left : U64, right : U64, forward : F64, back : F64 }
+	ExactTable : { corridors : List(CorridorPosition), junction_hops : List(F64), rows : List(Row), members : List(U64), values : List(F64), sparse : Paths.Adjacency, forest : Forest, unit : F64, terms : F64 }
 
 	## `AllPairs` represents all distances within each component.
 	## Each node's update visits its component in global source order.
@@ -75,12 +78,12 @@ StressKernel :: {}.{
 
 	## No distances contribute when there are no iterations or no pairs.
 	empty_table : ExactTable
-	empty_table = { rows: [], members: [], values: [], sparse: { offsets: [], neighbors: [] }, forest: empty_forest, unit: 0, terms: 0 }
+	empty_table = { corridors: [], junction_hops: [], rows: [], members: [], values: [], sparse: { offsets: [], neighbors: [] }, forest: empty_forest, unit: 0, terms: 0 }
 
 	# A connected undirected graph with maximum degree two is a
 	# path (including one isolated vertex) or a cycle. Parallel
 	# edges between two vertices form a two-vertex cycle.
-	Component : { shape : Shape, node : U64, hubs : U64, degree_sum : U64, first : U64, second : U64 }
+	Component : { shape : Shape, node : U64, hubs : U64, branches : U64, degree_sum : U64, first : U64, second : U64 }
 
 	degree : Paths.Adjacency, U64 -> U64
 	degree = |adj, i| (adj.offsets.get(i + 1) ?? 0) - (adj.offsets.get(i) ?? 0)
@@ -88,7 +91,7 @@ StressKernel :: {}.{
 	classify : Paths.Adjacency, { labels : List(U64), count : U64 }, List(U64) -> List(Component)
 	classify = |adj, components, ends| {
 		n = components.labels.len()
-		var $parts = List.repeat({ shape: Cycle, node: 0.U64, hubs: 0.U64, degree_sum: 0.U64, first: n, second: n }, components.count)
+		var $parts = List.repeat({ shape: Cycle, node: 0.U64, hubs: 0.U64, branches: 0.U64, degree_sum: 0.U64, first: n, second: n }, components.count)
 		for i in 0..<n {
 			c = components.labels.get(i) ?? crash "missing component"
 			part = $parts.get(c) ?? crash "missing component summary"
@@ -105,7 +108,17 @@ StressKernel :: {}.{
 			} else {
 				part.node
 			}
-			next = { ..part, shape, node, degree_sum: part.degree_sum + d }
+			next = {
+				..part,
+				shape,
+				node,
+				branches: if d > 2 {
+					part.branches + 1
+				} else {
+					part.branches
+				},
+				degree_sum: part.degree_sum + d,
+			}
 			if d > 1 {
 				first = if part.hubs == 0 {
 					i
@@ -136,10 +149,16 @@ StressKernel :: {}.{
 					},
 				) ?? []
 			} else if part.shape == General and count >= 32 and part.degree_sum <= 8 * count {
-				# Keep small tables for reuse. Above that size, scanning at
-				# most eight neighbor slots per node on average keeps the
-				# cost of a fresh BFS row proportional to its length.
-				$parts = $parts.set(c, { ..part, shape: Stream }) ?? []
+				# Cache one distance row per junction when they occupy
+				# at most a quarter of the component. Cap this at 16 to
+				# keep preparation linear. Otherwise the degree bound
+				# keeps each fresh search proportional to its row length.
+				shape = if part.branches <= (count // 4).min(16) {
+					Corridor
+				} else {
+					Stream
+				}
+				$parts = $parts.set(c, { ..part, shape }) ?? []
 			}
 		}
 		$parts
@@ -328,10 +347,107 @@ StressKernel :: {}.{
 		}
 	}
 
+	# Removing vertices of degree above two leaves disjoint paths.
+	# Label each path by its first member and measure along it from
+	# both exits. A path may have two exits to the same junction.
+	# A dead end has only the first exit, so repeat it.
+	index_corridors : Paths.Adjacency, List(U64), List(Row), U64 -> { corridors : List(CorridorPosition), junction_hops : List(F64) }
+	index_corridors = |adj, members, rows, hop_count| {
+		if hop_count == 0 {
+			return { corridors: [], junction_hops: [] }
+		}
+		n = rows.len()
+		var $junction_hops = List.with_capacity(hop_count)
+		var $corridors = List.repeat({ leader: n, left: 0.U64, right: 0.U64, forward: 0.F64, back: 0.F64 }, n)
+		var $work = StressKernel.workspace(adj)
+		for i in 0..<n {
+			row = rows.get(i) ?? crash "missing row"
+			if row.shape == Corridor and StressKernel.degree(adj, i) > 2 {
+				offset = $junction_hops.len()
+				$corridors = $corridors.set(row.here, { leader: row.here, left: offset, right: offset, forward: 0, back: 0 }) ?? []
+				count = row.stop - row.start
+				$work = StressKernel.search(adj, $work, i, count, count)
+				for k in row.start..<row.stop {
+					j = members.get(k) ?? crash "missing member"
+					$junction_hops = $junction_hops.append(($work.visits.get(j) ?? crash "missing junction distance").hops)
+				}
+			}
+		}
+		# Each junction is already marked. From each incident path,
+		# reach a leaf or another junction without repeating an internal
+		# vertex. The reused queue therefore holds at most n entries.
+		# Every internal vertex has exactly one onward edge.
+		var $path = $work.queue
+		for i in 0..<n {
+			row = rows.get(i) ?? crash "missing row"
+			if row.shape == Corridor and StressKernel.degree(adj, i) > 2 {
+				left = ($corridors.get(row.here) ?? crash "missing junction").left
+				for slot in (adj.offsets.get(i) ?? 0)..<(adj.offsets.get(i + 1) ?? 0) {
+					first = adj.neighbors.get(slot) ?? crash "missing neighbor"
+					leader = (rows.get(first) ?? crash "missing first row").here
+					if ($corridors.get(leader) ?? crash "missing path").leader == n {
+						var $len = 0.U64
+						var $prev = i
+						var $v = first
+						while StressKernel.degree(adj, $v) <= 2 {
+							$path = $path.set($len, (rows.get($v) ?? crash "missing onward row").here) ?? []
+							$len = $len + 1
+							if StressKernel.degree(adj, $v) == 1 {
+								break
+							}
+							offset = adj.offsets.get($v) ?? crash "missing offsets"
+							a = adj.neighbors.get(offset) ?? crash "missing neighbor"
+							next = if a != $prev {
+								a
+							} else {
+								adj.neighbors.get(offset + 1) ?? crash "missing onward neighbor"
+							}
+							$prev = $v
+							$v = next
+						}
+						end = (rows.get($v) ?? crash "missing end row").here
+						right = ($corridors.get(end) ?? crash "missing end").left
+						for index in 0..<$len {
+							k = $path.get(index) ?? crash "missing path index"
+							forward = (index + 1).to_f64()
+							info = if StressKernel.degree(adj, $v) == 1 {
+								{ leader, left, right: left, forward, back: forward }
+							} else {
+								{ leader, left, right, forward, back: ($len - index).to_f64() }
+							}
+							$corridors = $corridors.set(k, info) ?? []
+						}
+					}
+				}
+			}
+		}
+		{ corridors: $corridors, junction_hops: $junction_hops }
+	}
+
+	# A shortest path either stays on the same run or passes
+	# through one of the source’s two exits. Both exit sums are
+	# actual walk lengths, even when a walk returns to its start.
+	corridor_hops : List(CorridorPosition), List(F64), Row, U64 -> F64
+	corridor_hops = |corridors, junction_hops, row, k| {
+		a = corridors.get(row.here) ?? crash "missing source corridor"
+		b = corridors.get(k) ?? crash "missing target corridor"
+		left = a.forward + (junction_hops.get(a.left + (k - row.start)) ?? crash "missing left")
+		right = a.back + (junction_hops.get(a.right + (k - row.start)) ?? crash "missing right")
+		best = left.min(right)
+		if a.leader == b.leader {
+			best.min((a.forward - b.forward).abs())
+		} else {
+			best
+		}
+	}
+
 	distance : ExactTable, Workspace, Row, U64, U64 -> F64
 	distance = |data, work, row, k, j| {
 		if row.shape == Stream {
 			return (work.visits.get(j) ?? crash "missing streamed distance").hops * data.unit
+		}
+		if row.shape == Corridor {
+			return StressKernel.corridor_hops(data.corridors, data.junction_hops, row, k) * data.unit
 		}
 		if row.shape != General {
 			other = (data.rows.get(j) ?? crash "missing component position").offset
@@ -376,7 +492,7 @@ StressKernel :: {}.{
 		}
 		ends = $ends
 		original = StressKernel.classify(raw, components, ends)
-		adj = if original.any(|part| part.shape == General or part.shape == Stream) {
+		adj = if original.any(|part| part.shape == General or part.shape == Stream or part.shape == Corridor) {
 			Paths.distinct_neighbors(raw)
 		} else {
 			raw
@@ -392,6 +508,7 @@ StressKernel :: {}.{
 			{ offsets: [], neighbors: [] }
 		}
 		var $count_stream = False
+		var $hop_count = 0.U64
 		var $cursor = List.repeat(0.U64, components.count)
 		var $members = List.repeat(0.U64, n)
 		var $rows = List.with_capacity(n)
@@ -451,8 +568,11 @@ StressKernel :: {}.{
 				if F64.is_finite((count - 1).to_f64() * unit) {
 					$terms = $terms + count.to_f64() * (count - 1).to_f64() / 2
 				}
-			} else if first.shape == Stream {
+			} else if first.shape == Stream or first.shape == Corridor {
 				count = (ends.get(c + 1) ?? 0) - (ends.get(c) ?? 0)
+				if first.shape == Corridor {
+					$hop_count = $hop_count + first.branches * count
+				}
 				if F64.is_finite((count - 1).to_f64() * unit) {
 					$terms = $terms + count.to_f64() * (count - 1).to_f64() / 2
 				} else if !F64.is_finite(2 * unit) {
@@ -492,6 +612,7 @@ StressKernel :: {}.{
 				}
 			}
 		}
+		{ corridors, junction_hops } = StressKernel.index_corridors(adj, $members, $rows, $hop_count)
 		forest = StressKernel.index_forest($depths)
 		# Only extreme units can overflow, in which case we must count
 		# the finite distances explicitly. No pair table is needed.
@@ -511,7 +632,7 @@ StressKernel :: {}.{
 		rows = $rows
 		members = $members
 		if $pairs == 0 and !$count_stream {
-			return { rows, members, unit, forest, sparse, values: [], terms: $terms }
+			return { corridors, junction_hops, rows, members, unit, forest, sparse, values: [], terms: $terms }
 		}
 		bounds = Paths.hop_bounds(adj, components)
 		var $work = StressKernel.workspace(adj)
@@ -519,7 +640,7 @@ StressKernel :: {}.{
 		for i in 0..<n {
 			row = rows.get(i) ?? crash "one exact distance row per node"
 			count = row.stop - row.start
-			count_only = row.shape == Stream and $count_stream and !F64.is_finite((count - 1).to_f64() * unit)
+			count_only = (row.shape == Stream or row.shape == Corridor) and $count_stream and !F64.is_finite((count - 1).to_f64() * unit)
 			if (row.shape == General or count_only) and row.here + 1 < row.stop {
 				limit = Paths.search_limit(adj, { bounds, labels: components.labels, source: i })
 				$work = StressKernel.search(adj, $work, i, count, limit)
@@ -544,7 +665,7 @@ StressKernel :: {}.{
 				}
 			}
 		}
-		{ rows, members, unit, forest, sparse, values: $values, terms: $terms }
+		{ corridors, junction_hops, rows, members, unit, forest, sparse, values: $values, terms: $terms }
 	}
 
 	## Each node's closest pivot (as an index into `rows`), ties toward the
@@ -676,17 +797,19 @@ StressKernel :: {}.{
 					err = length - d
 					$stress = $stress + err * err / (d * d)
 					w = 1.0 / (d * d)
-					# Coincident nodes use the same symmetric fallback in both
-					# directions. Subtract explicitly to preserve signed zero.
-					forward = if length > 0 {
-						{ x: dx / length, y: dy / length }
+					# A nonzero difference reverses exactly under negation.
+					# Subtract again for zero to preserve its sign.
+					{ forward, back } = if length > 0 {
+						dir = { x: dx / length, y: dy / length }
+						reverse = if dx != 0 and dy != 0 {
+							{ x: -dir.x, y: -dir.y }
+						} else {
+							{ x: (other.x - at.x) / length, y: (other.y - at.y) / length }
+						}
+						{ forward: dir, back: reverse }
 					} else {
-						StressKernel.fallback_dir(i, j)
-					}
-					back = if length > 0 {
-						{ x: (other.x - at.x) / length, y: (other.y - at.y) / length }
-					} else {
-						forward
+						dir = StressKernel.fallback_dir(i, j)
+						{ forward: dir, back: dir }
 					}
 					$sum = { x: $sum.x + w * (other.x + d * forward.x), y: $sum.y + w * (other.y + d * forward.y), weight: $sum.weight + w }
 					r = $sums.get(j) ?? crash "missing later sum"
@@ -954,8 +1077,9 @@ expect {
 }
 
 ## A cycle with a shortcut and a tree with a shortcut occupy alternate
-## source slots. Both use one row at a time, even with repeated links
-## and an extreme scale that leaves only the short distances finite.
+## source slots. Cached junction rows and streamed rows share the same
+## source order even with repeated links and a scale that leaves
+## only the short distances finite.
 expect {
 	ids = Paths.indices_up_to(32)
 	ring = ids.map(|i| { from: 2 * i, to: 2 * ((i + 1) % 32) }).append({ from: 0, to: 32 })
@@ -984,10 +1108,37 @@ expect {
 		}
 	}
 	$same and data.values.is_empty() and data.terms == 32 * 31
-		and data.sparse.neighbors.len() == 130
+		and data.sparse.neighbors.len() == 130 and data.junction_hops.len() == 64
 		and StressKernel.exact_table(adj, F64.highest, comps).terms == 65
 		and StressKernel.exact_table(adj, F64.highest / 2, comps).terms == $short
 		and StressKernel.exact_step(points, { data, pin_at: [] }).stress.to_bits() == StressKernel.stress_of(points, AllPairs(data)).to_bits()
+}
+
+## A cycle with a tail has one junction. Starting partway around
+## the cycle can make it shorter to return through that junction.
+## The tail has a single exit, regardless of edge direction or order.
+expect {
+	ring = Paths.indices_up_to(40).map(|i| { from: i, to: (i + 1) % 40 })
+	tail = Paths.indices_up_to(24).map(|i| { from: 39 + i, to: 40 + i })
+	links = ring.concat(tail)
+	[links, links.rev().map(|e| { from: e.to, to: e.from })].all(
+		|edges| {
+			adj = Paths.adjacency(64, edges)
+			table = StressKernel.exact_table(adj, 0.25, Paths.components(adj))
+			work = StressKernel.workspace(table.sparse)
+			var $same = True
+			for i in 0..<64 {
+				row = table.rows.get(i) ?? crash "missing row"
+				d = Paths.bfs_distances(adj, i)
+				for j in 0..<64 {
+					if i != j {
+						$same = $same and StressKernel.distance(table, work, row, j, j) == (d.get(j) ?? F64.infinity) * 0.25
+					}
+				}
+			}
+			$same and table.junction_hops.len() == 64 and table.values.is_empty() and table.sparse.offsets.is_empty()
+		},
+	)
 }
 
 ## A single extra link above the sparse limit switches to stored rows.
