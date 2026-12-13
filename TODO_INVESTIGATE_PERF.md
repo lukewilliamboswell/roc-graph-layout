@@ -1599,11 +1599,27 @@ million instructions. The forward and reverse single-line controls used
 4% more instructions and the mixed control used 2% more. All three
 requested 256 KiB less.
 
-When all spans on a line overlap, input order gives the ranks.
-Ordered ends use two moving boundaries. Other orders count
-earlier ends in groups of 64 with a tree over the groups. The mixed
-case can take n log n time. At 16,384 segments it took 14.82 million
-instructions.
+[Interval partitioning](design.md#separating-segments-on-one-line)
+keeps overlapping turns on separate tracks even when neighboring
+segments span different intervals. Compare the lane proposal with
+`06a8cbd` at 16,384 segments using optimized nightly `baadc6a`. All
+seven workloads passed the linear growth check at six sizes from
+512 to 16,384. The ordered cases with overlaps now store one track
+index per segment. Shuffled endpoints need fewer temporary lists.
+These workloads measure proposals before obstacle checks.
+
+| Spans | Million instructions | Time (µs) | Calls | Requested (KiB) | Peak (KiB) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Touching | 4.94 → 1.86 | 377 → 135 | 3 | 512 | 512 |
+| Forward | 7.21 → 8.37 | 536 → 841 | 3 → 4 | 512 → 640 | 512 |
+| Reverse | 7.23 → 8.52 | 536 → 852 | 3 → 4 | 512 → 640 | 512 |
+| Separate lines | 2.88 → 2.93 | 200 → 201 | 4 | 512 | 384 |
+| Pairs | 3.28 → 3.83 | 229 → 325 | 3 | 512 | 512 |
+| Common overlap | 2.71 → 2.97 | 188 → 234 | 3 | 512 | 512 |
+
+Shuffled spans used 12.69 million instructions, down from 14.59
+million. Time rose from 929 µs to 1.14 ms. Calls fell from 12 to 10,
+requests from 1.8 to 1.4 MiB and peak memory from 1 MiB to 768 KiB.
 
 Compare the four `search` workloads to isolate the cost of building the
 routing grid. The path stays fixed. A box or a previous segment can cross

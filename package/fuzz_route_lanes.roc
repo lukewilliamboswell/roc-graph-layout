@@ -9,18 +9,9 @@ import LayeredFlowRoute
 import RouteLanes
 import RouteSort
 
-## Lane separation agrees with its definition: a movable segment moves by
-## its rank among the movable segments it overlaps on the same line, centred
-## on the line, and every other segment keeps its coordinate. The input
-## gives segments on a few shared lines (so overlaps, touching ends, equal
-## extents and both directions are common), already in edge and segment
-## order as the router lists them.
-##
-## The segments are also repeated as 1 and 8 copies, each copy on its own
-## lines; separating the copies may allocate at most a little more than 8
-## times as often as one, and frees everything. Placing all 8 copies on the
-## same lines must also stay within that bound, since one line of many
-## overlapping segments is counted with sorted ends, not pairwise.
+## Mix overlapping spans, touching ends, ties, directions and fixed
+## segments. Repeat on shared and independent lines to test allocation
+## growth and leaks as well as the geometry.
 segments : List(U8), U64, Bool -> List(RouteLanes.Segment)
 segments = |bytes, copies, shared_lines| {
 	byte = |i| (bytes.get(i) ?? 0).to_u64()
@@ -50,21 +41,71 @@ segments = |bytes, copies, shared_lines| {
 	$out
 }
 
-## The original definition: compare with every other segment.
-reference : List(RouteLanes.Segment), F64 -> List(F64)
-reference = |all, gap| all.map(
-	|segment| if !segment.movable {
-		segment.coord
-	} else {
-		peers = all.keep_if(|other| other.movable and other.horizontal == segment.horizontal and other.coord == segment.coord and other.low < segment.high and segment.low < other.high)
-		if peers.len() <= 1 {
-			segment.coord
-		} else {
-			rank = peers.find_first_index(|other| other.edge == segment.edge and other.index == segment.index) ?? 0
-			segment.coord + (rank.to_f64() - (peers.len() - 1).to_f64() / 2) * gap
+# Independently find connected components by visiting every pair.
+# The most occupied cut gives a lower bound on the number of tracks.
+# Check every conflict and require the whole component to fit in
+# the centered strip for that lower bound. Inputs use exact eighths.
+valid : List(RouteLanes.Segment), F64 -> Bool
+valid = |all, gap| {
+	coords = RouteLanes.lanes(all, gap)
+	if coords.len() != all.len() or !same_bits(coords, RouteLanes.lanes(all, gap)) {
+		return False
+	}
+	coord = |i| coords.get(i) ?? crash "missing lane"
+	at = |i| all.get(i) ?? crash "missing segment"
+	var $seen = List.repeat(False, all.len())
+	for start in 0..<all.len() {
+		first = at(start)
+		if !first.movable {
+			if first.coord.to_bits() != coord(start).to_bits() {
+				return False
+			}
+		} else if !($seen.get(start) ?? True) {
+			var $queue = [start]
+			$seen = $seen.set(start, True) ?? []
+			var $next = 0.U64
+			var $depth = 0.U64
+			var $radius = 0.F64
+			while $next < $queue.len() {
+				i = $queue.get($next) ?? crash "missing component member"
+				$next = $next + 1
+				a = at(i)
+				$radius = $radius.max((coord(i) - a.coord).abs())
+				var $active = 0.U64
+				for j in 0..<all.len() {
+					b = at(j)
+					if b.movable and a.horizontal == b.horizontal and a.coord == b.coord and a.low < b.high and b.low < a.high {
+						if i != j and (coord(i) - coord(j)).abs() < gap {
+							return False
+						}
+						if b.low <= a.low {
+							$active = $active + 1
+						}
+						if !($seen.get(j) ?? True) {
+							$seen = $seen.set(j, True) ?? []
+							$queue = $queue.append(j)
+						}
+					}
+				}
+				$depth = $depth.max($active)
+			}
+			if $depth == 0 or 2 * $radius != ($depth - 1).to_f64() * gap {
+				return False
+			}
+			# A narrow strip alone still permits extra tracks between
+			# the ones used by the busiest cut.
+			if gap > 0 {
+				for i in $queue {
+					slot = (coord(i) - first.coord + $radius) / gap
+					if slot != slot.to_u64_wrap().to_f64() {
+						return False
+					}
+				}
+			}
 		}
-	},
-)
+	}
+	True
+}
 
 same_bits : List(F64), List(F64) -> Bool
 same_bits = |a, b| a.len() == b.len() and a.map_with_index(|x, i| { x, i }).all(|item| item.x.to_bits() == (b.get(item.i) ?? F64.nan).to_bits())
@@ -316,12 +357,12 @@ test! = |bytes| {
 	}
 	gap = (bytes.get(1) ?? 0).to_f64() / 8
 	small = segments(bytes, 1, False)
-	if !same_bits(RouteLanes.lanes(small, gap), reference(small, gap)) {
-		crash "lane separation disagrees with its definition"
+	if !valid(small, gap) {
+		crash "overlapping spans need separate tracks in a minimum-width strip"
 	}
 	stacked = segments(bytes, 3, True)
-	if !same_bits(RouteLanes.lanes(stacked, gap), reference(stacked, gap)) {
-		crash "lane separation disagrees with its definition on a crowded line"
+	if !valid(stacked, gap) {
+		crash "overlapping spans need separate tracks in a minimum-width strip on a crowded line"
 	}
 	small_cost = allocation_calls(Star.measure!("allocations", || RouteLanes.lanes(small, gap)).stats)
 	apart = segments(bytes, 8, False)
@@ -344,6 +385,7 @@ test! = |bytes| {
 
 target = Fuzz.target_with!({
 	examples: [
+		Fuzz.example({ name: "four intervals sharing two tracks", revision: "1", make: || [4, 48].concat(List.repeat(0, 8)).concat([0, 2, 6, 1, 2, 6, 2, 2, 6, 3, 2, 6]) }),
 		Fuzz.example({ name: "ports interleaved across the middle", revision: "1", make: || [7, 5] }),
 		Fuzz.example({ name: "shuffled neighboring port groups", revision: "1", make: || [9, 13].concat(List.repeat(0, 48).map_with_index(|_, i| (i * 7 % 11).to_u8_wrap())) }),
 		Fuzz.example({ name: "more than sixteen nearby ports", revision: "1", make: || [6, 29] }),
@@ -372,7 +414,7 @@ expect {
 			gap = (seed % 7).to_f64()
 			one = segments(bytes, 1, False)
 			crowded = segments(bytes, 3, True)
-			same_bits(RouteLanes.lanes(one, gap), reference(one, gap)) and same_bits(RouteLanes.lanes(crowded, gap), reference(crowded, gap))
+			valid(one, gap) and valid(crowded, gap)
 		},
 	)
 }
@@ -382,8 +424,7 @@ expect {
 allocation_calls : Star.Stats -> U64
 allocation_calls = |stats| stats.allocs + stats.reallocs
 
-# Interleave coincident endpoints across several 64-bit words. A
-# partial final word and a full final word use different prefix sums.
+# Interleave coincident endpoints and both signs of zero on a busy line.
 expect {
 	[128.U64, 193].all(
 		|n| {
@@ -405,7 +446,7 @@ expect {
 					}
 				},
 			)
-			same_bits(RouteLanes.lanes(line, 0.25), reference(line, 0.25))
+			valid(line, 0.25)
 		},
 	)
 }
@@ -478,4 +519,19 @@ expect {
 		check_fan(i, 63.75)
 	}
 	True
+}
+
+# The forward, reverse and shuffled benchmark inputs have the same
+# depth. Changing the order must keep all 31 tracks within 60 units
+# of the center line when adjacent tracks are four units apart.
+expect {
+	line = |stride| List.repeat(0, 64).map_with_index(
+		|_, edge| {
+			low = ((stride * edge) % 64).to_f64()
+			{ edge, index: 0.U64, horizontal: True, coord: 0.F64, low, high: low + 31, movable: True }
+		},
+	)
+	[line(1), line(1).rev(), line(157)].all(
+		|spans| valid(spans, 4) and RouteLanes.lanes(spans, 4).all(|x| x.abs() <= 60),
+	)
 }

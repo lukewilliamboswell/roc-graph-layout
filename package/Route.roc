@@ -5706,3 +5706,32 @@ expect {
 		Err(_) => False
 	}
 }
+
+## Four return paths approach one shared line from alternating sides.
+## Each middle turn overlaps two neighbors. Two tracks suffice without
+## crossing, moving any port or changing the number of bends.
+expect {
+	p = Geom.point
+	ids = [0.U64, 1, 2, 3]
+	x = |i| if (i % 2 == 0) 0.F64 else 200
+	y = |i| 20 * i.to_f64()
+	input = {
+		..Route.default_input,
+		graph: { nodes: List.repeat({ width: 0, height: 0 }, 8), edges: ids.map(|i| { from: 2 * i, to: 2 * i + 1 }) },
+		positions: ids.join_map(|i| [p(x(i), y(i)), p(x(i), y(i) + 30)]),
+		attachments: ids.join_map(
+			|edge| {
+				side = if (edge % 2 == 0) Right else Left
+				attachment = Fixed({ side, offset: 0.5 })
+				[{ edge, endpoint: From, attachment }, { edge, endpoint: To, attachment }]
+			},
+		),
+	}
+	paths = |offset| ids.map(
+		|i| {
+			lane = if (i % 2 == 0) 100 - offset else 100 + offset
+			Polyline([p(x(i), y(i)), p(lane, y(i)), p(lane, y(i) + 30), p(x(i), y(i) + 30)])
+		},
+	)
+	RouteInternals.nudge_routes(paths(0), input, Route.default_settings) == paths(Route.default_settings.edge_gap / 2)
+}

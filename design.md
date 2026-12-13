@@ -400,6 +400,31 @@ The bound applies to a single opening with a fixed order. It says
 nothing about the shortest approach to a port or a different path
 around a node. Keep those measurements separate.
 
+### Separating segments on one line
+
+Four return paths can approach the same line from alternating sides.
+Suppose their turns span 0–30, 20–50, 40–70 and 60–90. Both inner
+turns have one earlier and one later neighbor. Centering each turn
+among its neighbors leaves those two on top of each other from 40 to
+50. Two alternating tracks separate all four.
+
+[RouteLanes](package/RouteLanes.roc) solves
+[interval partitioning](https://www.cs.princeton.edu/~wayne/kleinberg-tardos/pearson/04GreedyAlgorithms-2x2.pdf#page=3)
+for movable segments on each line. Process starts in coordinate order.
+Each end releases a track once. Reuse the earliest released track,
+including one that ends exactly at the next start. Open a new track
+only when every track is occupied. At that cut the new segment and
+all active segments need different tracks, proving the count minimal.
+Center each connected group independently. A common overlap lets us
+assign one track per segment in input order. Otherwise the sweep takes
+linear time and space after ordering the endpoints.
+
+The minimum holds for the original spans with free track order.
+[The lane test](package/fuzz_route_lanes.roc) checks pairwise separation
+and the width implied by the busiest cut. Fixed ports, obstacles and
+crossings can prevent a proposed move. Measure the finished drawing
+separately. A strip with prescribed port order has additional constraints.
+
 ### Ordering turns across an open channel
 
 When all paths cross the same empty strip between two parallel faces,

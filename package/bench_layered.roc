@@ -925,7 +925,7 @@ coordinates = |kind| Bench.workload({
 	run: |keys| RouteSort.by_value(keys).get(keys.len() // 2) ?? 0,
 })
 
-# Rank in edge order on one busy line, or distribute the same
+# Assign tracks on one busy line, or distribute the same
 # segments over different lines to isolate the grouping cost.
 lane_ranks : Str -> Target
 lane_ranks = |kind| Bench.workload({

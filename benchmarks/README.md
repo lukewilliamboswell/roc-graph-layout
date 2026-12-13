@@ -289,6 +289,9 @@ Use `lane ranks lines` for segments on separate lines and `lane ranks
 pairs` for two per line. On one line, compare `touching` with `forward`
 and `reverse` to isolate the effect of overlap. The `mixed` case changes
 their input order and `bundle` gives every segment a common overlap.
+With at least 31 segments, `forward`, `reverse` and `mixed` each need
+31 tracks. Check that count against the busiest cut in the
+[lane tests](../package/fuzz_route_lanes.roc).
 
 Use `lane dependencies irregular` for flow edges that reach the opposite
 layer in a different order. The `interleaved` case reverses every other
