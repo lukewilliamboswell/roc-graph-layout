@@ -732,6 +732,145 @@ LayeredFlowRoute :: {}.{
 		Some(LayeredFlowRoute.lane_chain(segs, lanes, critical_threshold, conflict_threshold))
 	}
 
+	# Equal-size, disjoint groups multiply every crossing count by
+	# their size. Opposed lanes still tie if their conflict counts
+	# match. Check close pairs in both endpoint orders, bounding
+	# the number of comparisons so even dense windows take one
+	# linear pass before falling back to the full calculation.
+	balanced_groups : Gap, List(Span), Bool -> Bool
+	balanced_groups = |gap, groups, one_way| {
+		margin = gap.critical_threshold.max(gap.conflict_threshold)
+		var $budget = 4 * groups.len()
+		var $k = 0
+		for group in groups {
+			b = LayeredFlowRoute.seg(gap, group.index)
+			var $previous = $k
+			while $previous > 0 {
+				$previous = $previous - 1
+				prev = groups.get($previous) ?? crash "missing preceding group"
+				if prev.end >= group.start or $budget == 0 {
+					return False
+				}
+				if one_way or (prev.end + margin <= group.start and group.start - margin >= prev.end) {
+					break
+				}
+				$budget = $budget - 1
+				a = LayeredFlowRoute.seg(gap, prev.index)
+				c1 = LayeredFlowRoute.count_conflicts(gap, a.outgoing, b.incoming)
+				c2 = LayeredFlowRoute.count_conflicts(gap, b.outgoing, a.incoming)
+				if c1 < 0 or c1 != c2 {
+					return False
+				}
+			}
+			$k = $k + 1
+		}
+		True
+	}
+
+	## Multi-port lanes can share the same ordering as single ports.
+	## Check the whole run. No low group may reach a high group.
+	bundle_fan : List(Segment), List(U64), F64, F64 -> [Some(Gap), None]
+	bundle_fan = |segs, order, critical_threshold, conflict_threshold| {
+		margin = critical_threshold.max(conflict_threshold)
+		at = |i| segs.get(i) ?? crash "missing bundle"
+		first = at(order.first() ?? return None)
+		rising = (first.incoming.first() ?? 0) > (first.outgoing.first() ?? 0)
+		var $low = 0 - F64.infinity
+		var $high = F64.infinity
+		var $previous = None
+		var $one_way = True
+		var $advancing = True
+		var $uniform = True
+		larger_side = |s| if s.incoming.len() > s.outgoing.len() {
+			Incoming
+		} else if s.incoming.len() < s.outgoing.len() {
+			Outgoing
+		} else {
+			Equal
+		}
+		larger = larger_side(first)
+		var $lows = List.with_capacity(order.len())
+		var $highs = List.with_capacity(order.len())
+		for i in order {
+			s = at(i)
+			f = match LayeredFlowRoute.fan_ends(s, margin) {
+				None => return None
+				Some(ends) => ends
+			}
+			$low = $low.max(f.low_end)
+			$high = $high.min(f.high_start)
+			$lows = $lows.append({ index: i, start: s.start, end: f.low_end })
+			$highs = $highs.append({ index: i, start: f.high_start, end: s.end })
+			$one_way = $one_way and f.rising == rising
+			$uniform = $uniform and s.incoming.len() == first.incoming.len() and s.outgoing.len() == first.outgoing.len()
+			if larger_side(s) != larger {
+				return None
+			}
+			match $previous {
+				None => {}
+				Some(prev) => {
+					$advancing = $advancing and prev.start < s.start and prev.end < s.end
+				}
+			}
+			$previous = Some({ start: s.start, end: s.end })
+		}
+		if $low + margin >= $high or $high - margin <= $low {
+			return None
+		}
+		if $one_way and $advancing and ($uniform or larger == Equal) {
+			# When both extremes advance, the more expensive order
+			# crosses every port in the two inner groups. Its reverse
+			# misses at least one port at each extreme. This also
+			# holds when neighbouring groups overlap. Uniform counts
+			# on each side or equal counts per lane give both orders
+			# the same total before subtracting the misses.
+			lanes = if rising {
+				order
+			} else {
+				order.rev()
+			}
+			return Some(LayeredFlowRoute.lane_chain(segs, lanes, critical_threshold, conflict_threshold))
+		}
+		# With opposite directions the crossings can involve ports
+		# from different lanes. Require equal counts across all ends.
+		if !$one_way and (!$uniform or larger != Equal) {
+			return None
+		}
+		gap = { segs, deps: [], critical_threshold, conflict_threshold }
+		highs = $highs
+		by_high = RouteSort.by_value(highs.map(|s| s.start)).map(|k| highs.get(k) ?? crash "missing high group")
+		if !LayeredFlowRoute.balanced_groups(gap, $lows, $one_way) or !LayeredFlowRoute.balanced_groups(gap, by_high, $one_way) {
+			return None
+		}
+		if larger != Equal {
+			# A nested pair crosses either all incoming or all outgoing
+			# ports of its inner lane. The larger group determines the
+			# order. Advancing pairs already agree with either end.
+			ids = if rising == (larger == Outgoing) {
+				order
+			} else {
+				by_high.map(|s| s.index)
+			}
+			lanes = if rising {
+				ids
+			} else {
+				ids.rev()
+			}
+			return Some(LayeredFlowRoute.lane_chain(segs, lanes, critical_threshold, conflict_threshold))
+		}
+		var $up = []
+		var $down = []
+		for i in order {
+			s = at(i)
+			if (s.incoming.first() ?? 0) > (s.outgoing.first() ?? 0) {
+				$up = $up.append({ index: i, start: s.start, end: 0 - s.end })
+			} else {
+				$down = $down.append({ index: i, start: s.start, end: s.end })
+			}
+		}
+		Some(LayeredFlowRoute.lane_chain(segs, LayeredFlowRoute.irregular_lanes($up, $down), critical_threshold, conflict_threshold))
+	}
+
 	## For spans with a common overlap, one port on each end and no
 	## opposing conflicts, the positive edges form two partial orders.
 	## Each points toward spans that advance at both ends. Every other
@@ -751,7 +890,10 @@ LayeredFlowRoute :: {}.{
 		var $previous = None
 		for i in order {
 			s = at(i)
-			if s.incoming.len() != 1 or s.outgoing.len() != 1 or s.end < last.start or s.start + margin > s.end or s.end - margin < s.start {
+			if s.incoming.len() != 1 or s.outgoing.len() != 1 {
+				return LayeredFlowRoute.bundle_fan(segs, order, critical_threshold, conflict_threshold)
+			}
+			if s.end < last.start or s.start + margin > s.end or s.end - margin < s.start {
 				return None
 			}
 			rising = (s.incoming.first() ?? 0) > (s.outgoing.first() ?? 0)
@@ -778,10 +920,14 @@ LayeredFlowRoute :: {}.{
 				$previous = Some({ value: s.end, rising })
 			}
 		}
-		# Reverse and negate the rising ends so both directions
-		# point towards earlier spans with lower ends.
-		lanes = LayeredFlowRoute.sink_order(LayeredFlowRoute.sink_layers($rising.rev(), True).concat(LayeredFlowRoute.sink_layers($falling, False)))
-		Some(LayeredFlowRoute.lane_chain(segs, lanes, critical_threshold, conflict_threshold))
+		Some(LayeredFlowRoute.lane_chain(segs, LayeredFlowRoute.irregular_lanes($rising, $falling), critical_threshold, conflict_threshold))
+	}
+
+	# Rising ends have been negated. Reverse them so both directions
+	# point towards earlier spans with lower ends.
+	irregular_lanes : List(Span), List(Span) -> List(U64)
+	irregular_lanes = |rising, falling| {
+		LayeredFlowRoute.sink_order(LayeredFlowRoute.sink_layers(rising.rev(), True).concat(LayeredFlowRoute.sink_layers(falling, False)))
 	}
 
 	lane_chain : List(Segment), List(U64), F64, F64 -> Gap
@@ -1916,6 +2062,32 @@ expect {
 		mixed.append(segment(200, 201)),
 	]
 	runs.all(same_lanes)
+}
+
+## Compare overlapping groups, nested branches of different sizes
+## and opposing groups with matching conflict costs to the full pass.
+expect {
+	segment = |incoming, outgoing| LayeredFlowRoute.with_extent({ ..LayeredFlowRoute.no_segment, incoming, outgoing })
+	crowded = [segment([35, 40], [0, 5]), segment([39, 44], [4, 9]), segment([43, 48], [8, 13])]
+	nested = [segment([39, 40], [0]), segment([29, 30], [4]), segment([34, 35, 36], [8, 9])]
+	bundles = [segment([49, 50], [0, 1]), segment([8, 9], [33, 34]), segment([41, 42], [16, 17])]
+	opposing = [segment([39, 40], [0, 1]), segment([4, 5], [43, 44]), segment([47, 48], [8, 9])]
+	[crowded, nested, bundles, opposing].all(
+		|run| {
+			reverse = run.map(|s| segment(s.outgoing, s.incoming))
+			[run, run.rev(), reverse, reverse.rev()].all(same_lanes)
+		},
+	)
+}
+
+## Unequal conflict costs, critical conflicts and inconsistent
+## branch sizes can change the order. Keep their full dependencies.
+expect {
+	segment = |incoming, outgoing| LayeredFlowRoute.with_extent({ ..LayeredFlowRoute.no_segment, incoming, outgoing })
+	a = segment([39, 40], [0, 1])
+	LayeredFlowRoute.fan_dependencies([a, segment([4, 5], [49, 50])], 1, 4) == None
+		and LayeredFlowRoute.fan_dependencies([a, segment([4, 5], [43, 44])], 3.5, 4) == None
+		and LayeredFlowRoute.fan_dependencies([a, segment([29, 30], [8])], 1, 4) == None
 }
 
 ## The successor of the final occupied bit in one summary word
