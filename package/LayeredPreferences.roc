@@ -454,8 +454,8 @@ LayeredPreferences :: {}.{
 		rules = hard.concat(preferred)
 		# Spread labels across the available range. A move can then
 		# pass its target without immediately tying the next vertex.
-		# Each preference changes the extremes by at most one, so
-		# reserving that many steps at each end also covers cycles.
+		# Reserve one step per remaining preference at each end,
+		# including when a cycle forces all initial positions to tie.
 		stride = (U64.highest - 2 * preferred.len()) // node_count.max(1)
 		var $defer_children = False
 		var $positions = match sorted {
@@ -498,7 +498,7 @@ LayeredPreferences :: {}.{
 		# A conflict needs a return path within the two positions.
 		# Search both ways, marking disjoint sets in the same queue.
 		# When either side runs out we can accept the rule and move
-		# that side alone one step beyond the opposite endpoint.
+		# that side alone beyond the opposite endpoint.
 		var $outgoing_heads = List.repeat(0.U64, node_count)
 		var $incoming_heads = List.repeat(0.U64, node_count)
 		var $links = List.with_capacity(rules.len())
@@ -603,6 +603,11 @@ LayeredPreferences :: {}.{
 					# endpoint often has few successors, while the previous
 					# one has accumulated a long run of predecessors.
 					var $reverse_count = 0.U64
+					# Track the nearest successors and predecessors outside
+					# the search. Leave one step for each later preference.
+					remaining = rules.len() - $index
+					var $ceiling = U64.highest - remaining
+					var $floor = remaining
 					while !$blocked and $forward_count < $left and $reverse_count < node_count - $right {
 						v = $queue.get($forward_count) ?? crash "precedence queue"
 						u = $queue.get(node_count - 1 - $reverse_count) ?? crash "precedence queue"
@@ -618,7 +623,9 @@ LayeredPreferences :: {}.{
 								if $forward_count > 256 + sample_step * $sample and $sample < 64 {
 									$meeting = w
 								}
-							} else if mark != front and entry.pos <= from {
+							} else if entry.pos > from {
+								$ceiling = $ceiling.min(entry.pos)
+							} else if mark != front {
 								$positions = $positions.set(w, { ..entry, seen: front }) ?? []
 								$queue = $queue.set($left, w) ?? []
 								$left = $left + 1
@@ -640,7 +647,9 @@ LayeredPreferences :: {}.{
 								if $forward_count > 256 + sample_step * $sample and $sample < 64 {
 									$meeting = w
 								}
-							} else if mark != back and entry.pos >= to {
+							} else if entry.pos < to {
+								$floor = $floor.max(entry.pos)
+							} else if mark != back {
 								$positions = $positions.set(w, { ..entry, seen: back }) ?? []
 								$right = $right - 1
 								$queue = $queue.set($right, w) ?? []
@@ -648,9 +657,11 @@ LayeredPreferences :: {}.{
 						}
 					}
 					if !$blocked {
-						# Unvisited successors already lie strictly past
-						# `from`, so moving to `from + 1` preserves order.
-						# Unvisited predecessors lie strictly below `to`.
+						# Leave room for later insertions before moving a
+						# large group again. Keep small forward moves close
+						# because the endpoint often starts the next rule.
+						# The gaps are at least one. Tying an outside neighbor
+						# is safe, but we must pass the opposite endpoint.
 						forward = $forward_count == $left
 						first = if forward {
 							0
@@ -658,9 +669,11 @@ LayeredPreferences :: {}.{
 							$right
 						}
 						pos = if forward {
-							from + 1
+							if $forward_count > 16 {
+								from + ($ceiling - from) // 2 + 1
+							} else from + 1
 						} else {
-							to - 1
+							to - (to - $floor) // 2 - 1
 						}
 						length = if forward {
 							$forward_count
@@ -972,4 +985,16 @@ expect {
 	next = [{ before: 4, after: 3 }, { before: 3, after: 5 }]
 	path = [first, { before: 2, after: 4 }].concat(next).append({ before: 5, after: 0 })
 	LayeredPreferences.accept(77, hard, path) == hard.append(first).concat(next)
+}
+
+## The first join moves 0..18 after 39 but must leave them before
+## 19. The second moves 59 before 1 but must leave it after 58.
+## Both return paths still go through 19 to 20.
+expect {
+	chain = |start, length| Paths.indices_up_to(length).map(|i| { before: start + i, after: start + i + 1 })
+	pairs = Paths.indices_up_to(65).map(|i| { before: 60 + 2 * i, after: 61 + 2 * i })
+	hard = chain(0, 20).concat(chain(21, 18)).concat(chain(40, 19)).concat(pairs)
+	joins = [{ before: 39, after: 0 }, { before: 59, after: 1 }]
+	returns = [{ before: 20, after: 21 }, { before: 20, after: 58 }]
+	LayeredPreferences.accept(190, hard, joins.concat(returns)) == hard.concat(joins)
 }
