@@ -159,9 +159,13 @@ target = Star.suite([
 	prepare_exact("clique_edges"),
 	prepare_exact("bipartite_edges"),
 	prepare_exact("parallel_cycle_edges"),
-	place_exact("cycle_chord"),
-	place_exact("cycle_shortcuts"),
-	place_exact("binary_chord"),
+	place_exact("cycle_chord", 1),
+	place_exact("cycle_shortcuts", 1),
+	place_exact("binary_chord", 1),
+	place_exact("cycle", 5),
+	place_exact("cycle_chord", 5),
+	place_exact("cycle_shortcuts", 5),
+	place_exact("binary_chord", 5),
 	separated("column"),
 	separated("grid"),
 	Bench.workload({
@@ -486,16 +490,20 @@ prepare_exact = |shape| Bench.workload({
 	},
 })
 
-# The three graphs are connected. One exact step visits every
+# These graphs are connected. Each exact step visits every
 # unordered pair, including pairs joined by a shortcut.
-place_exact : Str -> Target
-place_exact = |shape| Bench.workload({
-	name: "stress ${shape} per reachable pair",
+place_exact : Str, U64 -> Target
+place_exact = |shape, steps| Bench.workload({
+	name: if steps == 1 {
+		"stress ${shape} per reachable pair"
+	} else {
+		"stress ${shape} five steps per reachable pair"
+	},
 	max_growth: Linear,
 	measure: Bench.input(|g| { pairs: g.nodes.len() * (g.nodes.len() - 1) // 2 }),
 	cases: [125.U64, 250, 500, 1000],
 	setup: |n| Generators.graph(shape, n, 0),
-	run: |graph| match StressLayout.prepare_stress(graph, { ..StressLayout.stress_defaults, max_iterations: 1 }) {
+	run: |graph| match StressLayout.prepare_stress(graph, { ..StressLayout.stress_defaults, max_iterations: steps }) {
 		Ok(p) => StressLayout.place_stress(p, StressLayout.stress_default_run).positions.len()
 		Err(_) => crash "invalid exact stress input"
 	},

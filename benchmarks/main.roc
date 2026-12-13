@@ -190,12 +190,16 @@ run_case! = |family, operation, source, fixture, n, seed| {
 		pivot_count = n.min(16)
 		settings = {
 			..StressLayout.stress_defaults,
-			mode: if operation == "exact_placement" or operation == "exact" or operation == "prepare_exact" {
+			mode: if operation == "exact_placement" or operation == "exact_five" or operation == "exact" or operation == "prepare_exact" {
 				Exact
 			} else {
 				Pivots(pivot_count)
 			},
-			max_iterations: 1,
+			max_iterations: if operation == "exact_five" {
+				5
+			} else {
+				1
+			},
 		}
 		if operation == "prepare_exact" {
 			_ = Measure.start!({})
@@ -203,7 +207,7 @@ run_case! = |family, operation, source, fixture, n, seed| {
 				Ok(_) => Measure.finish!(1)
 				Err(_) => crash "invalid exact stress input"
 			}
-		} else if operation == "exact_placement" {
+		} else if operation == "exact_placement" or operation == "exact_five" {
 			_ = Measure.start!({})
 			match StressLayout.prepare_stress(graph, settings) {
 				Ok(prepared) => {
