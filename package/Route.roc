@@ -3367,43 +3367,46 @@ RouteInternals :: {}.{
 	# its own offset. Test just the proposed interior segment.
 	lane_occupied : Geom.Route, RouteIndex.Segments, U64 -> Bool
 	lane_occupied = |route, others, excluded| match RouteInternals.route_points(route) {
-		[_, a, b, _] => {
-			query = RouteIndex.segment_extent(a, b)
-			overlaps = |id| {
-				c = others.starts.get(id) ?? a
-				d = others.ends.get(id) ?? a
-				RouteInternals.shared_length(a, b, c, d) > 0
-			}
-			if others.mode != Hierarchy {
-				return RouteIndex.any_meeting(others, { query, excluded, crossings_only: False }, overlaps)
-			}
-			# Perpendicular legs can meet either endpoint without
-			# occupying the lane. Stop at the first shared span.
-			horizontal = a.y == b.y
-			perpendicular = if horizontal {
-				Vertical
-			} else {
-				Horizontal
-			}
-			lane = RouteIndex.along(query, horizontal)
-			for head in others.heads {
-				var $at = head
-				while $at != RouteIndex.no_link {
-					node = others.trees.get($at) ?? crash "missing segment tree"
-					$at = node.next
-					outer = RouteIndex.along(node.outer, horizontal)
-					if node.live > 0 and node.axis != perpendicular and outer.min_x < lane.max_x and lane.min_x < outer.max_x and outer.min_y <= lane.min_y and lane.min_y <= outer.max_y {
-						if node.size > 1 {
-							$at = node.first
-						} else if (others.owners.get(node.first) ?? excluded) != excluded and overlaps(node.first) {
-							return True
-						}
+		[_, a, b, _] => RouteInternals.occupied(a, b, others, excluded)
+		_ => False
+	}
+
+	occupied : Geom.Point, Geom.Point, RouteIndex.Segments, U64 -> Bool
+	occupied = |a, b, others, excluded| {
+		query = RouteIndex.segment_extent(a, b)
+		overlaps = |id| {
+			c = others.starts.get(id) ?? a
+			d = others.ends.get(id) ?? a
+			RouteInternals.shared_length(a, b, c, d) > 0
+		}
+		if others.mode != Hierarchy {
+			return RouteIndex.any_meeting(others, { query, excluded, crossings_only: False }, overlaps)
+		}
+		# Perpendicular legs can meet either endpoint without
+		# occupying the lane. Stop at the first shared span.
+		horizontal = a.y == b.y
+		perpendicular = if horizontal {
+			Vertical
+		} else {
+			Horizontal
+		}
+		lane = RouteIndex.along(query, horizontal)
+		for head in others.heads {
+			var $at = head
+			while $at != RouteIndex.no_link {
+				node = others.trees.get($at) ?? crash "missing segment tree"
+				$at = node.next
+				outer = RouteIndex.along(node.outer, horizontal)
+				if node.live > 0 and node.axis != perpendicular and outer.min_x < lane.max_x and lane.min_x < outer.max_x and outer.min_y <= lane.min_y and lane.min_y <= outer.max_y {
+					if node.size > 1 {
+						$at = node.first
+					} else if (others.owners.get(node.first) ?? excluded) != excluded and overlaps(node.first) {
+						return True
 					}
 				}
 			}
-			False
 		}
-		_ => False
+		False
 	}
 
 	# Check only the moved edge. Stop once its crossing budget is exceeded.
@@ -3478,6 +3481,70 @@ RouteInternals :: {}.{
 		$total
 	}
 
+	# Move only the middle track of a two-turn path between a
+	# portal and a facing node. The interior path and the portal
+	# stay fixed, even when the interior has several bends.
+	nudge_portal : Context, Geom.Route, U64, { from : U64, to : U64 }, List(F64) -> Geom.Route
+	nudge_portal = |ctx, route, index, edge, lanes| {
+		portal = match ctx.portals.get(index) {
+			Ok([p]) => p
+			_ => return route
+		}
+		points = RouteInternals.route_points(route)
+		# Caller guarantees at least four segments. Read the exterior
+		# path from the portal to the free terminal in either direction.
+		at = |k| points.get(if (portal.leaving) points.len() - 4 + k else 3 - k) ?? crash "missing portal leg"
+		port = at(0)
+		a = at(1)
+		b = at(2)
+		end = at(3)
+		middle = if (portal.leaving) points.len() - 3 else 1
+		if port != portal.point {
+			return route
+		}
+		horizontal = portal.outward.x != 0
+		along = |p| if (horizontal) p.x else p.y
+		lane = lanes.get(middle) ?? along(a)
+		if lane == along(a) or !lane.is_finite() or along(a) != along(b) {
+			return route
+		}
+		ports = if (portal.leaving) ctx.to_terminals else ctx.from_terminals
+		port_end = ports.get(index) ?? crash "missing terminal"
+		stops = RouteInternals.portal_stops(portal, ctx.settings.obstacle_gap, ctx.input)
+		start = if (portal.leaving) stops.departure else stops.approach
+		node = if (portal.leaving) edge.to else edge.from
+		finish = RouteInternals.escape_point(port_end, node, ctx.input, ctx.settings.obstacle_gap)
+		direction = along(portal.outward)
+		if end != port_end.point or direction != 0 - along(port_end.outward) {
+			return route
+		}
+		# The new turns must be strictly between both escape points.
+		if (lane - along(start)) * direction <= 0 or (lane - along(finish)) * direction >= 0 {
+			return route
+		}
+		x = if (horizontal) { x: lane, y: a.y } else { x: a.x, y: lane }
+		y = if (horizontal) { x: lane, y: b.y } else { x: b.x, y: lane }
+		view = { from: edge.from, to: edge.to, endpoints: True, leg: Between(start, finish) }
+		if !RouteInternals.view_visible(ctx, view, [start, x, y, finish]) {
+			return route
+		}
+		(first, second) = if (portal.leaving) (x, y) else (y, x)
+		Polyline((points.set(middle, first) ?? []).set(middle + 1, second) ?? [])
+	}
+
+	# A longer approach can create a shared track even when the
+	# new middle segment is unoccupied. Check only the extension.
+	extension_occupied : Geom.Route, Geom.Route, RouteIndex.Segments, U64 -> Bool
+	extension_occupied = |before, after, others, index| match (before, after) {
+		(Polyline([start, a, b, _]), Polyline([_, x, y, _])) => {
+			extends_first = if (start.y == a.y) (x.x > a.x) == (a.x > start.x) else (x.y > a.y) == (a.y > start.y)
+			if extends_first {
+				RouteInternals.occupied(a, x, others, index)
+			} else RouteInternals.occupied(b, y, others, index)
+		}
+		_ => False
+	}
+
 	## Spread overlapping tracks. For a single movable segment, try both
 	## directions and reject any move that increases the crossing count.
 	## Later moves see the accepted geometry of earlier edges.
@@ -3497,13 +3564,15 @@ RouteInternals :: {}.{
 			part = { start: $start, len: count }
 			$start = $start + count
 			var $chosen = route
-			if (ctx.waypoints.get(edge_index) ?? []).is_empty() and !crosses_group_boundary {
+			if (ctx.waypoints.get(edge_index) ?? []).is_empty() and (!crosses_group_boundary or count >= 4) {
 				owned = segments.sublist(part)
 				lanes = coords.sublist(part)
-				candidate = RouteInternals.nudge_one(ctx, route, edge_index, edge, owned, lanes)
+				candidate = if crosses_group_boundary {
+					RouteInternals.nudge_portal(ctx, route, edge_index, edge, lanes)
+				} else RouteInternals.nudge_one(ctx, route, edge_index, edge, owned, lanes)
 				# A two-bend route moves just its middle segment. An order
 				# that is safe at one end can cross a neighbor at the other.
-				if count == 3 and candidate != route {
+				if (count == 3 or crosses_group_boundary) and candidate != route {
 					if !$checked {
 						$checked = True
 						if RouteInternals.crowded_cell($others) {
@@ -3511,10 +3580,23 @@ RouteInternals :: {}.{
 							$others = $out.concat(routes.drop_first(edge_index)).fold_with_index(RouteIndex.segments(routes.len()), |acc, r, i| RouteIndex.set_route(acc, i, RouteInternals.route_points(r)))
 						}
 					}
-					budget = RouteInternals.crossings_up_to(route, $others, edge_index, U64.highest)
-					if RouteInternals.crossings_up_to(candidate, $others, edge_index, budget) <= budget and !RouteInternals.lane_occupied(candidate, $others, edge_index) {
+					# Compare just the three segments that could move. Interior
+					# segments are unchanged and can cross the same edge many times.
+					(before, after) = if crosses_group_boundary {
+						portal = (ctx.portals.get(edge_index) ?? []).first() ?? crash "missing portal"
+						exterior = |r| {
+							points = RouteInternals.route_points(r)
+							Polyline(if (portal.leaving) points.drop_first(count - 3) else points.take_first(4))
+						}
+						(exterior(route), exterior(candidate))
+					} else (route, candidate)
+					budget = RouteInternals.crossings_up_to(before, $others, edge_index, U64.highest)
+					clear = RouteInternals.crossings_up_to(after, $others, edge_index, budget) <= budget
+						and !RouteInternals.lane_occupied(after, $others, edge_index)
+						and !(crosses_group_boundary and RouteInternals.extension_occupied(before, after, $others, edge_index))
+					if clear {
 						$chosen = candidate
-					} else {
+					} else if !crosses_group_boundary {
 						middle = owned.get(1) ?? crash "missing middle segment"
 						at = lanes.get(1) ?? middle.coord
 						opposite = middle.coord - (at - middle.coord)
@@ -4090,6 +4172,82 @@ expect {
 		and first.last() == Ok({ x: 50, y: 100 })
 		and second.first() == Ok({ x: 0, y: 10 })
 		and second.last() == Ok({ x: 50, y: 90 })
+}
+
+## The first and last tracks do not overlap, but each overlaps the
+## middle one. Keep the three turns in order outside a fixed group.
+expect {
+	ids = [0.U64, 1, 2]
+	p = Geom.point
+	ys = [49.F64, 102, 150]
+	y = |i| ys.get(i) ?? crash "missing ordinate"
+	[False, True].all(
+		|reverse| {
+			input = {
+				..Route.default_input,
+				graph: {
+					nodes: List.repeat({ width: 36.F64, height: 24.F64 }, 3).append({ width: 54, height: 40 }),
+					edges: ids.map(|i| if (reverse) { from: 3, to: i } else { from: i, to: 3 }),
+				},
+				positions: ys.map(|h| p(50, h)).append(p(277, 157.5)),
+				groups: [{ rect: { x: 0, y: 0, width: 112, height: 194 }, parent: Root }],
+				memberships: ids.map(|node| { node, group: 0 }),
+				attachments: ids.join_map(
+					|edge| [
+						{ edge, endpoint: if (reverse) To else From, attachment: Fixed({ side: Right, offset: 0.5 }) },
+						{ edge, endpoint: if (reverse) From else To, attachment: Fixed({ side: Left, offset: (edge + 1).to_f64() / 4 }) },
+					],
+				),
+				group_attachments: ids.map(|edge| { edge, group: 0, attachment: Fixed({ side: Right, offset: y(edge) / 194 }) }),
+			}
+			match Route.layout(input, { ..Route.default_settings, obstacle_gap: 30 }) {
+				Err(_) => False
+				Ok(result) => {
+					var $last = 226.F64
+					var $ok = True
+					for i in ids {
+						points = RouteInternals.route_points(result.layout.routes.get(i) ?? Polyline([]))
+						match (if (reverse) RouteInternals.reverse_points(points) else points, result.group_crossings.get(i)) {
+							([v, port, a, b, end], Ok([crossing])) => {
+								preserved = v == p(68, y(i)) and port == p(112, y(i)) and crossing.point == port and crossing.side == Right
+								attached = a.y == port.y and b.y == end.y and end == p(250, 147.5 + i.to_f64() * 10)
+								$ok = $ok and preserved and attached and a.x == b.x and a.x >= 142 and a.x + 6 <= $last
+								$last = a.x
+							}
+							_ => {
+								$ok = False
+							}
+						}
+					}
+					$ok
+				}
+			}
+		},
+	)
+}
+
+## Leave the portal and both escapes clear, and check obstacles
+## along the new track. The interior jog stays in place.
+expect {
+	p = Geom.point
+	edge = { from: 0.U64, to: 1.U64 }
+	input = {
+		..Route.default_input,
+		graph: { nodes: List.repeat({ width: 20, height: 20 }, 3), edges: [edge] },
+		positions: [p(40, 50), p(150, 250), p(100, 150)],
+		groups: [{ rect: { x: 0, y: 0, width: 100, height: 100 }, parent: Root }],
+		memberships: [{ node: 0, group: 0 }],
+		attachments: [{ edge: 0, endpoint: From, attachment: Fixed({ side: Bottom, offset: 0.5 }) }, { edge: 0, endpoint: To, attachment: Fixed({ side: Top, offset: 0.5 }) }],
+		group_attachments: [{ edge: 0, group: 0, attachment: Fixed({ side: Bottom, offset: 0.5 }) }],
+	}
+	ctx = RouteInternals.prepare(input, Route.default_settings)
+	path = |y| Polyline([p(40, 60), p(40, 80), p(50, 80), p(50, 100), p(50, y), p(150, y), p(150, 240)])
+	others = RouteIndex.set_route(RouteIndex.segments(2), 1, [p(150, 172), p(150, 178)])
+	try_lane = |lane| RouteInternals.nudge_portal(ctx, path(200), 0, edge, [40, 80, 50, 50, lane, 150])
+	exterior = |y| Polyline(RouteInternals.route_points(path(y)).drop_first(3))
+	try_lane(180) == path(180) and try_lane(150) == path(200) and try_lane(104) == path(200) and try_lane(236) == path(200)
+		and RouteInternals.extension_occupied(exterior(200), exterior(170), others, 0)
+		and !RouteInternals.extension_occupied(exterior(200), exterior(180), others, 0)
 }
 
 ## A crowded grid of identical elbows must keep both fixed endpoints.

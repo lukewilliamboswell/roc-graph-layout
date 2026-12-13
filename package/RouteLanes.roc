@@ -272,7 +272,7 @@ RouteLanes :: {}.{
 		var $sum = 0.F64
 		var $last_start = F64.highest
 
-		# All tracks must overlap and both ends must advance in
+		# Neighboring tracks must overlap and both ends must advance in
 		# the same order. Leave parallel edges to ordinary spacing.
 		for k in 0..<order.len() {
 			b = at(k)
@@ -283,7 +283,7 @@ RouteLanes :: {}.{
 			}
 
 			if k > 0 {
-				if b.near <= $prev.near or b.far <= $prev.far or b.far >= first.near {
+				if b.near <= $prev.near or b.far <= $prev.far or b.far >= $prev.near {
 					return coords
 				}
 				$parallel = $parallel and b.other == first.other
@@ -401,8 +401,11 @@ RouteLanes :: {}.{
 						$limit = $limit.min(if (forward) b.high else 0 - b.low)
 						edge = graph.edges.get(m.edge) ?? crash "missing edge"
 						outside = if (a.coord > b.coord) 1.F64 else -1.F64
+						# A portal retained on a straight approach splits the
+						# segment without adding another turn.
+						detour = b.movable and (segments.get(if (from) middle + 2 else middle - 2) ?? b).horizontal != b.horizontal
 						branch = {
-							detour: b.movable,
+							detour,
 							shared: $coords.get(middle) != Ok(m.coord),
 							middle,
 							origin: if (forward) a.low else 0 - a.high,
