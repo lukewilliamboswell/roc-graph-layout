@@ -1,5 +1,6 @@
 import EdgeIndex
 import SlotSet
+import RouteSort
 
 ## Project ordered separation constraints by merging rigid blocks. A block
 ## links its members starting at its representative. The logical offset
@@ -223,16 +224,56 @@ Solver :: {}.{
 	project : List({ position : F64, weight : F64 }), List(Constraint) -> List(F64)
 	project = |variables, constraints| Solver.project_with_budget(variables, constraints, 3 * constraints.len())
 
-	# Limit contiguous scans before switching to the changing boundary.
-	# Tests compare both schedules with identical arithmetic and rule order.
-	project_with_budget : List({ position : F64, weight : F64 }), List(Constraint), U64 -> List(F64)
-	project_with_budget = |variables, constraints, budget| {
-		count = variables.len()
-		desired = variables.map(|v| v.position)
-		# Already satisfied variables pass through without any block storage.
-		if !constraints.any(|c| c.left < count and c.right < count and c.left != c.right and (desired.get(c.right) ?? 0) - (desired.get(c.left) ?? 0) < c.gap) {
-			return desired
+	# Sort by the left position, preserving source order on ties.
+	# Across all tied runs, allow at most one shift per rule on average.
+	# Many inversions instead use stable numeric passes from the
+	# least significant key to the most significant.
+	mixed_order : List(Constraint), List(F64), (Constraint, Constraint -> [Before, Same, After]) -> List(Constraint)
+	mixed_order = |rules, desired, compare| {
+		position = |r| desired.get(r.left) ?? 0
+		keys = rules.map(position)
+		if !keys.all(F64.is_finite) {
+			return rules.sort_with(compare)
 		}
+		var $budget = rules.len()
+		var $sorted = List.with_capacity(rules.len())
+		for k in RouteSort.by_value(keys) {
+			rule = rules.get(k) ?? crash "missing constraint"
+			var $at = $sorted.len()
+			$sorted = $sorted.append(rule)
+			while $at > 0 {
+				prior = $sorted.get($at - 1) ?? crash "missing earlier constraint"
+				if compare(prior, rule) != After {
+					break
+				}
+				if $budget == 0 {
+					# Preserve exact index comparisons even for invalid
+					# references beyond the precision of an F64.
+					if rules.any(|r| r.left > 9_007_199_254_740_992 or r.right > 9_007_199_254_740_992 or !F64.is_finite(r.gap)) {
+						return rules.sort_with(compare)
+					}
+					by_key = |rs, key| RouteSort.by_value(rs.map(key)).map(|i| rs.get(i) ?? crash "missing constraint")
+					gaps = by_key(rules, |r| 0 - r.gap)
+					rights = by_key(gaps, |r| r.right.to_f64())
+					lefts = by_key(rights, |r| r.left.to_f64())
+					return by_key(lefts, position)
+				}
+				$budget = $budget - 1
+				# Each shift writes into the slot just vacated. The
+				# append above reserves the last slot of the run.
+				$sorted = $sorted.set($at, prior) ?? []
+				$at = $at - 1
+			}
+			if $at + 1 != $sorted.len() {
+				$sorted = $sorted.set($at, rule) ?? []
+			}
+		}
+		$sorted
+	}
+
+	# Order by position, then both endpoints, then largest gap first.
+	order_constraints : List(Constraint), List(F64) -> List(Constraint)
+	order_constraints = |constraints, desired| {
 		constraint_order = |a, b| {
 			a_key = desired.get(a.left) ?? 0
 			b_key = desired.get(b.left) ?? 0
@@ -257,7 +298,7 @@ Solver :: {}.{
 			}
 		}
 		# A strictly decreasing run can be reversed without changing
-		# ties. Use the ordinary sort once the order is mixed.
+		# ties. Mixed rules sort by the left coordinate first.
 		var $ascending = True
 		var $descending = True
 		for i in 1..<constraints.len() {
@@ -268,14 +309,30 @@ Solver :: {}.{
 			} else {
 				$descending = False
 			}
+			if !$ascending and !$descending {
+				break
+			}
 		}
-		ordered = if $ascending {
+		if $ascending {
 			constraints
 		} else if $descending {
 			constraints.rev()
 		} else {
-			constraints.sort_with(constraint_order)
+			Solver.mixed_order(constraints, desired, constraint_order)
 		}
+	}
+
+	# Limit contiguous scans before switching to the changing boundary.
+	# Tests compare both schedules with identical arithmetic and rule order.
+	project_with_budget : List({ position : F64, weight : F64 }), List(Constraint), U64 -> List(F64)
+	project_with_budget = |variables, constraints, budget| {
+		count = variables.len()
+		desired = variables.map(|v| v.position)
+		# Already satisfied variables pass through without any block storage.
+		if !constraints.any(|c| c.left < count and c.right < count and c.left != c.right and (desired.get(c.right) ?? 0) - (desired.get(c.left) ?? 0) < c.gap) {
+			return desired
+		}
+		ordered = Solver.order_constraints(constraints, desired)
 		match Solver.chain(variables, ordered, desired) {
 			Merged(result) => return result
 			General => {}
@@ -678,4 +735,27 @@ expect {
 	]
 	bits = |budget| Solver.project_with_budget(vars, rules, budget).map(|v| v.to_bits())
 	bits(0) == bits(U64.highest) and bits(1) == bits(U64.highest)
+}
+
+## Ties at the same position use both endpoints and descending gaps.
+## Swapping adjacent gaps uses the local repair. Shuffling all the
+## rules exceeds its budget and exercises all four stable passes.
+expect {
+	positions = List.repeat(0.F64, 52)
+	ids = List.repeat(0, 384).map_with_index(|_, i| i)
+	expected = ids.map(
+		|i| {
+			left: i / 8,
+			right: i / 8 + 1 + (i % 8) / 2,
+			gap: if i % 2 == 0 {
+				2.F64
+			} else {
+				1.5
+			},
+		},
+	)
+	swapped = ids.map(|i| expected.get(i.bitwise_xor(1)) ?? crash "swapped rule")
+	shuffled = ids.map(|i| expected.get((157 * i) % 384) ?? crash "shuffled rule")
+	Solver.order_constraints(swapped, positions) == expected
+		and Solver.order_constraints(shuffled, positions) == expected
 }
