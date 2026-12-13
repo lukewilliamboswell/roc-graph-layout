@@ -209,6 +209,14 @@ Quadtree :: {}.{
 		}
 	}
 
+	## Repeated positions share a leaf. A shared leaf can also contain
+	## distinct positions at the depth limit, so the caller must check
+	## coordinates before reusing a result. With at most one split the
+	## query already takes constant work.
+	can_group_queries : Tree -> Bool
+	can_group_queries = |tree|
+		tree.cells.len() > 5 and tree.cells.any(|c| c.first_child == Quadtree.no_index and c.mass > 1)
+
 	## The repulsion the subtree at `cell_idx` exerts on `query`: the sum
 	## over contained points p of (query - p) / |query - p|^2, approximated
 	## by Barnes-Hut. A cell whose side-to-distance ratio is below `theta`

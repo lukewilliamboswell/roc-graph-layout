@@ -426,6 +426,52 @@ ForceInternals :: {}.{
 			0
 		}
 
+	## Stable coordinate sorts group equal points in bounded passes.
+	## One pass suffices if all positions lie on a horizontal or vertical line.
+	position_order : List({ x : F64, y : F64 }) -> List(U64)
+	position_order = |positions| {
+		first = positions.first() ?? { x: 0, y: 0 }
+		if positions.all(|p| p.y == first.y) {
+			return RouteSort.by_value(positions.map(|p| p.x))
+		}
+		by_y = RouteSort.by_value(positions.map(|p| p.y))
+		if positions.all(|p| p.x == first.x) {
+			return by_y
+		}
+		xs = by_y.map(|i| (positions.get(i) ?? crash "position index").x)
+		RouteSort.by_value(xs).map(|i| by_y.get(i) ?? crash "coordinate index")
+	}
+
+	## The tree and opening angle are fixed throughout one iteration. Free
+	## nodes at identical coordinates therefore see the same repulsion.
+	## Evaluate those queries together, then restore source order before
+	## applying springs, gravity and seeded jitter. Skip grouping for a
+	## single split or a tree with no shared leaves.
+	grouped_repulsions : Quadtree.Tree, List({ x : F64, y : F64 }), List([Pin({ x : F64, y : F64 }), Free]), F64 -> List({ x : F64, y : F64 })
+	grouped_repulsions = |tree, positions, pins, theta| {
+		if !Quadtree.can_group_queries(tree) {
+			return []
+		}
+		zero = { x: 0.0, y: 0.0 }
+		var $previous = zero
+		var $have_previous = False
+		var $force = zero
+		var $forces = List.repeat(zero, positions.len())
+		# The permutation indexes both positions and the output.
+		for i in ForceInternals.position_order(positions) {
+			if !ForceInternals.is_pinned(pins, i) {
+				p = positions.get(i) ?? crash "position index"
+				if !$have_previous or p.x.to_bits() != $previous.x.to_bits() or p.y.to_bits() != $previous.y.to_bits() {
+					$force = Quadtree.repulsion_at(tree, p, theta)
+					$previous = p
+					$have_previous = True
+				}
+				$forces = $forces.set(i, $force) ?? []
+			}
+		}
+		$forces
+	}
+
 	## Identify exact ties once, only when a free node has no net force.
 	## All-equal hints are common when starting a drawing at the origin.
 	coincident_nodes : List({ x : F64, y : F64 }) -> List(Bool)
@@ -439,14 +485,7 @@ ForceInternals :: {}.{
 			return List.repeat(True, n)
 		}
 		point = |i| positions.get(i) ?? crash "position index"
-		order = RouteSort.by(
-			n,
-			|i, j| {
-				a = point(i)
-				b = point(j)
-				a.x < b.x or (a.x == b.x and a.y < b.y)
-			},
-		)
+		order = ForceInternals.position_order(positions)
 		# The permutation indexes both the positions and the result.
 		var $ties = List.repeat(False, n)
 		var $previous = order.first() ?? crash "nonempty permutation"
@@ -509,6 +548,7 @@ ForceInternals :: {}.{
 			},
 		)
 
+		grouped = ForceInternals.grouped_repulsions(tree, positions, pins, cfg.theta)
 		var $next = positions
 		var $max_move = 0.0
 		var $rand = rand0
@@ -516,7 +556,7 @@ ForceInternals :: {}.{
 		for i in 0..<n {
 			if !ForceInternals.is_pinned(pins, i) {
 				p = positions.get(i) ?? zero
-				rep = Quadtree.repulsion_at(tree, p, cfg.theta)
+				rep = grouped.get(i) ?? Quadtree.repulsion_at(tree, p, cfg.theta)
 				sd = spring_disp.get(i) ?? zero
 				fx = ForceInternals.sanitize(sd.x + rep.x * cfg.repulsion_scale + (centroid.x - p.x) * cfg.gravity, temp)
 				fy = ForceInternals.sanitize(sd.y + rep.y * cfg.repulsion_scale + (centroid.y - p.y) * cfg.gravity, temp)
@@ -1697,6 +1737,35 @@ expect {
 				and F64.is_finite(result.layout.bounds.width)
 				and F64.is_finite(result.layout.bounds.height)
 	}
+}
+
+## Grouped repulsion agrees bit for bit with querying each free node
+## in isolation. Pinned nodes contribute mass but need no result. Tiny
+## offsets can share an aggregate leaf without sharing a query.
+expect {
+	a = { x: 0.F64, y: 0.F64 }
+	b = { x: 1.F64, y: 2.F64 }
+	points = [b, a, { x: 1.0e-20, y: 0 }, b, { x: -0.0, y: 0 }, { x: 8, y: 1 }, a, b]
+	pins = [Pin(b), Free, Free, Free, Free, Free, Free, Free]
+	bits = |p| (p.x.to_bits(), p.y.to_bits())
+	[points, points.map(|p| { x: p.x, y: 0 }), points.map(|p| { x: 0, y: p.x })].all(
+		|positions| {
+			tree = Quadtree.build(positions)
+			[0.F64, 0.9, 2].all(
+				|theta| {
+					actual = ForceInternals.grouped_repulsions(tree, positions, pins, theta)
+					expected = positions.map_with_index(
+						|p, i| if i == 0 {
+							a
+						} else {
+							Quadtree.repulsion_at(tree, p, theta)
+						},
+					)
+					actual.map(bits) == expected.map(bits)
+				},
+			)
+		},
+	)
 }
 
 ## A node participates in jitter if any other node has its exact position,
