@@ -1686,9 +1686,9 @@ RouteInternals :: {}.{
 	}
 
 	## Find a clear orthogonal path near the two ends, or return an empty
-	## list. When a route still needs clearance, try a wider window and
+	## list, together with the area inspected. Try a wider window and
 	## then the whole drawing. Each attempt has its own expansion limit.
-	search_path : Context, View, Geom.Point, Geom.Point, Prior, [Local, Widen] -> List(Geom.Point)
+	search_path : Context, View, Geom.Point, Geom.Point, Prior, [Local, Widen] -> { points : List(Geom.Point), window : Bounds }
 	search_path = |ctx, view, start, finish, prior, scope| {
 		skip = RouteInternals.skips(ctx, view)
 		span = (finish.x - start.x).abs().max((finish.y - start.y).abs())
@@ -1721,19 +1721,22 @@ RouteInternals :: {}.{
 			nothing = { min_x: 0, min_y: 0, max_x: 0, max_y: 0 }
 			boxes = RouteIndex.boxes_meeting(ctx.obstacles, window).keep_if(|id| !skip(id)).map(|id| ctx.obstacles.boxes.get(id) ?? nothing)
 			shared = RouteIndex.segments_meeting(prior.segments, window, prior.excluded).map(|id| prior.segments.touch.get(id) ?? nothing)
-			RouteGrid.shortest_touching(start, finish, boxes, ctx.settings.bend_penalty, ctx.settings.shared_path_penalty, shared, window, budget)
+			{ points: RouteGrid.shortest_touching(start, finish, boxes, ctx.settings.bend_penalty, ctx.settings.shared_path_penalty, shared, window, budget), window }
 		}
 		near = attempt(reach, 4000)
-		if !near.is_empty() or scope == Local {
+		if !near.points.is_empty() or scope == Local {
 			near
 		} else {
 			wider = attempt(reach * 4, 16000)
-			if !wider.is_empty() {
+			if !wider.points.is_empty() {
 				wider
 			} else {
 				extent = ctx.obstacles.grid
 				whole = (extent.cell_width * extent.columns.to_f64()).max(extent.cell_height * extent.rows.to_f64()) + span + reach
-				attempt(whole, 60000)
+				# On a small drawing the whole drawing can fit inside
+				# the wider window. Retain dependencies from both.
+				last = attempt(whole, 60000)
+				{ ..last, window: RouteIndex.enclose(wider.window, last.window) }
 			}
 		}
 	}
@@ -1810,7 +1813,7 @@ RouteInternals :: {}.{
 		} else if vh_clear {
 			vh
 		} else {
-			searched = RouteInternals.search_path(ctx, view, start, finish, prior, Widen)
+			searched = RouteInternals.search_path(ctx, view, start, finish, prior, Widen).points
 			if searched.is_empty() {
 				# No clear path exists (or none within the search bound): keep the
 				# leg orthogonal and direct.
@@ -1905,8 +1908,8 @@ RouteInternals :: {}.{
 	}
 
 	# A direct route can depend only on the segments inside a known
-	# rectangle. A search or a guide can inspect other cells as well.
-	Choice : { route : Geom.Route, region : [All, Local(Bounds)] }
+	# rectangle. A search depends on every window it inspected.
+	Choice : { route : Geom.Route, region : [All, Local(Bounds), Search(Bounds)] }
 
 	untracked : Geom.Route -> Choice
 	untracked = |route| { route, region: All }
@@ -1998,7 +2001,7 @@ RouteInternals :: {}.{
 				loop(below)
 			} else {
 				# Find a way round the node and its neighbours.
-				searched = RouteInternals.search_path(ctx, body, ap, bp, prior, Widen)
+				searched = RouteInternals.search_path(ctx, body, ap, bp, prior, Widen).points
 				if searched.is_empty() {
 					loop(above)
 				} else {
@@ -2108,19 +2111,25 @@ RouteInternals :: {}.{
 						Refine(old) if RouteInternals.view_visible(ctx, { ..body, endpoints: False }, RouteInternals.route_points(old)) => Local
 						_ => Widen
 					}
-					searched = RouteInternals.search_path(ctx, body, af, bf, prior, scope)
-					if searched.is_empty() {
+					attempt = RouteInternals.search_path(ctx, body, af, bf, prior, scope)
+					route = if attempt.points.is_empty() {
 						match previous {
-							Refine(old) => return RouteInternals.untracked(old)
-							Initial => hv
+							Refine(old) => old
+							Initial => Polyline(RouteInternals.simplify(hv))
 						}
 					} else {
-						[a.point, ap, af].concat(searched.drop_first(1)).concat([bf, bp, b.point])
+						Polyline(RouteInternals.simplify([a.point, ap, af].concat(attempt.points.drop_first(1)).concat([bf, bp, b.point])))
+					}
+					# A failed guide can depend on segments beyond
+					# the windows visited by the fallback search.
+					return match previous {
+						Refine(_) if use_guides => { route, region: Search(attempt.window) }
+						_ => RouteInternals.untracked(route)
 					}
 				}
 			}
 			route = Polyline(RouteInternals.simplify(chosen))
-			if candidates.is_empty() or !use_guides {
+			if !use_guides {
 				# Falling back after trying a guide also depends on the
 				# segments encountered on the way to the guide.
 				RouteInternals.untracked(route)
@@ -2433,6 +2442,23 @@ RouteInternals :: {}.{
 		True
 	}
 
+	# An accepted detour can change whether the next search may
+	# widen. Recheck it. Otherwise remember the search windows and,
+	# for a rejected alternative, both routes scored against the index.
+	checked_region : Choice, Geom.Route, Bool -> [All, Local(Bounds)]
+	checked_region = |choice, old, accepted| match choice.region {
+		Local(box) => Local(box)
+		Search(window) if !accepted => {
+			if choice.route == old {
+				Local(window)
+			} else {
+				extend = |area, route| RouteInternals.route_points(route).fold(area, |acc, point| RouteIndex.enclose(acc, RouteIndex.segment_extent(point, point)))
+				Local(extend(extend(window, old), choice.route))
+			}
+		}
+		_ => All
+	}
+
 	## Visit edges in alternating order and keep only strict improvements.
 	## Revisit crossings, shared legs and group portals when another move
 	## could have changed the choice of path.
@@ -2480,11 +2506,13 @@ RouteInternals :: {}.{
 				if affected {
 					choice = RouteInternals.route_one(ctx, edge_index, edge, ranks.get(edge_index) ?? { rank: 0, count: 1 }, fan_table.get(edge_index) ?? { from: { rank: 0.U64, count: 1.U64 }, to: { rank: 0.U64, count: 1.U64 } }, { segments: $segments, excluded: edge_index }, True, Refine(old))
 					candidate = choice.route
+					var $accepted = False
 					# The same path has the same score against this index.
 					if candidate != old {
 						old_stats = RouteInternals.route_stats(old, $segments, edge_index, ctx.settings)
 						candidate_stats = RouteInternals.route_stats(candidate, $segments, edge_index, ctx.settings)
 						if RouteInternals.stats_better(candidate_stats, old_stats) {
+							$accepted = True
 							$changed = True
 							match ctx.mode {
 								Cells(grid) if tracking and $fuel > 1 => {
@@ -2499,15 +2527,11 @@ RouteInternals :: {}.{
 						}
 					}
 					if tracking and $fuel > 1 {
-						# Each score excludes the edge itself. Save the
-						# version after marking its own move. A direct
-						# path and its alternatives lie in the same box.
-						match choice.region {
-							Local(box) => {
-								$checked = $checked.set(edge_index, Local({ box, version: $version })) ?? []
-							}
-							All => {}
+						checked = match RouteInternals.checked_region(choice, old, $accepted) {
+							Local(box) => Local({ box, version: $version })
+							All => All
 						}
+						$checked = $checked.set(edge_index, checked) ?? []
 					}
 				}
 			}
@@ -3640,6 +3664,19 @@ expect {
 	problems == [InvalidEdgeFrom(0), InvalidEdgeTo(0), InvalidObstacleGap]
 		and Route.layout(input, settings) == Err(problems)
 		and Route.validate(Route.default_input, Route.default_settings).is_empty()
+}
+
+## A later sweep must notice changes along either path it compared,
+## even outside the search area. Keeping the identical path needs no
+## score comparison. Taking a new detour requires a fresh search.
+expect {
+	window = RouteIndex.segment_extent(Geom.point(10, 10), Geom.point(20, 20))
+	old = Polyline([Geom.point(5, 10), Geom.point(20, 10)])
+	choice = { route: Polyline([Geom.point(10, 10), Geom.point(10, 25)]), region: Search(window) }
+	RouteInternals.checked_region(choice, old, False) == Local(RouteIndex.segment_extent(Geom.point(5, 10), Geom.point(20, 25)))
+		and RouteInternals.checked_region(choice, choice.route, False) == Local(window)
+		and RouteInternals.checked_region(choice, old, True) == All
+		and RouteInternals.checked_region(RouteInternals.untracked(old), old, False) == All
 }
 
 ## A moved segment invalidates its old and new cells. A segment
