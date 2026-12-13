@@ -5,19 +5,12 @@ import layout.Route
 ## The two benchmark drivers use the same geometry. Size counts edges.
 RouteCases := [].{
 
-	## Keep the fan fixed while varying one kind of routing rule.
+	## Validate rows of waypoints inside groups or individual rules on a fan.
 	validation : Str, U64 -> Route.Input
 	validation = |kind, n| {
 		ids = List.repeat({}, n).map_with_index(|_, i| i)
 		if kind == "waypoints_deep" or kind == "waypoints_split" {
-			scene = RouteCases.group_rows(
-				if kind == "waypoints_deep" {
-					"groups_deep"
-				} else {
-					"groups_split"
-				},
-				n,
-			)
+			scene = RouteCases.group_rows(kind, n)
 			return { ..scene, waypoints: ids.map(|edge| { edge, points: [Geom.point(32, edge.to_f64() * 128)] }) }
 		}
 		nodes = List.repeat({ width: 12, height: 8 }, n + 1)
@@ -154,7 +147,7 @@ RouteCases := [].{
 		# A single distant box breaks the common intersection fast path.
 		extra = kind == "groups_extra"
 		distant = kind == "groups_distant"
-		split = kind == "groups_split"
+		split = kind == "groups_split" or kind == "waypoints_split"
 		m = if split {
 			(n + 1) // 2
 		} else {
@@ -193,7 +186,12 @@ RouteCases := [].{
 		}
 		groups = ids.map(
 			|i| {
-				inset = if kind == "groups_deep" or split or distant or extra {
+				# The two routing chains may overlap. For validation,
+				# keep each waypoint outside the other chain even
+				# when there are more groups than units between rows.
+				inset = if kind == "waypoints_split" {
+					8 * (m - i % m).to_f64() / m.to_f64()
+				} else if kind == "groups_deep" or kind == "waypoints_deep" or split or distant or extra {
 					(m - i % m).to_f64()
 				} else {
 					0

@@ -955,7 +955,7 @@ exact_gap = |kind, search| Bench.workload({
 	},
 })
 
-expect ["waypoints_deep", "waypoints_split"].all(|kind| Route.validate(RouteCases.validation(kind, 31), Route.default_settings).is_empty())
+expect ["waypoints_deep", "waypoints_split"].all(|kind| [31.U64, 256].all(|size| Route.validate(RouteCases.validation(kind, size), Route.default_settings).is_empty()))
 
 expect ["parallel", "deep", "wide"].all(
 	|kind| {
