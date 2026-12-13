@@ -8,14 +8,15 @@ import Geom
 ## points and a fixed positive angle, a full pass typically costs
 ## O(n log n) plus O(m) for the springs.
 ##
-## Cells live in a flat list. Each split appends four consecutive
-## children, so a single index locates all four. A leaf has no children.
+## Cells live in a flat list. Each split appends its children together,
+## so a single index locates them all. A leaf has no children.
 ##
 ## Invariants used by the traversal:
 ##
 ## - Cell 0 is the root. Its square covers every inserted point.
 ## - Consecutive children are north-west, north-east, south-west,
-##   south-east. Query them in this order to preserve sum bits.
+##   south-east. For a single row or column we omit the two quadrants
+##   outside that line, preserving the order of additions.
 ## - `mass` is the number of points inside the cell's square and
 ##   `(com_x, com_y)` is their center of mass — exact for a mass-1 leaf,
 ##   the running mean otherwise.
@@ -41,7 +42,7 @@ Quadtree :: {}.{
 	## One quadtree cell over the square centered at `(center_x, center_y)`
 	## with half side length `half`. `mass` counts contained points (as F64,
 	## since it scales force contributions), `(com_x, com_y)` is their
-	## center of mass and `first_child` starts the quartet for an
+	## center of mass and `first_child` locates the children of an
 	## internal node.
 	Cell : {
 		center_x : F64,
@@ -55,7 +56,8 @@ Quadtree :: {}.{
 
 	## A built quadtree: the flat cell store. Empty input builds an empty
 	## cell list; otherwise cell 0 is the root. An axis-aligned line
-	## allows queries on that line to skip two children per split.
+	## needs only two children per split. Store columns with axes
+	## swapped so north precedes south just as west precedes east.
 	Tree : { cells : List(Cell), line : [Row, Column, Plane] }
 
 	## A cell containing no points, covering the given square.
@@ -120,8 +122,13 @@ Quadtree :: {}.{
 	## Descend to a leaf, folding the point into each ancestor on
 	## the way down. Above the depth cap, all residents of an unsplit
 	## leaf coincide exactly with its center of mass.
-	insert : List(Cell), { x : F64, y : F64, depth_limit : U64, count : U64, flat : Bool } -> List(Cell)
-	insert = |store, { x, y, depth_limit, count, flat }| {
+	insert : List(Cell), { x : F64, y : F64, depth_limit : U64, count : U64, line : [Row, Column, Plane] } -> List(Cell)
+	insert = |store, { x, y, depth_limit, count, line }| {
+		width = if (line == Plane) 4.U64 else 2
+		child_index = |c, px, py| match line {
+			Row | Column => if (px >= c.center_x) 1.U64 else 0
+			Plane => Quadtree.quadrant_of(c, { x: px, y: py })
+		}
 		var $cells = store
 		var $idx = 0.U64
 		var $depth = 0.U64
@@ -145,21 +152,22 @@ Quadtree :: {}.{
 				}
 				index = $cells.len()
 				# Estimate storage once after the first n/16 splits. A
-				# row usually splits once per distinct point, with four
+				# row usually splits once per distinct point, with two
 				# slots per split. Uniform scatter fills more children.
 				# When few points split, retain the usual list growth.
-				if count >= 1024 and index == 1 + (count // 16) * 4 {
+				if count >= 1024 and index == 1 + (count // 16) * width {
 					seen = ($cells.first() ?? crash "missing root").mass
 					if seen <= count.to_f64() / 8 {
-						per_point = if flat {
-							if (seen <= (count // 16).to_f64() * 1.5) 4.U64 else 2
+						per_point = if line != Plane {
+							if (seen <= (count // 16).to_f64() * 1.5) 2.U64 else 1
 						} else 3
 						$cells = $cells.reserve(per_point * count - index)
 					}
 				}
-				resident = Quadtree.quadrant_of(cell, { x: cell.com_x, y: cell.com_y })
-				for q in 0..<4 {
-					child = Quadtree.child_cell(cell, q)
+				resident = child_index(cell, cell.com_x, cell.com_y)
+				offset = if (line != Plane and y >= cell.center_y) 2.U64 else 0
+				for q in 0..<width {
+					child = Quadtree.child_cell(cell, offset + q)
 					$cells = $cells.append(
 						if q == resident {
 							{ ..child, mass: cell.mass, com_x: cell.com_x, com_y: cell.com_y }
@@ -172,9 +180,9 @@ Quadtree :: {}.{
 			} else {
 				cell.first_child
 			}
-			# Only the root and indices in complete quartets can be visited.
+			# Every visited index is the root or a child already appended.
 			$cells = $cells.set($idx, { ..updated, first_child: base }) ?? []
-			$idx = base + Quadtree.quadrant_of(cell, { x, y })
+			$idx = base + child_index(cell, x, y)
 			$depth = $depth + 1
 		}
 	}
@@ -185,7 +193,26 @@ Quadtree :: {}.{
 	## single point) is padded to side length 1 so quadrants are well
 	## defined. Empty input builds an empty tree.
 	build : List({ x : F64, y : F64 }) -> Tree
-	build = |points| {
+	build = |points| Quadtree.build_tree(points, True)
+
+	# A common coordinate can drift as mass accumulates. Check
+	# every possible prefix length before omitting any quadrants.
+	# If any prefix drifts, use the full tree to preserve that force.
+	stable_mean : F64, U64 -> Bool
+	stable_mean = |v, n| {
+		if v == 0 {
+			return True
+		}
+		for i in 1.U64..<n {
+			if (v * i.to_f64() + v) / (i + 1).to_f64() != v {
+				return False
+			}
+		}
+		True
+	}
+
+	build_tree : List({ x : F64, y : F64 }), Bool -> Tree
+	build_tree = |points, compress| {
 		if points.is_empty() {
 			{ cells: [], line: Plane }
 		} else {
@@ -218,19 +245,19 @@ Quadtree :: {}.{
 			} else {
 				Quadtree.depth_cap
 			}
-			flat = bounds.min_y == bounds.max_y or bounds.min_x == bounds.max_x
 			count = points.len()
-			cells = points.fold([root], |acc, p| Quadtree.insert(acc, { x: p.x, y: p.y, depth_limit, count, flat }))
-			# Even when all input points share a coordinate, a running
-			# mean can round away from it. In that case the other force
-			# component can be nonzero and we need the full traversal.
-			line = if cells.len() > 1 and bounds.min_y == bounds.max_y and cells.all(|c| c.mass == 0 or c.com_y == first.y) {
+			line = if compress and extent > 0 and bounds.min_y == bounds.max_y and Quadtree.stable_mean(first.y, count) {
 				Row
-			} else if cells.len() > 1 and bounds.min_x == bounds.max_x and cells.all(|c| c.mass == 0 or c.com_x == first.x) {
+			} else if compress and extent > 0 and bounds.min_x == bounds.max_x and Quadtree.stable_mean(first.x, count) {
 				Column
-			} else {
-				Plane
-			}
+			} else Plane
+			cells = points.fold(
+				[if (line == Column) { ..root, center_x: root.center_y, center_y: root.center_x } else root],
+				|acc, p| {
+					point = if (line == Column) { x: p.y, y: p.x } else p
+					Quadtree.insert(acc, { x: point.x, y: point.y, depth_limit, count, line })
+				},
+			)
 			{ cells, line }
 		}
 	}
@@ -241,20 +268,22 @@ Quadtree :: {}.{
 	## query already takes constant work.
 	can_group_queries : Tree -> Bool
 	can_group_queries = |tree|
-		tree.cells.len() > 5 and tree.cells.any(|c| c.first_child == Quadtree.no_index and c.mass > 1)
+		tree.cells.len() > (if (tree.line == Plane) 5 else 3) and tree.cells.any(|c| c.first_child == Quadtree.no_index and c.mass > 1)
 
-	# When either component is zero, the scaled norm is exactly the
-	# magnitude of the other. Preserve Geom.hypot's overflow bound.
+	# The larger component, when nonzero and finite, divides by
+	# itself exactly in Geom.hypot. Only the smaller one needs a divide.
 	distance : F64, F64 -> F64
-	distance = |dx, dy| if dx == 0 or dy == 0 {
-		m = dx.abs().max(dy.abs())
-		if F64.is_finite(m) {
-			m
-		} else {
-			F64.highest
+	distance = |dx, dy| {
+		ax = dx.abs()
+		ay = dy.abs()
+		major = ax.max(ay)
+		if major == 0 {
+			return 0
 		}
-	} else {
-		Geom.hypot(dx, dy)
+		minor = ax.min(ay)
+		ratio = minor / major
+		value = major * (1 + ratio * ratio).sqrt()
+		if (value.is_finite()) value else F64.highest
 	}
 
 	# The opening test is side / distance < theta. A coincident
@@ -263,17 +292,20 @@ Quadtree :: {}.{
 	use_mass = |cell, dist, theta|
 		cell.first_child == Quadtree.no_index or (dist > 0 and cell.half * 2 < theta * dist)
 
-	# Visit four siblings in quadrant order. Recurse only when a cell
-	# opens. Each quartet has its own sum starting at positive zero,
+	# Visit siblings in quadrant order. Recurse only when a cell
+	# opens. Each group has its own sum starting at positive zero,
 	# preserving the grouping of floating-point additions. Recursion
 	# cannot go deeper than the tree's depth cap.
-	children_force : { cells : List(Cell), query : { x : F64, y : F64 }, theta : F64 }, U64 -> { x : F64, y : F64 }
+	children_force : { cells : List(Cell), query : { x : F64, y : F64 }, theta : F64, width : U64 }, U64 -> { x : F64, y : F64 }
 	children_force = |ctx, start| {
-		{ cells, query, theta } = ctx
+		{ cells, query, theta, width } = ctx
 		var $x = 0.F64
 		var $y = 0.F64
-		for i in start..<(start + 4) {
-			cell = cells.get(i) ?? crash "missing quadtree cell"
+		for i in 0..<4 {
+			if i >= width {
+				break
+			}
+			cell = cells.get(start + i) ?? crash "missing quadtree cell"
 			if cell.mass > 0 {
 				dx = query.x - cell.com_x
 				dy = query.y - cell.com_y
@@ -294,36 +326,18 @@ Quadtree :: {}.{
 		{ x: $x, y: $y }
 	}
 
-	# For a row, both occupied quadrants are in the same half.
-	# For a column, they have the same parity. Visit the two possible
-	# children in the original quadrant order. As in children_force,
-	# keep each pair's sum separate and start at positive zero.
-	line_force : { cells : List(Cell), query : F64, fixed : F64, theta : F64, row : Bool }, U64, F64 -> { x : F64, y : F64 }
-	line_force = |ctx, base, center| {
-		start = if ctx.fixed >= center {
-			base + (if (ctx.row) 2 else 1)
-		} else {
-			base
-		}
+	# On the line only x varies. As in children_force, keep each
+	# pair's sum separate and start at positive zero.
+	line_force : List(Cell), F64, F64, U64 -> { x : F64, y : F64 }
+	line_force = |cells, query, theta, start| {
 		var $x = 0.F64
 		var $y = 0.F64
-		for i in 0..<2 {
-			step = if ctx.row {
-				i
-			} else {
-				2 * i
-			}
-			cell = ctx.cells.get(start + step) ?? crash "missing quadtree cell"
+		for k in 0..<2 {
+			cell = cells.get(start + k) ?? crash "missing cell"
 			if cell.mass > 0 {
-				delta = ctx.query - (
-					if ctx.row {
-						cell.com_x
-					} else {
-						cell.com_y
-					}
-				)
+				delta = query - cell.com_x
 				dist = delta.abs().min(F64.highest)
-				if Quadtree.use_mass(cell, dist, ctx.theta) {
+				if Quadtree.use_mass(cell, dist, theta) {
 					if dist > 0 {
 						scale = cell.mass / (dist * dist)
 						$x = $x + delta * scale
@@ -332,7 +346,7 @@ Quadtree :: {}.{
 						$y = $y + 0 * scale
 					}
 				} else {
-					sub = Quadtree.line_force(ctx, cell.first_child, if (ctx.row) cell.center_y else cell.center_x)
+					sub = Quadtree.line_force(cells, query, theta, cell.first_child)
 					$x = $x + sub.x
 					$y = $y + sub.y
 				}
@@ -350,18 +364,24 @@ Quadtree :: {}.{
 	## cellmates') contribution.
 	repulsion_at : Tree, { x : F64, y : F64 }, F64 -> { x : F64, y : F64 }
 	repulsion_at = |tree, query, theta| {
+		if tree.line == Column {
+			force = Quadtree.repulsion_xy(tree, { x: query.y, y: query.x }, theta)
+			{ x: force.y, y: force.x }
+		} else Quadtree.repulsion_xy(tree, query, theta)
+	}
+
+	repulsion_xy : Tree, { x : F64, y : F64 }, F64 -> { x : F64, y : F64 }
+	repulsion_xy = |tree, query, theta| {
 		root = tree.cells.first() ?? return { x: 0, y: 0 }
 		dx = query.x - root.com_x
 		dy = query.y - root.com_y
 		dist = Quadtree.distance(dx, dy)
 		if !Quadtree.use_mass(root, dist, theta) {
-			match tree.line {
-				Row if root.com_y == query.y => Quadtree.line_force({ cells: tree.cells, query: query.x, theta, fixed: query.y, row: True }, root.first_child, root.center_y)
-				Column if root.com_x == query.x => {
-					f = Quadtree.line_force({ cells: tree.cells, query: query.y, theta, fixed: query.x, row: False }, root.first_child, root.center_x)
-					{ x: f.y, y: f.x }
-				}
-				_ => Quadtree.children_force({ cells: tree.cells, query, theta }, root.first_child)
+			if tree.line != Plane and root.com_y == query.y {
+				Quadtree.line_force(tree.cells, query.x, theta, root.first_child)
+			} else {
+				width = if (tree.line == Plane) 4.U64 else 2
+				Quadtree.children_force({ cells: tree.cells, query, theta, width }, root.first_child)
 			}
 		} else if dist == 0 {
 			{ x: 0, y: 0 }
@@ -526,7 +546,7 @@ expect {
 	c = { x: 8.F64, y: 0.F64 }
 	early = Quadtree.build([a, b, a, c, a])
 	late = Quadtree.build([a, a, a, b, c])
-	late.cells.len() == 13 and Quadtree.repulsion_at(late, b, 0).x == 3 - 1.F64 / 7 and
+	late.cells.len() == 7 and Quadtree.repulsion_at(late, b, 0).x == 3 - 1.F64 / 7 and
 		[0.F64, 0.9, 2].all(
 			|theta| [a, b, c].all(
 				|p| Quadtree.repulsion_at(early, p, theta) == Quadtree.repulsion_at(late, p, theta),
@@ -540,7 +560,7 @@ expect {
 	points = List.repeat({}, 2049).map_with_index(|_, i| { x: (i // 2).to_f64(), y: 2.F64 })
 	tree = Quadtree.build(points)
 	root = tree.cells.first() ?? crash "missing root"
-	same = points.fold([Quadtree.empty_cell({ x: root.center_x, y: root.center_y }, root.half)], |acc, p| Quadtree.insert(acc, { x: p.x, y: p.y, depth_limit: Quadtree.depth_cap, count: 0, flat: True }))
+	same = points.fold([Quadtree.empty_cell({ x: root.center_x, y: root.center_y }, root.half)], |acc, p| Quadtree.insert(acc, { x: p.x, y: p.y, depth_limit: Quadtree.depth_cap, count: 0, line: Row }))
 	tree.cells == same
 }
 
@@ -565,8 +585,8 @@ expect {
 	[row, column, row.rev(), column.rev()].all(
 		|points| {
 			tree = Quadtree.build(points)
-			full = { ..tree, line: Plane }
-			tree.line != Plane and points.append({ x: 1, y: 1 }).all(
+			full = Quadtree.build_tree(points, False)
+			tree.line != Plane and tree.cells.len() * 2 == full.cells.len() + 1 and points.append({ x: 1, y: 1 }).all(
 				|q| {
 					[0.F64, 0.9, 2].all(|theta| bits(Quadtree.repulsion_at(tree, q, theta)) == bits(Quadtree.repulsion_at(full, q, theta)))
 				},
@@ -580,4 +600,16 @@ expect {
 expect {
 	points = [0.F64, 1, 2].map(|x| { x, y: 0.1 })
 	Quadtree.build(points).line == Plane
+}
+
+## Compare both axes at ordinary, tiny and overflowing distances.
+expect {
+	values = [0.F64, -0, 1e-200, 3, -4, 1e200, F64.highest]
+	values.all(|x| values.all(|y| Quadtree.distance(x, y).to_bits() == Geom.hypot(x, y).to_bits()))
+}
+
+## Child squares still cover the row when the occupied half changes.
+expect {
+	tree = Quadtree.build([{ x: 0.F64, y: 5.F64 }, { x: 1, y: 5 }, { x: 8, y: 5 }])
+	tree.line == Row and tree.cells.all(|cell| (cell.center_y - 5).abs() <= cell.half)
 }
