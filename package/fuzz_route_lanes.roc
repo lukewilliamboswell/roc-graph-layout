@@ -2,6 +2,8 @@ app [target] { star: platform "https://github.com/lukewilliamboswell/roc-star/re
 
 import star.Fuzz
 import star.Star
+import LayeredFlowRandom
+import LayeredFlowRoute
 import RouteLanes
 
 ## Lane separation agrees with its definition: a movable segment moves by
@@ -64,8 +66,75 @@ reference = |all, gap| all.map(
 same_bits : List(F64), List(F64) -> Bool
 same_bits = |a, b| a.len() == b.len() and a.map_with_index(|x, i| { x, i }).all(|item| item.x.to_bits() == (b.get(item.i) ?? F64.nan).to_bits())
 
+# A shorter dependency list must assign exactly the same lanes
+# as full pairwise scoring and preserve the next random choice.
+check_port_groups : List(U8) -> {}
+check_port_groups = |bytes| {
+	byte = |i| (bytes.get(i) ?? 0).to_u64()
+	n = 3 + byte(0) % 10
+	mode = byte(1) % 5
+	segs = LayeredFlowRoute.upto(n).map(
+		|i| {
+			stride = if mode == 0 {
+				4.U64
+			} else {
+				8.U64
+			}
+			a = (stride * i).to_f64()
+			j = if mode == 0 {
+				i
+			} else {
+				(i + byte(2 + i)) % n
+			}
+			b = (stride * (2 * n + j)).to_f64()
+			width = if mode == 0 {
+				5.F64
+			} else {
+				1.F64
+			}
+			low = if mode == 2 {
+				[a]
+			} else {
+				[a, a + width]
+			}
+			high = if mode == 3 {
+				[b]
+			} else {
+				[b - width, b]
+			}
+			opposed = mode == 1 or mode == 4
+			LayeredFlowRoute.with_extent(
+				if opposed and byte(14 + i) % 2 == 1 {
+					{ ..LayeredFlowRoute.no_segment, incoming: low, outgoing: high }
+				} else {
+					{ ..LayeredFlowRoute.no_segment, incoming: high, outgoing: low }
+				},
+			)
+		},
+	)
+	threshold = if mode == 4 {
+		8.F64
+	} else {
+		4.F64
+	}
+	match LayeredFlowRoute.fan_dependencies(segs, 0.2, threshold) {
+		None => {}
+		Some(fan) => {
+			full = LayeredFlowRoute.dependencies(segs, 0.2, threshold)
+			seed = LayeredFlowRandom.from_seed(1)
+			(random, removed) = LayeredFlowRoute.detect_cycles(full.gap, False, seed)
+			kept = LayeredFlowRoute.upto(full.gap.deps.len()).keep_if(|i| !removed.contains(i)).map(|i| full.gap.deps.get(i) ?? crash "missing dependency")
+			if full.critical_count != 0 or random != seed or LayeredFlowRoute.number(segs, fan.deps) != LayeredFlowRoute.number(segs, kept) {
+				crash "condensed dependencies changed a lane or the random state"
+			}
+			{}
+		}
+	}
+}
+
 test! : List(U8) => Fuzz.Outcome
 test! = |bytes| {
+	check_port_groups(bytes)
 	gap = (bytes.get(1) ?? 0).to_f64() / 8
 	small = segments(bytes, 1, False)
 	if !same_bits(RouteLanes.lanes(small, gap), reference(small, gap)) {
@@ -96,6 +165,9 @@ test! = |bytes| {
 
 target = Fuzz.target_with!({
 	examples: [
+		Fuzz.example({ name: "crowded groups on both sides", revision: "1", make: || [5, 0] }),
+		Fuzz.example({ name: "opposing multi-port lanes", revision: "1", make: || [3, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 1] }),
+		Fuzz.example({ name: "nested branches", revision: "1", make: || [2, 2, 4, 2, 0, 3, 1] }),
 		Fuzz.example({ name: "overlapping and touching horizontal spans", revision: "1", make: || [5, 12].concat(List.repeat(0, 8)).concat([0, 3, 6, 1, 3, 6, 0, 3, 0, 0, 3, 6, 4, 1, 6]) }),
 		Fuzz.example({ name: "coincident vertical spans with zero gap", revision: "1", make: || [4].concat(List.repeat(0, 9)).concat([2, 3, 7, 2, 3, 7, 2, 3, 7, 2, 0, 7]) }),
 	],

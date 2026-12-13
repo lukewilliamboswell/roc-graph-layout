@@ -69,7 +69,7 @@ target = Star.suite(
 		placement_index("blocked"),
 		labels("wide", Mixed),
 	]).concat(["wide", "incoming", "reverse", "parallel"].map(port_order)).concat(
-		["ordered", "reverse", "ties", "mixed", "ports", "disjoint", "nested", "shuffled", "opposed", "alternating", "crossing", "irregular", "interleaved", "clusters", "islands"].map(lane_order),
+		["ordered", "reverse", "ties", "mixed", "ports", "disjoint", "nested", "shuffled", "opposed", "alternating", "crossing", "irregular", "interleaved", "clusters", "islands", "crowded", "bundles", "conflict", "branches"].map(lane_order),
 	).concat(["ordered", "reverse", "ties", "equal", "mixed"].map(port_positions)).append(
 		Bench.workload({
 			name: "place and route independent copies",
@@ -304,7 +304,7 @@ lane_order = |kind| Bench.workload({
 				"reverse" => n - 1 - i
 				"ties" => i // 2
 				"mixed" if i % 2 == 1 => i + 3 * n
-				"shuffled" | "alternating" | "crossing" | "irregular" | "interleaved" | "clusters" | "islands" => (157 * i) % n
+				"shuffled" | "alternating" | "crossing" | "irregular" | "interleaved" | "clusters" | "islands" | "crowded" | "bundles" | "conflict" | "branches" => (157 * i) % n
 				"disjoint" => i * 20
 				_ => i
 			}
@@ -314,12 +314,16 @@ lane_order = |kind| Bench.workload({
 			} else {
 				0
 			}
-			a = if separate {
+			a = if kind == "bundles" {
+				(8 * x).to_f64()
+			} else if separate {
 				(offset + 4 * (x % width)).to_f64()
 			} else {
 				(4 * x).to_f64()
 			}
-			b = if kind == "irregular" or kind == "interleaved" or separate {
+			b = if kind == "bundles" {
+				(16 * n + 8 * ((53 * x) % n)).to_f64()
+			} else if kind == "irregular" or kind == "branches" or kind == "interleaved" or separate {
 				(offset + 8 * width + 4 * ((53 * x) % width)).to_f64()
 			} else if kind == "disjoint" {
 				a + 20
@@ -329,9 +333,15 @@ lane_order = |kind| Bench.workload({
 				a + (8 * n).to_f64()
 			}
 			alternating = kind == "opposed" or kind == "alternating" or kind == "crossing" or kind == "interleaved" or separate
-			segment = if (kind == "mixed" and i % 2 == 1) or (alternating and x % 2 == 1) {
+			segment = if kind == "branches" {
+				{ ..LayeredFlowRoute.no_segment, incoming: [b - 1, b], outgoing: [a] }
+			} else if kind == "crowded" {
+				{ ..LayeredFlowRoute.no_segment, incoming: [b - 5, b], outgoing: [a, a + 5] }
+			} else if (kind == "conflict" or kind == "bundles") and x % 2 == 1 {
+				{ ..LayeredFlowRoute.no_segment, incoming: [a, a + 1], outgoing: [b - 1, b] }
+			} else if (kind == "mixed" and i % 2 == 1) or (alternating and x % 2 == 1) {
 				{ ..LayeredFlowRoute.no_segment, incoming: [a], outgoing: [b] }
-			} else if kind == "ports" {
+			} else if kind == "ports" or kind == "bundles" or kind == "conflict" {
 				{ ..LayeredFlowRoute.no_segment, incoming: [b - 1, b], outgoing: [a, a + 1] }
 			} else {
 				{ ..LayeredFlowRoute.no_segment, incoming: [b], outgoing: [a] }

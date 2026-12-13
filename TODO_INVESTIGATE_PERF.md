@@ -777,8 +777,19 @@ from 45 to 50, requests fell from 31.3 MiB to 256 KiB and peak memory
 from 21.4 MiB to 74 KiB. Ordered spans still took 41,000 instructions
 and one allocation. At 524,288 irregular segments the cost was about
 2,224 instructions per segment. Elapsed time grew faster, with an
-exponent of 1.17 over the largest five sizes. Partial overlaps, multiple
-ports and unequal crossing costs can still require pairwise work.
+exponent of 1.17 over the largest five sizes.
+
+For multiple ports compare `crowded`, `bundles`, `conflict` and
+`branches`. A single lane order suffices when all endpoints advance
+together, or when opposing lanes have equal conflict costs. For nested
+branches the side with more ports determines the order. At 512 crowded
+segments against `d5d7d42`, this cut 86.45 million instructions to
+528 thousand and 5.85 ms to 50 µs. Calls fell from 40 to 13, requests
+from 17.8 MiB to 112 KiB and peak memory from 12.8 MiB to 28 KiB.
+With balanced conflicts the cost fell from 95.38 to 1.57 million
+instructions. Calls rose from 41 to 67 but requests fell from 31.5 MiB
+to 315 KiB. Critical conflicts, unequal penalties between opposing
+groups and partial overlaps can still require pairwise work.
 
 The layering fuzz target compares eight copies with 32 and checks
 `large <= 8 * small + 8192` allocation and reallocation calls.
