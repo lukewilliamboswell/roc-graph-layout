@@ -11,6 +11,9 @@ import Route
 target = Fuzz.target_with({
 	examples: [
 		Fuzz.example({ name: "short and long connections along a row", revision: "1", make: || [16, 0, 0] }),
+		Fuzz.example({ name: "three branches joining a shared trunk", revision: "1", make: || [4, 0, 32] }),
+		Fuzz.example({ name: "shared source with fixed branch ports", revision: "1", make: || [4, 11, 8] }),
+		Fuzz.example({ name: "shared branches facing away from the junction", revision: "1", make: || [4, 12, 32] }),
 		Fuzz.example({ name: "two edges entering the next layer", revision: "1", make: || [32, 0, 21, 14] }),
 		Fuzz.example({ name: "guide crossing the first leg", revision: "1", make: || [65, 0, 0] }),
 		Fuzz.example({ name: "one detour around four walls", revision: "1", make: || [192, 16, 0, 0, 0, 0] }),
@@ -49,6 +52,9 @@ test = |bytes| {
 		_ => check_reversed_ports((1 + a % 3).to_f64() / 8)
 	}
 	# Keep the original four checks for every existing corpus input.
+	if (bytes.first() ?? 0) >= 4 and (bytes.first() ?? 0) < 16 {
+		check_shared(a, b)
+	}
 	if (bytes.first() ?? 0) >= 16 and (bytes.first() ?? 0) < 32 {
 		check_row(a, b)
 	}
@@ -248,6 +254,82 @@ check_merge = |direction, clearance, spread| {
 expect {
 	for direction in 0..<4.U64 {
 		check_merge(direction.to_u8_wrap(), 21, 14)
+	}
+	True
+}
+
+# The outer nodes sit diagonally across from the junction. A route
+# can miss every obstacle yet run along the face of its own node.
+check_shared : U8, U8 -> {}
+check_shared = |variant, clearance| {
+	reversed = variant % 2 == 1
+	rotated = variant % 4 >= 2
+	(common, branch) = if (reversed) (From, To) else (To, From)
+	p = |x, y| if (rotated) Geom.point(y, x) else Geom.point(x, y)
+	node = if (rotated) { width: 48, height: 120 } else { width: 120, height: 48 }
+	mode = (variant // 4) % 4
+	sides = if mode == 3 {
+		if (rotated) [Top, Top, Bottom] else [Left, Left, Right]
+	} else {
+		if (rotated) [Bottom, Left, Top] else [Right, Top, Left]
+	}
+	edges = [1.U64, 2, 3].map(|i| if (reversed) { from: 0, to: i } else { from: i, to: 0 })
+	attachments = sides.map_with_index(
+		|side, edge| {
+			attachment = match mode {
+				0 => Automatic
+				1 => On(side)
+				_ => Fixed({ side, offset: 0.25 })
+			}
+			{ edge, endpoint: branch, attachment }
+		},
+	)
+	input = {
+		..Route.default_input,
+		graph: { nodes: List.repeat(node, 4), edges },
+		positions: [p(0, 0), p(-217, 146), p(0, 146), p(217, 146)],
+		attachments,
+		shared_ends: [{ edges: [0, 1, 2], endpoint: common, attachment: On(if (rotated) Right else Bottom) }],
+	}
+	gap = (clearance % 64).to_f64() / 4
+	# With no penalty, a returning path through the middle node would
+	# be just as cheap as turning at the escape point.
+	penalty = if (mode == 3) 0 else Route.default_settings.shared_path_penalty
+	result = match Route.layout(input, { ..Route.default_settings, obstacle_gap: gap, shared_path_penalty: penalty }) {
+		Ok(value) => value
+		Err(_) => crash "shared end rejected"
+	}
+	shared = result.shared_routes.first() ?? crash "shared trunk missing"
+	for i in 0..<3.U64 {
+		points = points_of(result.layout.routes.get(i) ?? crash "branch missing")
+		ends = result.attachments.get(i) ?? crash "branch attachment missing"
+		port = if (reversed) ends.to else ends.from
+		if mode != 0 and sides.get(i) != Ok(port.side) {
+			crash "shared branch ignored its requested side"
+		}
+		(at_node, next, at_trunk) = if reversed {
+			(points.last(), points.get(points.len() - 2), points.first())
+		} else {
+			(points.first(), points.get(1), points.last())
+		}
+		adjacent = next ?? crash "branch has no stem"
+		advance = match port.side {
+			Right => adjacent.x - port.point.x
+			Left => port.point.x - adjacent.x
+			Bottom => adjacent.y - port.point.y
+			Top => port.point.y - adjacent.y
+		}
+		if at_node != Ok(port.point) or at_trunk != Ok(shared.junction) or advance <= 0 or advance < gap {
+			crash "branch lost its port, clearance or junction in ${Str.inspect({ points, port, gap })}"
+		}
+	}
+}
+
+expect {
+	for variant in 0..<16.U64 {
+		check_shared(variant.to_u8_wrap(), 32)
+		check_shared(variant.to_u8_wrap(), 1)
+		check_shared(variant.to_u8_wrap(), 0)
 	}
 	True
 }

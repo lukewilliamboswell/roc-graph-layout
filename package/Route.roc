@@ -2800,21 +2800,29 @@ RouteInternals :: {}.{
 		approach = { x: common_terminal.point.x + common_terminal.outward.x * settings.obstacle_gap, y: common_terminal.point.y + common_terminal.outward.y * settings.obstacle_gap }
 		last = RouteInternals.route_leg(ctx, { ..trunk_view, leg: Between(trunk_forward.current, approach) }, trunk_forward.current, approach, prior)
 		trunk_points = RouteInternals.simplify_preserving(trunk_forward.points.concat(last.drop_first(1)).append(common_terminal.point), ordered_common.map(|portal| portal.point))
+		# At zero clearance keep a one-unit stem so the first segment
+		# still leaves the port perpendicular to its side.
+		branch_gap = if (settings.obstacle_gap == 0) 1 else settings.obstacle_gap
 		branches = rule.edges.map(
 			|edge_index| {
 				edge = input.graph.edges.get(edge_index) ?? first_edge
-				selected_terminal = match rule.endpoint {
-					From => ctx.to_terminals.get(edge_index) ?? nowhere
-					To => ctx.from_terminals.get(edge_index) ?? nowhere
+				(node, selected) = match rule.endpoint {
+					From => (edge.to, ctx.to_terminals.get(edge_index) ?? nowhere)
+					To => (edge.from, ctx.from_terminals.get(edge_index) ?? nowhere)
 				}
+				# Start the search outside the branch node. Starting at the
+				# port lets an elbow run along the face of its own box.
+				escape = RouteInternals.escape_point(selected, node, input, branch_gap)
 				forward_portals = (ctx.portals.get(edge_index) ?? []).keep_if(|portal| common_ancestor(portal.group) == False)
 				portals = match rule.endpoint {
 					From => RouteInternals.reverse_portals(forward_portals)
 					To => forward_portals
 				}
-				branch_view = { from: edge.from, to: edge.to, endpoints: False, leg: Whole }
+				# Keep the end boxes as obstacles beyond the escape. Otherwise
+				# a port facing away can turn straight back through its node.
+				branch_view = { from: edge.from, to: edge.to, endpoints: True, leg: Whole }
 				through = portals.fold(
-					{ points: [selected_terminal.point], current: selected_terminal.point },
+					{ points: [selected.point, escape], current: escape },
 					|state, portal| {
 						stops = RouteInternals.portal_stops(portal, settings.obstacle_gap, input)
 						leg = RouteInternals.route_leg(ctx, { ..branch_view, leg: Between(state.current, stops.approach) }, state.current, stops.approach, prior)
