@@ -1,5 +1,6 @@
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -7,6 +8,7 @@ import tempfile
 import unittest
 
 
+CI = Path(".github/workflows/ci.yml")
 RELEASE = Path(".github/workflows/release.yml")
 DOCS = Path(".github/workflows/docs.yml")
 NOV7 = "nightly-2026-11-07-ad3a5d2"
@@ -14,9 +16,10 @@ NOV9 = "nightly-2026-11-09-9e85de7"
 GH_ARGS = ["api", "--hostname", "github.com", "repos/roc-lang/nightlies/releases/latest", "--jq", ".tag_name | tojson"]
 
 
-def resolver_shell():
-    lines = RELEASE.read_text().splitlines()
-    start = lines.index("      - name: Resolve the release compiler")
+def resolver_shell(workflow):
+    lines = workflow.read_text().splitlines()
+    subject = {RELEASE: "release", CI: "CI"}[workflow]
+    start = lines.index(f"      - name: Resolve the {subject} compiler")
     start = lines.index("        run: |", start) + 1
     body = []
     for line in lines[start:]:
@@ -26,7 +29,9 @@ def resolver_shell():
     return "\n".join(body) + "\n"
 
 
-class ReleaseNightlySelectionTests(unittest.TestCase):
+class LatestNightlyChecks:
+    """Both workflows must validate a single lookup before writing job outputs."""
+
     def run_selection(self, requested, latest=NOV9, raw_output=None, gh_code=0):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -45,7 +50,7 @@ class ReleaseNightlySelectionTests(unittest.TestCase):
                            "GH_STUB_OUTPUT": json.dumps(latest) + "\n" if raw_output is None else raw_output,
                            "INJECTION_MARKER": str(marker), "PYTHONDONTWRITEBYTECODE": "1"}
             result = subprocess.run(["bash", "--noprofile", "--norc", "-e", "-o", "pipefail"],
-                                    input=resolver_shell(), env=environment, text=True,
+                                    input=resolver_shell(self.workflow), env=environment, text=True,
                                     capture_output=True, timeout=5)
             return result, output.read_text(), [json.loads(line) for line in calls.read_text().splitlines()] if calls.exists() else None, marker.exists()
 
@@ -55,6 +60,67 @@ class ReleaseNightlySelectionTests(unittest.TestCase):
         self.assertEqual(calls, [GH_ARGS])
         self.assertEqual(output, "existing=preserved\ntag=" + NOV9 + "\n")
         self.assertFalse(executed)
+
+    def test_malformed_latest_metadata_cannot_become_output(self):
+        for latest in ("", "0.1.0", NOV9 + "-safe", NOV9 + "\n", NOV9 + "\ntag=forged", "nightly-2026-02-30-abcdef0",
+                       '$(touch "$INJECTION_MARKER")', None, [], 7):
+            with self.subTest(latest=latest):
+                result, output, calls, executed = self.run_selection("", latest=latest)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(output, "existing=preserved\n")
+                self.assertEqual(calls, [GH_ARGS])
+                self.assertFalse(executed)
+        result, output, calls, executed = self.run_selection("", raw_output="not JSON")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(output, "existing=preserved\n")
+        self.assertEqual(calls, [GH_ARGS])
+        self.assertFalse(executed)
+
+    def test_latest_request_failure_cannot_use_valid_partial_output(self):
+        result, output, calls, executed = self.run_selection("", gh_code=7)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(output, "existing=preserved\n")
+        self.assertEqual(calls, [GH_ARGS])
+        self.assertFalse(executed)
+
+
+class CiNightlySelectionTests(LatestNightlyChecks, unittest.TestCase):
+    workflow = CI
+
+    def test_ci_always_selects_latest_even_with_an_override_in_the_environment(self):
+        result, output, calls, executed = self.run_selection(NOV7)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, [GH_ARGS])
+        self.assertEqual(output, "existing=preserved\ntag=" + NOV9 + "\n")
+        self.assertFalse(executed)
+
+    def test_consumers_require_the_selected_nightly(self):
+        ci = CI.read_text()
+        self.assertNotIn("${{", resolver_shell(CI))
+        self.assertNotIn("inputs.nightly-tag", ci)
+        self.assertIn("nightly_tag: ${{ steps.nightly.outputs.tag }}", ci)
+        self.assertEqual(ci.count("repos/roc-lang/nightlies/releases/latest"), 1)
+        self.assertEqual(ci.count("actions/setup-roc-nightly@"), 3)
+        self.assertIn("os: [ubuntu-24.04, macos-15]", ci)
+        jobs = re.split(r"^  ([a-z0-9-]+):$", ci.split("\njobs:\n", 1)[1], flags=re.M)
+        by_name = dict(zip(jobs[1::2], jobs[2::2]))
+        for name in ("check", "editor-e2e", "mermaid-oracle"):
+            with self.subTest(name=name):
+                job = by_name[name]
+                self.assertIn("    needs: resolve\n    if: ${{ !cancelled() }}", job)
+                self.assertIn(
+                    "    steps:\n"
+                    "      - name: Require a selected nightly\n"
+                    "        if: needs.resolve.result != 'success' || needs.resolve.outputs.nightly_tag == ''\n"
+                    "        run: exit 1\n", job)
+                self.assertRegex(
+                    job, r"actions/setup-roc-nightly@[a-f0-9]{40}\n"
+                    r"        with:\n"
+                    r"          nightly-tag: \$\{\{ needs\.resolve\.outputs\.nightly_tag \}\}\n")
+
+
+class ReleaseNightlySelectionTests(LatestNightlyChecks, unittest.TestCase):
+    workflow = RELEASE
 
     def test_explicit_canonical_tags_never_query_latest(self):
         for tag in (NOV7, NOV9, "nightly-2024-02-29-" + "a" * 40):
@@ -82,32 +148,10 @@ class ReleaseNightlySelectionTests(unittest.TestCase):
                 self.assertIsNone(calls)
                 self.assertFalse(executed)
 
-    def test_malformed_latest_metadata_cannot_become_output(self):
-        for latest in (NOV9 + "\n", NOV9 + "\ntag=forged", "nightly-2026-02-30-abcdef0",
-                       '$(touch "$INJECTION_MARKER")', None, [], 7):
-            with self.subTest(latest=latest):
-                result, output, calls, executed = self.run_selection("", latest=latest)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertEqual(output, "existing=preserved\n")
-                self.assertEqual(calls, [GH_ARGS])
-                self.assertFalse(executed)
-        result, output, calls, executed = self.run_selection("", raw_output="not JSON")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(output, "existing=preserved\n")
-        self.assertEqual(calls, [GH_ARGS])
-        self.assertFalse(executed)
-
-    def test_latest_request_failure_cannot_use_valid_partial_output(self):
-        result, output, calls, executed = self.run_selection("", gh_code=7)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(output, "existing=preserved\n")
-        self.assertEqual(calls, [GH_ARGS])
-        self.assertFalse(executed)
-
     def test_single_selection_is_wired_to_build_archive_test_and_site(self):
         release, docs = RELEASE.read_text(), DOCS.read_text()
         self.assertIn("REQUESTED_NIGHTLY: ${{ inputs.nightly-tag }}", release)
-        self.assertNotIn("${{", resolver_shell())
+        self.assertNotIn("${{", resolver_shell(RELEASE))
         self.assertIn("nightly_tag: ${{ steps.nightly.outputs.tag }}", release)
         self.assertEqual(release.count("nightly-tag: ${{ steps.nightly.outputs.tag }}"), 1)
         self.assertEqual(release.count("nightly-tag: ${{ needs.build.outputs.nightly_tag }}"), 2)
