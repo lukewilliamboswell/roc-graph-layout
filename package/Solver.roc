@@ -26,156 +26,6 @@ Solver :: {}.{
 		}
 	}
 
-	repeated_sums : List(F64) -> [Some(List(F64)), None]
-	repeated_sums = |gaps| {
-		n = gaps.len()
-		# In a short repeating pattern, suffixes starting in the same
-		# phase share their entire prefix of rounded sums.
-		if n >= 16 {
-			for period in 1..<9.U64 {
-				var $same = True
-				for j in period..<n {
-					if gaps.get(j) != gaps.get(j - period) {
-						$same = False
-						break
-					}
-				}
-				if $same {
-					var $totals = List.repeat(0.F64, n)
-					for phase in 0..<period {
-						var $sum = 0.F64
-						var $slot = phase + (n - 1 - phase) // period * period
-						for j in phase..<n {
-							$sum = $sum + (gaps.get(j) ?? 0)
-							if j - phase + 1 == n - $slot {
-								$totals = $totals.set($slot, $sum) ?? []
-								if $slot < period {
-									break
-								}
-								$slot = $slot - period
-							}
-						}
-					}
-					return Some($totals)
-				}
-			}
-		}
-		None
-	}
-
-	# Sum every suffix of a list of positive gaps, adding from left to
-	# right in each suffix. Reassociating these sums would move nodes.
-	# Earlier suffixes stay at least as large as later ones. At a given
-	# exponent they enter and leave in order, once each. Within that
-	# range the floats are equally spaced, so an addition translates the
-	# whole queue by one integer distance, except for ties to even.
-	suffix_sums : List(F64) -> List(F64)
-	suffix_sums = |gaps| {
-		n = gaps.len()
-		match Solver.repeated_sums(gaps) {
-			Some(totals) => return totals
-			None => {}
-		}
-		var $rows = gaps.map_with_index(|gap, i| { bits: gap.to_bits(), at: i + 1 })
-		width = 4503599627370496.U64
-		# Finish the longest tail whose sums are exact. Trailing
-		# zero bits give the power of two dividing each gap. A
-		# subnormal has the spacing of the first normal range.
-		# Positive partial sums never exceed the total, so if
-		# the spacing at the total divides every gap, any order is exact.
-		var $count = n
-		var $unit = U64.highest
-		var $sum = 0.F64
-		while $count > 0 {
-			i = $count - 1
-			gap = gaps.get(i) ?? crash "missing gap"
-			bits = gap.to_bits()
-			$unit = $unit.min(bits.shr_zf_wrap(52).max(1) + bits.count_trailing_zero_bits().to_u64().min(52))
-			$sum = $sum + gap
-			total = $sum.to_bits()
-			if total.shr_zf_wrap(52) > $unit or !F64.is_finite($sum) {
-				break
-			}
-			# Every i belongs to the original gap list and its row.
-			$rows = $rows.set(i, { bits: total, at: n }) ?? []
-			$count = i
-		}
-		# Scan only the unfinished prefix by index. Earlier rows
-		# still consume all n gaps in their original order.
-		# The least unfinished exponent increases on every pass.
-		for _ in 0..<2047.U64 {
-			var $low = F64.infinity.to_bits()
-			for i in 0..<$count {
-				row = $rows.get(i) ?? crash "missing prefix"
-				if row.at < n {
-					$low = $low.min(row.bits)
-				}
-			}
-			if $low == F64.infinity.to_bits() {
-				break
-			}
-			start = $low.shr_zf_wrap(52) * width
-			stop = start + width
-			var $head = 0.U64
-			var $end = 0.U64
-			var $tied = 0.U64
-			var $shift = 0.U64
-			var $j = 0.U64
-			while $head < $count {
-				while $head == $end and $head < $count {
-					row = $rows.get($head) ?? crash "missing suffix"
-					if row.bits >= stop or row.at == n {
-						$head = $head + 1
-						$end = $head
-					} else {
-						$j = row.at
-						$shift = 0
-						break
-					}
-				}
-				# Store queue entries relative to the current translation.
-				while $end < $count {
-					row = $rows.get($end) ?? crash "missing incoming suffix"
-					if $j == n or row.at != $j or row.bits >= stop {
-						break
-					}
-					$rows = $rows.set($end, { bits: row.bits.minus_wrap($shift), at: row.at }) ?? []
-					$end = $end + 1
-				}
-				gap = gaps.get($j) ?? 0.F64
-				while $head < $end {
-					row = $rows.get($head) ?? crash "missing active suffix"
-					before = row.bits.plus_wrap($shift)
-					after = (F64.from_bits(before) + gap).to_bits()
-					if after >= stop or $j == n {
-						# Crossing a power of two changes the spacing. Use the
-						# rounded addition itself, then resume at the next gap.
-						$rows = $rows.set($head, { bits: after, at: ($j + 1).min(n) }) ?? []
-						$head = $head + 1
-					} else {
-						change = after - before
-						$shift = $shift.plus_wrap(change)
-						# At a tie all older entries already have the same
-						# parity. Correct only arrivals since the last tie.
-						other = before.bitwise_xor(1)
-						if (F64.from_bits(other) + gap).to_bits() != other + change {
-							for k in $tied.max($head)..<$end {
-								item = $rows.get(k) ?? crash "missing rounded suffix"
-								old = item.bits.plus_wrap($shift).minus_wrap(change)
-								value = (F64.from_bits(old) + gap).to_bits()
-								$rows = $rows.set(k, { bits: value.minus_wrap($shift), at: item.at }) ?? []
-							}
-							$tied = $end
-						}
-						break
-					}
-				}
-				$j = $j + 1
-			}
-		}
-		$rows.map(|r| F64.from_bits(r.bits))
-	}
-
 	# A chain must never revisit a node. An inward star needs a
 	# different leaf at each step. Once indices change direction,
 	# mark the entire sequence, including the starting node.
@@ -280,7 +130,7 @@ Solver :: {}.{
 		}
 		var $result = desired.set(start, base + 0.F64) ?? []
 		if backward and !$uniform {
-			offsets = Solver.suffix_sums(rules.map(|r| r.gap))
+			offsets = RoundedShifts.positive_sums(rules.map(|r| r.gap))
 			for j in 0..<rules.len() {
 				rule = rules.get(j) ?? crash "chain rule"
 				$result = $result.set(rule.right, base + (offsets.get(j) ?? 0)) ?? []
@@ -357,8 +207,7 @@ Solver :: {}.{
 		}
 		shifts = $shifts
 		# Each leaf needs only the shifts after its own merge. A
-		# constant gap usually leaves no such shifts. For mixed signs,
-		# bound the cost of replaying each distinct suffix directly.
+		# constant gap usually leaves no such shifts.
 		tail = shifts.drop_first(1)
 		# If the merged gaps differ by at most a factor of two,
 		# Sterbenz's lemma makes every difference exact. The center
@@ -368,19 +217,10 @@ Solver :: {}.{
 		base = $weighted / $weight
 		offsets = if exact {
 			[]
-		} else if tail.all(|x| x > 0) {
-			Solver.suffix_sums(tail)
-		} else if tail.all(|x| x < 0) {
-			Solver.suffix_sums(tail.map(|x| 0 - x)).map(|x| 0 - x)
-		} else if tail.len() <= 32 * rules.len() // tail.len() {
-			tail.map_with_index(|_, i| tail.drop_first(i).fold(0.F64, |sum, x| sum + x))
 		} else {
-			match Solver.repeated_sums(tail) {
-				Some(totals) => totals
-				None => match RoundedShifts.offsets_at(tail, $largest, base) {
-					Some(values) => values
-					None => return General
-				}
+			match RoundedShifts.for_hub(tail, $largest, base, rules.len()) {
+				Some(values) => values
+				None => return General
 			}
 		}
 		var $result = desired.set(center, $position) ?? []
@@ -1066,32 +906,6 @@ expect {
 	bits(rules) == bits(rules.append({ left: 0, right: 0, gap: 0.1 }))
 }
 
-## Keep both parities on ties and carry each suffix across changes
-## of exponent, including the transition from subnormal to normal.
-expect {
-	tiny = F64.from_bits(1)
-	half = F64.from_bits((970.U64).shl_wrap(52))
-	ids = List.repeat({}, 83).map_with_index(|_, i| i)
-	mixed = ids.map(|i| (i * 37 % 239 + 1).to_f64() / 100)
-	cases = [
-		[tiny, F64.from_bits(4503599627370495), tiny, tiny],
-		[tiny, 1, half, half].concat(ids.map(|i| (i + 1).to_f64() / 1024)),
-		ids.map(|i| (i + 1).to_f64() / 10 - i.to_f64() / 10),
-		[1, half, half, half, half],
-		[half, half, 1, half, half, 0.5, 0.5, 2, half, half],
-		[F64.highest, F64.highest, 1, 1],
-		mixed,
-		ids.map(|i| (1 + i % 7).to_f64() / 10),
-	]
-	cases.all(
-		|gaps| {
-			sums = Solver.suffix_sums(gaps)
-			expected = gaps.map_with_index(|_, k| gaps.drop_first(k).fold(0.F64, |acc, x| acc + x))
-			sums.map(|x| x.to_bits()) == expected.map(|x| x.to_bits())
-		},
-	)
-}
-
 ## Changed gaps at one center can move older leaves repeatedly.
 ## Compare every position, including leaves that never joined.
 expect {
@@ -1136,21 +950,6 @@ expect {
 	Solver.chain(vs, cycle, desired) == General and Solver.inward(vs, hub, desired) == General
 }
 
-## Starting a suffix partway through a repeating sequence must keep
-## its phase, even when the final period is incomplete.
-expect {
-	ids = List.repeat({}, 127).map_with_index(|_, i| i)
-	[2.U64, 3, 5, 8].all(
-		|period| {
-			steps = ids.map(|i| (i % period).to_f64() / 10 - 0.1)
-			match Solver.repeated_sums(steps) {
-				Some(sums) => sums.map(|x| x.to_bits()) == ids.map(|i| steps.drop_first(i).fold(0.F64, |sum, x| sum + x).to_bits())
-				None => False
-			}
-		},
-	)
-}
-
 ## Every leaf joins. Force the general solver with a self-pair
 ## and compare the position of every member, including the center.
 expect {
@@ -1181,4 +980,33 @@ expect {
 			}
 		},
 	)
+}
+
+## The first gap cancels and all later gaps are tiny. The final
+## leaf puts the block base at zero, exposing every rounded shift.
+expect {
+	n = 320.U64
+	vars = List.repeat({}, n).map_with_index(
+		|_, i| {
+			position = if i == 0 {
+				0 - n.to_f64() * 4
+			} else if i + 1 == n {
+				n.to_f64() * 2 + 3
+			} else 2
+			{ position, weight: 1.F64 }
+		},
+	)
+	rules = vars.map_with_index(
+		|_, i| {
+			gap = if i <= 1 {
+				1.F64
+			} else (i.min(n - 2) - 1).to_f64() * 1.0e-100
+			{ left: i, right: 0.U64, gap }
+		},
+	).drop_first(1)
+	ref = Solver.project(vars, rules.append({ left: 0, right: 0, gap: 0.1 }))
+	match Solver.inward(vars, rules, vars.map(|v| v.position)) {
+		Merged(actual) => actual.map(|v| v.to_bits()) == ref.map(|v| v.to_bits())
+		General => False
+	}
 }

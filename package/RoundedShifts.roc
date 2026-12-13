@@ -1,8 +1,156 @@
-# Sum each suffix of the shifts at a hub, including every rounding
-# step. Work in units of a power of two so intermediate sums use the
-# same grid as F64. If two scales are far apart, check whether the
-# smaller steps can affect the larger sums before separating them.
+# Sum each suffix of the shifts at a hub or along a chain. Preserve
+# the rounding after every addition in the original order.
 RoundedShifts :: {}.{
+	repeated_sums : List(F64) -> [Some(List(F64)), None]
+	repeated_sums = |gaps| {
+		n = gaps.len()
+		# In a short repeating pattern, suffixes starting in the same
+		# phase share their entire prefix of rounded sums.
+		if n >= 16 {
+			for period in 1..<9.U64 {
+				var $same = True
+				for j in period..<n {
+					if gaps.get(j) != gaps.get(j - period) {
+						$same = False
+						break
+					}
+				}
+				if $same {
+					var $totals = List.repeat(0.F64, n)
+					for phase in 0..<period {
+						var $sum = 0.F64
+						var $slot = phase + (n - 1 - phase) // period * period
+						for j in phase..<n {
+							$sum = $sum + (gaps.get(j) ?? 0)
+							if j - phase + 1 == n - $slot {
+								$totals = $totals.set($slot, $sum) ?? []
+								if $slot < period {
+									break
+								}
+								$slot = $slot - period
+							}
+						}
+					}
+					return Some($totals)
+				}
+			}
+		}
+		None
+	}
+
+	# Sum every suffix of a list of positive gaps, adding from left to
+	# right in each suffix. Reassociating these sums would move nodes.
+	# Earlier suffixes stay at least as large as later ones. At a given
+	# exponent they enter and leave in order, once each. Within that
+	# range the floats are equally spaced, so an addition translates the
+	# whole queue by one integer distance, except for ties to even.
+	positive_sums : List(F64) -> List(F64)
+	positive_sums = |gaps| {
+		n = gaps.len()
+		match RoundedShifts.repeated_sums(gaps) {
+			Some(totals) => return totals
+			None => {}
+		}
+		var $rows = gaps.map_with_index(|gap, i| { bits: gap.to_bits(), at: i + 1 })
+		width = 4503599627370496.U64
+		# Finish the longest tail whose sums are exact. Trailing
+		# zero bits give the power of two dividing each gap. A
+		# subnormal has the spacing of the first normal range.
+		# Positive partial sums never exceed the total, so if
+		# the spacing at the total divides every gap, any order is exact.
+		var $count = n
+		var $unit = U64.highest
+		var $sum = 0.F64
+		while $count > 0 {
+			i = $count - 1
+			gap = gaps.get(i) ?? crash "missing gap"
+			bits = gap.to_bits()
+			$unit = $unit.min(bits.shr_zf_wrap(52).max(1) + bits.count_trailing_zero_bits().to_u64().min(52))
+			$sum = $sum + gap
+			total = $sum.to_bits()
+			if total.shr_zf_wrap(52) > $unit or !F64.is_finite($sum) {
+				break
+			}
+			# Every i belongs to the original gap list and its row.
+			$rows = $rows.set(i, { bits: total, at: n }) ?? []
+			$count = i
+		}
+		# Scan only the unfinished prefix by index. Earlier rows
+		# still consume all n gaps in their original order.
+		# The least unfinished exponent increases on every pass.
+		for _ in 0..<2047.U64 {
+			var $low = F64.infinity.to_bits()
+			for i in 0..<$count {
+				row = $rows.get(i) ?? crash "missing prefix"
+				if row.at < n {
+					$low = $low.min(row.bits)
+				}
+			}
+			if $low == F64.infinity.to_bits() {
+				break
+			}
+			start = $low.shr_zf_wrap(52) * width
+			stop = start + width
+			var $head = 0.U64
+			var $end = 0.U64
+			var $tied = 0.U64
+			var $shift = 0.U64
+			var $j = 0.U64
+			while $head < $count {
+				while $head == $end and $head < $count {
+					row = $rows.get($head) ?? crash "missing suffix"
+					if row.bits >= stop or row.at == n {
+						$head = $head + 1
+						$end = $head
+					} else {
+						$j = row.at
+						$shift = 0
+						break
+					}
+				}
+				# Store queue entries relative to the current translation.
+				while $end < $count {
+					row = $rows.get($end) ?? crash "missing incoming suffix"
+					if $j == n or row.at != $j or row.bits >= stop {
+						break
+					}
+					$rows = $rows.set($end, { bits: row.bits.minus_wrap($shift), at: row.at }) ?? []
+					$end = $end + 1
+				}
+				gap = gaps.get($j) ?? 0.F64
+				while $head < $end {
+					row = $rows.get($head) ?? crash "missing active suffix"
+					before = row.bits.plus_wrap($shift)
+					after = (F64.from_bits(before) + gap).to_bits()
+					if after >= stop or $j == n {
+						# Crossing a power of two changes the spacing. Use the
+						# rounded addition itself, then resume at the next gap.
+						$rows = $rows.set($head, { bits: after, at: ($j + 1).min(n) }) ?? []
+						$head = $head + 1
+					} else {
+						change = after - before
+						$shift = $shift.plus_wrap(change)
+						# At a tie all older entries already have the same
+						# parity. Correct only arrivals since the last tie.
+						other = before.bitwise_xor(1)
+						if (F64.from_bits(other) + gap).to_bits() != other + change {
+							for k in $tied.max($head)..<$end {
+								item = $rows.get(k) ?? crash "missing rounded suffix"
+								old = item.bits.plus_wrap($shift).minus_wrap(change)
+								value = (F64.from_bits(old) + gap).to_bits()
+								$rows = $rows.set(k, { bits: value.minus_wrap($shift), at: item.at }) ?? []
+							}
+							$tied = $end
+						}
+						break
+					}
+				}
+				$j = $j + 1
+			}
+		}
+		$rows.map(|r| F64.from_bits(r.bits))
+	}
+
 	# On one interval of integer inputs x, represent a whole sequence
 	# of additions by a staircase. Its value at zero (extrapolating
 	# the interval) is h. Within one period of 2q it rises by q at
@@ -70,6 +218,28 @@ RoundedShifts :: {}.{
 		match RoundedShifts.grid(gaps, bound) {
 			Some(values) => Some(values)
 			None => RoundedShifts.separated(gaps, bound)
+		}
+	}
+
+	replay : List(F64) -> List(F64)
+	replay = |steps| steps.map_with_index(|_, i| steps.drop_first(i).fold(0.F64, |sum, x| sum + x))
+
+	# Use the same one-direction solver for a whole hub and for
+	# any trailing run left after separating the scales.
+	for_hub : List(F64), F64, F64, U64 -> [Some(List(F64)), None]
+	for_hub = |steps, bound, base, rule_count| {
+		match RoundedShifts.one_direction(steps) {
+			Some(values) => return Some(values)
+			None => {}
+		}
+		# An empty run already matched above. Replay mixed shifts
+		# only when the total work is linear in the number of rules.
+		if steps.len() <= 32 * rule_count // steps.len() {
+			return Some(RoundedShifts.replay(steps))
+		}
+		match RoundedShifts.repeated_sums(steps) {
+			Some(values) => Some(values)
+			None => RoundedShifts.offsets_at(steps, bound, base)
 		}
 	}
 
@@ -151,7 +321,12 @@ RoundedShifts :: {}.{
 				}
 				for j in i..<gaps.len() {
 					if $budget == 0 {
-						return None
+						# The steps that forced a coarse grid may all
+						# precede this suffix. Retry once on its own scale.
+						match RoundedShifts.tail_sums(gaps.drop_first(i)) {
+							Some(xs) => return Some($out.concat(xs))
+							None => return None
+						}
 					}
 					$budget = $budget - 1
 					$sum = $sum + (gaps.get(j) ?? 0)
@@ -206,6 +381,36 @@ RoundedShifts :: {}.{
 			Some(_) => narrow
 			None => RoundedShifts.grid128(gaps, F64.from_bits((2168 - power).shl_wrap(52)))
 		}
+	}
+
+	one_direction : List(F64) -> [Some(List(F64)), None]
+	one_direction = |steps| {
+		if steps.all(|x| x > 0) {
+			Some(RoundedShifts.positive_sums(steps))
+		} else if steps.all(|x| x < 0) {
+			Some(RoundedShifts.positive_sums(steps.map(|x| 0 - x)).map(|x| 0 - x))
+		} else None
+	}
+
+	tail_sums : List(F64) -> [Some(List(F64)), None]
+	tail_sums = |steps| {
+		match RoundedShifts.one_direction(steps) {
+			Some(values) => return Some(values)
+			None => {}
+		}
+		# Size the grid for the largest running sum, which can be
+		# much larger than any individual step. Rounded addition is
+		# monotone, so only the two extreme sums can extend the range.
+		# The grid still checks the exact integer span before use.
+		var $lo = 0.F64
+		var $hi = 0.F64
+		var $bound = 0.F64
+		for d in steps {
+			$lo = $lo.min(0) + d
+			$hi = $hi.max(0) + d
+			$bound = $bound.max($lo.abs()).max($hi.abs())
+		}
+		RoundedShifts.grid(steps, $bound)
 	}
 
 	# Either every negative sum survives a run of small shifts
@@ -268,10 +473,9 @@ RoundedShifts :: {}.{
 				# direct work and give longer tails their own scale.
 				trailing = gaps.drop_first($end)
 				tail = if trailing.len() <= 32 {
-					trailing.map_with_index(|_, i| trailing.drop_first(i).fold(0.F64, |sum, x| sum + x))
+					RoundedShifts.replay(trailing)
 				} else {
-					maximum = trailing.fold(0.F64, |v, x| v.max(x.abs()))
-					match RoundedShifts.grid(trailing, maximum) {
+					match RoundedShifts.tail_sums(trailing) {
 						Some(xs) => xs
 						None => return None
 					}
@@ -496,6 +700,47 @@ RoundedShifts :: {}.{
 	}
 }
 
+## Keep both parities on ties and carry each suffix across changes
+## of exponent, including the transition from subnormal to normal.
+expect {
+	tiny = F64.from_bits(1)
+	half = F64.from_bits((970.U64).shl_wrap(52))
+	ids = List.repeat({}, 83).map_with_index(|_, i| i)
+	mixed = ids.map(|i| (i * 37 % 239 + 1).to_f64() / 100)
+	cases = [
+		[tiny, F64.from_bits(4503599627370495), tiny, tiny],
+		[tiny, 1, half, half].concat(ids.map(|i| (i + 1).to_f64() / 1024)),
+		ids.map(|i| (i + 1).to_f64() / 10 - i.to_f64() / 10),
+		[1, half, half, half, half],
+		[half, half, 1, half, half, 0.5, 0.5, 2, half, half],
+		[F64.highest, F64.highest, 1, 1],
+		mixed,
+		ids.map(|i| (1 + i % 7).to_f64() / 10),
+	]
+	cases.all(
+		|gaps| {
+			sums = RoundedShifts.positive_sums(gaps)
+			expected = gaps.map_with_index(|_, k| gaps.drop_first(k).fold(0.F64, |acc, x| acc + x))
+			sums.map(|x| x.to_bits()) == expected.map(|x| x.to_bits())
+		},
+	)
+}
+
+## Starting a suffix partway through a repeating sequence must keep
+## its phase, even when the final period is incomplete.
+expect {
+	ids = List.repeat({}, 127).map_with_index(|_, i| i)
+	[2.U64, 3, 5, 8].all(
+		|period| {
+			steps = ids.map(|i| (i % period).to_f64() / 10 - 0.1)
+			match RoundedShifts.repeated_sums(steps) {
+				Some(sums) => sums.map(|x| x.to_bits()) == ids.map(|i| steps.drop_first(i).fold(0.F64, |sum, x| sum + x).to_bits())
+				None => False
+			}
+		},
+	)
+}
+
 ## Check every tie and each side of zero. The inverse gives the
 ## first integer input whose output reaches the requested height.
 expect {
@@ -621,12 +866,24 @@ expect {
 	)
 }
 
-## Distinct tiny sums after cancellation exhaust both replay budgets.
-## A larger base hides their differences and needs no replay.
+## A zero base exposes distinct tiny sums after cancellation.
+## Solve the remaining suffixes on their own scale after replay.
 expect {
-	steps = [1.F64, 1.0e-100, -1].concat(List.repeat(1.0e-100, 320))
-	RoundedShifts.offsets_at(steps, 1, 0) == None and match RoundedShifts.offsets_at(steps, 1, 4) {
-		None => False
-		Some(values) => values.map(|v| 4 + v) == [4.F64, 3, 3].concat(List.repeat(4, 320))
-	}
+	mixed = List.repeat({}, 320).map_with_index(
+		|_, i| if i % 3 == 0 {
+			-1.0e-100
+		} else 2.0e-100,
+	)
+	[List.repeat(1.0e-100, 320), mixed].all(
+		|tail| {
+			steps = [1.F64, 1.0e-100, -1].concat(tail)
+			expected = steps.map_with_index(|_, i| steps.drop_first(i).fold(0.F64, |sum, x| sum + x))
+			[0.F64, 4].all(
+				|base| match RoundedShifts.offsets_at(steps, 1, base) {
+					None => False
+					Some(values) => values.map(|v| (base + v).to_bits()) == expected.map(|v| (base + v).to_bits())
+				},
+			)
+		},
+	)
 }
