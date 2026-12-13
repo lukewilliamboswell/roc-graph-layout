@@ -17,6 +17,7 @@ function inspectRoutes(seed, paths, minGap = 0) {
   const parallel = [];
   const junctions = new Map();
   const crossingPairs = new Map();
+  const crossed = [];
   const lines = new Set();
   const overlaps = [];
   const overlapEnds = new Set();
@@ -67,6 +68,7 @@ function inspectRoutes(seed, paths, minGap = 0) {
         const [h, v] = s.y1 === s.y2 ? [s, box] : [box, s];
         if (h.x1 < x && x < h.x2 && v.y1 < y && y < v.y2) {
           crossings++;
+          crossed.push([s.edge, edge]);
           // Parallel edges can share both endpoints. The earlier edge
           // index always comes first, even when a path doubles back.
           if (!crossingPairs.has(pair)) crossingPairs.set(pair, []);
@@ -80,10 +82,22 @@ function inspectRoutes(seed, paths, minGap = 0) {
   }
   for (const end of overlapEnds) junctions.delete(end);
   const repeated = [...crossingPairs].filter(([, points]) => points.length > 1);
-  return { crossings, bends, short, parallel, repeated, shared: lines.size, overlaps, junctions: [...junctions.values()] };
+  return { crossings, crossed, bends, short, parallel, repeated, shared: lines.size, overlaps, junctions: [...junctions.values()] };
 }
 
+// Moving a fan must not make it cross an unrelated edge. On 2816
+// the crossing of 8 and 11 replaces twelve units of shared track.
+const fanCrossings = new Map([
+  [2285, [[3, 4], [4, 6], [5, 6], [9, 12]]],
+  [2816, [[3, 4], [7, 8], [8, 11], [11, 12], [11, 14], [13, 14]]],
+]);
+
 function checkStats(seed, actual, stats) {
+  if (fanCrossings.has(seed)) {
+    const allowed = new Set(fanCrossings.get(seed).map(([a, b]) => a + '/' + b));
+    for (const [a, b] of actual.crossed)
+      assert.ok(allowed.delete(a + '/' + b), 'unexpected crossing on seed ' + seed + ' edges ' + a + ' and ' + b);
+  }
   assert.deepEqual(actual.junctions, []);
   assert.equal(actual.crossings, +stats[0], 'crossing count on seed ' + seed);
   assert.equal(actual.shared, +stats[2], 'shared track count on seed ' + seed);
@@ -435,6 +449,7 @@ try {
     ];
     const searchLimits = new Map([
       ...separated.map(([seed, , crossings]) => [seed, crossings]),
+      ...[...fanCrossings].map(([seed, pairs]) => [seed, pairs.length]),
       [83, 3], [107, 1], [375, 2], [1202, 0], [1302, 1], [2101, 0],
       [2862, 1], [3351, 1], [3688, 0], [3975, 1],
       ...clearanceSeeds.map((seed) => [seed, 0]),
@@ -486,7 +501,9 @@ try {
       [3688, 20],
       [3975, 31, 2],
       [1494, 30, 3],
+      [2285, 38, 4],
       [2373, 21, 1],
+      [2816, 33, 6, 4],
       [3570, 18, 1],
       [2137, 20],
       [4075, 26],
@@ -613,18 +630,6 @@ try {
       assert.ok(actual.bends <= 12);
       if (gap >= 34) assert.equal(actual.crossings, 0, 'seed 471 at layer gap ' + gap);
       checkClearance('471 gap ' + gap, scene, branch, 8);
-    }
-    // Moving a fan can introduce crossings with an unrelated edge.
-    for (const [seed, limit] of [[2285, 4], [2816, 5]]) {
-      await page.goto(base + '#case/v1/' + seed);
-      await page.waitForFunction(
-        (n) =>
-          document.querySelector('#title').textContent === 'Seed ' + n &&
-          document.querySelector('#graph'),
-        seed,
-      );
-      const count = await page.locator('#stats b').first().textContent();
-      assert.ok(Number(count) <= limit, 'seed ' + seed + ' gained crossings');
     }
     await page.goto(grid);
     const target = page.locator('.tile').nth(121);

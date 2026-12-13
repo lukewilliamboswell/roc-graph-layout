@@ -387,6 +387,23 @@ LayeredPreferences :: {}.{
 		Some($accepted)
 	}
 
+	# Each bit names a sampled vertex. Intersect the sets of samples
+	# reaching those vertices. A predecessor reaching any member of
+	# the intersection already reaches all the requested samples.
+	# One lookup per set bit, at most 64 per accepted rule.
+	common_ancestors : U64, List(U64), List(U64) -> U64
+	common_ancestors = |bits, samples, upstream| {
+		var $remaining = bits
+		var $common = U64.highest
+		while $remaining != 0 and $common != 0 {
+			i = $remaining.count_trailing_zero_bits().to_u64()
+			v = samples.get(i) ?? crash "missing sample"
+			$common = $common.bitwise_and(upstream.get(v) ?? 0)
+			$remaining = $remaining.bitwise_and($remaining.minus_wrap(1))
+		}
+		$common
+	}
+
 	# Record which sampled nodes reach each vertex (or are reachable
 	# in the reverse traversal). One new rule propagates only the bits
 	# missing from its destination. Each vertex enters the queue once
@@ -585,7 +602,7 @@ LayeredPreferences :: {}.{
 		var $downstream = []
 		# As the masks fill, charge each additional sample to a
 		# longer search. Common paths can already use earlier bits.
-		var $sample = 0.U64
+		var $samples = []
 		var $queue = List.repeat(0.U64, node_count)
 		# A subtree untouched by the preferred path has no way back to
 		# an earlier endpoint. Keep its links out of both searches and
@@ -641,7 +658,7 @@ LayeredPreferences :: {}.{
 						$outgoing_heads = $outgoing_heads.set($v, $links.len()) ?? []
 						$incoming_heads = $incoming_heads.set(child, $links.len()) ?? []
 						$positions = $positions.set(child, { pos: $entry.pos, seen: 0.U64 }) ?? []
-						if $sample > 0 {
+						if !$samples.is_empty() {
 							bits = $upstream.get($v) ?? 0
 							$upstream = $upstream.set(child, bits) ?? []
 						}
@@ -696,7 +713,7 @@ LayeredPreferences :: {}.{
 							mark = entry.seen
 							if mark == back {
 								$blocked = True
-								if $forward_count >= 256 + sample_step * $sample and $sample < 64 {
+								if $forward_count >= 256 + sample_step * $samples.len() and $samples.len() < 64 {
 									$meeting = w
 								}
 							} else if entry.pos > from {
@@ -724,7 +741,7 @@ LayeredPreferences :: {}.{
 								mark = entry.seen
 								if mark == front {
 									$blocked = True
-									if $forward_count >= 256 + sample_step * $sample and $sample < 64 {
+									if $forward_count >= 256 + sample_step * $samples.len() and $samples.len() < 64 {
 										$meeting = w
 									}
 								} else if entry.pos < to {
@@ -773,13 +790,14 @@ LayeredPreferences :: {}.{
 			}
 			# A meeting after a long search can certify future conflicts.
 			# At most 64 samples fit in the two masks per vertex.
-			if $meeting != node_count or (!$blocked and $sample > 0) {
+			if $meeting != node_count or (!$blocked and !$samples.is_empty()) {
 				sampling = $meeting != node_count
-				if $sample == 0 {
+				if $samples.is_empty() {
+					$samples = List.with_capacity(64)
 					$upstream = List.repeat(0.U64, node_count)
 					$downstream = List.repeat(0.U64, node_count)
 				}
-				bit = (1.U64).shl_wrap($sample.to_u8_wrap())
+				bit = (1.U64).shl_wrap($samples.len().to_u8_wrap())
 				start = if sampling {
 					$meeting
 				} else {
@@ -790,8 +808,11 @@ LayeredPreferences :: {}.{
 				} else {
 					$upstream.get(target) ?? 0
 				}
-				f = LayeredPreferences.propagate($upstream, $queue, start, bits, $outgoing_heads, $links, True, 0)
-				$upstream = f.known
+				if bits != 0 {
+					f = LayeredPreferences.propagate($upstream, $queue, start, bits, $outgoing_heads, $links, True, 0)
+					$upstream = f.known
+					$queue = f.queue
+				}
 				finish = if sampling {
 					$meeting
 				} else {
@@ -802,16 +823,24 @@ LayeredPreferences :: {}.{
 				} else {
 					$downstream.get(source) ?? 0
 				}
-				# A predecessor that reaches a sample on the way to
-				# finish already has a certificate for every successor
-				# of finish. The forward pass carries that sample to
-				# new successors, so stop the reverse pass there.
-				covered_by = $upstream.get(finish) ?? 0
-				b = LayeredPreferences.propagate($downstream, f.queue, finish, back_bits, $incoming_heads, $links, False, covered_by)
-				$downstream = b.known
-				$queue = b.queue
+				if back_bits != 0 {
+					# Stop at predecessors that already reach a sample
+					# upstream of finish, or one reaching all requested
+					# samples by other paths. Forward propagation carries
+					# that bit to their successors. A new sample has no
+					# entry yet, so read its ancestors directly.
+					ancestors = $upstream.get(finish) ?? 0
+					covered_by = if sampling {
+						ancestors
+					} else {
+						ancestors.bitwise_or(LayeredPreferences.common_ancestors(back_bits, $samples, $upstream))
+					}
+					b = LayeredPreferences.propagate($downstream, $queue, finish, back_bits, $incoming_heads, $links, False, covered_by)
+					$downstream = b.known
+					$queue = b.queue
+				}
 				if sampling {
-					$sample = $sample + 1
+					$samples = $samples.append($meeting)
 				}
 			}
 			if $blocked {
@@ -1170,4 +1199,13 @@ expect {
 	LayeredPreferences.directed_forest(6, [edge(0, 1), edge(2, 1)]) == None
 		and LayeredPreferences.directed_forest(6, [edge(0, 1), edge(2, 3), edge(3, 2)]) == None
 		and LayeredPreferences.directed_forest(6, [edge(0, 1), edge(2, 2)]) == None
+}
+
+## The paths from 5 to 3 and 7 both pass 2. Reaching 2 suffices
+## for both requests. Vertex 6 has independent predecessors.
+expect {
+	samples = [5.U64, 2, 3, 7, 6]
+	upstream = [0.U64, 0, 3, 7, 0, 1, 16, 11]
+	common = |bits| LayeredPreferences.common_ancestors(bits, samples, upstream)
+	common(4) == 7 and common(12) == 3 and common(28) == 0
 }

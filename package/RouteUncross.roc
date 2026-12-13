@@ -139,20 +139,51 @@ place_axis = |routes, { scene, axis, capacity }| {
 # separate them. The two outer rows then need at least one gap.
 # If both lie on the same side of the shared row, the order on the
 # two faces differs and one crossing is unavoidable in this strip.
-is_exchange : { a : Track, b : Track, gap : F64, contacts : Bool } -> Bool
-is_exchange = |{ a, b, gap, contacts }| match (a.motion, b.motion) {
+Exchange : [Double, Direct, Mixed, None]
+
+exchange_kind : Track, Track, F64 -> Exchange
+exchange_kind = |a, b, gap| match (a.motion, b.motion) {
 	(Slide(u), Slide(v)) if u.edge != v.edge and u.right > b.x and v.left < a.x and a.x < b.x => {
 		rising = u.enter < v.enter and v.enter < u.exit and u.exit < v.exit
 		falling = u.enter > v.enter and v.enter > u.exit and u.exit > v.exit
-		(rising or falling or (contacts and u.exit == v.enter)) and (u.enter - v.exit).abs() >= gap
+		if (rising or falling) and (u.enter - v.exit).abs() >= gap {
+			Double
+		} else if u.exit == v.enter and (u.enter - v.exit).abs() >= gap {
+			Direct
+		} else if (u.enter < u.exit) != (v.enter < v.exit) {
+			Mixed
+		} else None
 	}
 	# For nested detours the two crossings lie on the longer span.
 	# Exchanging their coordinates trades equal amounts of length.
 	(Detour(u), Detour(v)) if u.edge != v.edge and a.x < b.x => {
-		(u.near < a.x and v.near < a.x and a.low < b.low and b.high < a.high)
+		nested = (u.near < a.x and v.near < a.x and a.low < b.low and b.high < a.high)
 			or (u.near > b.x and v.near > b.x and b.low < a.low and a.high < b.high)
+		if (nested) Double else None
 	}
-	_ => False
+	_ => None
+}
+
+# A blocked contact can prevent an independent double crossing
+# from being removed. Prefer those exchanges, then direct contacts,
+# then contacts hidden by intervening turns of opposite slope.
+choose_exchange : List(Track), List(RouteNeighbors.Pair), F64 -> Exchange
+choose_exchange = |tracks, pairs, gap| {
+	at = |i| tracks.get(i) ?? crash "missing turn"
+	var $mode = None
+	for { a, b } in pairs {
+		match exchange_kind(at(a), at(b), gap) {
+			Double => return Double
+			Direct => {
+				$mode = Direct
+			}
+			Mixed if $mode == None => {
+				$mode = Mixed
+			}
+			_ => {}
+		}
+	}
+	if ($mode == Mixed and !has_shared_row(tracks)) None else $mode
 }
 
 Interval : { low : F64, high : F64 }
@@ -176,8 +207,8 @@ Slot : { first : U64, last : U64, previous : U64, occupant : U64, target : F64 }
 
 # Turns on separate rows can be interleaved in coordinate order.
 # Use the sweep links to find connected turns in the same opening.
-channel_slots : List(Track), List(RouteNeighbors.Pair), { gap : F64, ranges : List(Interval) } -> List(Slot)
-channel_slots = |tracks, pairs, { gap, ranges }| {
+channel_slots : List(Track), List(RouteNeighbors.Pair), { gap : F64, ranges : List(Interval), mode : Exchange } -> List(Slot)
+channel_slots = |tracks, pairs, { gap, ranges, mode }| {
 	n = tracks.len()
 	at = |i| tracks.get(i) ?? crash "missing channel track"
 	var $links = []
@@ -185,7 +216,11 @@ channel_slots = |tracks, pairs, { gap, ranges }| {
 	var $multiple = False
 	for { a, b } in pairs {
 		match (at(a).motion, at(b).motion) {
-			(Slide(u), Slide(v)) if (u.left == v.left or u.right == v.right) and (u.enter < u.exit) == (v.enter < v.exit) => {
+			(Slide(u), Slide(v)) if (
+				if mode != Double {
+					u.edge != v.edge and u.right > at(b).x and v.left < at(a).x and at(a).x < at(b).x
+				} else (u.left == v.left or u.right == v.right) and (u.enter < u.exit) == (v.enter < v.exit)
+			) => {
 				# Disjoint pairs need no component traversal.
 				if !$multiple {
 					if $seen.is_empty() {
@@ -209,7 +244,7 @@ channel_slots = |tracks, pairs, { gap, ranges }| {
 	for id in 0..<count {
 		lines = EdgeIndex.items(by_channel, id)
 		if lines.len() > 2 {
-			order = channel_order(tracks, lines, { gap, ranges })
+			order = if (mode != Double) mixed_order(tracks, lines, gap) else channel_order(tracks, lines, { gap, ranges })
 			# A prefix is independent as soon as it contains the same
 			# tracks before and after sorting. Only link slots within a
 			# minimal interval of the permutation.
@@ -221,9 +256,24 @@ channel_slots = |tracks, pairs, { gap, ranges }| {
 				if $end == last {
 					first = lines.get($start) ?? crash "missing first slot"
 					var $previous = first
+					var $earliest = 0 - F64.highest
 					for j in $start..<(rank + 1) {
 						line = lines.get(j) ?? crash "missing slot"
 						occupant = order.get(j) ?? crash "missing occupant"
+						# Every consecutive pair gets a direct spacing
+						# constraint in both projections. Reject the axis
+						# early if even the smaller gap cannot fit.
+						if mode != Double {
+							bounds = ranges.get(occupant) ?? crash "missing range"
+							if $previous != line {
+								prior = ($slots.get($previous) ?? crash "missing prior slot").occupant
+								$earliest = $earliest + (at(prior).x - at(occupant).x).abs().min(gap)
+							}
+							$earliest = $earliest.max(bounds.low)
+							if $earliest > bounds.high {
+								return []
+							}
+						}
 						$slots = $slots.set(line, { first, last, previous: $previous, occupant, target: at(line).x }) ?? []
 						$previous = line
 					}
@@ -240,6 +290,98 @@ channel_slots = |tracks, pairs, { gap, ranges }| {
 		}
 	}
 	$slots
+}
+
+# The sparse sweep connects all turns spanning a common row, but
+# an intervening turn can hide two approaches on the same row.
+# Read the endpoints in column order, preserving that order on
+# a row. A shared run needs an exit before an entry somewhere.
+has_shared_row : List(Track) -> Bool
+has_shared_row = |tracks| {
+	var $rows = []
+	for t in tracks {
+		match t.motion {
+			Slide(u) => {
+				$rows = $rows.append(u.enter).append(u.exit)
+			}
+			_ => {}
+		}
+	}
+	order = RouteSort.by_value($rows)
+	for i in 1..<order.len() {
+		a = order.get(i - 1) ?? crash "missing endpoint"
+		b = order.get(i) ?? crash "missing endpoint"
+		if a % 2 == 1 and b % 2 == 0 and $rows.get(a) == $rows.get(b) {
+			return True
+		}
+	}
+	False
+}
+
+# Opposite slopes spanning a common strip cross once in either
+# order when all four rows differ. Keep each slope in order.
+# An entry on a shared row must turn before the exit starts.
+# These constraints suffice to avoid every shared row without
+# introducing any pair of crossings. A cycle needs a new path.
+mixed_order : List(Track), List(U64), F64 -> List(U64)
+mixed_order = |tracks, lines, gap| {
+	n = lines.len()
+	at = |i| tracks.get(lines.get(i) ?? crash "missing line") ?? crash "missing track"
+	turn = |i| match at(i).motion {
+		Slide(u) => u
+		_ => crash "only movable tracks"
+	}
+	var $low = at(0).low
+	var $high = at(0).high
+	var $rise = n
+	var $fall = n
+	var $links = []
+	for i in 0..<n {
+		t = at(i)
+		u = turn(i)
+		if u.left >= at(0).x or u.right <= at(n - 1).x or (i > 0 and at(i - 1).x >= t.x) {
+			return []
+		}
+		$low = $low.max(t.low)
+		$high = $high.min(t.high)
+		rising = u.enter < u.exit
+		prev = if (rising) $rise else $fall
+		if prev < n {
+			$links = $links.append({ from: prev, to: i })
+		}
+		if rising {
+			$rise = i
+		} else {
+			$fall = i
+		}
+	}
+	if $rise == n or $fall == n or $high <= $low {
+		return []
+	}
+	ends = lines.map_with_index(|_, i| turn(i).enter).concat(lines.map_with_index(|_, i| turn(i).exit))
+	ordered = RouteSort.by_value(ends)
+	var $change = False
+	for i in 1..<ordered.len() {
+		a = ordered.get(i - 1) ?? crash "missing endpoint"
+		b = ordered.get(i) ?? crash "missing endpoint"
+		distance = (ends.get(b) ?? crash "missing end") - (ends.get(a) ?? crash "missing start")
+		# Equal row positions sort with entries first. A second
+		# entry or exit on the same row is outside this model.
+		if distance < gap {
+			if distance != 0 or a >= n or b < n or turn(a).edge == turn(b - n).edge {
+				return []
+			}
+			$links = $links.append({ from: a, to: b - n })
+			$change = $change or a > b - n
+		}
+	}
+	if !$change {
+		return []
+	}
+	match EdgeIndex.topological_order(n, $links, EdgeIndex.build(n, $links, True)) {
+		Err(Cyclic) => []
+		Ok(order) => order.map(|i| lines.get(i) ?? crash "missing track")
+	}
 }
 
 # If both port orders agree and every turn crosses a common strip,
@@ -331,6 +473,42 @@ movement = |tracks, { obstacle_gap, approach }| {
 	{ walls, ranges }
 }
 
+# On a common strip the sweep links consecutive tracks, but
+# it can also report a pair before an intervening track opens.
+# For three tracks crossing one row, the nearer neighbor already
+# enforces the order. The outer pair cannot exchange on its own.
+adjacent_pairs : List(Track), List(RouteNeighbors.Pair) -> List(RouteNeighbors.Pair)
+adjacent_pairs = |tracks, pairs| {
+	if pairs.len() < 2 {
+		return pairs
+	}
+	n = tracks.len()
+	var $next = List.repeat(n, n)
+	var $branching = False
+	for { a, b } in pairs {
+		prior = $next.get(a) ?? crash "missing turn"
+		$branching = $branching or prior != n
+		$next = $next.set(a, prior.min(b)) ?? []
+	}
+	if !$branching {
+		return pairs
+	}
+	next = $next
+	at = |i| tracks.get(i) ?? crash "missing track"
+	pairs.keep_if(
+		|{ a, b }| {
+			i = next.get(a) ?? crash "missing neighbor"
+			if i == b {
+				return True
+			}
+			u = at(a)
+			v = at(b)
+			m = at(i)
+			m.low.max(u.low).max(v.low) >= m.high.min(u.high).min(v.high)
+		},
+	)
+}
+
 resolve : List(Track), { obstacle_gap : F64, edge_gap : F64 } -> List(F64)
 resolve = |tracks, { obstacle_gap, edge_gap }| {
 	n = tracks.len()
@@ -349,28 +527,32 @@ resolve = |tracks, { obstacle_gap, edge_gap }| {
 	# Discover exchanges on closed spans. A shared approach can
 	# connect turns that meet only at an endpoint. Ignore points
 	# during discovery, then include them when checking clearance.
-	# Prioritize removing double crossings. Asking the same solve
-	# to separate a blocked contact can cancel a feasible exchange.
 	candidates = RouteNeighbors.pairs(spans.keep_if(|s| s.high > s.low), { count: n, gap: 0 })
-	contacts = !candidates.any(|p| is_exchange({ a: at(p.a), b: at(p.b), gap: edge_gap, contacts: False }))
-	if contacts and !candidates.any(|p| is_exchange({ a: at(p.a), b: at(p.b), gap: edge_gap, contacts })) {
+	adjacent = adjacent_pairs(tracks, candidates)
+	mode = choose_exchange(tracks, adjacent, edge_gap)
+	if mode == None {
 		return []
 	}
 	{ walls, ranges } = movement(tracks, { obstacle_gap, approach })
-	var $slots = channel_slots(tracks, candidates, { gap: edge_gap, ranges })
-	var $changed = False
-	for { a, b } in candidates {
-		if is_exchange({ a: at(a), b: at(b), gap: edge_gap, contacts }) {
-			if can_reverse(tracks, ranges, { a, b, gap: edge_gap }) {
-				$changed = True
-				u = $slots.get(a) ?? crash "missing first slot"
-				v = $slots.get(b) ?? crash "missing second slot"
-				if u.first != v.first {
-					if u.first != u.last or v.first != v.last {
-						return []
+	var $slots = channel_slots(tracks, adjacent, { gap: edge_gap, ranges, mode })
+	if $slots.is_empty() {
+		return []
+	}
+	var $changed = mode != Double and $slots.any(|s| s.first != s.last)
+	if mode != Mixed {
+		for { a, b } in adjacent {
+			if exchange_kind(at(a), at(b), edge_gap) == mode {
+				if can_reverse(tracks, ranges, { a, b, gap: edge_gap }) {
+					$changed = True
+					u = $slots.get(a) ?? crash "missing first slot"
+					v = $slots.get(b) ?? crash "missing second slot"
+					if u.first != v.first {
+						if u.first != u.last or v.first != v.last {
+							return []
+						}
+						$slots = $slots.set(a, { first: a, last: b, previous: a, occupant: b, target: at(a).x }) ?? []
+						$slots = $slots.set(b, { first: a, last: b, previous: a, occupant: a, target: at(b).x }) ?? []
 					}
-					$slots = $slots.set(a, { first: a, last: b, previous: a, occupant: b, target: at(a).x }) ?? []
-					$slots = $slots.set(b, { first: a, last: b, previous: a, occupant: a, target: at(b).x }) ?? []
 				}
 			}
 		}
@@ -793,4 +975,53 @@ expect {
 	]
 	place = |row| RouteUncross.place(paths(30, 70, row), scene)
 	place(40) == paths(76, 70, 40) and place(10) == paths(76, 70, 10) and place(0) == paths(30, 70, 0) and place(5) == paths(30, 70, 5)
+}
+
+## The first turn exits where the third enters. A direct swap
+## would make the middle turn cross the third twice. The only
+## order preserving their order while separating the approaches
+## is middle, third, first. This needs at least 14 + 6 + 6 + 14
+## units between the left and right ports.
+expect {
+	p = Geom.point
+	scene = { nodes: [], positions: [], spacing: { edge_gap: 6, obstacle_gap: 8 } }
+	paths = |a, b, c, end| [
+		Polyline([p(12, 10), p(a, 10), p(a, 90), p(end, 90)]),
+		Polyline([p(12, 80), p(b, 80), p(b, 0), p(100, 0)]),
+		Polyline([p(12, 90), p(c, 90), p(c, 30), p(100, 30)]),
+	]
+	solve = |end| RouteUncross.place(paths(30, 36, 42, end), scene)
+	solve(100) == paths(42, 30, 36, 100)
+		and solve(52) == paths(38, 26, 32, 52)
+		and solve(51) == paths(30, 36, 42, 51)
+}
+
+## Reflect a strip in either axis. The insertion sweep may see
+## the outer turns first. Once the middle turn is present those
+## outer turns cannot exchange independently. Compare the order
+## of columns because more than one placement can have that order.
+expect {
+	scene = { nodes: [], positions: [], spacing: { edge_gap: 6, obstacle_gap: 8 } }
+	for mirror in [True, False] {
+		for flip in [True, False] {
+			along = |x| if (mirror) 100 - x else x
+			p = |x, y| Geom.point(along(x), if (flip) 80 - y else y)
+			turn = |x, a, b| Polyline([p(0, a), p(x, a), p(x, b), p(100, b)])
+			columns = |routes| RouteUncross.place(routes, scene).map(
+				|route| match route {
+					Polyline([_, a, _, _]) => along(a.x)
+					_ => crash "missing turn"
+				},
+			)
+			# The second and third approaches share row 20.
+			shared = columns([turn(30, 10, 70), turn(36, 60, 20), turn(42, 20, 80), turn(48, 0, 60)])
+			# The first two turns cross twice. The last is behind the
+			# third and cannot join them in one exchange.
+			repeated = columns([turn(30, 0, 60), turn(36, 10, 70), turn(42, 60, 0), turn(48, 20, 80)])
+			if RouteSort.by_value(shared) != [0, 2, 1, 3] or RouteSort.by_value(repeated) != [1, 0, 2, 3] {
+				crash "reflection changed the order of turns"
+			}
+		}
+	}
+	True
 }

@@ -608,6 +608,35 @@ check_uncross = |{ flags, extra, offset }| {
 	if Metrics.crossings(nested) != 2 or Metrics.crossings(expected) != 0 or RouteUncross.place(nested, space) != expected or RouteUncross.place(expected, space) != expected {
 		crash "the longer span belongs outside the shorter one"
 	}
+	# One rising turn exits on the entry row of the final falling
+	# turn. Each falling turn must precede the next to avoid crossing
+	# it twice. The first turn must therefore move behind all k of
+	# them. At width 14 + 6k + 14 the new columns are unique.
+	k = 2.U64 + (extra % 8).to_u64()
+	span = 6 * k.to_f64()
+	strip = |end, rotated| {
+		leg_at = |start, finish, x, right| {
+			ps = [point({ x: 12, y: start }), point({ x, y: start }), point({ x, y: finish }), point({ x: right, y: finish })]
+			Polyline(if (flags % 32 >= 16) ps.rev() else ps)
+		}
+		high = 3 * k.to_f64() * step
+		first = leg_at(-step, high, if (rotated) 26 + span else 30, end)
+		rest = List.repeat({}, k).map_with_index(
+			|_, i| {
+				row = i.to_f64() * step
+				x = (if (rotated) 26 else 36) + 6 * i.to_f64()
+				leg_at(high - (k - i - 1).to_f64() * step, row, x, 160)
+			},
+		)
+		paths = [first].concat(rest)
+		if (swap) paths.rev() else paths
+	}
+	narrow = { ..space, spacing: input.spacing }
+	blocked = strip(39 + span, False)
+	if RouteUncross.place(blocked, narrow) != blocked or RouteUncross.place(strip(40 + span, False), narrow) != strip(40 + span, True) {
+		crash "shared row violated the tight order for ${Str.inspect({ k, flags })}"
+	}
+
 	# A wall near an end of the outer leg can block the exchange
 	# without meeting the shorter span.
 	wall = { ..space, positions: [point({ x: track + 6, y: 0 })], nodes: [{ width: 4, height: 4 }] }
@@ -619,8 +648,9 @@ check_uncross = |{ flags, extra, offset }| {
 
 ## Reflect both axes, transpose the drawing and vary the edge order.
 expect {
-	for flags in 0.U8..<16 {
+	for flags in 0.U8..<32 {
 		check_uncross({ flags, extra: 80, offset: 0 })
+		check_uncross({ flags, extra: 87, offset: 0 })
 	}
 	True
 }

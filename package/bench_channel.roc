@@ -51,6 +51,9 @@ target = Star.suite([
 	uncross(Tied),
 	uncross(Tight),
 	uncross(Trapped),
+	triples(Free),
+	triples(Locked),
+	triples(Apart),
 	joint(Reversed),
 	joint(Ordered),
 	joint(Shuffled),
@@ -484,7 +487,7 @@ nested : Bool -> Target
 nested = |ordered| Bench.workload({
 	name: if (ordered) "nested ordered" else "nested reversed",
 	max_growth: Linear,
-	cases: [256.U64, 512, 1024, 2048, 4096, 8192],
+	cases: [256.U64, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536],
 	setup: |n| {
 		var $routes = List.with_capacity(2 * n)
 		for i in 0..<n {
@@ -580,5 +583,38 @@ walls = |shape| Bench.workload({
 			crash "missing bounding walls"
 		}
 		limits.after.len()
+	},
+})
+
+# The outer pair can exchange only if the middle turn goes first.
+# The blocked case leaves one unit too little space.
+triples : [Free, Locked, Apart] -> Target
+triples = |kind| Bench.workload({
+	name: match kind {
+		Free => "mixed turns shared"
+		Locked => "mixed turns blocked"
+		Apart => "mixed turns separate"
+	},
+	cases: [256.U64, 512, 1024, 2048, 4096, 8192],
+	max_growth: Linear,
+	setup: |n| {
+		var $routes = List.with_capacity(n * 3)
+		for i in 0..<n {
+			x = 160 * i.to_f64()
+			p = |a, b| Geom.point(x + a, b)
+			end = if (kind == Locked) 51.F64 else 52
+			bottom = if (kind == Apart) 88.F64 else 90
+			$routes = $routes.append(Polyline([p(12, 10), p(30, 10), p(30, 90), p(end, 90)]))
+				.append(Polyline([p(12, 80), p(36, 80), p(36, 0), p(100, 0)]))
+				.append(Polyline([p(12, bottom), p(42, bottom), p(42, 30), p(100, 30)]))
+		}
+		$routes
+	},
+	run: |routes| {
+		result = RouteUncross.place(routes, { nodes: [], positions: [], spacing: { edge_gap: 6, obstacle_gap: 8 } })
+		match result.get(0) {
+			Ok(Polyline([_, a, _, _])) => a.x
+			_ => crash "missing"
+		}
 	},
 })

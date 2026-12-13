@@ -561,6 +561,43 @@ only if there are no double crossing candidates. A blocked contact can
 otherwise prevent an independent exchange. This priority can leave
 contacts unresolved.
 
+#### When a third turn stands between two shared legs
+
+A sweep reports enough neighboring tracks to preserve order. It can
+report the two outer tracks before or after the middle track enters
+the sweep. Reflecting a drawing can change the reported pairs.
+For each track, record its nearest reported neighbor to the right.
+If that neighbor and both outer tracks cross a common interior
+row, the outer pair cannot swap independently. Exclude that pair
+from exchange selection and grouping. On a common strip this leaves
+exactly the consecutive pairs. Elsewhere the test can miss a
+blocking track. The final spacing check still uses all the walls
+and constraints.
+
+For a group with a common interior row and room to pass one another,
+read each turn from left to right. Retain the order within each slope.
+Turns with opposite slopes and four distinct rows must cross once in
+either order. On a shared row, the turn entering from the left must
+precede the turn exiting to the right. This is the same
+[channel constraint](#ordering-turns-across-an-open-channel) used
+when choosing the original tracks.
+
+Link successive turns of each slope. Sort the endpoints by row to
+add one more link per shared row. Require at most one entry and one
+exit on each row, and at least the requested gap between distinct
+rows. A topological order satisfies every link. A cycle rules out an
+order under these restrictions. Adding bends or changing the order
+within a slope can change that answer.
+
+For example, if A exits where C enters and B must stay before C,
+the order A, B, C must become B, C, A. Swapping A and C alone
+would reverse B and C. For a proposed order, advance the earliest
+available column by the required gap at each turn and apply its
+lower bound. If that column exceeds the upper bound, no later
+placement can help. Otherwise the full spacing solver still checks
+walls and neighboring tracks. Finding the order uses linear work
+and space after sorting the endpoints.
+
 ### Removing two crossings together
 
 [RouteUncross](package/RouteUncross.roc) handles a lens between two
