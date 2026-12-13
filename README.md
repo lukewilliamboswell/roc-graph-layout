@@ -4,6 +4,7 @@ Give a Roc program node sizes and connections. Get deterministic node
 centers, edge routes and drawing bounds for your renderer. Choose a layout
 for a hierarchy, directed flow, network, nested groups or spatial constraints.
 
+[Playground](https://lukewilliamboswell.github.io/roc-graph-layout/playground/) ·
 [Guide](https://lukewilliamboswell.github.io/roc-graph-layout/) ·
 [API reference](https://lukewilliamboswell.github.io/roc-graph-layout/docs/) ·
 [Releases](https://github.com/lukewilliamboswell/roc-graph-layout/releases)
@@ -44,9 +45,10 @@ the repository root to regenerate this drawing. See the
 [complete example](examples/build_pipeline/main.roc) or
 [browse the gallery](examples/README.md).
 
-[Build the playground](playground/README.md) to edit nine examples and
-review hundreds of generated routes. Each graph has a seed you can share
-to reproduce the layout.
+Edit a graph in the [playground](https://lukewilliamboswell.github.io/roc-graph-layout/playground/)
+or [review generated routes](https://lukewilliamboswell.github.io/roc-graph-layout/playground/#routing/v1/1).
+Share a flagged seed to reproduce the drawing. You can also
+[build a standalone copy](playground/README.md).
 
 ## Development
 

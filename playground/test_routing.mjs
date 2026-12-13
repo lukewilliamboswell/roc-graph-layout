@@ -1,24 +1,30 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { readFile, readdir } from 'node:fs/promises';
 import { createServer } from 'node:http';
+import { createRequire } from 'node:module';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? 'playwright-core');
+const { chromium } = process.env.PLAYWRIGHT_MODULE
+  ? await import(process.env.PLAYWRIGHT_MODULE)
+  : createRequire(new URL('../examples/node_editor/package.json', import.meta.url))('playwright-core');
+const siteRoot = process.env.PLAYGROUND_SITE_ROOT ?? fileURLToPath(new URL('./site/', import.meta.url));
+const versions = await readdir(join(siteRoot, 'playground', 'assets'));
+assert.equal(versions.length, 1, 'Expected one build of the hosted playground');
 const server = createServer(async (req, res) => {
   const path = req.url.split('?')[0].replace(/\/$/, '/index.html');
-  if (!/^\/roc-graph-layout\/playground\/(index\.html|assets\/[\w-]+\/[\w-]+\.(mjs|wasm))$/.test(path)) {
+  if (path !== '/roc-graph-layout/index.html' &&
+      !/^\/roc-graph-layout\/_roc-docs\/fonts\/[\w-]+\.ttf$/.test(path) &&
+      !/^\/roc-graph-layout\/playground\/(index\.html|assets\/[\w-]+\/[\w-]+\.(mjs|wasm))$/.test(path)) {
     res.writeHead(404);
     res.end();
     return;
   }
   try {
-    const data = await readFile(
-      new URL('./site/' + path.slice('/roc-graph-layout/'.length), import.meta.url),
-    );
-    const type = path.endsWith('.wasm')
-      ? 'application/wasm'
-      : path.endsWith('.mjs')
-        ? 'text/javascript'
-        : 'text/html';
+    const data = await readFile(join(siteRoot, path.slice('/roc-graph-layout/'.length)));
+    const type = { wasm: 'application/wasm', mjs: 'text/javascript', ttf: 'font/ttf', html: 'text/html' }[
+      path.split('.').at(-1)
+    ];
     res.writeHead(200, { 'content-type': type });
     res.end(data);
   } catch {
@@ -61,7 +67,18 @@ try {
       }
     };
     const drawing = () => page.locator('#output').textContent();
-    await page.goto(grid);
+    if (base === site && process.env.PLAYGROUND_SITE_ROOT) {
+      const guide = new URL('../', site).href;
+      await page.goto(guide);
+      await page.getByRole('link', { name: 'Open the playground', exact: true }).click();
+      await page.waitForSelector('#graph');
+      assert.equal(page.url(), site + 'index.html');
+      await page.goto(guide);
+      await page.getByRole('link', { name: 'Review routing', exact: true }).click();
+      await page.waitForURL(site + 'index.html#routing/v1/1');
+    } else {
+      await page.goto(grid);
+    }
     await finished(256);
     assert.equal(await page.locator('.mini svg').count(), 256);
     assert.equal(
@@ -84,14 +101,14 @@ try {
     );
     for (const [i, card] of batch.entries()) assert.equal(card.seed, '#case/v1/' + (i + 1));
     // Allow improvements without updating a screenshot or blessing new totals.
-    for (const [key, limit] of Object.entries({ crossings: 48, shared: 0, bends: 6721 })) {
+    for (const [key, limit] of Object.entries({ crossings: 46, shared: 0, bends: 6721 })) {
       const total = batch.reduce((sum, card) => sum + card[key], 0);
       console.log('Routing v1 seeds 1–512', key, total);
       assert.ok(total <= limit, key + ' exceeded ' + limit + ' across seeds 1–512');
     }
     // The same totals can spread across more drawings. Check what a reviewer sees.
     const matches = {};
-    const limits = { blocked: 0, cross: 25, shared: 0, tight: 156, risk: 167 };
+    const limits = { blocked: 0, cross: 24, shared: 0, tight: 156, risk: 167 };
     for (const [filter, limit] of Object.entries(limits)) {
       await page.selectOption('#filter', filter);
       matches[filter] = await page
@@ -145,6 +162,9 @@ try {
       [185, 12],
       [206, 12],
       [223, 12],
+      [417, 16],
+      [2137, 20],
+      [4075, 26],
     ]) {
       await page.goto(base + '#case/v1/' + seed);
       await page.waitForFunction(
@@ -284,6 +304,35 @@ try {
         key,
       );
       assert.equal(await page.innerText('#error'), '');
+      const source = new URL(await page.locator('#source').getAttribute('href'));
+      assert.ok(source.pathname.startsWith('/lukewilliamboswell/roc-graph-layout/tree/main/examples/'));
+      if (key === 'Pipeline') {
+        await page.click('#edit summary');
+        const draft = page.locator('#draft');
+        const original = await draft.inputValue();
+        const before = await drawing();
+        const graph = JSON.parse(original);
+        graph.edges.push({ from: 0, to: graph.nodes.length });
+        await draft.fill(JSON.stringify(graph));
+        await page.click('#apply');
+        assert.match(await page.innerText('#problem'), /valid node indices/);
+        assert.equal(await drawing(), before);
+        graph.edges.pop();
+        graph.labels[0] = 'Edited';
+        await draft.fill(JSON.stringify(graph));
+        await page.click('#apply');
+        await page.locator('#graph').getByText('Edited', { exact: true }).waitFor();
+        assert.equal(await page.innerText('#problem'), '');
+        await page.click('a[data-key="Org"]');
+        await page.waitForSelector('a[data-key="Org"][aria-current]');
+        await page.click('a[data-key="Pipeline"]');
+        await page.locator('#graph').getByText('Edited', { exact: true }).waitFor();
+        assert.equal(await draft.inputValue(), JSON.stringify(graph));
+        await page.click('#reset');
+        await page.locator('#graph').getByText('fetch', { exact: true }).waitFor();
+        assert.equal(await draft.inputValue(), original);
+        assert.equal(await drawing(), before);
+      }
     }
     await page.goto(base + '#Org/Compound');
     await page.waitForFunction(

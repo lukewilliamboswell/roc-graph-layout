@@ -120,6 +120,8 @@ content_type = |file_name|
 		"text/javascript; charset=utf-8"
 	} else if file_name.ends_with(".wasm") {
 		"application/wasm"
+	} else if file_name.ends_with(".ttf") {
+		"font/ttf"
 	} else if file_name.ends_with(".svg") {
 		"image/svg+xml"
 	} else if file_name.ends_with(".png") {
@@ -132,6 +134,7 @@ content_type = |file_name|
 
 expect content_type("runtime.mjs") == "text/javascript; charset=utf-8"
 expect content_type("app.wasm") == "application/wasm"
+expect content_type("Inter-Regular.ttf") == "font/ttf"
 expect Preview.route("/roc-graph-layout/playground/") == File(["playground", "index.html"])
 expect Preview.route("/") == Redirect("/roc-graph-layout/")
 expect Preview.route("/roc-graph-layout") == Redirect("/roc-graph-layout/")

@@ -69,7 +69,7 @@ const info = [
   ['Stress', 'transit_network', 'Compare exact distances with a smaller sample of stations.'],
 ];
 const keys = Object.keys(presets),
-  root = 'https://github.com/lukewilliamboswell/roc-graph-layout/tree/roc-star-migration/examples/';
+  root = 'https://github.com/lukewilliamboswell/roc-graph-layout/tree/main/examples/';
 const gallery = __GALLERY__;
 const states = {};
 let key,

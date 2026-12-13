@@ -8,7 +8,7 @@
 #     blueprint update       # refresh Blueprint.lock
 #
 # The release named below provides `roc-stable` for the build scripts
-# and Mermaid corpus inspector. The packages, examples, site and
+# and the playground. The packages, examples, API references and
 # benchmarks use the latest nightly supplied as `roc` on PATH.
 app [config] { pf: platform "https://github.com/lukewilliamboswell/roc-blueprint/releases/download/0.15.0/5giAmGTfXJEHeG1gewGLv1fCGsF8cWowLJLkk7qij9di.tar.zst" }
 
@@ -36,7 +36,7 @@ config = [
 				"https://github.com/roc-lang/basic-cli/releases/download/0.28.1/7brgwR8YUqfeGrkdfF1V4GPPN7DnP7ftqub9KcrTEZtr.tar.zst",
 			]),
 			# Programs the scripts start, beside the package compiler `roc`.
-			Expect(["chmod", "curl", "gh", "git", "node", "python3", "roc", "shasum", "tar", "test", "touch", "uname", "unzip", "zip", "zstd"]),
+			Expect(["bash", "chmod", "curl", "gh", "git", "jq", "node", "python3", "roc", "sh", "shasum", "tar", "test", "touch", "uname", "unzip", "zip", "zstd"]),
 		],
 	),
 	# The node editor's browser tests, beside the dev tools: Node.js installs
@@ -60,7 +60,7 @@ config = [
 	Task("test-bundle", [Use("dev"), Run(["scripts/test_bundle.roc"])]),
 	Task("package-docs", [Use("dev"), Run(["scripts/package_docs.roc"])]),
 	Task("release-notes", [Use("dev"), Run(["scripts/release_notes.roc"])]),
-	# The guides and API reference, into SITE_OUTPUT or dist/site.
+	# The guides, playground and API reference, into SITE_OUTPUT or dist/site.
 	Task("site", [Use("dev"), Run(["scripts/site.roc"])]),
 	Task("serve", [Use("dev"), Run(["scripts/serve.roc"])]),
 	# Native optimized benchmarks: `-- smoke`, `-- scale` or

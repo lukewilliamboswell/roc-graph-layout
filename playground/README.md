@@ -1,5 +1,8 @@
 # Layout playground
 
+[Open the playground](https://lukewilliamboswell.github.io/roc-graph-layout/playground/)
+or [review generated routes](https://lukewilliamboswell.github.io/roc-graph-layout/playground/#routing/v1/1).
+
 Explore nine editable graphs and seven diagrams from the [examples](../examples).
 The browser runs [the layout engine](demo/main.roc) against the local package
 through roc-signals 0.10.1. Edit [presets.json](presets.json) to change the
@@ -24,7 +27,15 @@ Their seeds drive the fuzzer independently of the browser generator.
 
 ## Build the playground
 
-Use Roc 0.1.0 and Python 3.8 or later. From the repository root, run
+Run `blueprint run site` from the repository root to build the guides,
+playground and API references together. Use `blueprint run serve` for
+a local preview. The site build uses Roc 0.1.0 for the playground's
+startup frame and WebAssembly module and nightly for the API references.
+The startup frame requires a native roc-signals runner. Use x86-64 Linux
+or macOS for this build.
+
+To build just the playground, put Roc 0.1.0 on your path as `roc`.
+From the repository root, run
 
 ```sh
 cd playground
@@ -35,16 +46,23 @@ python3 pack.py
 Open `dist/index.html` directly for a self-contained copy. To preview the
 hosted version, run `python3 -m http.server 8000 --directory site` from
 `playground/` and visit [the local playground](http://localhost:8000/playground/).
-For GitHub Pages, copy `site/playground/` with its assets into the site root.
-Relative URLs keep the app working under the project path.
 
 Rebuild the engine after changing Roc code. For changes to the interface,
 presets or example SVGs, rerun only `python3 pack.py`.
 
 ## Check seed replay
 
-With Playwright and Chromium installed, run `node playground/test_routing.mjs`
-from the repository root. The test checks standalone and hosted copies,
+After `blueprint run site`, run the same browser checks as Pages from the
+repository root. They use the node editor's locked Playwright version.
+
+```sh
+(cd examples/node_editor && npm ci && npx playwright install chromium)
+PLAYGROUND_SITE_ROOT=dist/site node playground/test_routing.mjs
+```
+
+Omit `PLAYGROUND_SITE_ROOT` to check a playground-only build. The full
+site check follows both links from the guide. Both runs check graph
+editing and validation in the standalone and hosted copies,
 navigation during rendering, flags, seed wraparound, graph replay at
 different window sizes, and all 16 examples. It prints the crossing,
 shared track and bend totals for seeds 1–512 and fails if any total
@@ -60,32 +78,3 @@ Individual cases also check for arrowhead clearance, shared segments,
 ambiguous junctions and nearly coincident turns. Seeds 83 and 107 allow
 crossings inside both segments. A route that ends or turns on another
 line still fails.
-
-## Legacy app
-
-[app.roc](app.roc) targets roc-signals 0.2.0-rc3 and has a separate
-[layout adapter](LayoutDemo.roc) and [browser test](test_site.mjs).
-The commands above build the current playground.
-
-From the repository root, use a Roc compiler that supports the platform
-in [app.roc](app.roc). The native commands below target x86-64 Linux.
-
-```sh
-roc check playground/app.roc
-roc test playground/app.roc --opt=interpreter
-roc build playground/app.roc --target=x64musl --opt=size --output=playground-native
-./playground-native playground/specs/initial.scm
-./playground-native playground/specs/edits.scm
-```
-
-For the browser, build with `--opt=size` and verify that the browser can
-load the module. A dev build can fail Wasm validation.
-
-```sh
-roc build playground/app.roc --opt=size --output=playground.wasm
-```
-
-[The mount page](playground.html) needs the matching
-`signals.mjs`, `wasm_memory_views.mjs` and `controlled_input_policy.mjs`
-from the roc-signals examples archive. See the [browser test](test_site.mjs)
-for the expected interactions.

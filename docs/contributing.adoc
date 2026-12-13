@@ -3,8 +3,8 @@
 
 Install the https://github.com/lukewilliamboswell/roc-blueprint/releases[Blueprint release]
 named in `Blueprint.roc`. Put the latest Roc nightly on your path as `roc`.
-Blueprint supplies Roc 0.1.0 as `roc-stable` for the build scripts and
-Mermaid corpus inspector. Run the commands below from the repository
+Blueprint supplies Roc 0.1.0 as `roc-stable` for the build scripts,
+Mermaid corpus inspector and playground. Run the commands below from the repository
 root. The example checks regenerate the example drawings, so save any
 edits to those files first.
 
@@ -51,6 +51,10 @@ the changed drawings. If the changes are intentional, run
 before committing.
 
 == Check routing quality
+
+Open the https://lukewilliamboswell.github.io/roc-graph-layout/playground/#routing/v1/1[routing stress test].
+Flag drawings and choose *Copy flags* to share reproducible seeds. Include
+the commit and any changes to the graph or settings.
 
 Run `roc test package/fuzz_route_quality.roc --opt=dev` for small drawings
 with known solutions. The tests check whether routes cross, share a track,
@@ -122,6 +126,7 @@ and the
 https://gist.github.com/lukewilliamboswell/d233264c1285f907d3442e5a923a9888[writing guide].
 
 `blueprint run site` replaces `dist/site` by default. Inspect the HTML,
-Markdown, PDF and both API references. Use `blueprint run serve` for a
-local preview. Check that chapter links work in each format and that code
-blocks and tables fit on the page.
+Markdown, PDF, playground and both API references. Use `blueprint run serve`
+for a local preview. Follow the playground link from the home page, edit a
+graph and open a routing seed. Check that chapter links work in each
+format and that code blocks and tables fit on the page.

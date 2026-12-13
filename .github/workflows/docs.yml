@@ -51,13 +51,26 @@ jobs:
           python3 scripts/admit_release_sources.py seed --raw-dir "$raw" --source font --source basic-cli --source legacy-http
           echo "GRAPH_RELEASE_SOURCES_DIR=$raw" >> "$GITHUB_ENV"
 
-      - name: Build the guides and the API reference of each release
+      - name: Build the guides, playground and API reference of each release
         env:
           GH_TOKEN: ${{ github.token }}
           FETCH_RELEASE_DOCS: "1"
           SITE_VERSION: main
           SITE_OUTPUT: dist/site
         run: blueprint run site
+
+      # Exercise the actual Pages tree under the repository's URL prefix
+      # before giving it to the deploy job. Reuse the editor's browser lock.
+      - name: Install the locked browser test tools
+        working-directory: examples/node_editor
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+
+      - name: Check playground navigation, graph editing and routing
+        env:
+          PLAYGROUND_SITE_ROOT: dist/site
+        run: node playground/test_routing.mjs
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0

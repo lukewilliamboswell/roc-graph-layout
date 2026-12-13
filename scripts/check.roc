@@ -23,13 +23,13 @@ import src/Site
 ##
 ##     blueprint run check
 ##
-## Every Roc build and test uses `--opt=dev`, and benchmarks and fuzz targets
-## get smoke runs that only show they still work.
+## The native checks use `--opt=dev`. The playground uses the production
+## Wasm build. Benchmarks and fuzz targets get smoke runs.
 ##
 ## Two compilers take part. `roc-stable`, pinned by Blueprint.roc, runs this
-## script and checks the other scripts, including the Mermaid corpus
-## inspector. The packages, examples, site, benchmarks and release artifacts
-## use the `roc` on PATH, which is meant to be the latest nightly.
+## script, checks the other scripts and builds the playground. The packages,
+## examples, API references, benchmarks and release artifacts use the latest
+## nightly on PATH.
 main! = |args| {
 	if args.map(OsStr.display) == ["policy"] {
 		return check_policy!()

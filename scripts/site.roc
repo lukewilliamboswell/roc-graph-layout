@@ -8,7 +8,7 @@ import cli.Path
 import src/Script
 import src/Site
 
-## Build the documentation site: the guides and the API reference.
+## Build the guides, interactive playground and versioned API references.
 ##
 ##     blueprint run site
 ##     SITE_VERSION=0.2.0 FETCH_RELEASE_DOCS=1 blueprint run site

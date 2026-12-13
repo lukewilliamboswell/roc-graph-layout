@@ -10,6 +10,11 @@
 Use roc-graph-layout to place sized nodes and route edges in your own
 renderer. The separate Mermaid package turns diagram text into SVG.
 
+ifdef::backend-html5[]
+link:playground/index.html[Open the playground] to edit a graph and compare layouts.
+link:playground/index.html#routing/v1/1[Review routing] on 256 generated graphs at a time.
+endif::[]
+
 * xref:overview.adoc#graph-geometry[Draw a build pipeline] and read its coordinates.
 * xref:choosing-a-layout.adoc#choosing-a-layout[Choose a layout] for your data.
 * xref:overview.adoc#draw-mermaid-text[Draw a Mermaid diagram] and adjust its appearance.
