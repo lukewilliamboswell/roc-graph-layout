@@ -869,15 +869,19 @@ LayeredInternals :: {}.{
 							end - start == hard.len() + 1
 						},
 					)
-					indices = if one_tree {
-						forest.first
+					if one_tree {
+						forest.first.map(|i| { pos: i * stride + preferred.len(), seen: 0.U64 })
 					} else {
-						LayeredPlace.positions(node_count, [order]).pos
+						var $initial = List.repeat({ pos: 0.U64, seen: 0.U64 }, node_count)
+						for i in 0..<order.len() {
+							v = order.get(i) ?? crash "missing vertex"
+							$initial = $initial.set(v, { pos: i * stride + preferred.len(), seen: 0.U64 }) ?? []
+						}
+						$initial
 					}
-					indices.map(|i| i * stride + preferred.len())
 				}
 			}
-			Err(Cyclic) => List.repeat(preferred.len(), node_count)
+			Err(Cyclic) => List.repeat({ pos: preferred.len(), seen: 0.U64 }, node_count)
 		}
 		# Every accepted rule points to an equal or larger position.
 		# A conflict needs a return path within the two positions.
@@ -888,7 +892,7 @@ LayeredInternals :: {}.{
 		var $incoming_heads = List.repeat(0.U64, node_count)
 		var $links = List.with_capacity(rules.len())
 		var $accepted = List.with_capacity(rules.len())
-		var $seen = List.repeat(0.U64, node_count)
+
 		# One bit per sampled meeting point. For each vertex, upstream
 		# records samples that reach it and downstream records samples
 		# it reaches. Only accepted rules propagate these facts.
@@ -907,62 +911,72 @@ LayeredInternals :: {}.{
 			var $meeting = node_count
 			var $blocked = False
 			if $index > hard.len() {
-				from = $positions.get(target) ?? crash "precedence start"
-				to = $positions.get(source) ?? crash "precedence end"
+				from = ($positions.get(target) ?? crash "missing vertex").pos
+				to = ($positions.get(source) ?? crash "missing vertex").pos
 				# Check the two endpoints once. Any other hard edge is
 				# already covered by the two adjacency lists below.
 				start = forest.first.get(source) ?? crash "precedence end"
 				end = forest.end.get(source) ?? crash "precedence end"
 				goal = forest.first.get(target) ?? crash "precedence start"
 				$blocked = (start <= goal and goal < end) or ($downstream.get(source) ?? 0.U64).bitwise_and($upstream.get(target) ?? 0) != 0
-				if !$blocked and to <= from {
+				if !$blocked and to <= from and ($outgoing_heads.get(source) ?? 0) == 0 {
+					# A sink has no return path and can move alone.
+					$positions = $positions.set(source, { pos: from + 1, seen: 0 }) ?? []
+				} else if !$blocked and to <= from {
 					# A node enters at most one queue. The two marks for
 					# each rule keep old visits distinct without a reset.
 					front = 2 * $index
 					back = front + 1
 					$queue = $queue.set(0, source) ?? []
 					$queue = $queue.set(node_count - 1, target) ?? []
-					$seen = $seen.set(source, front) ?? []
-					$seen = $seen.set(target, back) ?? []
+					$positions = $positions.set(source, { pos: to, seen: front }) ?? []
+					$positions = $positions.set(target, { pos: from, seen: back }) ?? []
 					var $left = 1.U64
 					var $right = node_count - 1
-					var $count = 0.U64
-					while !$blocked and $count < $left and $count < node_count - $right {
-						v = $queue.get($count) ?? crash "precedence queue"
-						u = $queue.get(node_count - 1 - $count) ?? crash "precedence queue"
-						$count = $count + 1
+					var $forward_count = 0.U64
+					# Take two forward steps per reverse step. The new
+					# endpoint often has few successors, while the previous
+					# one has accumulated a long run of predecessors.
+					var $reverse_count = 0.U64
+					while !$blocked and $forward_count < $left and $reverse_count < node_count - $right {
+						v = $queue.get($forward_count) ?? crash "precedence queue"
+						u = $queue.get(node_count - 1 - $reverse_count) ?? crash "precedence queue"
+						$forward_count = $forward_count + 1
 						var $next = $outgoing_heads.get(v) ?? 0
 						while !$blocked and $next != 0 {
 							w = ($links.get($next - 1) ?? crash "precedence link").after
 							$next = ($links.get($next - 1) ?? crash "precedence link").outgoing
-							mark = $seen.get(w) ?? 0
+							entry = $positions.get(w) ?? crash "missing vertex"
+							mark = entry.seen
 							if mark == back {
 								$blocked = True
-								if $count > 256 + 32 * $sample and $sample < 64 {
+								if $forward_count > 256 + 32 * $sample and $sample < 64 {
 									$meeting = w
 								}
-							} else if mark != front and ($positions.get(w) ?? 0) <= from {
-								$seen = $seen.set(w, front) ?? []
+							} else if mark != front and entry.pos <= from {
+								$positions = $positions.set(w, { ..entry, seen: front }) ?? []
 								$queue = $queue.set($left, w) ?? []
 								$left = $left + 1
 							}
 						}
-						$next = if $count == $left {
+						$next = if $forward_count == $left or $forward_count % 2 != 0 {
 							0
 						} else {
+							$reverse_count = $reverse_count + 1
 							$incoming_heads.get(u) ?? 0
 						}
 						while !$blocked and $next != 0 {
 							w = ($links.get($next - 1) ?? crash "precedence link").before
 							$next = ($links.get($next - 1) ?? crash "precedence link").incoming
-							mark = $seen.get(w) ?? 0
+							entry = $positions.get(w) ?? crash "missing vertex"
+							mark = entry.seen
 							if mark == front {
 								$blocked = True
-								if $count > 256 + 32 * $sample and $sample < 64 {
+								if $forward_count > 256 + 32 * $sample and $sample < 64 {
 									$meeting = w
 								}
-							} else if mark != back and ($positions.get(w) ?? 0) >= to {
-								$seen = $seen.set(w, back) ?? []
+							} else if mark != back and entry.pos >= to {
+								$positions = $positions.set(w, { ..entry, seen: back }) ?? []
 								$right = $right - 1
 								$queue = $queue.set($right, w) ?? []
 							}
@@ -972,7 +986,7 @@ LayeredInternals :: {}.{
 						# Unvisited successors already lie strictly past
 						# `from`, so moving to `from + 1` preserves order.
 						# Unvisited predecessors lie strictly below `to`.
-						forward = $count == $left
+						forward = $forward_count == $left
 						first = if forward {
 							0
 						} else {
@@ -983,9 +997,12 @@ LayeredInternals :: {}.{
 						} else {
 							to - 1
 						}
-						for i in first..<(first + $count) {
+						length = if forward {
+							$forward_count
+						} else $reverse_count
+						for i in first..<(first + length) {
 							w = $queue.get(i) ?? crash "precedence queue"
-							$positions = $positions.set(w, pos) ?? []
+							$positions = $positions.set(w, { pos, seen: 0 }) ?? []
 						}
 					}
 				}
@@ -1033,11 +1050,43 @@ LayeredInternals :: {}.{
 				incoming = $incoming_heads.get(source) ?? 0
 				out_head = $outgoing_heads.get(target) ?? 0
 				first = $incoming_heads.get(target) ?? 0
-				# A simple path never names this start vertex again. If it
-				# was a sink, all paths through it now continue to source.
-				# Redirect its incoming links after propagating sample bits.
-				# Cap the splice so a large fan-in cannot move at every step.
-				var $bypass = path and out_head == 0 and $index > hard.len()
+				# A simple path never names this start vertex again. Leave
+				# its rule in the result but bypass it in future searches
+				# when redirecting a bounded number of links suffices.
+				finished = path and $index > hard.len()
+				var $replaced = False
+				# With one parent, redirect that parent's link to the new
+				# endpoint and give it all the former children as well.
+				if finished and out_head != 0 and first != 0 {
+					parent = $links.get(first - 1) ?? crash "missing parent"
+					if parent.incoming == 0 and parent.before != target {
+						var $cursor = out_head
+						var $count = 0.U64
+						while $count < 5 and $cursor != 0 {
+							$cursor = ($links.get($cursor - 1) ?? crash "missing rule").outgoing
+							$count = $count + 1
+						}
+						if $cursor == 0 {
+							$replaced = True
+							other = $outgoing_heads.get(parent.before) ?? 0
+							$links = $links.set(first - 1, { ..parent, after: source, incoming }) ?? []
+							$cursor = out_head
+							while $cursor != 0 {
+								link = $links.get($cursor - 1) ?? crash "missing rule"
+								tail = if link.outgoing == 0 {
+									other
+								} else link.outgoing
+								$links = $links.set($cursor - 1, { ..link, before: parent.before, outgoing: tail }) ?? []
+								$cursor = link.outgoing
+							}
+							$incoming_heads = $incoming_heads.set(source, first) ?? []
+							$outgoing_heads = $outgoing_heads.set(parent.before, out_head) ?? []
+						}
+					}
+				}
+				# For a former sink, redirect all parents to the sole
+				# successor instead. Both splices follow mask propagation.
+				var $bypass = finished and out_head == 0
 				var $cursor = first
 				if $bypass {
 					var $count = 0.U64
@@ -1060,7 +1109,7 @@ LayeredInternals :: {}.{
 					if first != 0 {
 						$incoming_heads = $incoming_heads.set(source, first) ?? []
 					}
-				} else {
+				} else if !$replaced {
 					$links = $links.append({ before: target, after: source, outgoing: out_head, incoming })
 					$outgoing_heads = $outgoing_heads.set(target, $links.len()) ?? []
 					$incoming_heads = $incoming_heads.set(source, $links.len()) ?? []
@@ -4681,6 +4730,15 @@ expect {
 	hard = [{ before: 0, after: 1 }, { before: 2, after: 3 }, { before: 2, after: 1 }, { before: 4, after: 5 }]
 	prefs = [{ before: 0, after: 2 }, { before: 1, after: 2 }]
 	LayeredInternals.compatible_precedences(6, hard, prefs) == hard.append({ before: 0, after: 2 })
+}
+
+## After 1 → 2, the only parent of 1 must reach both the new
+## successor and the former children. The old 0 → 1 → 130 route
+## plus the accepted 130 → 6 blocks the last preference.
+expect {
+	hard = LayeredInternals.indices_up_to(65).map(|i| { before: 2 * i, after: 2 * i + 1 }).concat([{ before: 1, after: 130 }, { before: 1, after: 131 }, { before: 130, after: 2 }])
+	path = [{ before: 1, after: 2 }, { before: 2, after: 130 }, { before: 130, after: 6 }, { before: 6, after: 0 }]
+	LayeredInternals.compatible_precedences(132, hard, path) == hard.concat([{ before: 1, after: 2 }, { before: 130, after: 6 }])
 }
 
 ## After accepting 1 → 2, the first pair reaches the second through
