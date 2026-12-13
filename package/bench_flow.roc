@@ -77,6 +77,8 @@ target = Star.suite(
 		["bands", "opposing", "asymmetric", "separate", "staggered", "reversed", "shuffle branches", "shuffle bands", "shuffle opposing", "shuffle separate", "shuffle staggered"].map(mixed_lanes),
 	).concat(
 		["cycle", "interleaved", "acyclic"].map(tied_lanes),
+	).concat(
+		["equal", "asymmetric", "many", "separate"].map(varied_lanes),
 	).concat(["ordered", "reverse", "ties", "equal", "mixed"].map(port_positions)).append(
 		Bench.workload({
 			name: "place and route independent copies",
@@ -417,6 +419,44 @@ mixed_lanes = |kind| Bench.workload({
 	run: |segs| match LayeredFlowRoute.lane_dependencies(segs, 0.2, 4, LayeredFlowRandom.from_seed(1)) {
 		Some(done) => done.gap.deps.len()
 		None => crash "mixed port benchmark fell back to pair scoring"
+	},
+})
+
+# More than six signed combinations of port counts no longer fit
+# in the small score table. Keep the end order and vary the counts.
+varied_lanes : Str -> Target
+varied_lanes = |kind| Bench.workload({
+	name: "lane dependencies varied ${kind}",
+	max_growth: Linear,
+	cases: [512.U64, 1024, 2048, 4096, 8192, 16384],
+	setup: |n| LayeredFlowRoute.upto(n).map(
+		|i| {
+			x = 157 * i % n
+			p = 1 + x % 5
+			q = match kind {
+				"equal" => p
+				"many" => 1 + (x // 5) % 11
+				_ => 1 + (x // 5) % 5
+			}
+			low = LayeredFlowRoute.upto(p).map(|k| (16 * x + k).to_f64())
+			high = LayeredFlowRoute.upto(q).map(|k| (32 * n + 16 * x - k).to_f64()).rev()
+			rising = if kind == "separate" {
+				x >= n // 2
+			} else {
+				x % 2 == 1
+			}
+			LayeredFlowRoute.with_extent(
+				if rising {
+					{ ..LayeredFlowRoute.no_segment, incoming: high, outgoing: low }
+				} else {
+					{ ..LayeredFlowRoute.no_segment, incoming: low, outgoing: high }
+				},
+			)
+		},
+	),
+	run: |segs| match LayeredFlowRoute.lane_dependencies(segs, 0.2, 4, LayeredFlowRandom.from_seed(1)) {
+		Some(done) => done.gap.deps.len()
+		None => crash "varied port benchmark fell back to pair scoring"
 	},
 })
 
