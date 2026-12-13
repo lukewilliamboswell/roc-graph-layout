@@ -77,6 +77,10 @@ target = Star.suite([
 	span_grid("first", [256, 512, 1024, 2048, 4096]),
 	span_grid("row", [256, 512, 1024, 2048, 4096]),
 	span_grid("mixed", [256, 512, 1024, 2048, 4096]),
+	paired_grid("contiguous", "first"),
+	paired_grid("interleaved", "first"),
+	paired_grid("contiguous", "mixed"),
+	paired_grid("interleaved", "mixed"),
 	weighted_rank("grid corner", "tenths"),
 	rank("dag", large),
 	weighted_rank("dag", "tenths"),
@@ -400,6 +404,28 @@ grid_input = |kind, n| {
 	)
 	{ g, spans }
 }
+
+# Keep the edge order and spans of two disconnected grids fixed.
+# Only the distance between neighbouring node indices changes.
+paired_grid : Str, Str -> Target
+paired_grid = |numbering, kind| Bench.workload({
+	name: "rank grid pair ${numbering} ${kind} span",
+	max_growth: Linear,
+	cases: [512, 1024, 2048, 4096, 8192],
+	setup: |n| {
+		{ g, spans } = grid_input(kind, n // 2)
+		index = |v, copy| match numbering {
+			"contiguous" => v + copy * g.count
+			"interleaved" => v * 2 + copy
+			_ => crash "unknown grid pair numbering"
+		}
+		edges = [0.U64, 1].join_map(
+			|copy| g.edges.map(|e| { from: index(e.from, copy), to: index(e.to, copy) }),
+		)
+		{ count: 2 * g.count, edges, spans: spans.concat(spans) }
+	},
+	run: |s| LayeredRank.rank(s.count, s.edges, [], s.spans).last() ?? 0,
+})
 
 # Check the entire ranking outside the timed region. The bottom-right
 # rank alone can stay unchanged even when thousands of other ranks move.

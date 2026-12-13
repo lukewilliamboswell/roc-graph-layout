@@ -931,9 +931,11 @@ LayeredRank :: {}.{
 		{ negative: $value < 0, words: $words }
 	}
 
-	# Try the cyclic order up, right, down, left at each vertex. An
-	# adjacent index is horizontal and a larger jump is vertical. This
-	# includes rectangular meshes with holes, in either edge direction.
+	# Try the cyclic order right, down, left, up at each vertex.
+	# Among larger neighbours the nearer index lies to the right,
+	# and among smaller neighbours it lies to the left. This accepts
+	# row-major meshes even when other components interleave their
+	# indices. A lone neighbour can use either slot in its pair.
 	# Each directed half-edge leads to the next around its face.
 	Dual : { edges : List({ from : U64, to : U64 }), nodes : List(Branch) }
 
@@ -963,14 +965,33 @@ LayeredRank :: {}.{
 			e = edges.get(i) ?? crash "mesh edge"
 			low = e.from.min(e.to)
 			high = e.from.max(e.to)
-			horizontal = high - low == 1
-			a = 4 * low + (if (horizontal) 1 else 2)
-			b = 4 * high + (if (horizontal) 3 else 0)
-			if $slots.get(a) != Ok(end) or $slots.get(b) != Ok(end) {
-				return empty
-			}
+			gap = high - low
 			fwd = 2 * i + (if (e.from == low) 0 else 1)
-			$slots = ($slots.set(a, fwd) ?? []).set(b, fwd.bitwise_xor(1)) ?? []
+			for side in 0..<2 {
+				near = if (side == 0) 4 * low else 4 * high + 2
+				half = fwd.bitwise_xor(side)
+				# Adjacent indices always take the near slot. Place
+				# longer edges in the far slot until a second arrives.
+				slot = if (gap == 1) near else near + 1
+				prev = $slots.get(slot) ?? end
+				if prev == end {
+					$slots = $slots.set(slot, half) ?? []
+				} else {
+					if gap == 1 or $slots.get(near) != Ok(end) {
+						return empty
+					}
+					old = edges.get(prev // 2) ?? crash "mesh neighbour"
+					distance = old.from.max(old.to) - old.from.min(old.to)
+					if gap == distance {
+						return empty
+					}
+					if gap < distance {
+						$slots = $slots.set(near, half) ?? []
+					} else {
+						$slots = ($slots.set(near, prev) ?? []).set(slot, half) ?? []
+					}
+				}
+			}
 		}
 		var $next = List.repeat(end, end)
 		for v in 0..<count {
@@ -2498,6 +2519,29 @@ expect {
 							solve(4 * edges.len()) == solve(0)
 						},
 					)
+				},
+			)
+		},
+	)
+}
+
+## Interleaving two grids puts gaps between horizontal neighbours.
+## Try both arrival orders for the nearer and farther neighbour.
+expect {
+	ids = List.repeat({}, 72).map_with_index(|_, i| i)
+	right = ids.keep_if(|i| i % 12 < 10).map(|i| { from: i, to: i + 2 })
+	down = ids.take_first(60).map(|i| { from: i, to: i + 12 })
+	grid = right.concat(down)
+	[grid, grid.rev()].all(
+		|edges| {
+			spans = edges.map_with_index(|_, i| if (i % 7 == 0) 2.U64 else 1)
+			init = LayeredRank.initial_ranks(72, edges, spans)
+			forest = LayeredRank.tight_forest(72, edges, spans, init.map(|r| r.to_i64_wrap()))
+			dual = LayeredRank.dual_tree(72, edges, spans, forest.ranks, forest.tree)
+			dual.edges.len() == edges.len() and [3.U64, 776].all(
+				|cap| {
+					expected = NetworkSimplex.refine(72, edges, [], spans, forest.ranks, forest.tree, { effort_cap: cap, cut_tolerance: 0, order: ByIndex })
+					LayeredRank.incremental(72, edges, [], spans, forest.ranks, forest.tree, cap, 4 * edges.len()) == expected
 				},
 			)
 		},
