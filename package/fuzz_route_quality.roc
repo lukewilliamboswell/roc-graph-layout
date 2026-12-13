@@ -10,6 +10,7 @@ import Route
 ## can meet the same length, bend and clearance requirements.
 target = Fuzz.target_with({
 	examples: [
+		Fuzz.example({ name: "two edges entering the next layer", revision: "1", make: || [32, 0, 21, 14] }),
 		Fuzz.example({ name: "guide crossing the first leg", revision: "1", make: || [65, 0, 0] }),
 		Fuzz.example({ name: "one detour around four walls", revision: "1", make: || [192, 16, 0, 0, 0, 0] }),
 		Fuzz.example({ name: "zigzag between four walls", revision: "1", make: || [192, 47, 240, 240, 240, 240] }),
@@ -47,6 +48,9 @@ test = |bytes| {
 		_ => check_reversed_ports((1 + a % 3).to_f64() / 8)
 	}
 	# Keep the original four checks for every existing corpus input.
+	if (bytes.first() ?? 0) >= 32 and (bytes.first() ?? 0) < 64 {
+		check_merge(a, b, bytes.get(3) ?? 14)
+	}
 	if (bytes.first() ?? 0) >= 64 and (bytes.first() ?? 0) < 128 {
 		check_guides(a, b)
 	}
@@ -104,15 +108,18 @@ expect {
 }
 
 routes_for : Route.Input -> List(Geom.Route)
-routes_for = |input| {
-	result = match Route.layout(input, Route.default_settings) {
+routes_for = |input| routes_with(input, Route.default_settings)
+
+routes_with : Route.Input, Route.Settings -> List(Geom.Route)
+routes_with = |input, settings| {
+	result = match Route.layout(input, settings) {
 		Err(problems) => crash "routes_for rejected a valid fixture ${Str.inspect(problems)}"
 		Ok(first) => first
 	}
 	if result.layout.positions != input.positions or result.layout.routes.len() != input.graph.edges.len() {
 		crash "routes_for lost source alignment"
 	}
-	if Route.layout(input, Route.default_settings) != Ok(result) {
+	if Route.layout(input, settings) != Ok(result) {
 		crash "routes_for changed on repetition"
 	}
 	result.layout.routes
@@ -137,6 +144,58 @@ points_of = |route| {
 		}
 	}
 	points
+}
+
+# Two incoming edges meet one box. Reserving half the layer gap on
+# each side puts the bends halfway between adjacent layers.
+# Check both ends after port assignment and route refinement.
+check_merge : U8, U8, U8 -> {}
+check_merge = |direction, clearance, spread| {
+	gap = 16 + (clearance % 32).to_f64()
+	offset = 32 + (spread % 64).to_f64()
+	(start, end) = match direction % 4 {
+		0 => (Right, Left)
+		1 => (Left, Right)
+		2 => (Bottom, Top)
+		_ => (Top, Bottom)
+	}
+	horizontal = direction % 4 < 2
+	sign = if (direction % 2 == 0) 1.F64 else -1.F64
+	p = |x, y| if (horizontal) Geom.point(sign * x, y) else Geom.point(y, sign * x)
+	along = |point| sign * if (horizontal) point.x else point.y
+	node = if (horizontal) { width: 90, height: 40 } else { width: 40, height: 90 }
+	edges = [{ from: 0, to: 2 }, { from: 1, to: 2 }]
+	routes = routes_with(
+		{
+			..Route.default_input,
+			graph: { nodes: List.repeat(node, 3), edges },
+			positions: [p(0, 0 - offset), p(0, offset), p(90 + 2 * gap, 0)],
+			attachments: edges.map_with_index(
+				|_, edge| [
+					{ edge, endpoint: From, attachment: On(start) },
+					{ edge, endpoint: To, attachment: On(end) },
+				],
+			).join(),
+		},
+		{ ..Route.default_settings, obstacle_gap: gap },
+	)
+	if Metrics.crossings(routes) != 0 or Metrics.bends(routes) != 4 {
+		crash "check_merge expected two turns per edge and no crossings in ${Str.inspect(routes)}"
+	}
+	for route in routes {
+		points = points_of(route)
+		match points {
+			[a, b, c, d] if along(b) - along(a) == gap and along(d) - along(c) == gap => {}
+			_ => crash "check_merge lost terminal clearance ${gap.to_str()} in ${Str.inspect(points)}"
+		}
+	}
+}
+
+expect {
+	for direction in 0..<4.U64 {
+		check_merge(direction.to_u8_wrap(), 21, 14)
+	}
+	True
 }
 
 ## Two fixed, facing ports with one obstacle between them. If either

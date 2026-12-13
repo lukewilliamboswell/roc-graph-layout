@@ -1167,11 +1167,19 @@ control uses the same boxes and ports.
 Use the [routing quality tests](package/fuzz_route_quality.roc)
 to check the drawing itself. Run the fixed regressions first, then vary
 the gaps, port order and obstacles with coverage instrumentation.
-The 14 named scenes include a guide that crosses an earlier leg.
+One of the 15 scenes sends two edges into the same box. With facing
+ports and an obstacle gap of half the distance between layers, check
+that both routes turn midway across the gap. Each needs two bends,
+no crossings and equal straight runs at the start and end. Test all
+four flow directions. Short final runs can leave too little space
+for an arrowhead even when the bend and crossing counts agree.
+
+Another scene uses a guide that crosses an earlier leg.
 Move the turn past the corner to check a clear path. In both cases,
 replacing guides with waypoints must preserve every stop. The loop
-scenes include opposite ports with a nearby node. Check the straight runs leaving and returning to the ports as
-well as the detour between the first and last turns. Other scenes
+scenes include opposite ports with a nearby node. Check the straight
+runs leaving and returning to the ports as well as the detour between
+the first and last turns. Other scenes
 include a single detour and a zigzag past four walls. For two to four
 separated walls, an independent calculation
 tries each clear row at every wall and keeps the cheapest way to reach
