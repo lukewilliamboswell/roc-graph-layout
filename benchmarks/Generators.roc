@@ -144,8 +144,13 @@ Generators := [].{
 			List.repeat({ from: 0, to: 1 }, n - 1)
 		} else if name == "star" {
 			Generators.indices(n - 1).map(|i| { from: 0, to: i + 1 })
-		} else if name == "binary" {
-			Generators.indices(n - 1).map(|i| { from: i // 2, to: i + 1 })
+		} else if name == "binary" or name == "binary_chord" {
+			links = Generators.indices(n - 1).map(|i| { from: i // 2, to: i + 1 })
+			if name == "binary_chord" and n >= 3 {
+				links.append({ from: 1, to: 2 })
+			} else {
+				links
+			}
 		} else if name == "comb" {
 			half = n // 2
 			Generators.indices(n - 1).map(
@@ -193,8 +198,18 @@ Generators := [].{
 				n - 1 - i // 2
 			}
 			Generators.indices(n - 1).map(|i| { from: node(i), to: node(i + 1) })
-		} else if name == "cycle" {
-			Generators.indices(n).map(|i| { from: i, to: (i + 1) % n })
+		} else if name == "cycle" or name == "cycle_chord" or name == "cycle_shortcuts" {
+			ring = Generators.indices(n).map(|i| { from: i, to: (i + 1) % n })
+			if name == "cycle" or n < 4 {
+				ring
+			} else {
+				count = if name == "cycle_chord" {
+					1
+				} else {
+					(n // 2).min(8)
+				}
+				ring.concat(Generators.indices(count).map(|i| { from: i, to: i + n // 2 }))
+			}
 		} else if name == "cycle_chords" {
 			Generators.indices(n).map(|i| { from: i, to: (i + 1) % n }).concat(
 				Generators.indices(n).map(|i| { from: i, to: (i + n / 2 + seed % n) % n }),
@@ -1206,3 +1221,16 @@ expect {
 		},
 	)
 }
+
+expect {
+	n = 125.U64
+	ring = Generators.graph("cycle", n, 0).edges
+	links = Generators.graph("binary", n, 0).edges
+	Generators.graph("binary_chord", n, 0).edges == links.append({ from: 1, to: 2 })
+		and Generators.graph("cycle_chord", n, 0).edges == ring.append({ from: 0, to: 62 })
+		and Generators.graph("cycle_shortcuts", n, 0).edges == ring.concat(Generators.indices(8).map(|i| { from: i, to: i + 62 }))
+}
+
+expect ["cycle_chord", "cycle_shortcuts", "binary_chord"].all(
+	|shape| [0.U64, 1, 2, 3, 4, 8, 16].all(|n| Generators.graph(shape, n, 0).edges.all(|e| e.from < n and e.to < n and e.from != e.to)),
+)

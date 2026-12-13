@@ -25,8 +25,9 @@ import RouteCases
 
 ## Measure public layouts on generated inputs. Size counts nodes for graph
 ## layouts, edges for routes and crossings, and boxes for packing.
-## The exact binary solve counts reachable pairs. Dense distance
-## preparation counts edges, as doubling nodes quadruples the input.
+## The constrained binary solve and exact stress placements on graphs
+## with shortcuts count reachable pairs. Dense distance preparation
+## counts edges, as doubling nodes quadruples the input.
 ##
 ##     roc build --opt=speed benchmarks/bench_families.roc --output=families-bench
 ##     ./families-bench bench --list
@@ -148,13 +149,19 @@ target = Star.suite([
 	prepare_exact("path"),
 	prepare_exact("folded_path"),
 	prepare_exact("cycle"),
+	prepare_exact("cycle_chord"),
+	prepare_exact("cycle_shortcuts"),
 	prepare_exact("star"),
 	prepare_exact("double_star"),
 	prepare_exact("binary"),
+	prepare_exact("binary_chord"),
 	prepare_exact("comb"),
 	prepare_exact("clique_edges"),
 	prepare_exact("bipartite_edges"),
 	prepare_exact("parallel_cycle_edges"),
+	place_exact("cycle_chord"),
+	place_exact("cycle_shortcuts"),
+	place_exact("binary_chord"),
 	separated("column"),
 	separated("grid"),
 	Bench.workload({
@@ -471,6 +478,21 @@ prepare_exact = |shape| Bench.workload({
 	},
 	run: |graph| match StressLayout.prepare_stress(graph, { ..StressLayout.stress_defaults, max_iterations: 1 }) {
 		Ok(_) => 1
+		Err(_) => crash "invalid exact stress input"
+	},
+})
+
+# The three graphs are connected. One exact step visits every
+# unordered pair, including pairs joined by a shortcut.
+place_exact : Str -> Target
+place_exact = |shape| Bench.workload({
+	name: "stress ${shape} per reachable pair",
+	max_growth: Linear,
+	measure: Bench.input(|g| { pairs: g.nodes.len() * (g.nodes.len() - 1) // 2 }),
+	cases: [125.U64, 250, 500, 1000],
+	setup: |n| Generators.graph(shape, n, 0),
+	run: |graph| match StressLayout.prepare_stress(graph, { ..StressLayout.stress_defaults, max_iterations: 1 }) {
+		Ok(p) => StressLayout.place_stress(p, StressLayout.stress_default_run).positions.len()
 		Err(_) => crash "invalid exact stress input"
 	},
 })
