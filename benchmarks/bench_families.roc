@@ -70,6 +70,12 @@ target = Star.suite([
 	layout_hints("wide", "zigzag"),
 	layout_hints("wide", "diamond"),
 	layout_hints("wide", "shuffled_chains"),
+	layout_hints("wide", "shuffled_three"),
+	layout_hints("wide", "shuffled_five"),
+	layout_hints("wide", "shuffled_twelve"),
+	layout_hints("wide", "shuffled_thirty_two"),
+	layout_hints("wide", "shuffled_sixty_four"),
+	layout_hints("edgeless", "reverse"),
 	layout_hints("wide", "shuffled_tree"),
 	exact_gap("parallel", True),
 	exact_gap("parallel", False),
@@ -938,6 +944,8 @@ layout_hints = |fixture, mode| Bench.workload({
 	max_growth: Linear,
 	cases: if mode == "pairs" {
 		small.concat([4000, 8000])
+	} else if mode.starts_with("shuffled_") and mode != "shuffled_tree" and mode != "shuffled_chains" {
+		[256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536]
 	} else if mode == "zigzag" or mode == "diamond" or mode.starts_with("shuffled_") {
 		[256, 512, 1024, 2048, 4096, 8192]
 	} else {
@@ -1010,3 +1018,10 @@ expect ["parallel", "deep", "wide"].all(
 		}
 	},
 )
+
+## All nodes are isolated. Every hint should still affect the layer.
+expect {
+	s = Generators.hinted_layout(Generators.graph("edgeless", 8, 0), "hints_reverse")
+	points = Layered.layout_prepared(s.prepared, s.args).layout.positions
+	points.len() == 8 and points.drop_first(1).fold_with_index(True, |ok, p, i| ok and p.x < (points.get(i) ?? crash "missing position").x)
+}

@@ -416,7 +416,18 @@ Generators := [].{
 				"hints_fan" => Generators.indices(n - 3).map(|i| { before: 1, after: i + 2 })
 				"hints_pairs" => Generators.indices((n - 2) // 2).map(|i| { before: i + 1, after: n - 2 - i })
 				"hints_shuffled_tree" => Generators.indices(n - 3).map(|i| { before: i // 2 + 1, after: i + 2 })
-				"hints_shuffled_chains" | "hints_skip" => Generators.indices(n - 4).map(|i| { before: i + 1, after: i + 3 })
+				"hints_shuffled_chains" | "hints_skip" | "hints_shuffled_three" | "hints_shuffled_five" | "hints_shuffled_twelve" | "hints_shuffled_thirty_two" | "hints_shuffled_sixty_four" => {
+					# Interleave the chains in source order between root and sink.
+					stride = match operation {
+						"hints_shuffled_three" => 3.U64
+						"hints_shuffled_five" => 5
+						"hints_shuffled_twelve" => 12
+						"hints_shuffled_thirty_two" => 32
+						"hints_shuffled_sixty_four" => 64
+						_ => 2
+					}
+					Generators.indices((n - 2).max(stride) - stride).map(|i| { before: i + 1, after: i + 1 + stride })
+				}
 				"hints_diamond" => Generators.indices((n - 4) // 3).join_map(
 					|i| {
 						a = 3 * i + 1
@@ -435,7 +446,7 @@ Generators := [].{
 		} else {
 			Generators.indices(n).map(
 				|node| {
-					x = if operation == "hints_shuffled_tree" or operation == "hints_shuffled_chains" {
+					x = if operation.starts_with("hints_shuffled_") {
 						node.times_wrap(11400714819323198485)
 					} else if operation == "hints_zigzag" or operation == "hints_diamond" {
 						if node < n // 2 {

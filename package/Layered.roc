@@ -122,34 +122,61 @@ LayeredInternals :: {}.{
 	## interpolate their owning edge's endpoints before each layer is sorted.
 	hinted_layers : List(List(U64)), List(List(U64)), List({ x : F64, y : F64 }), List(Bool) -> List(List(U64))
 	hinted_layers = |layers, chains, hints, reversed_flags| {
-		real_count = hints.len()
-		virtual_keys = chains.fold_with_index(
-			List.repeat(0, layers.fold(0, |n, layer| n + layer.len())),
-			|keys, chain, edge_index| {
-				oriented = if reversed_flags.get(edge_index) ?? False {
-					chain.rev()
-				} else {
-					chain
+		# A real node can be isolated or have only non-ranking edges.
+		# Give each one its key before interpolating virtual waypoints.
+		# Every node appears once and virtual indices follow real ones.
+		count = layers.fold(0, |n, layer| n + layer.len())
+		var $keys = List.repeat(0.F64, count)
+		for i in 0..<hints.len() {
+			$keys = $keys.set(i, (hints.get(i) ?? crash "missing hint").x) ?? []
+		}
+		if count > hints.len() {
+			for edge in 0..<chains.len() {
+				chain = chains.get(edge) ?? crash "missing chain"
+				if chain.len() > 2 {
+					last = chain.len() - 1
+					reverse = reversed_flags.get(edge) ?? False
+					a = chain.first() ?? crash "missing source"
+					b = chain.last() ?? crash "missing target"
+					start = (
+						hints.get(
+							if reverse {
+								b
+							} else {
+								a
+							},
+						) ?? crash "missing start"
+					).x
+					end = (
+						hints.get(
+							if reverse {
+								a
+							} else {
+								b
+							},
+						) ?? crash "missing end"
+					).x
+					# Keep the same direction of interpolation for reversed
+					# edges to preserve floating-point rounding.
+					for i in 1..<last {
+						node = chain.get(i) ?? crash "missing waypoint"
+						step = if reverse {
+							last - i
+						} else {
+							i
+						}
+						fraction = step.to_f64() / last.to_f64()
+						$keys = $keys.set(node, start + (end - start) * fraction) ?? []
+					}
 				}
-				start = hints.get(oriented.first() ?? 0) ?? Geom.point(0, 0)
-				end = hints.get(oriented.last() ?? 0) ?? start
-				denom = (oriented.len() - 1).to_f64()
-				oriented.fold_with_index(
-					keys,
-					|acc, node, i| if node < real_count {
-						acc.set(node, (hints.get(node) ?? Geom.point(0, 0)).x) ?? []
-					} else {
-						fraction = i.to_f64() / denom
-						acc.set(node, start.x + (end.x - start.x) * fraction) ?? []
-					},
-				)
-			},
-		)
+			}
+		}
+		keys = $keys
 		layers.map(
 			|layer| layer.sort_with(
 				|a, b| {
-					ak = virtual_keys.get(a) ?? 0
-					bk = virtual_keys.get(b) ?? 0
+					ak = keys.get(a) ?? 0
+					bk = keys.get(b) ?? 0
 					if ak < bk {
 						Before
 					} else if ak > bk {
@@ -433,7 +460,7 @@ LayeredInternals :: {}.{
 				chain = forest.end.get(v) ?? crash "precedence node"
 				if chain != first_chain {
 					if $second != 0 and $second != chain {
-						return None
+						return LayeredInternals.multi_chains(node_count, forest, rules, required)
 					}
 					$second = chain
 				}
@@ -477,6 +504,146 @@ LayeredInternals :: {}.{
 					var $slot = node_count - from
 					while $slot <= node_count and to < ($earliest.get(write + $slot) ?? node_count) {
 						$earliest = $earliest.set(write + $slot, to) ?? []
+						$slot = $slot + PrefixCounts.low_bit($slot)
+					}
+				}
+			}
+			if !$blocked {
+				$accepted = $accepted.append(rule)
+			}
+		}
+		Some($accepted)
+	}
+
+	# Give each participating chain one bit. Within a chain, earlier
+	# nodes have a larger distance to the common subtree end. A path
+	# reaching position p reaches every position from 1 through p that
+	# occurs on that chain. Gaps in the numbering are harmless.
+	chain_labels = |node_count, forest, rules| {
+		var $id = List.repeat(64.U64, node_count + 1)
+		var $widths = List.repeat(0.U64, 64)
+		var $count = 0.U64
+		for rule in rules {
+			for side in 0..<2.U64 {
+				v = if side == 0 {
+					rule.before
+				} else {
+					rule.after
+				}
+				end = forest.end.get(v) ?? crash "missing end"
+				if ($id.get(end) ?? 64) == 64 {
+					if $count == 64 {
+						return None
+					}
+					$id = $id.set(end, $count) ?? []
+					$count = $count + 1
+				}
+				c = $id.get(end) ?? crash "missing chain"
+				width = end - (forest.first.get(v) ?? crash "missing position")
+				if width > ($widths.get(c) ?? 0) {
+					$widths = $widths.set(c, width) ?? []
+				}
+			}
+		}
+		labels = forest.end.map_with_index(|end, i| { chain: $id.get(end) ?? 64, at: end - (forest.first.get(i) ?? crash "missing position") })
+		Some({ labels, widths: $widths, count: $count })
+	}
+
+	# A new rule is blocked if its end can reach its start. Advance
+	# the frontier by one crossing per round. We need at most k-1
+	# rounds for k chains. A path returning to a chain can only
+	# arrive farther along it, since accepted rules are acyclic.
+	# The hard chain already connects those two visits.
+	chain_conflict = |reach, query, index| {
+		{ before, after, stamp } = query
+		{ offsets, mask, tree, count } = index
+		var $reach = reach.set(after.chain, { stamp, at: after.at }) ?? []
+		var $pending = (1.U64).shl_wrap(after.chain.to_u8_wrap())
+		var $round = 1.U64
+		while $pending != 0 and $round < count {
+			var $current = $pending
+			$pending = 0
+			$round = $round + 1
+			while $current != 0 {
+				c = $current.count_trailing_zero_bits().to_u64()
+				$current = $current.bitwise_and($current - 1)
+				at = ($reach.get(c) ?? crash "missing frontier").at
+				var $rest = mask.get(c) ?? 0
+				while $rest != 0 {
+					next = $rest.count_trailing_zero_bits().to_u64()
+					bit = PrefixCounts.low_bit($rest)
+					$rest = $rest - bit
+					base = offsets.get(c * count + next) ?? crash "missing chain offset"
+					var $slot = at
+					var $best = 0.U64
+					while $slot > 0 {
+						$best = $best.max(tree.get(base + $slot - 1) ?? crash "missing crossing")
+						$slot = $slot - PrefixCounts.low_bit($slot)
+					}
+					if next == before.chain {
+						if $best >= before.at {
+							return { blocked: True, reach: $reach }
+						}
+					} else if $best > 0 {
+						prev = $reach.get(next) ?? crash "missing chain"
+						if prev.stamp != stamp or prev.at < $best {
+							$reach = $reach.set(next, { stamp, at: $best }) ?? []
+							$pending = $pending.bitwise_or(bit)
+						}
+					}
+				}
+			}
+		}
+		{ blocked: False, reach: $reach }
+	}
+
+	# A Fenwick table per directed pair of chains stores the earliest
+	# destination over a suffix of the source chain. Allocate only
+	# for pairs we use. If the tables would exceed eight slots per
+	# node, leave the decision to the vertex search instead.
+	multi_chains = |node_count, forest, rules, required| {
+		{ count, widths, labels } = match LayeredInternals.chain_labels(node_count, forest, rules) {
+			None => return None
+			Some(index) => index
+		}
+		var $offsets = List.repeat(0.U64, count * count)
+		var $mask = List.repeat(0.U64, count)
+		var $tree = []
+		var $accepted = List.with_capacity(rules.len())
+		var $reach = List.repeat({ stamp: 0.U64, at: 0.U64 }, count)
+		var $index = 0.U64
+		for rule in rules {
+			before = labels.get(rule.before) ?? crash "missing start"
+			after = labels.get(rule.after) ?? crash "missing end"
+			$index = $index + 1
+			var $blocked = False
+			if before.chain == after.chain {
+				$blocked = $index > required and after.at >= before.at
+			} else {
+				if $index > required {
+					result = LayeredInternals.chain_conflict($reach, { before, after, stamp: $index }, { offsets: $offsets, mask: $mask, tree: $tree, count })
+					$reach = result.reach
+					$blocked = result.blocked
+				}
+				if !$blocked {
+					pair = before.chain * count + after.chain
+					width = widths.get(before.chain) ?? crash "missing chain"
+					bit = (1.U64).shl_wrap(after.chain.to_u8_wrap())
+					known = $mask.get(before.chain) ?? crash "missing chain mask"
+					if known.bitwise_and(bit) == 0 {
+						if $tree.len() + width > 8 * node_count {
+							return None
+						}
+						$offsets = $offsets.set(pair, $tree.len()) ?? []
+						$mask = $mask.set(before.chain, known.bitwise_or(bit)) ?? []
+						for _ in 0..<width {
+							$tree = $tree.append(0.U64)
+						}
+					}
+					base = $offsets.get(pair) ?? crash "missing chain offset"
+					var $slot = before.at
+					while $slot <= width and after.at > ($tree.get(base + $slot - 1) ?? crash "missing crossing") {
+						$tree = $tree.set(base + $slot - 1, after.at) ?? []
 						$slot = $slot + PrefixCounts.low_bit($slot)
 					}
 				}
@@ -4134,6 +4301,45 @@ expect {
 		{ before: 1, after: 4 },
 		{ before: 2, after: 3 },
 	])
+}
+
+## fuzz regression: isolated nodes have no edge chains to carry their
+## hints. Preserve their requested order on either drawing axis.
+expect {
+	input = { ..Layered.default_input, graph: { nodes: List.repeat({ width: 10, height: 6 }, 3), edges: [] } }
+	hints = [2.U64, 0, 1].map_with_index(|node, i| { node, x: i.to_f64() * 50, y: i.to_f64() * 50 })
+	[Down, Up, Left, Right].all(
+		|direction| match Layered.layout(input, { ..Layered.default_settings, direction, routing: Straight }, { hints, stability: PreserveOrder }) {
+			Err(_) => False
+			Ok(r) => {
+				at = |i| LayeredInternals.cross_coordinate(r.layout.positions.get(i) ?? crash "missing isolated node", direction)
+				at(2) < at(0) and at(0) < at(1)
+			}
+		},
+	)
+}
+
+## Each crossing reaches the start of the next chain through its
+## last member. The final link back would close the entire cycle.
+## Check both the full word of chain flags and the vertex search
+## when another independent chain needs its own flag.
+expect {
+	[3.U64, 5, 64, 65].all(
+		|count| {
+			hard = LayeredInternals.indices_up_to(count).map(|i| { before: i, after: i + count })
+			links = LayeredInternals.indices_up_to(count).map(|i| { before: i + count, after: (i + 1) % count })
+			LayeredInternals.compatible_precedences(2 * count, hard, links) == hard.concat(links.drop_last(1))
+		},
+	)
+}
+
+## Reaching a later node in the destination chain does not imply
+## reaching its predecessor. Only the last preference closes a cycle.
+expect {
+	hard = [{ before: 0, after: 1 }, { before: 2, after: 3 }, { before: 4, after: 5 }]
+	first = [{ before: 1, after: 3 }, { before: 3, after: 5 }]
+	prefs = first.concat([{ before: 4, after: 0 }, { before: 5, after: 0 }])
+	LayeredInternals.compatible_precedences(6, hard, prefs) == hard.concat(prefs.take_first(3))
 }
 
 ## Two independent chains are joined by a preference. The next preference

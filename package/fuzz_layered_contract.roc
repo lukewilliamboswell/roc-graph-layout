@@ -63,9 +63,62 @@ check_rules = |bytes| {
 	}
 }
 
+# A small transitive closure checks whether each preferred neighbor
+# can follow the previous one. A new link lets every predecessor
+# of its start reach every successor of its end.
+check_preferences : List(U8) -> {}
+check_preferences = |bytes| {
+	count = 3 + (byte_at(bytes, 0) % 6).to_u64()
+	n = count * 2
+	ids = List.repeat({}, n).map_with_index(|_, i| i)
+	hard = ids.take_first(count).map(|i| { before: i, after: i + count })
+	key = |node| byte_at(bytes, node + 1).to_u64() * n + node
+	order = ids.sort_with(
+		|a, b| if key(a) < key(b) {
+			Before
+		} else if a == b {
+			Same
+		} else {
+			After
+		},
+	)
+	links = order.drop_first(1).map_with_index(|after, i| { before: order.get(i) ?? crash "missing predecessor", after })
+	bit = |i| (1.U64).shl_wrap(i.to_u8_wrap())
+	var $reach = ids.map(bit)
+	var $accepted = []
+	for edge in hard.concat(links) {
+		from = bit(edge.before)
+		dest = $reach.get(edge.after) ?? crash "missing destination"
+		if dest.bitwise_and(from) == 0 {
+			$accepted = $accepted.append(edge)
+			for i in ids {
+				reachable = $reach.get(i) ?? crash "missing source"
+				if reachable.bitwise_and(from) != 0 {
+					$reach = $reach.set(i, reachable.bitwise_or(dest)) ?? []
+				}
+			}
+		}
+	}
+	input = { ..Layered.default_input, graph: { nodes: List.repeat({ width: 10, height: 6 }, n), edges: [] }, order_constraints: hard }
+	hints = order.map_with_index(|node, i| { node, x: i.to_f64() * 50, y: 0.F64 })
+	draw = Layered.layout(input, { ..Layered.default_settings, routing: Straight }, { hints, stability: PreserveOrder })
+	match draw {
+		Err(_) => crash "valid order rejected"
+		Ok(r) => {
+			x = |i| (r.layout.positions.get(i) ?? crash "missing ordered node").x
+			for edge in $accepted {
+				if x(edge.before) >= x(edge.after) {
+					crash "hinted order differs from transitive closure"
+				}
+			}
+		}
+	}
+}
+
 test : List(U8) -> Fuzz.Outcome
 test = |bytes| {
 	check_rules(bytes)
+	check_preferences(bytes)
 	node_count = (byte_at(bytes, 0) % 8).to_u64()
 	nodes = List.repeat({}, node_count).map_with_index(
 		|_, index| {
@@ -233,6 +286,7 @@ LayeredInternalsForFuzz :: {}.{
 
 target = Fuzz.target_with({
 	examples: [
+		Fuzz.example({ name: "hint closes three chains", revision: "1", make: || [0, 5, 1, 3, 0, 2, 4] }),
 		Fuzz.example({ name: "reverse layer rules with both extremes", revision: "1", make: || [2, 0, 0, 0, 0, 0, 0, 1, 3, 0, 4, 2, 3, 2, 1, 2, 3, 0, 1, 0, 0, 0] }),
 		Fuzz.example({ name: "cycle through equal layers", revision: "1", make: || [1, 1, 0, 0, 0, 0, 0, 2, 1, 2, 3, 2, 0] }),
 		Fuzz.example({ name: "ordered pair on the first layer", revision: "1", make: || [2, 20, 12, 24, 8] }),
