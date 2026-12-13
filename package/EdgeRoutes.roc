@@ -104,6 +104,42 @@ EdgeRoutes :: {}.{
 		])
 	}
 
+	# Strict order after putting the lower endpoint first rules out parallel
+	# edges. Paths, stars and trees often arrive in one of these
+	# orders. Test both ends first in case an edge was appended.
+	distinct_ordered_pairs : List({ from : U64, to : U64 }) -> Bool
+	distinct_ordered_pairs = |edges| {
+		if edges.len() < 2 {
+			return True
+		}
+		first = edges.first() ?? crash "missing first edge"
+		last = edges.last() ?? crash "missing last edge"
+		low = first.from.min(first.to)
+		high = first.from.max(first.to)
+		var $low_end = last.from.min(last.to)
+		var $high_end = last.from.max(last.to)
+		if low == $low_end and high == $high_end {
+			return False
+		}
+		ascending = low < $low_end or (low == $low_end and high < $high_end)
+		var $i = edges.len() - 1
+		while $i > 0 {
+			$i = $i - 1
+			edge = edges.get($i) ?? crash "missing edge"
+			a = edge.from.min(edge.to)
+			b = edge.from.max(edge.to)
+			if a == $low_end and b == $high_end {
+				return False
+			}
+			if ascending != (a < $low_end or (a == $low_end and b < $high_end)) {
+				return False
+			}
+			$low_end = a
+			$high_end = b
+		}
+		True
+	}
+
 	## One route per edge, in spec order: straight boundary-to-boundary
 	## lines, parallel edges bowed apart as cubic curves with deterministic
 	## midpoint offsets computed in canonical (low index to high index)
@@ -111,7 +147,12 @@ EdgeRoutes :: {}.{
 	## (one per node, index-aligned).
 	route_edges : List({ from : U64, to : U64 }), List({ x : F64, y : F64 }), List({ x : F64, y : F64 }), List({ width : F64, height : F64 }), F64 -> List(Geom.Route)
 	route_edges = |edges, positions, outwards, nodes, node_gap| {
-		ranks = EdgeRoutes.parallel_ranks(nodes.len(), edges)
+		# Empty ranks select the singleton default for every non-loop.
+		ranks = if EdgeRoutes.distinct_ordered_pairs(edges) {
+			[]
+		} else {
+			EdgeRoutes.parallel_ranks(nodes.len(), edges)
+		}
 		edges.map_with_index(
 			|edge, index| {
 				from_point = positions.get(edge.from) ?? { x: 0, y: 0 }
@@ -264,6 +305,20 @@ expect
 			{ rank: 2, count: 3 },
 			{ rank: 1, count: 2 },
 		]
+
+## Reversing an individual edge or reading the list from the end
+## preserves distinct pairs. An out-of-order pair requires the index
+## even when the first and last pairs are different.
+expect {
+	sorted = [{ from: 0.U64, to: 1.U64 }, { from: 2, to: 0 }, { from: 1, to: 1 }, { from: 1, to: 2 }]
+	distinct = EdgeRoutes.distinct_ordered_pairs
+	distinct([]) and distinct(sorted.take_first(1))
+		and distinct(sorted) and distinct(sorted.rev())
+		and !distinct(sorted.append({ from: 1, to: 0 }))
+		and !distinct(sorted.append({ from: 0, to: 2 }))
+		and !distinct(sorted.append({ from: 2, to: 1 }))
+		and !distinct(sorted.rev().append({ from: 2, to: 0 }))
+}
 
 ## A single edge between separated nodes is a boundary-to-boundary line.
 expect {
