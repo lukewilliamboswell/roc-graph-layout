@@ -240,7 +240,7 @@ RouteLanes :: {}.{
 	}
 
 	# Distances are measured away from the shared node. Near and
-	# far are the coordinates of its port and the opposite port.
+	# far are the coordinates of its port and the leg after the turn.
 	Branch : { middle : U64, near : F64, far : F64, origin : F64, limit : F64, other : U64 }
 
 	# Normalize both axes. The outside branch bends closest to
@@ -310,25 +310,30 @@ RouteLanes :: {}.{
 		if gap == 0 or graph.edges.len() < 2 or segments.len() < 6 {
 			return $coords
 		}
-		# Link each two-bend route into the lists of both its ends.
+		# Link each terminal leg to the fan at its node. A two-bend
+		# route contributes the same middle track to both fans.
 		stop = segments.len()
 		var $heads = List.repeat(stop, graph.nodes.len())
 		var $links = List.repeat(stop, stop)
 		for i in 1..<(stop - 1) {
 			m = segments.get(i) ?? crash "missing track"
-			if m.movable and m.index == 1 {
+			if m.movable {
 				a = segments.get(i - 1) ?? crash "missing start"
 				b = segments.get(i + 1) ?? crash "missing end"
-				# Only complete two-bend paths moving forward
-				# between facing ports can form this kind of fan.
-				complete = a.edge == m.edge and b.edge == m.edge and !b.movable and b.high > b.low and a.high > a.low
+				# Include the first and last turns of longer detours.
+				# Skip interior turns, zero-length legs and U-turns.
+				terminal = a.edge == m.edge and b.edge == m.edge and (!a.movable or !b.movable) and b.high > b.low and a.high > a.low
 				facing = (a.high == m.coord and b.low == m.coord) or (a.low == m.coord and b.high == m.coord)
-				if complete and facing and b.horizontal != m.horizontal and a.horizontal != m.horizontal {
+				if terminal and facing and b.horizontal != m.horizontal and a.horizontal != m.horizontal {
 					edge = graph.edges.get(m.edge) ?? crash "missing edge"
-					$links = $links.set(i - 1, $heads.get(edge.from) ?? crash "missing source") ?? []
-					$heads = $heads.set(edge.from, i - 1) ?? []
-					$links = $links.set(i + 1, $heads.get(edge.to) ?? crash "missing target") ?? []
-					$heads = $heads.set(edge.to, i + 1) ?? []
+					if !a.movable {
+						$links = $links.set(i - 1, $heads.get(edge.from) ?? crash "missing source") ?? []
+						$heads = $heads.set(edge.from, i - 1) ?? []
+					}
+					if !b.movable {
+						$links = $links.set(i + 1, $heads.get(edge.to) ?? crash "missing target") ?? []
+						$heads = $heads.set(edge.to, i + 1) ?? []
+					}
 				}
 			}
 		}
@@ -410,4 +415,26 @@ expect {
 			segment.coord
 		},
 	)
+}
+
+## A return path and a shorter incoming edge turn on the same side of
+## a node. The longer vertical span must turn closer to the shared node.
+expect {
+	leg = |edge, index, horizontal, coord, low, high, movable| { edge, index, horizontal, coord, low, high, movable }
+	segments = [
+		leg(0, 0, True, 90, 64, 82, False),
+		leg(0, 1, False, 82, 8, 90, True),
+		leg(0, 2, True, 8, 82, 100, False),
+		leg(1, 0, True, 4, 92, 100, False),
+		leg(1, 1, False, 92, 4, 40, True),
+		leg(1, 2, True, 40, 10, 92, True),
+		leg(1, 3, False, 10, 0, 40, True),
+		leg(1, 4, True, 0, 0, 10, False),
+	]
+	graph = { nodes: List.repeat({ width: 20, height: 20 }, 3), edges: [{ from: 0, to: 1 }, { from: 1, to: 2 }] }
+	lanes = RouteLanes.route_lanes(segments, graph, 6, 8)
+	match (lanes.get(1), lanes.get(4)) {
+		(Ok(incoming), Ok(returning)) => incoming >= returning + 6 and incoming <= 92 and returning >= 18
+		_ => False
+	}
 }

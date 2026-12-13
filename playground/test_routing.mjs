@@ -56,13 +56,14 @@ try {
       4,
     );
     // Crossing counts alone miss T-junctions and collinear overlaps.
-    // Check every pair of segments in the five reported small graphs.
+    // Check every pair of segments in the reported graphs and a feedback loop.
     for (const [seed, budget] of [
       [3, 20],
       [7, 19],
       [9, 20],
       [20, 12],
       [23, 12],
+      [163, 16],
     ]) {
       await page.goto(base + '#case/v1/' + seed);
       await page.waitForFunction(
