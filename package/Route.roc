@@ -26,6 +26,7 @@ RouteInternals :: {}.{
 		node_boxes : List(Bounds),
 		group_boxes : List(Bounds),
 		obstacles : RouteIndex.Boxes,
+		visibility : RouteIndex.Boxes,
 		mode : RouteIndex.Strategy,
 	}
 
@@ -1116,16 +1117,91 @@ RouteInternals :: {}.{
 		{ group, point, side, offset }
 	}
 
-	route_crossings = |route, groups| {
+	# The outer rectangle bounds a set of groups. A route cannot
+	# cross any of their outlines if it misses this rectangle or
+	# stays strictly inside their intersection. Swapping each pair
+	# of bounds lets the same range builder compute intersections.
+	Outlines : { ids : List(U64), boxes : List(Bounds), outer : List(Bounds), inner : List(Bounds) }
+	outline_index : List(Route.Group), U64 -> Outlines
+	outline_index = |groups, edges| {
+		if groups.len() <= 8 or edges < 2 {
+			return { ids: [], boxes: [], outer: [], inner: [] }
+		}
+		xs = groups.map(|g| g.rect.x + g.rect.width / 2)
+		ys = groups.map(|g| g.rect.y + g.rect.height / 2)
+		span = |keys| {
+			lo = keys.fold(F64.highest, |a, b| a.min(b))
+			hi = keys.fold(0 - F64.highest, |a, b| a.max(b))
+			hi - lo
+		}
+		ids = RouteSort.by_value(
+			if span(xs) > span(ys) {
+				xs
+			} else {
+				ys
+			},
+		)
+		boxes = ids.map(
+			|i| {
+				r = (groups.get(i) ?? crash "missing group").rect
+				{ min_x: r.x, min_y: r.y, max_x: r.x + r.width, max_y: r.y + r.height }
+			},
+		)
+		inner = RouteIndex.ranges_for(boxes.map(|b| { min_x: b.max_x, min_y: b.max_y, max_x: b.min_x, max_y: b.min_y }))
+		{ ids, boxes, outer: RouteIndex.ranges_for(boxes), inner }
+	}
+
+	crossing_groups : Outlines, Bounds -> List(U64)
+	crossing_groups = |index, area| {
+		n = index.ids.len()
+		var $matches = []
+		var $at = 1.U64
+		while $at != 0 {
+			box = RouteIndex.bound_at(index.boxes, index.outer, $at)
+			var $descend = False
+			if RouteIndex.overlaps(box, area) {
+				if $at < n {
+					inside = index.inner.get($at) ?? crash "missing intersection"
+					if !(area.min_x > inside.max_x and area.min_y > inside.max_y and area.max_x < inside.min_x and area.max_y < inside.min_y) {
+						$descend = True
+					}
+				} else {
+					$matches = $matches.append(index.ids.get($at - n) ?? crash "missing group id")
+				}
+			}
+			if $descend {
+				$at = $at * 2
+			} else {
+				while $at % 2 == 1 {
+					$at = $at // 2
+				}
+				if $at > 0 {
+					$at = $at + 1
+				}
+			}
+		}
+		matches = $matches
+		if matches.len() < 2 {
+			return matches
+		}
+		id = |i| matches.get(i) ?? crash "missing candidate"
+		RouteSort.by(matches.len(), |i, j| id(i) < id(j)).map(id)
+	}
+
+	route_crossings = |route, groups, index| {
 		points = RouteInternals.route_points(route)
-		groups.fold_with_index(
-			[],
-			|acc, group, group_index| points.fold_with_index(
+		if points.len() < 2 or groups.is_empty() {
+			return []
+		}
+		visit = |acc, group_index| {
+			group = groups.get(group_index) ?? crash "missing group"
+			start = acc.len()
+			points.fold_with_index(
 				acc,
 				|found, a, i| match points.get(i + 1) {
 					Ok(b) => RouteInternals.segment_crossings(a, b, group.rect).fold(
 						found,
-						|crossings, point| if crossings.any(|crossing| crossing.group == group_index and crossing.point == point) {
+						|crossings, point| if crossings.drop_first(start).any(|crossing| crossing.point == point) {
 							crossings
 						} else {
 							crossings.append(RouteInternals.crossing_at(group_index, group.rect, point))
@@ -1133,8 +1209,15 @@ RouteInternals :: {}.{
 					)
 					Err(_) => found
 				},
-			),
-		)
+			)
+		}
+		if index.ids.is_empty() {
+			groups.fold_with_index([], |acc, _, i| visit(acc, i))
+		} else {
+			p = points.first() ?? crash "nonempty route"
+			area = points.fold(RouteIndex.segment_extent(p, p), |acc, pt| RouteIndex.enclose(acc, RouteIndex.segment_extent(pt, pt)))
+			RouteInternals.crossing_groups(index, area).fold([], visit)
+		}
 	}
 
 	proper_crossing = |a, b, c, d| if a.x == b.x and c.y == d.y {
@@ -1563,6 +1646,20 @@ RouteInternals :: {}.{
 	context = |input, settings, ancestry| {
 		node_boxes = RouteInternals.node_bounds(input, settings)
 		group_boxes = RouteInternals.group_bounds(input, settings)
+		obstacles = RouteIndex.boxes(node_boxes.concat(group_boxes))
+		# When every node center lies strictly inside every padded
+		# group, Whole views skip all groups. Keep the full index for
+		# portal legs and searches, which also use the grid extent.
+		visibility = if group_boxes.len() > 8 and input.graph.edges.len() > 1 {
+			inside = group_boxes.fold({ min_x: 0 - F64.highest, min_y: 0 - F64.highest, max_x: F64.highest, max_y: F64.highest }, |a, b| { min_x: a.min_x.max(b.min_x), min_y: a.min_y.max(b.min_y), max_x: a.max_x.min(b.max_x), max_y: a.max_y.min(b.max_y) })
+			if input.positions.all(|p| p.x > inside.min_x and p.y > inside.min_y and p.x < inside.max_x and p.y < inside.max_y) {
+				RouteIndex.boxes(node_boxes)
+			} else {
+				obstacles
+			}
+		} else {
+			obstacles
+		}
 		edge_count = input.graph.edges.len()
 		waypoint_rules = RouteInternals.first_in_slot(edge_count, input.waypoints, |rule| rule.edge)
 		guide_rules = RouteInternals.first_in_slot(edge_count, input.guides, |rule| rule.edge)
@@ -1589,7 +1686,8 @@ RouteInternals :: {}.{
 			crosses_boundary: input.graph.edges.map(|edge| ancestry.members.get(edge.from) != ancestry.members.get(edge.to)),
 			node_boxes,
 			group_boxes,
-			obstacles: RouteIndex.boxes(node_boxes.concat(group_boxes)),
+			obstacles,
+			visibility,
 			mode: RouteIndex.strategy(node_boxes, input.positions, input.graph.edges),
 		}
 	}
@@ -1658,7 +1756,10 @@ RouteInternals :: {}.{
 	## view's obstacles.
 	view_visible : Context, View, List(Geom.Point) -> Bool
 	view_visible = |ctx, view, points| {
-		obstacle_index = ctx.obstacles
+		obstacle_index = match view.leg {
+			Whole => ctx.visibility
+			Between(_, _) => ctx.obstacles
+		}
 		skip = RouteInternals.skips(ctx, view)
 		points.fold_with_index(
 			True,
@@ -1673,7 +1774,7 @@ RouteInternals :: {}.{
 	## than the edge's own two.
 	clear_path : Context, List(Geom.Point), U64, U64 -> Bool
 	clear_path = |ctx, points, from, to| {
-		obstacle_index = ctx.obstacles
+		obstacle_index = ctx.visibility
 		node_count = ctx.node_boxes.len()
 		skip = |id| id >= node_count or id == from or id == to
 		points.fold_with_index(
@@ -1683,6 +1784,28 @@ RouteInternals :: {}.{
 				Err(_) => ok
 			},
 		)
+	}
+
+	# Search coordinates break ties by first appearance. Refining
+	# a crowded grid must preserve the original cell and box order.
+	search_boxes : RouteIndex.Boxes, Bounds -> List(U64)
+	search_boxes = |index, window| {
+		found = RouteIndex.boxes_meeting(index, window)
+		grid = index.grid
+		if found.len() < 2 or (grid.columns == index.lookup.columns and grid.rows == index.lookup.rows) {
+			return found
+		}
+		x = RouteIndex.column_of(grid, window.min_x)
+		y = RouteIndex.row_of(grid, window.min_y)
+		cells = found.map(
+			|id| {
+				b = index.boxes.get(id) ?? crash "missing obstacle"
+				y.max(RouteIndex.row_of(grid, b.min_y)) * grid.columns + x.max(RouteIndex.column_of(grid, b.min_x))
+			},
+		)
+		cell = |i| cells.get(i) ?? crash "missing obstacle cell"
+		id = |i| found.get(i) ?? crash "missing obstacle index"
+		RouteSort.by(found.len(), |a, b| cell(a) < cell(b) or (cell(a) == cell(b) and id(a) < id(b))).map(id)
 	}
 
 	## Find a clear orthogonal path near the two ends, or return an empty
@@ -1719,7 +1842,7 @@ RouteInternals :: {}.{
 				},
 			)
 			nothing = { min_x: 0, min_y: 0, max_x: 0, max_y: 0 }
-			boxes = RouteIndex.boxes_meeting(ctx.obstacles, window).keep_if(|id| !skip(id)).map(|id| ctx.obstacles.boxes.get(id) ?? nothing)
+			boxes = RouteInternals.search_boxes(ctx.obstacles, window).keep_if(|id| !skip(id)).map(|id| ctx.obstacles.boxes.get(id) ?? nothing)
 			shared = RouteIndex.segments_meeting(prior.segments, window, prior.excluded).map(|id| prior.segments.touch.get(id) ?? nothing)
 			{ points: RouteGrid.shortest_touching(start, finish, boxes, ctx.settings.bend_penalty, ctx.settings.shared_path_penalty, shared, window, budget), window }
 		}
@@ -1881,8 +2004,8 @@ RouteInternals :: {}.{
 		# Check the part of each stem beyond its required escape.
 		skip = RouteInternals.skips(ctx, { from: edge.from, to: edge.to, endpoints: True, leg: Whole })
 		points.first() == Ok(a.point) and points.last() == Ok(b.point) and orthogonal and from_straight and to_straight and from_advance >= from_required and to_advance >= to_required and body_clear and RouteInternals.simple_path(points)
-			and (from_next == from_escape or !RouteIndex.segment_blocked(ctx.obstacles, from_escape, from_next, skip))
-			and (to_previous == to_escape or !RouteIndex.segment_blocked(ctx.obstacles, to_escape, to_previous, skip))
+			and (from_next == from_escape or !RouteIndex.segment_blocked(ctx.visibility, from_escape, from_next, skip))
+			and (to_previous == to_escape or !RouteIndex.segment_blocked(ctx.visibility, to_escape, to_previous, skip))
 	}
 
 	route_through = |ctx, view, start, finish, waypoints, prior| {
@@ -1978,7 +2101,7 @@ RouteInternals :: {}.{
 			extension = settings.edge_gap * (parallel.rank + 1).to_f64()
 			extend = |base, outward| {
 				tip = { x: base.x + outward.x * extension, y: base.y + outward.y * extension }
-				if RouteIndex.segment_blocked(ctx.obstacles, base, tip, skip) {
+				if RouteIndex.segment_blocked(ctx.visibility, base, tip, skip) {
 					base
 				} else {
 					tip
@@ -2071,7 +2194,7 @@ RouteInternals :: {}.{
 			# Check the common fan steps only once. A zero-length step
 			# lies on the adjacent segment, which is checked below.
 			skip = RouteInternals.skips(ctx, body)
-			common_clear = (ap == af or !RouteIndex.segment_blocked(ctx.obstacles, ap, af, skip)) and (bp == bf or !RouteIndex.segment_blocked(ctx.obstacles, bf, bp, skip))
+			common_clear = (ap == af or !RouteIndex.segment_blocked(ctx.visibility, ap, af, skip)) and (bp == bf or !RouteIndex.segment_blocked(ctx.visibility, bf, bp, skip))
 			clear = |candidate| common_clear and RouteInternals.view_visible(ctx, body, candidate.drop_first(2).drop_last(2))
 			# Candidates in order of preference; a later one must be strictly
 			# cheaper to replace an earlier one.
@@ -2989,13 +3112,14 @@ RouteInternals :: {}.{
 				)
 			},
 		)
+		outlines = RouteInternals.outline_index(input.groups, raw_routes.len() + shared.len())
 		group_crossings = if input.groups.is_empty() {
 			raw_routes.map(|_| [])
 		} else {
 			raw_routes.map_with_index(
 				|route, edge_index| {
 					portals = ctx.portals.get(edge_index) ?? []
-					RouteInternals.route_crossings(route, input.groups).map(
+					RouteInternals.route_crossings(route, input.groups, outlines).map(
 						|crossing| match portals.find_first(|portal| portal.group == crossing.group and portal.point == crossing.point) {
 							Ok(portal) => { group: portal.group, point: portal.point, side: portal.side, offset: portal.offset }
 							Err(_) => crossing
@@ -3008,7 +3132,7 @@ RouteInternals :: {}.{
 		shared_routes = input.shared_ends.map_with_index(
 			|rule, i| {
 				geometry = shared.get(i) ?? { junction: { x: 0, y: 0 }, trunk: Polyline([]), branches: [] }
-				{ edges: rule.edges, endpoint: rule.endpoint, junction: geometry.junction, trunk: geometry.trunk, group_crossings: RouteInternals.route_crossings(geometry.trunk, input.groups) }
+				{ edges: rule.edges, endpoint: rule.endpoint, junction: geometry.junction, trunk: geometry.trunk, group_crossings: RouteInternals.route_crossings(geometry.trunk, input.groups, outlines) }
 			},
 		)
 		{ layout: { positions: input.positions, routes: raw_routes, bounds: { x: box.min_x, y: box.min_y, width: RouteInternals.covering_span(box.min_x, box.max_x), height: RouteInternals.covering_span(box.min_y, box.max_y) } }, groups, label_anchors: raw_labels, attachments, group_crossings, shared_routes }
@@ -3738,4 +3862,38 @@ expect {
 	blocked = { ..input, waypoints: [{ edge: 0, points: [Geom.point(55, 5)] }] }
 	cycle = { ..clear, groups: [{ rect, parent: Parent(0) }], memberships: [{ node: 0, group: 0 }] }
 	Route.validate(clear, Route.default_settings) == [] and Route.validate(blocked, Route.default_settings) == [BlockedWaypoint(0)] and Route.validate(cycle, Route.default_settings) == [InvalidGroupParent(0)]
+}
+
+## A tall drawing puts several obstacles in one original cell. A
+## finer lookup visits them in position order. Route searches still
+## see source order within that cell, even for a clipped window.
+expect {
+	boxes = List.repeat({}, 2048).map_with_index(
+		|_, i| {
+			y = (2047 - i).to_f64() * 16
+			{ min_x: 0.F64, max_x: 1.F64, min_y: y, max_y: y + 1 }
+		},
+	)
+	index = RouteIndex.boxes(boxes)
+	first = { min_x: 0.F64, max_x: 1.F64, min_y: 0.F64, max_y: 49.F64 }
+	clipped = { ..first, min_y: 16.F64 }
+	index.lookup.rows == 2048 and index.grid.rows == 1024
+		and RouteIndex.boxes_meeting(index, first) == [2047, 2046, 2045, 2044]
+		and RouteInternals.search_boxes(index, first) == [2046, 2047, 2044, 2045]
+		and RouteInternals.search_boxes(index, clipped) == [2046, 2044, 2045]
+}
+
+## An indexed search keeps crossings in group order, with a repeated
+## point appearing once per group. Touching a boundary still counts.
+expect {
+	groups = List.repeat({}, 19).map_with_index(
+		|_, i| {
+			x = ((i * 7) % 19).to_f64() * 10
+			{ rect: { x, y: 0.F64, width: 10.F64, height: 10.F64 }, parent: Root }
+		},
+	)
+	route = Polyline([Geom.point(80, 5), Geom.point(100, 5), Geom.point(80, 5)])
+	found = RouteInternals.route_crossings(route, groups, RouteInternals.outline_index(groups, 2))
+	reference = RouteInternals.route_crossings(route, groups, RouteInternals.outline_index(groups, 1))
+	found == reference and found.len() == 6
 }

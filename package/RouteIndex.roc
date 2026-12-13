@@ -116,7 +116,7 @@ RouteIndex :: {}.{
 
 	# ---- Fixed boxes ----
 
-	Boxes : { grid : Grid, offsets : List(U64), entries : List(U64), boxes : List(Bounds), ranges : List(Bounds) }
+	Boxes : { grid : Grid, lookup : Grid, offsets : List(U64), entries : List(U64), boxes : List(Bounds), ranges : List(Bounds) }
 
 	# A long leg through empty space can pass hundreds of occupied cells.
 	# Store the union of each pair of children in a binary heap. Internal
@@ -146,7 +146,8 @@ RouteIndex :: {}.{
 
 	boxes : List(Bounds) -> Boxes
 	boxes = |items| {
-		grid = RouteIndex.grid_for(items, items.len())
+		original = RouteIndex.grid_for(items, items.len())
+		grid = RouteIndex.stretch(original, items.len())
 		cells = grid.columns * grid.rows
 		spans = items.map(|box| { c0: RouteIndex.column_of(grid, box.min_x), c1: RouteIndex.column_of(grid, box.max_x), r0: RouteIndex.row_of(grid, box.min_y), r1: RouteIndex.row_of(grid, box.max_y) })
 		# Bound grid storage even when every group spans every cell.
@@ -156,7 +157,7 @@ RouteIndex :: {}.{
 		for span in spans {
 			$visits = $visits + (span.c1 + 1 - span.c0) * (span.r1 + 1 - span.r0)
 			if $visits > 8 * items.len() {
-				return { grid, offsets: [], entries: [], boxes: items, ranges: RouteIndex.ranges_for(items) }
+				return { grid: original, lookup: original, offsets: [], entries: [], boxes: items, ranges: RouteIndex.ranges_for(items) }
 			}
 			for row in span.r0..=span.r1 {
 				for column in span.c0..=span.c1 {
@@ -187,7 +188,8 @@ RouteIndex :: {}.{
 			}
 		}
 		{
-			grid,
+			grid: original,
+			lookup: grid,
 			offsets,
 			entries: $entries,
 			boxes: items,
@@ -203,7 +205,7 @@ RouteIndex :: {}.{
 	## no particular order.
 	boxes_meeting : Boxes, Bounds -> List(U64)
 	boxes_meeting = |index, query| {
-		grid = index.grid
+		grid = index.lookup
 		c0 = RouteIndex.column_of(grid, query.min_x)
 		c1 = RouteIndex.column_of(grid, query.max_x)
 		r0 = RouteIndex.row_of(grid, query.min_y)
@@ -288,7 +290,7 @@ RouteIndex :: {}.{
 			# The hierarchy has at most 2n - 1 nodes.
 			return RouteIndex.range_blocked(index.boxes, index.ranges, a, b, skip, index.boxes.len()) ?? crash "incomplete range query"
 		}
-		grid = index.grid
+		grid = index.lookup
 		query = RouteIndex.segment_extent(a, b)
 		c0 = RouteIndex.column_of(grid, query.min_x)
 		c1 = RouteIndex.column_of(grid, query.max_x)
@@ -332,7 +334,7 @@ RouteIndex :: {}.{
 		if index.offsets.is_empty() {
 			return RouteIndex.segment_blocked(index, point, point, skip)
 		}
-		grid = index.grid
+		grid = index.lookup
 		cell = RouteIndex.row_of(grid, point.y) * grid.columns + RouteIndex.column_of(grid, point.x)
 		var $hit = False
 		var $slot = index.offsets.get(cell) ?? 0
@@ -373,12 +375,39 @@ RouteIndex :: {}.{
 
 	Strategy : [Cells(Grid), Hierarchy]
 
+	# Use spare cells on the long axis of a narrow drawing. Keep
+	# the original grid for search bounds and tie order.
+	stretch : Grid, U64 -> Grid
+	stretch = |grid, target| {
+		cells = target.min(1_048_576)
+		if grid.rows == 1024 and cells // grid.columns > grid.rows {
+			rows = cells // grid.columns
+			height = grid.cell_height * grid.rows.to_f64() / rows.to_f64()
+			if F64.is_finite(height) and height >= 0.000001 {
+				return { ..grid, rows, cell_height: height }
+			}
+		}
+		if grid.columns == 1024 and cells // grid.rows > grid.columns {
+			columns = cells // grid.rows
+			width = grid.cell_width * grid.columns.to_f64() / columns.to_f64()
+			if F64.is_finite(width) and width >= 0.000001 {
+				return { ..grid, columns, cell_width: width }
+			}
+		}
+		grid
+	}
+
 	# Neighbouring edges in the input can be far apart in the drawing.
 	# Cells give direct lookup for short local connections. Bound their
 	# estimated storage by the total horizontal and vertical cell spans.
 	strategy : List(Bounds), List(Point), List({ from : U64, to : U64 }) -> Strategy
 	strategy = |obstacles, positions, edges| {
-		grid = RouteIndex.grid_for(obstacles, (positions.len() + edges.len()) * 2)
+		target = (positions.len() + edges.len()) * 2
+		grid = RouteIndex.grid_for(obstacles, target)
+		finer = RouteIndex.stretch(grid, target)
+		if (grid.rows != finer.rows or grid.columns != finer.columns) and RouteIndex.fits(finer, positions, edges) {
+			return Cells(finer)
+		}
 		if RouteIndex.fits(grid, positions, edges) {
 			return Cells(grid)
 		}
@@ -1002,4 +1031,15 @@ expect {
 		and RouteIndex.point_blocked(index, middle, |id| id != 65)
 		and !RouteIndex.point_blocked(index, top, |_| False)
 		and !RouteIndex.segment_blocked(index, middle, top, |id| id >= 2)
+}
+
+## Distribute spare cells along the long axis. Keep cells at least
+## as wide as the margin used to index a touching route segment.
+expect {
+	grid = { min_x: 0.F64, min_y: 0.F64, rows: 2.U64, columns: 1024.U64, cell_height: 16.F64, cell_width: 16.F64 }
+	wide = RouteIndex.stretch(grid, 8192)
+	thin = { ..grid, cell_width: 0.000001 }
+	wide.columns == 4096 and wide.cell_width == 4 and wide.rows == grid.rows
+		and RouteIndex.stretch(thin, 8192) == thin
+		and RouteIndex.stretch(grid, 1024) == grid
 }
