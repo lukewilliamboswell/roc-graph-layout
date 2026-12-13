@@ -506,6 +506,14 @@ LayeredFlowRoute :: {}.{
 
 	fan_dependencies : List(Segment), F64, F64 -> [Some(Gap), None]
 	fan_dependencies = |segs, critical_threshold, conflict_threshold| {
+		match LayeredFlowRoute.fan_runs(segs, critical_threshold, conflict_threshold) {
+			Some(gap) => Some(gap)
+			_ => None
+		}
+	}
+
+	fan_runs : List(Segment), F64, F64 -> [Some(Gap), Mixed(List(U64)), None]
+	fan_runs = |segs, critical_threshold, conflict_threshold| {
 		match LayeredFlowRoute.ordered_fan(segs, critical_threshold, conflict_threshold) {
 			Some(gap) => return Some(gap)
 			None => {}
@@ -532,11 +540,10 @@ LayeredFlowRoute :: {}.{
 			if $next > $first + 1 {
 				run = order.drop_first($first).take_first($next - $first)
 				result = LayeredFlowRoute.fan_run(segs, run, critical_threshold, conflict_threshold)
-				if run.len() == order.len() {
-					return result
-				}
 				match result {
+					None if run.len() == order.len() => return Mixed(order)
 					None => return None
+					Some(gap) if run.len() == order.len() => return Some(gap)
 					Some(gap) => {
 						$deps = $deps.concat(gap.deps)
 					}
@@ -545,6 +552,394 @@ LayeredFlowRoute :: {}.{
 			$first = $next
 		}
 		Some({ segs, deps: $deps, critical_threshold, conflict_threshold })
+	}
+
+	# Handle the common acyclic fan first. A mixed-size fan can
+	# have real cycles, so its compressed pass must return the
+	# exact next random state as well as the lane order.
+	lane_dependencies : List(Segment), F64, F64, LayeredFlowRandom.Random -> [Some({ gap : Gap, random : LayeredFlowRandom.Random }), None]
+	lane_dependencies = |segs, critical, conflict, seed| {
+		order = match LayeredFlowRoute.fan_runs(segs, critical, conflict) {
+			Some(gap) => return Some({ gap, random: seed })
+			Mixed(sorted) => sorted
+			None => return None
+		}
+		n = order.len()
+		if n < 2 {
+			return None
+		}
+		margin = critical.max(conflict)
+		at = |i| segs.get(i) ?? crash "missing mixed lane"
+		nested = at(order.first() ?? crash "missing first mixed lane").end > at(order.last() ?? crash "missing last mixed lane").end
+		var $classes = []
+		var $ids = List.with_capacity(n)
+		separated = |x, y| x + margin < y and x < y - margin
+		var $last_low = 0 - F64.infinity
+		var $last_high = 0 - F64.infinity
+		var $first_high = F64.infinity
+		var $low_total = 0.I64
+		var $ports = 0.U64
+		for i in order {
+			s = at(i)
+			f = match LayeredFlowRoute.fan_ends(s, margin) {
+				None => return None
+				Some(pair) => pair
+			}
+			high_clear = if (nested) separated(s.end, $first_high) else separated($last_high, f.high_start)
+			if !separated($last_low, s.start) or !high_clear {
+				return None
+			}
+			$last_low = f.low_end
+			$last_high = s.end
+			$first_high = $first_high.min(f.high_start)
+			if !nested {
+				# All crossing counts have a common factor 16. Work in
+				# ports. For i < j the net weight from i to j is
+				# high(i) + low(j). These are the two groups inside
+				# the opposite span, with sign set by port direction.
+				a = s.incoming.len().to_i64_wrap()
+				b = s.outgoing.len().to_i64_wrap()
+				group = if f.rising {
+					{ high: a, low: b }
+				} else {
+					{ high: 0 - b, low: 0 - a }
+				}
+				var $id = 0.U64
+				while $id < $classes.len() and $classes.get($id) != Ok(group) {
+					$id = $id + 1
+				}
+				if $id == $classes.len() {
+					# Keep the table linear even with many branch sizes.
+					if $id >= 6 {
+						return None
+					}
+					$classes = $classes.append(group)
+				}
+				$ids = $ids.append($id)
+				$low_total = $low_total + group.low
+				$ports = $ports + s.incoming.len() + s.outgoing.len()
+			}
+		}
+		if !separated($last_low, $first_high) {
+			return None
+		}
+		if nested {
+			# Each inner segment j compares its own incoming count
+			# against its outgoing count for every earlier segment.
+			# Put it before all previous entries in both orders, after
+			# them in both, or on opposite sides for a tie. The two
+			# orders now have the same dominance relation as the full
+			# pass. Reuse its sink queue for incomparable pairs.
+			var $left = []
+			var $right = []
+			for i in order {
+				s = at(i)
+				k = ($left.len() + $right.len() + 1).to_f64()
+				if s.incoming.len() > s.outgoing.len() {
+					$left = $left.append({ index: i, start: 0 - k, end: k })
+				} else {
+					$right = $right.append({
+						index: i,
+						start: k,
+						end: if s.incoming.len() == s.outgoing.len() {
+							k
+						} else {
+							0 - k
+						},
+					})
+				}
+			}
+			lanes = LayeredFlowRoute.irregular_lanes($left.rev().concat($right), [])
+			return Some({ gap: LayeredFlowRoute.lane_chain(segs, lanes, critical, conflict), random: seed })
+		}
+		# Leave room for the factor of 16, sums of all incident
+		# weights, and the unpropagated shifts in the score tree.
+		if $ports > I64.highest.to_u64_wrap() // 64 // n {
+			return None
+		}
+		# Every pair has either a positive edge or a zero edge in
+		# both directions. After cycle removal, every pair therefore
+		# follows the mark order. Consecutive edges suffice for number.
+		match LayeredFlowRoute.mixed_order(order, $classes, $ids, $low_total, seed) {
+			None => None
+			Some(done) => Some({ gap: LayeredFlowRoute.lane_chain(segs, done.lanes, critical, conflict), random: done.random })
+		}
+	}
+
+	Band : { high : I64, low : I64 }
+	Score : { best : I64, count : U64, shift : I64 }
+
+	combine_scores : Score, Score, I64 -> Score
+	combine_scores = |a, b, shift| {
+		best = a.best.max(b.best)
+		count = (if (a.best == best) a.count else 0) + (if (b.best == best) b.count else 0)
+		{ best: if (count > 0) best + shift else I64.lowest, count, shift }
+	}
+
+	# Start scoring only if the positive dependencies contain a cycle.
+	# Each leaf belongs to one class. The other slots on its row stay
+	# empty. Rows 1 to base - 1 summarize their two child rows.
+	score_tree : List(Band), List(U64), List([Pending, Queued, Gone]), U64, U64, I64 -> List(Score)
+	score_tree = |classes, ids, state, base, remaining, total| {
+		width = classes.len()
+		empty = LayeredFlowRoute.no_score
+		var $tree = List.repeat(empty, base * 2 * width)
+		var $before = 0.I64
+		var $after = total
+		var $seen = 0.I64
+		for k in 0..<ids.len() {
+			if state.get(k) != Ok(Gone) {
+				id = ids.get(k) ?? crash "missing score class"
+				c = classes.get(id) ?? crash "missing score counts"
+				$after = $after - c.low
+				best = $after + (remaining.to_i64_wrap() - $seen - 1) * c.high - $before - $seen * c.low
+				$tree = $tree.set((base + k) * width + id, { best, count: 1, shift: 0 }) ?? []
+				$before = $before + c.high
+				$seen = $seen + 1
+			}
+		}
+		for k in 1..<base {
+			i = (base - k) * width
+			for id in 0..<width {
+				a = $tree.get(2 * i + id) ?? empty
+				b = $tree.get(2 * i + width + id) ?? empty
+				$tree = $tree.set(i + id, LayeredFlowRoute.combine_scores(a, b, 0)) ?? []
+			}
+		}
+		$tree
+	}
+
+	no_score : Score
+	no_score = { best: I64.lowest, count: 0, shift: 0 }
+
+	# Within a class, each position to the left contributes the
+	# same signed weight, as does each position to the right.
+	# Zero weights do not count in either direction. Queued
+	# entries remain live until removed, even if later isolated.
+	queue_for : U64, Band, List(Band), List({ first : U64, last : U64 }) -> [Sink, Source, Wait]
+	queue_for = |k, c, classes, ends| {
+		width = classes.len()
+		band = |i| classes.get(i) ?? crash "missing lane class"
+		var $has_in = False
+		var $has_out = False
+		for j in 0..<width {
+			other = ends.get(j) ?? crash "missing other class"
+			if other.first < other.last {
+				if other.first < k {
+					diff = band(j).high + c.low
+					$has_in = $has_in or diff > 0
+					$has_out = $has_out or diff < 0
+				}
+				if other.last > k + 1 {
+					diff = c.high + band(j).low
+					$has_in = $has_in or diff < 0
+					$has_out = $has_out or diff > 0
+				}
+			}
+		}
+
+		if !$has_out {
+			Sink
+		} else if !$has_in {
+			Source
+		} else {
+			Wait
+		}
+	}
+
+	# The two children share the parent's shift. Descend by
+	# rank among equal maxima without propagating that shift.
+	choose_lane : List(Score), U64, U64, List(U64), U64, LayeredFlowRandom.Random -> [Some({ position : U64, budget : U64, random : LayeredFlowRandom.Random }), None]
+	choose_lane = |tree, base, width, order, budget, seed| {
+		var $budget = budget
+		empty = LayeredFlowRoute.no_score
+		index = |i| order.get(i) ?? crash "missing lane in order"
+		var $max_score = I64.lowest
+		for id in 0..<width {
+			$max_score = $max_score.max((tree.get(width + id) ?? empty).best)
+		}
+		var $winners = []
+		for id in 0..<width {
+			root = tree.get(width + id) ?? empty
+			if root.best == $max_score {
+				if root.count > $budget {
+					return None
+				}
+				$budget = $budget - root.count
+				for rank in 0..<root.count {
+					var $at = 1.U64
+					var $r = rank
+					while $at < base {
+						left = tree.get(2 * $at * width + id) ?? empty
+						right = tree.get((2 * $at + 1) * width + id) ?? empty
+						left_count = if left.best >= right.best {
+							left.count
+						} else {
+							0
+						}
+						$at = $at * 2
+						if $r >= left_count {
+							$r = $r - left_count
+							$at = $at + 1
+						}
+					}
+					$winners = $winners.append($at - base)
+				}
+			}
+		}
+		winners = $winners
+		(next, pick) = LayeredFlowRandom.next_int(seed, winners.len())
+
+		candidate = |j| winners.get(j) ?? crash "missing best score"
+		best = if winners.len() == 1 {
+			candidate(0)
+		} else {
+			sorted = RouteSort.by(winners.len(), |a, b| index(candidate(a)) > index(candidate(b)))
+			candidate(sorted.get(pick) ?? crash "missing choice")
+		}
+		Some({ position: best, budget: $budget, random: next })
+	}
+
+	# One range maximum per port-count class. A removal changes
+	# every earlier score of a class by the same value, and every
+	# later score by another value. Store shifts on entire sibling
+	# subtrees. The acyclic case costs linear time. The first
+	# cycle activates the tree, with logarithmic cost per removal.
+	mixed_order : List(U64), List(Band), List(U64), I64, LayeredFlowRandom.Random -> [Some({ lanes : List(U64), random : LayeredFlowRandom.Random }), None]
+	mixed_order = |order, classes, ids, total, seed| {
+		n = order.len()
+		width = classes.len()
+		index = |i| order.get(i) ?? crash "missing lane in order"
+		band = |i| classes.get(i) ?? crash "missing lane class"
+		part = |i| ids.get(i) ?? crash "missing class index"
+		var $base = 1.U64
+		while $base < n {
+			$base = $base * 2
+		}
+		base = $base
+		empty = LayeredFlowRoute.no_score
+		var $tree = []
+		var $remaining_low = total
+		# Rising spans form one strict chain and falling spans
+		# another. This leaves at most two new entries per queue.
+		# As in detect_cycles, release them in original input order.
+		enqueue = |queue, first, k| {
+			if queue.len() > first and index(queue.last() ?? n) > index(k) {
+				old = queue.last() ?? n
+				queue.drop_last(1).append(k).append(old)
+			} else {
+				queue.append(k)
+			}
+		}
+		# Each class has two cursors that move only inwards. Across
+		# the run each cursor examines each position at most once.
+		var $ends = List.repeat({ first: n, last: n }, width)
+		for k in 0..<n {
+			id = part(k)
+			old = $ends.get(id) ?? crash "missing class ends"
+			$ends = $ends.set(id, { first: old.first.min(k), last: k + 1 }) ?? []
+		}
+		var $random = seed
+		var $state = List.repeat(Pending, n)
+		var $sinks = []
+		var $sources = []
+		var $sink_head = 0.U64
+		var $source_head = 0.U64
+		var $budget = 4 * n
+		for step in 0..<n {
+			# Members of one class form a strict chain. Only the
+			# first and last active members can enter a queue.
+			first_sink = $sinks.len()
+			first_source = $sources.len()
+			for id in 0..<width {
+				root = $ends.get(id) ?? crash "missing live ends"
+				if root.first < root.last {
+					c = band(id)
+					for side in 0..<2 {
+						k = if (side == 0) root.first else root.last - 1
+						if $state.get(k) == Ok(Pending) {
+							match LayeredFlowRoute.queue_for(k, c, classes, $ends) {
+								Wait => {}
+								Sink => {
+									$state = $state.set(k, Queued) ?? []
+									$sinks = enqueue($sinks, first_sink, k)
+								}
+								Source => {
+									$state = $state.set(k, Queued) ?? []
+									$sources = enqueue($sources, first_source, k)
+								}
+							}
+						}
+					}
+				}
+			}
+			i = if $sink_head < $sinks.len() {
+				$sink_head = $sink_head + 1
+				$sinks.get($sink_head - 1) ?? crash "missing sink"
+			} else if $source_head < $sources.len() {
+				$source_head = $source_head + 1
+				$sources.get($source_head - 1) ?? crash "missing source"
+			} else {
+				# detect_cycles visits tied maximum scores in reverse
+				# input order. Bound the total number of tied entries
+				# enumerated across all choices before falling back.
+				if $tree.is_empty() {
+					$tree = LayeredFlowRoute.score_tree(classes, ids, $state, base, n - step, $remaining_low)
+				}
+				pick = match LayeredFlowRoute.choose_lane($tree, base, width, order, $budget, $random) {
+					Some(choice) => choice
+					None => return None
+				}
+				$random = pick.random
+				$budget = pick.budget
+				best = pick.position
+				$sources = $sources.append(best)
+				$source_head = $source_head + 1
+				best
+			}
+			group = part(i)
+			removed = band(group)
+			$remaining_low = $remaining_low - removed.low
+			$state = $state.set(i, Gone) ?? []
+			bounds = $ends.get(group) ?? crash "missing removed class"
+			var $lo = bounds.first
+			var $hi = bounds.last
+			while $lo < $hi and (part($lo) != group or $state.get($lo) == Ok(Gone)) {
+				$lo = $lo + 1
+			}
+			while $lo < $hi and (part($hi - 1) != group or $state.get($hi - 1) == Ok(Gone)) {
+				$hi = $hi - 1
+			}
+			$ends = $ends.set(group, { first: $lo, last: $hi }) ?? []
+			if !$tree.is_empty() {
+				var $at = base + i
+				$tree = $tree.set($at * width + part(i), empty) ?? []
+				while $at > 1 {
+					parent = $at // 2
+					for id in 0..<width {
+						c = band(id)
+						left = 2 * parent * width + id
+						right = left + width
+						(slot, delta) = if $at % 2 == 0 {
+							(right, removed.high + c.low)
+						} else {
+							(left, 0 - c.high - removed.low)
+						}
+						other = $tree.get(slot) ?? empty
+						if other.count > 0 {
+							$tree = $tree.set(slot, { ..other, best: other.best + delta, shift: other.shift + delta }) ?? []
+						}
+						pos = parent * width + id
+						a = $tree.get(left) ?? empty
+						b = $tree.get(right) ?? empty
+						old = $tree.get(pos) ?? empty
+						$tree = $tree.set(pos, LayeredFlowRoute.combine_scores(a, b, old.shift)) ?? []
+					}
+					$at = parent
+				}
+			}
+		}
+		Some({ lanes: $sources.concat($sinks.rev()).map(index), random: $random })
 	}
 
 	fan_run : List(Segment), List(U64), F64, F64 -> [Some(Gap), None]
@@ -1493,12 +1888,15 @@ LayeredFlowRoute :: {}.{
 			$best
 		}
 		critical_threshold = 0.2 * min_diff(segments0.fold([], |a, s| a.concat(s.incoming))).min(min_diff(segments0.fold([], |a, s| a.concat(s.outgoing))))
-		initial = match LayeredFlowRoute.fan_dependencies(segments0, critical_threshold, 0.5 * edge_spacing) {
-			Some(fan) => { gap: fan, critical_count: 0 }
+		var $random = random0
+		initial = match LayeredFlowRoute.lane_dependencies(segments0, critical_threshold, 0.5 * edge_spacing, random0) {
+			Some(fan) => {
+				$random = fan.random
+				{ gap: fan.gap, critical_count: 0 }
+			}
 			None => LayeredFlowRoute.dependencies(segments0, critical_threshold, 0.5 * edge_spacing)
 		}
 		var $gap = initial.gap
-		var $random = random0
 		if initial.critical_count >= 2 {
 			(r1, cycle_deps) = LayeredFlowRoute.detect_cycles($gap, True, $random)
 			$random = r1
@@ -2427,13 +2825,59 @@ expect {
 }
 
 ## A one-sided conflict forces a single order. Opposing critical
-## conflicts and inconsistent branch sizes still need full scoring.
+## conflicts and mixed branch sizes need a different pass.
 expect {
 	segment = |incoming, outgoing| LayeredFlowRoute.with_extent({ ..LayeredFlowRoute.no_segment, incoming, outgoing })
 	a = segment([39, 40], [0, 1])
 	same_lanes([a, segment([4, 5], [49, 50])])
 		and LayeredFlowRoute.fan_dependencies([a, segment([4, 5], [43, 44])], 3.5, 4) == None
 		and LayeredFlowRoute.fan_dependencies([a, segment([29, 30], [8])], 1, 4) == None
+}
+
+## The second and fourth segments tie for the best cycle break.
+## Reverse the input and vary the seed to exercise both choices.
+## A nested fan also has zero-weight ties, but needs no draws.
+expect {
+	segment = |incoming, outgoing| LayeredFlowRoute.with_extent({ ..LayeredFlowRoute.no_segment, incoming, outgoing })
+	cycle = [segment([0], [80]), segment([10], [90]), segment([100, 101, 102], [20, 21, 22]), segment([30], [110])]
+	nested = [segment([0], [110]), segment([100, 101, 102], [10]), segment([20], [90, 91]), segment([80], [30]), segment([33], [33])]
+	[cycle, cycle.rev(), nested, nested.rev()].all(
+		|segs| {
+			full = LayeredFlowRoute.dependencies(segs, 1, 4).gap
+			[1, 4096, -9].all(
+				|value| {
+					seed = LayeredFlowRandom.from_seed(value)
+					match LayeredFlowRoute.lane_dependencies(segs, 1, 4, seed) {
+						None => False
+						Some(done) => {
+							(random, removed) = LayeredFlowRoute.detect_cycles(full, False, seed)
+							var $deps = full.deps
+							for k in removed {
+								d = $deps.get(k) ?? crash "missing reversed dependency"
+								fixed = if d.weight == 0 {
+									{ ..d, alive: False }
+								} else {
+									{ ..d, source: d.target, target: d.source }
+								}
+								$deps = $deps.set(k, fixed) ?? []
+							}
+							(random != seed) == (segs.len() == 4) and random == done.random
+								and LayeredFlowRoute.detect_cycles(done.gap, False, done.random) == (done.random, [])
+								and LayeredFlowRoute.number(segs, done.gap.deps) == LayeredFlowRoute.number(segs, $deps.keep_if(|d| d.alive))
+						}
+					}
+				},
+			)
+		},
+	)
+}
+
+## A close pair of port groups can add a critical dependency.
+## Keep the pair scorer in charge of splitting those segments.
+expect {
+	segment = |incoming, outgoing| LayeredFlowRoute.with_extent({ ..LayeredFlowRoute.no_segment, incoming, outgoing })
+	close = [segment([39, 40], [0, 1]), segment([4, 5], [43, 44])]
+	LayeredFlowRoute.lane_dependencies(close, 3.5, 4, LayeredFlowRandom.from_seed(1)) == None
 }
 
 ## The successor of the final occupied bit in one summary word
