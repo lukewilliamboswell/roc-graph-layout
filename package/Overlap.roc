@@ -2021,6 +2021,154 @@ Sparse :: {}.{
 		Projected($result)
 	}
 
+	# Small shifts between rows can link adjacent columns. Replay
+	# merges in source order when equal boxes arrive in y order and
+	# one block absorbs the rows. Keep a prefix maximum up to the
+	# first unmerged box so an earlier rule can be skipped only when
+	# it cannot increase the target's required offset.
+	staggered : List(Point), List(Size), F64, F64 -> [Projected(List(Point)), General]
+	staggered = |points, sizes, gap, tolerance| {
+		size = sizes.first() ?? crash "missing band size"
+		if !sizes.all(|s| s == size) {
+			return General
+		}
+		n = points.len()
+		at = |i| points.get(i) ?? crash "band member"
+		dx = (size.width + size.width) / 2 + gap - tolerance
+		step = (size.height + size.height) / 2 + gap
+		linked = |i, j| (at(i).x - at(j).x).abs() < dx
+		for i in 1..<n {
+			if at(i).y < at(i - 1).y {
+				return General
+			}
+		}
+		# Charge each scan of targets, offsets and corrections
+		# to the same linear budget. Negative offsets denote
+		# singletons. All accepted offsets start at zero or more.
+		var $budget = 32 * n
+		var $offsets = List.repeat(-1.F64, n).set(0, 0) ?? []
+		var $prefix = List.repeat(0.F64, n)
+		var $count = 1.U64
+		var $sum = at(0).y
+		var $first = 1.U64
+		var $last = 0.U64
+		var $violated = False
+		for i in 0..<n {
+			if $count == n {
+				break
+			}
+			var $left = $offsets.get(i) ?? crash "band left"
+			var $next = $first
+			if $left < 0 {
+				if $last <= i {
+					return General
+				}
+				# This left singleton must join the existing block
+				# before reaching any other singleton. Accept only
+				# an unchanged origin for the previous offsets.
+				var $delta = 0 - F64.infinity
+				var $hit = n
+				for k in (i + 1)..<($last + 1) {
+					if $budget == 0 {
+						return General
+					}
+					$budget = $budget - 1
+					if linked(i, k) {
+						t = $offsets.get(k) ?? crash "band target"
+						if t < 0 {
+							if $hit == n {
+								return General
+							}
+						} else {
+							$delta = $delta.max(step - t)
+							if $hit == n and $sum / $count.to_f64() + t - at(i).y < step {
+								$hit = k
+							}
+						}
+					}
+				}
+				if $hit == n or $delta != 0 {
+					return General
+				}
+				$sum = at(i).y + $sum
+				$count = $count + 1
+				$left = 0
+				$offsets = $offsets.set(i, 0) ?? []
+				$next = $hit + 1
+			}
+			while $next < n {
+				if $budget == 0 {
+					return General
+				}
+				$budget = $budget - 1
+				j = $next
+				$next = $next + 1
+				if at(j).y - ($sum / $count.to_f64() + $left) >= step {
+					break
+				}
+				if ($offsets.get(j) ?? 0) < 0 and linked(i, j) {
+					$violated = $violated or at(j).y - at(i).y < step - tolerance
+					var $before = j
+					var $best = 0 - F64.infinity
+					while $before > 0 {
+						if $budget == 0 {
+							return General
+						}
+						$budget = $budget - 1
+						$before = $before - 1
+						if $before < $first and ($prefix.get($before) ?? 0) <= $best {
+							break
+						}
+						v = $offsets.get($before) ?? crash "earlier offset"
+						if v >= 0 and linked($before, j) {
+							$best = $best.max(v)
+						}
+					}
+					delta = $best + step
+					$sum = $sum + at(j).y - delta
+					$count = $count + 1
+					$offsets = $offsets.set(j, delta) ?? []
+					$last = $last.max(j)
+				}
+			}
+			while $first < n and ($offsets.get($first) ?? -1) >= 0 {
+				value = ($prefix.get($first - 1) ?? 0).max($offsets.get($first) ?? 0)
+				$prefix = $prefix.set($first, value) ?? []
+				$first = $first + 1
+			}
+		}
+		if !$violated or $count != n {
+			return General
+		}
+		origin = $sum / n.to_f64()
+		var $result = points
+		# Reuse the prefix table for the final forward correction.
+		# A smaller previous maximum excludes every earlier rule.
+		var $max = 0 - F64.infinity
+		for i in 0..<n {
+			var $y = origin + ($offsets.get(i) ?? 0)
+			var $k = i
+			while $k > 0 {
+				if $budget == 0 {
+					return General
+				}
+				$budget = $budget - 1
+				$k = $k - 1
+				if ($prefix.get($k) ?? 0) + step < $y {
+					break
+				}
+				if linked($k, i) {
+					p = $result.get($k) ?? crash "earlier height"
+					$y = $y.max(p.y + step)
+				}
+			}
+			$max = $max.max($y)
+			$prefix = $prefix.set(i, $max) ?? []
+			$result = $result.set(i, { ..at(i), y: $y }) ?? []
+		}
+		Projected($result)
+	}
+
 	# A crowded strip can still contain independent columns after
 	# moving x. Stable sorting preserves the original rule order
 	# within each column. The original projection runs on all columns
@@ -2054,7 +2202,7 @@ Sparse :: {}.{
 				$end = $end + 1
 			}
 			if center.x - $previous < ($widest + $width) / 2 + gap - tolerance {
-				return General
+				return Sparse.staggered(points, sizes, gap, tolerance)
 			}
 			if $end == $first + 1 {
 				$result = $result.set(at($first), center) ?? []
@@ -3202,12 +3350,13 @@ expect {
 }
 
 ## Starting a second block changes which rows must be revisited.
-## A column that could interact with another also needs the full scan.
+## Overlapping columns of unequal boxes need the full scan too.
 expect {
 	sizes = List.repeat({ width: 24.F64, height: 16.F64 }, 4)
 	column = [0.F64, 3, 128, 129].map(|y| { x: 0.F64, y })
 	cross = [0.F64, 12, 24, 36].map_with_index(|y, i| { x: (i % 2).to_f64() * 20, y })
-	Sparse.shuffled(column, sizes, 1, 1e-9) == General and Sparse.columns(cross, sizes, 1, 1e-9) == General
+	mixed = sizes.set(0, { width: 23, height: 15 }) ?? []
+	Sparse.shuffled(column, sizes, 1, 1e-9) == General and Sparse.columns(cross, mixed, 1, 1e-9) == General
 }
 
 ## If a different column triggers the solver, the entire drawing
@@ -3220,4 +3369,39 @@ expect {
 	Sparse.columns(points, sizes, 1, 1e-9) == Projected(expected)
 		and expected.first() != points.first()
 		and Sparse.columns(points.take_first(1).append(points.get(2) ?? crash "third"), sizes.take_first(2), 1, 1e-9) == General
+}
+
+## Offsetting alternate rows connects the two columns. The second
+## box joins an existing block as its left member. Verify all later
+## merges and corrections against the full set of vertical rules.
+expect {
+	ids = List.repeat(0, 48).map_with_index(|_, i| i)
+	points = ids.map(|i| { x: (i % 2).to_f64() * 18 + ((i // 2) % 2).to_f64(), y: (i // 2).to_f64() * 12 })
+	sizes = List.repeat({ width: 24.F64, height: 16.F64 }, 48)
+	moved = points.map_with_index(
+		|p, i| {
+			..p,
+			x: p.x + (
+				if i % 2 == 0 {
+					-3.5
+				} else {
+					3.5
+				}
+			),
+		},
+	)
+	var $rules = []
+	for i in ids {
+		a = moved.get(i) ?? crash "left member"
+		for j in ids.drop_first(i + 1) {
+			b = moved.get(j) ?? crash "right member"
+			if (b.x - a.x).abs() < 25 - 1e-9 {
+				$rules = $rules.append({ left: i, right: j, gap: 17.F64 })
+			}
+		}
+	}
+	expected = Nearby.vertical(moved, $rules, ids)
+	Sparse.staggered(moved, sizes, 1, 1e-9) == Projected(expected)
+		and Overlap.remove(points, sizes, 1) == expected
+		and Sparse.staggered(moved.rev(), sizes, 1, 1e-9) == General
 }
