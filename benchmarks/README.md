@@ -98,7 +98,7 @@ stress iterations, so projection has to do the work. The
 | Do repeated changes of direction matter? | Compare `constrained-inward-turns` with `constrained-inward-aligned`. Both start six units apart so each leaf joins the center. In the first case three different gaps repeat, shifting earlier leaves in both directions. |
 | Can every leaf move with irregular gaps? | In `constrained-inward-decimals`, gaps vary by hundredths and the starting positions are six units apart. The `-binary` control divides the same integers by 8,192 so addition is exact. The `-fine` case uses more distinct gaps. Compare `-irregular` with tied positions, where many leaves stay put. |
 | Do nearly equal gaps need more precision? | In `constrained-inward-ulps` each gap lies within four floating-point steps of a power of two. Compare `-decimals` to see the cost of switching to wider integers. |
-| What happens when gap sizes differ sharply? | Compare `constrained-inward-decimals` with `-micro`, which multiplies every gap by 10⁻³⁰⁰. In `-mixed` and `-extreme`, four gaps in every seven shrink by factors of 10²⁰ and 10¹⁰⁰ respectively. Check each size for a jump when a new gap needs more precision. |
+| What happens when gap sizes differ sharply? | Compare `constrained-inward-decimals` with `-micro`, which multiplies every gap by 10⁻³⁰⁰. In `-mixed` and `-extreme`, four gaps in every seven shrink by factors of 10²⁰ and 10¹⁰⁰ respectively. Check each size for a jump when a new gap needs more precision. Compare `-band` (61 exponents) with `-range` (117 exponents near powers of two) and `-scatter` (117 exponents with varying significands). |
 | Does the solver keep revisiting satisfied rules? | `constrained-cascade-head` and `constrained-cascade-tail` add a satisfied rule at either end of the scan. `constrained-cascade-dual` puts two independent chains in the same solve. |
 | Can columns be separated independently? | Compare `overlap-columns-adjacent` with `overlap-columns-apart` to isolate horizontal movement. The `-four` case adds two columns. The `-staggered` case shifts alternate rows one unit, linking neighboring columns. |
 | Does row order or size affect the vertical pass? | Compare `overlap-columns-shuffled` and `overlap-columns-alternating` with `overlap-columns-adjacent`. Use `-mixed` for three box heights and `-decimal` for fractional row spacing. |
@@ -199,6 +199,17 @@ roc build --opt=speed --debug package/bench_layered.roc --output=layered-bench
 | [Coordinated flows](../package/bench_flow.roc) | Chains, wide flows and port ordering by edge count, collection of distinct port coordinates by port count and lane dependencies by segment count |
 | [Layout families](bench_families.roc) | Public operations on generated fixtures, including nested groups, model order, end labels, tree depth, ring order, solver iterations, packing, overlap and routing |
 | [Flow layering](../package/measure_flow_layering.roc) | Fixed examples with separate preparation, control and layering measurements. Run this target with `check`. |
+
+To isolate the cost of admitting layer preferences, compare a forward
+binary tree with two shuffled trees. Inspect the fitted instruction
+exponent as well as the growth verdict at the larger sizes.
+
+```sh
+./layered-bench bench 'order preferences binary forward' \
+  'order preferences binary shuffled' 'order preferences five shuffled' \
+  --sizes=65536,131072,262144 --min-runs=3 --max-runs=3 --no-cpu \
+  --output=.roc-star/preference-audit
+```
 
 Compare `grouped end labels` and `grouped mixed labels` with
 `grouped label control` at the same node count. The mixed case alternates

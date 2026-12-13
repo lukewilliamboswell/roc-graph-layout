@@ -1,48 +1,48 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="720" height="720" viewBox="0 0 989.7919188535093 989.7919188535093">
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="720" viewBox="0 0 1064.9734368973666 1064.9734368973666">
 <defs>
 <marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
 <path d="M0,0 L8,4 L0,8 z" fill="#64748b" />
 </marker>
 </defs>
-<rect x="0" y="0" width="989.7919188535093" height="989.7919188535093" fill="#ffffff" />
-<g transform="translate(46.281567139118806 0)">
-<polyline points="504.61439228763584,381.6509215319205 548.3338960236819,381.6509215319205 548.3338960236819,287.1274219783224 556.3338960236819,287.1274219783224" fill="none" stroke="#64748b" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)" />
-<polyline points="448.61439228763584,398.6509215319205 448.61439228763584,553.6979206391168" fill="none" stroke="#64748b" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)" />
-<polyline points="392.61439228763584,381.6509215319205 348.8948885515898,381.6509215319205 348.8948885515898,287.12742197832233 340.8948885515898,287.12742197832233" fill="none" stroke="#64748b" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)" />
-<polyline points="612.4985629972429,270.1274219783224 612.4985629972429,58" fill="none" stroke="#64748b" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)" />
-<polyline points="668.3338960236819,292.3222569521496 761.2287845752717,292.3222569521496" fill="none" stroke="#64748b" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)" />
-<polyline points="612.3338960236819,304.1274219783224 612.3338960236819,452.2580477704554 744.220183423859,452.2580477704554 744.220183423859,600.3886735625883" fill="none" stroke="#64748b" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)" />
-<polyline points="448.61439228763584,587.6979206391168 448.61439228763584,665.2214201927148 467.28105895430247,665.2214201927148 467.28105895430247,742.7449197463129" fill="none" stroke="#64748b" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)" />
-<polyline points="392.61439228763584,565.0312539724501 144,565.0312539724501 144,303.18375859264347 136,303.18375859264347" fill="none" stroke="#64748b" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)" />
-<polyline points="392.61439228763584,576.3645873057834 217.00860115141273,576.3645873057834 217.00860115141273,617.3886735625883 209.00860115141273,617.3886735625883" fill="none" stroke="#64748b" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)" />
-<polyline points="228.89488855158982,287.12742197832233 144,287.12742197832233 144,291.8504252593101 136,291.8504252593101" fill="none" stroke="#64748b" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)" />
-<polyline points="284.8948885515898,270.12742197832233 284.8948885515898,164.06371098916117 256.5655546044678,164.06371098916117 256.5655546044678,58" fill="none" stroke="#64748b" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)" />
-<polyline points="429.94772562096915,742.7449197463129 429.94772562096915,734.7449197463129 384.61439228763584,734.7449197463129 384.61439228763584,66 284.5655546044678,66 284.5655546044678,58" fill="none" stroke="#64748b" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)" />
-<polyline points="153.00860115141273,634.3886735625883 153.00860115141273,923.7919188535093 429.94772562096915,923.7919188535093 429.94772562096915,931.7919188535093" fill="none" stroke="#64748b" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)" />
-<polyline points="312.5655546044678,58 312.5655546044678,66 348.8948885515898,66 348.8948885515898,923.7919188535093 467.28105895430247,923.7919188535093 467.28105895430247,931.7919188535093" fill="none" stroke="#64748b" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)" />
-<rect x="392.61439228763584" y="364.6509215319205" width="112" height="34" rx="4" fill="#eef2ff" stroke="#4338ca" stroke-width="2" />
-<text x="448.61439228763584" y="381.6509215319205" text-anchor="middle" dominant-baseline="middle" font-family="sans-serif" font-size="14" fill="#111827">Payments</text>
-<rect x="556.3338960236819" y="270.1274219783224" width="112" height="34" rx="4" fill="#eef2ff" stroke="#4338ca" stroke-width="2" />
-<text x="612.3338960236819" y="287.1274219783224" text-anchor="middle" dominant-baseline="middle" font-family="sans-serif" font-size="14" fill="#111827">Checkout</text>
-<rect x="392.61439228763584" y="553.6979206391168" width="112" height="34" rx="4" fill="#eef2ff" stroke="#4338ca" stroke-width="2" />
-<text x="448.61439228763584" y="570.6979206391168" text-anchor="middle" dominant-baseline="middle" font-family="sans-serif" font-size="14" fill="#111827">Orders</text>
-<rect x="228.89488855158982" y="270.12742197832233" width="112" height="34" rx="4" fill="#eef2ff" stroke="#4338ca" stroke-width="2" />
-<text x="284.8948885515898" y="287.12742197832233" text-anchor="middle" dominant-baseline="middle" font-family="sans-serif" font-size="14" fill="#111827">Subscriptions</text>
-<rect x="556.6632299708039" y="24" width="112" height="34" rx="4" fill="#eef2ff" stroke="#4338ca" stroke-width="2" />
-<text x="612.6632299708039" y="41" text-anchor="middle" dominant-baseline="middle" font-family="sans-serif" font-size="14" fill="#111827">Web Store</text>
-<rect x="761.2287845752717" y="280.5170919259768" width="112" height="34" rx="4" fill="#eef2ff" stroke="#4338ca" stroke-width="2" />
-<text x="817.2287845752717" y="297.5170919259768" text-anchor="middle" dominant-baseline="middle" font-family="sans-serif" font-size="14" fill="#111827">Mobile App</text>
-<rect x="688.220183423859" y="600.3886735625883" width="112" height="34" rx="4" fill="#eef2ff" stroke="#4338ca" stroke-width="2" />
-<text x="744.220183423859" y="617.3886735625883" text-anchor="middle" dominant-baseline="middle" font-family="sans-serif" font-size="14" fill="#111827">Merchant Portal</text>
-<rect x="392.61439228763584" y="742.7449197463129" width="112" height="34" rx="4" fill="#eef2ff" stroke="#4338ca" stroke-width="2" />
-<text x="448.61439228763584" y="759.7449197463129" text-anchor="middle" dominant-baseline="middle" font-family="sans-serif" font-size="14" fill="#111827">Fulfillment</text>
-<rect x="24" y="280.5170919259768" width="112" height="34" rx="4" fill="#eef2ff" stroke="#4338ca" stroke-width="2" />
-<text x="80" y="297.5170919259768" text-anchor="middle" dominant-baseline="middle" font-family="sans-serif" font-size="14" fill="#111827">Support Console</text>
-<rect x="97.00860115141273" y="600.3886735625883" width="112" height="34" rx="4" fill="#eef2ff" stroke="#4338ca" stroke-width="2" />
-<text x="153.00860115141273" y="617.3886735625883" text-anchor="middle" dominant-baseline="middle" font-family="sans-serif" font-size="14" fill="#111827">Finance Export</text>
-<rect x="228.56555460446782" y="24" width="112" height="34" rx="4" fill="#eef2ff" stroke="#4338ca" stroke-width="2" />
-<text x="284.5655546044678" y="41" text-anchor="middle" dominant-baseline="middle" font-family="sans-serif" font-size="14" fill="#111827">Notifications</text>
-<rect x="392.61439228763584" y="931.7919188535093" width="112" height="34" rx="4" fill="#eef2ff" stroke="#4338ca" stroke-width="2" />
-<text x="448.61439228763584" y="948.7919188535093" text-anchor="middle" dominant-baseline="middle" font-family="sans-serif" font-size="14" fill="#111827">Analytics</text>
+<rect x="0" y="0" width="1064.9734368973666" height="1064.9734368973666" fill="#ffffff" />
+<g transform="translate(0 123.9030467638197)">
+<polyline points="663.93666618656,414.8710006451 707.6561699226061,414.8710006451 707.6561699226061,320.34750109150195 715.6561699226061,320.34750109150195" fill="none" stroke="#64748b" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)" />
+<polyline points="607.93666618656,431.8710006451 607.93666618656,586.9179997522963" fill="none" stroke="#64748b" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)" />
+<polyline points="551.93666618656,414.8710006451 508.217162450514,414.8710006451 508.217162450514,320.34750109150184 500.217162450514,320.34750109150184" fill="none" stroke="#64748b" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)" />
+<polyline points="752.9895032559394,303.34750109150195 752.9895032559394,180.67375054575098 551.5846798650766,180.67375054575098 551.5846798650766,58" fill="none" stroke="#64748b" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)" />
+<polyline points="790.3228365892727,303.34750109150195 790.3228365892727,229.02799430895925 865.1058960867965,229.02799430895925 865.1058960867965,154.70848752641655" fill="none" stroke="#64748b" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)" />
+<polyline points="827.6561699226061,320.34750109150195 920.9734368973666,320.34750109150195 920.9734368973666,443.12600051612696 928.9734368973666,443.12600051612696" fill="none" stroke="#64748b" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)" />
+<polyline points="663.93666618656,603.9179997522963 756.9245992141987,603.9179997522963 756.9245992141987,732.9335889726602 764.9245992141987,732.9335889726602" fill="none" stroke="#64748b" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)" />
+<polyline points="551.93666618656,603.9179997522963 319.9788887288534,603.9179997522963 319.9788887288534,553.004249259532 311.9788887288534,553.004249259532" fill="none" stroke="#64748b" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)" />
+<polyline points="552.2140849928603,620.9179997522963 552.2140849928603,759.1673433697272" fill="none" stroke="#64748b" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)" />
+<polyline points="444.217162450514,337.34750109150184 444.217162450514,436.6758751755169 255.9788887288534,436.6758751755169 255.9788887288534,536.004249259532" fill="none" stroke="#64748b" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)" />
+<polyline points="388.217162450514,320.34750109150184 380.217162450514,320.34750109150184 380.217162450514,220.15733487123703 336.497658714468,220.15733487123703" fill="none" stroke="#64748b" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)" />
+<polyline points="764.9245992141987,721.600255639327 344.497658714468,721.600255639327 344.497658714468,231.49066820457034 336.497658714468,231.49066820457034" fill="none" stroke="#64748b" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)" />
+<polyline points="440.4915037991605,776.1673433697272 144,776.1673433697272 144,622.070873566748 136,622.070873566748" fill="none" stroke="#64748b" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)" />
+<polyline points="280.497658714468,242.82400153790368 280.497658714468,423.9474375523258 80,423.9474375523258 80,605.070873566748" fill="none" stroke="#64748b" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)" />
+<rect x="551.93666618656" y="397.8710006451" width="112" height="34" rx="4" fill="#eef2ff" stroke="#4338ca" stroke-width="2" />
+<text x="607.93666618656" y="414.8710006451" text-anchor="middle" dominant-baseline="middle" font-family="sans-serif" font-size="14" fill="#111827">Payments</text>
+<rect x="715.6561699226061" y="303.34750109150195" width="112" height="34" rx="4" fill="#eef2ff" stroke="#4338ca" stroke-width="2" />
+<text x="771.6561699226061" y="320.34750109150195" text-anchor="middle" dominant-baseline="middle" font-family="sans-serif" font-size="14" fill="#111827">Checkout</text>
+<rect x="551.93666618656" y="586.9179997522963" width="112" height="34" rx="4" fill="#eef2ff" stroke="#4338ca" stroke-width="2" />
+<text x="607.93666618656" y="603.9179997522963" text-anchor="middle" dominant-baseline="middle" font-family="sans-serif" font-size="14" fill="#111827">Orders</text>
+<rect x="388.217162450514" y="303.34750109150184" width="112" height="34" rx="4" fill="#eef2ff" stroke="#4338ca" stroke-width="2" />
+<text x="444.217162450514" y="320.34750109150184" text-anchor="middle" dominant-baseline="middle" font-family="sans-serif" font-size="14" fill="#111827">Subscriptions</text>
+<rect x="495.5846798650766" y="24" width="112" height="34" rx="4" fill="#eef2ff" stroke="#4338ca" stroke-width="2" />
+<text x="551.5846798650766" y="41" text-anchor="middle" dominant-baseline="middle" font-family="sans-serif" font-size="14" fill="#111827">Web Store</text>
+<rect x="809.1058960867965" y="120.70848752641655" width="112" height="34" rx="4" fill="#eef2ff" stroke="#4338ca" stroke-width="2" />
+<text x="865.1058960867965" y="137.70848752641655" text-anchor="middle" dominant-baseline="middle" font-family="sans-serif" font-size="14" fill="#111827">Mobile App</text>
+<rect x="928.9734368973666" y="426.12600051612696" width="112" height="34" rx="4" fill="#eef2ff" stroke="#4338ca" stroke-width="2" />
+<text x="984.9734368973666" y="443.12600051612696" text-anchor="middle" dominant-baseline="middle" font-family="sans-serif" font-size="14" fill="#111827">Merchant Portal</text>
+<rect x="764.9245992141987" y="710.2669223059936" width="112" height="34" rx="4" fill="#eef2ff" stroke="#4338ca" stroke-width="2" />
+<text x="820.9245992141987" y="727.2669223059936" text-anchor="middle" dominant-baseline="middle" font-family="sans-serif" font-size="14" fill="#111827">Fulfillment</text>
+<rect x="199.9788887288534" y="536.004249259532" width="112" height="34" rx="4" fill="#eef2ff" stroke="#4338ca" stroke-width="2" />
+<text x="255.9788887288534" y="553.004249259532" text-anchor="middle" dominant-baseline="middle" font-family="sans-serif" font-size="14" fill="#111827">Support Console</text>
+<rect x="440.4915037991605" y="759.1673433697272" width="112" height="34" rx="4" fill="#eef2ff" stroke="#4338ca" stroke-width="2" />
+<text x="496.4915037991605" y="776.1673433697272" text-anchor="middle" dominant-baseline="middle" font-family="sans-serif" font-size="14" fill="#111827">Finance Export</text>
+<rect x="224.497658714468" y="208.82400153790368" width="112" height="34" rx="4" fill="#eef2ff" stroke="#4338ca" stroke-width="2" />
+<text x="280.497658714468" y="225.82400153790368" text-anchor="middle" dominant-baseline="middle" font-family="sans-serif" font-size="14" fill="#111827">Notifications</text>
+<rect x="24" y="605.070873566748" width="112" height="34" rx="4" fill="#eef2ff" stroke="#4338ca" stroke-width="2" />
+<text x="80" y="622.070873566748" text-anchor="middle" dominant-baseline="middle" font-family="sans-serif" font-size="14" fill="#111827">Analytics</text>
 </g>
 </svg>

@@ -939,6 +939,10 @@ search. Full layouts passed all 23 preference checks.
 | Five children per parent | 102.94 → 91.33 | 23.43 → 19.73 | 21 → 20 | 18 | 12.5 |
 
 For five children per parent, measure the search beyond 65,536 nodes.
+The isolated preference benchmarks at 262,144 nodes used 15.07 million
+instructions for the forward tree and 584.07 and 532.64 million for
+the shuffled binary and five-way trees. The five-way fit was 1.29
+over the three largest sizes despite passing the n log n limit.
 An experimental control used the known decisions to skip rejected
 rules and the propagation of reachability marks. It still had to
 update the topological order after each accepted rule.
@@ -1032,6 +1036,15 @@ requested memory from 13.37 to 5.30 MB and peak memory from 319 to 311 kB.
 The control with reversed hints alone took 1.25 and 1.22 ms.
 
 ## Routing quality and cost
+
+Check for overlapping runs as well as crossings. Only interior vertices
+have two segments to compare when checking for repeated axes. Including
+the final point prevented lane separation on vertical approaches.
+Skip the visibility check when every lane coordinate stays put. At 120
+edges, `route parallel_tracks` fell from 3.18 to 2.31 million instructions,
+230 to 171 µs, 1,210 to 610 allocations and 400 to 367 KiB requested.
+Peak memory held at 115 KiB. At 30, 60 and 120 edges the parallel,
+disjoint and loop controls passed the linear instruction check.
 
 When the unordered endpoint pairs are strictly increasing or decreasing,
 every pair is unique. On the 64,000-node path, skipping the parallel
@@ -2106,16 +2119,29 @@ small gaps fit 1.03. At 4,000 nodes, the first mixed case still took
 grid brought it to 21 million. Dropping unreachable intervals and
 combining exact ones brought it to 13 million.
 
-On both Roc 0.1.0 and nightly, the fast path handled 85,168 of
-90,000 generated sequences. All 9,590,659 suffix sums it computed
-matched direct addition bit for bit. The complete solver matched
-the previous version on 16,684 weighted projections. Across all 21
-new scale cases, every one of the 381,000 positions matched the
-previous solver bit for bit through 64,000 nodes. A further
-6,990,769 sums from signed sequences on nightly matched direct
-addition. The fast path still declines some inputs. In particular,
-4,798 of 5,000 sequences drawn from 117 consecutive exponents needed
-the general path, which can take quadratic time.
+For mixed shifts spanning 117 exponents, a single grid often lacks
+enough precision. Round each shift both down and up to grid points.
+Rounded addition is monotone, so when both paths give the same bits
+after adding the center position, that position is exact. Replay
+ambiguous sums in their original order, stopping when they reach a
+previously computed sum at the same step. Limit replay to 128 steps
+per gap across each grid. If both grids run out of work or the scale
+is unsafe, the general solver can still take quadratic time.
+
+At 4,000 nodes, compare with `02c40b1`. Time is in milliseconds,
+requests in MiB and peak memory in KiB.
+
+| Gaps | Instructions (millions) | Time | Calls | Requested | Peak |
+|---|---:|---:|---:|---:|---:|
+| Near powers of two | 564.61 → 42.60 | 33.08 → 3.07 | 64 → 72 | 2.6 → 2.6 | 750 → 634 |
+| Varying significands | 564.60 → 46.16 | 33.01 → 3.59 | 64 → 74 | 2.6 → 2.7 | 750 → 664 |
+
+Both cases grew as a power of 1.98 through 4,000 nodes before the
+change. From 4,000 through 64,000 the fitted exponents were 1.02 and
+1.03. The 61-exponent and decimal controls still used 161.64 and
+21.58 million instructions at 4,000 nodes. Both Roc 0.1.0 and nightly
+matched direct addition on all 10,153,580 positions in 90,000 sequences
+and the previous solver on 16,684 weighted projections.
 
 Compare a cascade with a satisfied rule at either end and a pair of
 independent cascades. At 4,000 variables the first extra rule raised the
@@ -2307,6 +2333,19 @@ the total bytes requested and the peak live memory.
 | 8,000 | 3.39 | 25.65 | 105 | 5.5 | 1.5 |
 
 ## Circular, radial and packing controls
+
+In a radial layout, each node outside the center has an inward neighbor.
+One outward pass fixes the median order for every ring. A further pass
+would use the same keys. Rotate each deeper ring to center the range of
+angular differences to its inward neighbors. A lone outer node with one
+inward neighbor then continues the same ray.
+
+Across 1,024 generated trees, total crossings fell from 12,229 to 1,856.
+818 trees improved and 11 worsened. On 1,024 graphs with extra links,
+crossings fell from 44,727 to 42,619. 550 improved and 357 worsened.
+The comparison used 5 to 44 nodes, varied dimensions, both windings
+and automatic or explicit roots. All component assignments, hop counts
+and radii were preserved. Use the incident example to check both roots.
 
 For circular placement, two adjacent hubs expose the cost of comparing
 every neighbor of one hub with every neighbor of the other. Indexing the

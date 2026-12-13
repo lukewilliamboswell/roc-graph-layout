@@ -58,6 +58,12 @@ children.
 |`Graph.layout_radial` |You want rings to show the number of hops from a root in each component.
 |===
 
+For a radial layout, choose `root: Node(i)` to measure distance from a
+specific node. `Auto` centers each component on a node with the most
+incident edges. Outer rings turn toward their inward neighbors to reduce
+crossings. Edges can still cross, especially when a node has several
+neighbors on an inner ring.
+
 Keep the seed fixed to compare changes in force or stress layouts.
 `max_iterations` limits the work and `convergence` reports whether the
 layout settled. The default stress mode, `Exact`, considers every pair
