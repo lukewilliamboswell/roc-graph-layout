@@ -52,7 +52,7 @@ RoundedShifts :: {}.{
 			None => {}
 		}
 		var $rows = gaps.map_with_index(|gap, i| { bits: gap.to_bits(), at: i + 1 })
-		width = 4503599627370496.U64
+
 		# Finish the longest tail whose sums are exact. Trailing
 		# zero bits give the power of two dividing each gap. A
 		# subnormal has the spacing of the first normal range.
@@ -75,12 +75,45 @@ RoundedShifts :: {}.{
 			$rows = $rows.set(i, { bits: total, at: n }) ?? []
 			$count = i
 		}
+		RoundedShifts.advance(gaps, $rows, $count)
+	}
+
+	# Each query starts at its own gap. An earlier query must have
+	# reached at least the new starting value when the latter joins.
+	# Monotonicity then preserves that order through all later sums.
+	# Return an empty list for an unsupported order or a negative start.
+	ordered : List(F64), List({ at : U64, value : F64 }) -> List(F64)
+	ordered = |gaps, starts| {
+		var $previous = F64.infinity
+		var $at = 0.U64
+		var $rows = List.with_capacity(starts.len())
+		for point in starts {
+			if point.at < $at or point.at > gaps.len() or point.value.to_bits() >= F64.infinity.to_bits() {
+				return []
+			}
+			while $at < point.at {
+				$previous = $previous + (gaps.get($at) ?? crash "missing step")
+				$at = $at + 1
+			}
+			if $previous < point.value {
+				return []
+			}
+			$previous = point.value
+			$rows = $rows.append({ bits: point.value.to_bits(), at: point.at })
+		}
+		RoundedShifts.advance(gaps, $rows, starts.len())
+	}
+
+	advance = |gaps, rows, count| {
+		n = gaps.len()
+		width = 4503599627370496.U64
+		var $rows = rows
 		# Scan only the unfinished prefix by index. Earlier rows
 		# still consume all n gaps in their original order.
 		# The least unfinished exponent increases on every pass.
 		for _ in 0..<2047.U64 {
 			var $low = F64.infinity.to_bits()
-			for i in 0..<$count {
+			for i in 0..<count {
 				row = $rows.get(i) ?? crash "missing prefix"
 				if row.at < n {
 					$low = $low.min(row.bits)
@@ -96,8 +129,8 @@ RoundedShifts :: {}.{
 			var $tied = 0.U64
 			var $shift = 0.U64
 			var $j = 0.U64
-			while $head < $count {
-				while $head == $end and $head < $count {
+			while $head < count {
+				while $head == $end and $head < count {
 					row = $rows.get($head) ?? crash "missing suffix"
 					if row.bits >= stop or row.at == n {
 						$head = $head + 1
@@ -109,7 +142,7 @@ RoundedShifts :: {}.{
 					}
 				}
 				# Store queue entries relative to the current translation.
-				while $end < $count {
+				while $end < count {
 					row = $rows.get($end) ?? crash "missing incoming suffix"
 					if $j == n or row.at != $j or row.bits >= stop {
 						break
@@ -886,4 +919,24 @@ expect {
 			)
 		},
 	)
+}
+
+## Check every rounding against a literal left fold. Starts may be
+## coincident, arrive between shifts, or have no shifts left.
+expect {
+	small = F64.from_bits(1)
+	half = 1.F64 / 9007199254740992
+	gaps = [small, small, 1, half, half, 0.1, 0.2, 0.3, 2, F64.highest, F64.highest]
+	starts = [{ at: 0.U64, value: small }, { at: 0, value: 0 }, { at: 2, value: small }, { at: 3, value: 1 }, { at: 3, value: 1 - half }, { at: 4, value: 0 }, { at: 6, value: 0.1 }, { at: 10, value: F64.highest }, { at: gaps.len(), value: 3 }]
+	expected = starts.map(|s| gaps.drop_first(s.at).fold(s.value, |sum, gap| sum + gap).to_bits())
+	RoundedShifts.ordered(gaps, starts).map(|x| x.to_bits()) == expected
+}
+
+expect {
+	a = { at: 0.U64, value: 0.F64 }
+	RoundedShifts.ordered([1], [a, { at: 1, value: 2 }]) == [] and
+		RoundedShifts.ordered([1], [{ at: 1, value: 0 }, a]) == [] and
+			RoundedShifts.ordered([], [{ at: 1, value: 0 }]) == [] and
+				RoundedShifts.ordered([], [{ at: 0, value: -1 }]) == [] and
+					RoundedShifts.ordered([], [a]) == [0]
 }

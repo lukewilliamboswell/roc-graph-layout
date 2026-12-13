@@ -1,3 +1,4 @@
+import RoundedShifts
 import EdgeIndex
 import Geom
 import Layered
@@ -983,9 +984,74 @@ CompoundInternals :: {}.{
 		$value
 	}
 
-	translate_point = |paths, owner, point| {
-		x: CompoundInternals.translate(paths.x, owner, point.x),
-		y: CompoundInternals.translate(paths.y, owner, point.y),
+	# The three result sets each follow the same path through a stack
+	# of nested groups. Translate them together when walking all those
+	# paths independently would repeat a long chain of rounded shifts.
+	Batch : { origins : List(F64), contents : List(F64), nodes : List(F64) }
+	empty_batch : Batch
+	empty_batch = { origins: [], contents: [], nodes: [] }
+
+	batch = |steps, frames, translations, groups, local, horizontal| {
+		n = frames.len()
+		if n < 32 {
+			return CompoundInternals.empty_batch
+		}
+		# Short paths, identical shifts and exact sums already have
+		# constant-cost shortcuts.
+		var $cursor = n * 2 - 1
+		for _ in 0..<16.U64 {
+			if $cursor <= 1 {
+				return CompoundInternals.empty_batch
+			}
+			step = steps.get($cursor) ?? crash "missing path"
+			if step.unit > 0 {
+				return CompoundInternals.empty_batch
+			}
+			$cursor = step.after
+		}
+		axis = |p| if (horizontal) p.x else p.y
+		var $gaps = List.with_capacity(n * 2)
+		var $origins = List.with_capacity(n)
+		var $contents = List.with_capacity(n)
+		for k in 0..<n {
+			i = n - 1 - k
+			g = groups.get(i) ?? crash "missing group"
+			at = $gaps.len()
+			$origins = $origins.append({ at, value: 0.F64 })
+			$contents = $contents.append({ at, value: if (horizontal) g.content.x else g.content.y })
+			if i > 0 {
+				if (frames.get(i) ?? crash "missing frame").parent != i - 1 {
+					return CompoundInternals.empty_batch
+				}
+				shift = translations.get(i) ?? crash "missing translation"
+				for gap in [axis(shift.delta), axis(shift.center)] {
+					if !(gap >= 0 and F64.is_finite(gap)) {
+						return CompoundInternals.empty_batch
+					}
+					if gap > 0 {
+						$gaps = $gaps.append(gap)
+					}
+				}
+			}
+		}
+		origins = $origins
+		gaps = $gaps
+		# A node's input index need not follow the order of the groups.
+		order = RouteSort.by_value(local.map(|item| (n - 1 - item.owner).to_f64()))
+		node_starts = order.map(
+			|id| {
+				item = local.get(id) ?? crash "missing node"
+				at = (origins.get(n - 1 - item.owner) ?? crash "missing owner").at
+				{ at, value: axis(item.point) }
+			},
+		)
+		values = RoundedShifts.ordered(gaps, node_starts)
+		var $nodes = List.repeat(0.F64, values.len())
+		for i in 0..<values.len() {
+			id = order.get(i) ?? crash "missing node index"
+			$nodes = $nodes.set(id, values.get(i) ?? crash "missing translation") ?? []
+		}
+		{ origins: RoundedShifts.ordered(gaps, origins).rev(), contents: RoundedShifts.ordered(gaps, $contents).rev(), nodes: $nodes }
 	}
 
 	# Allocate one record per group. The reverse pass needs only
@@ -1050,19 +1116,31 @@ CompoundInternals :: {}.{
 			}
 		}
 		paths = CompoundInternals.make_paths(walked.groups, $translations)
-		positions = $local.map(|item| CompoundInternals.translate_point(paths, item.owner, item.point))
+		xs = CompoundInternals.batch(paths.x, walked.groups, $translations, $groups, $local, True)
+		ys = CompoundInternals.batch(paths.y, walked.groups, $translations, $groups, $local, False)
+		coord = |values, steps, i, owner, value| match values.get(i) {
+			Ok(x) => Geom.saturate(x)
+			Err(_) => CompoundInternals.translate(steps, owner, value)
+		}
+		positions = $local.map_with_index(
+			|item, i| {
+				x: coord(xs.nodes, paths.x, i, item.owner, item.point.x),
+				y: coord(ys.nodes, paths.y, i, item.owner, item.point.y),
+			},
+		)
 		groups = $groups.map_with_index(
 			|geometry, i| {
-				move = |rect| {
-					point = CompoundInternals.translate_point(paths, i, { x: rect.x, y: rect.y })
-					{ ..rect, x: point.x, y: point.y }
+				move = |rect, x, y| {
+					..rect,
+					x: coord(x, paths.x, i, i, rect.x),
+					y: coord(y, paths.y, i, i, rect.y),
 				}
 				{
-					rect: move(geometry.rect),
-					content: move(geometry.content),
+					rect: move(geometry.rect, xs.origins, ys.origins),
+					content: move(geometry.content, xs.contents, ys.contents),
 					header: match geometry.header {
 						None => None
-						Some(rect) => Some(move(rect))
+						Some(rect) => Some(move(rect, xs.origins, ys.origins))
 					},
 				}
 			},
@@ -2294,4 +2372,41 @@ expect {
 	walked = CompoundInternals.walk(input)
 	owners = CompoundInternals.project_children(0, walked.groups, walked.members, input.graph, walked.splits, [], False).owners
 	[Group(0), Group(1), Group(2), Group(3), Group(4), Node(0), Node(1), Node(2)].map(|target| CompoundInternals.target_owner(owners, 0, target)) == [None, Some(0), Some(1), Some(1), None, Some(1), Some(2), None]
+}
+
+## Each inner group moves by the enclosing group's inset and header.
+## Preserve every rounding even when successive insets differ.
+expect {
+	Group(base) = Compound.default_group
+	insets = List.repeat({}, 73).map_with_index(|_, i| (i + 1).to_f64() / 10)
+	root = insets.fold(Group({ ..base, children: [Node(0)] }), |child, gap| Group({ ..base, children: [Nested(child)], insets: Compound.uniform_insets(gap), header: Reserve({ height: 2 }) }))
+	input = { ..Compound.default_input, root, graph: { nodes: [{ width: 16, height: 8 }], edges: [] }, routing: Straight }
+	match Compound.layout(input, Compound.default_run) {
+		Err(_) => False
+		Ok(o) => {
+			move = |x, y| insets.fold({ x, y }, |p, g| { x: p.x + g, y: p.y + (g + 2) })
+			origin = move(0.F64, 0.F64)
+			match (o.groups.last(), o.layout.positions.first()) {
+				(Ok(leaf), Ok(node)) => leaf.rect.x == origin.x and leaf.rect.y == origin.y and node == move(24, 20)
+				_ => False
+			}
+		}
+	}
+}
+
+## Nodes can appear in the opposite order to their containing groups.
+expect {
+	Group(base) = Compound.default_group
+	ids = List.repeat({}, 64).map_with_index(|_, i| i)
+	pairs = ids.drop_first(1).map(|i| { from: i, to: i - 1 })
+	run = |flip| {
+		id = |i| if (flip) 63 - i else i
+		root = ids.drop_first(1).fold(Group({ ..base, children: [Node(id(0))] }), |child, i| Group({ ..base, children: [Node(id(i)), Nested(child)], algorithm: GraphCircular(Graph.default_circular_settings) }))
+		input = { ..Compound.default_input, root, graph: { nodes: List.repeat({ width: 24, height: 16 }, 64), edges: pairs.map(|pair| { from: id(pair.from), to: id(pair.to) }) }, routing: Straight }
+		Compound.layout(input, Compound.default_run)
+	}
+	match (run(False), run(True)) {
+		(Ok(a), Ok(b)) => a.groups.len() == 64 and a.groups == b.groups and a.layout.positions == b.layout.positions.rev() and a.layout.routes == b.layout.routes
+		_ => False
+	}
 }
