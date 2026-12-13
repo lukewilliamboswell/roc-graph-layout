@@ -57,8 +57,9 @@ exact `nightly-YYYY-MM-DD-<hash>` tag. The release workflow also resolves
 the [latest stable Roc release](https://github.com/roc-lang/roc/releases/latest)
 once per run. It verifies the compiler archive and checks both packages
 with that version independently of the nightly build. The `roc-stable`
-version in `Blueprint.roc` runs the scripts and does not select the
-compatibility check.
+version in `Blueprint.roc` runs the build scripts and the Mermaid corpus
+inspector. Updating that pin leaves release compatibility checks on the
+latest stable compiler.
 
 Before publishing, the workflow tests the same candidate bundles and
 archived examples with both compilers. A failure on either compiler

@@ -177,8 +177,22 @@ when finding hop distances. In a component of size n, two nonadjacent
 nodes have only n − 2 possible neighbors between them. If their degrees
 sum to at least n − 1, they must have a common neighbor. A source whose
 degree plus the component minimum meets this bound only needs to visit
-its immediate neighbors. General components can require one stored
-distance per reachable pair.
+its immediate neighbors.
+
+For other connected components with at least 32 nodes and at most
+eight distinct neighbors per node on average, keep the adjacency index.
+Visit each source once per pass with a reusable breadth-first queue.
+A source index marks the current traversal, so no pass clears a
+graph-sized array between components. Each row takes linear time in
+its component size. This keeps working space linear and each exact
+step within O(n + P). Repeated steps spend more time finding distances.
+Count all pairs directly when the longest possible distance is finite.
+When only one hop fits, count distinct links. Otherwise count finite
+distances in a separate pass.
+
+Small or denser components can store one distance per reachable pair
+for reuse across iterations.
+
 Each exact step visits unordered pairs once to compute both endpoint
 updates and the current error. Keep each node's sums in source order.
 Check the error again after the last update.

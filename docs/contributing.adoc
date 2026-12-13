@@ -3,9 +3,10 @@
 
 Install the https://github.com/lukewilliamboswell/roc-blueprint/releases[Blueprint release]
 named in `Blueprint.roc`. Put the latest Roc nightly on your path as `roc`.
-Blueprint supplies a separate compiler for the scripts. Run the commands
-below from the repository root. The example checks regenerate the example
-drawings, so save any edits to those files first.
+Blueprint supplies Roc 0.1.0 as `roc-stable` for the build scripts and
+Mermaid corpus inspector. Run the commands below from the repository
+root. The example checks regenerate the example drawings, so save any
+edits to those files first.
 
 [source,sh]
 ----

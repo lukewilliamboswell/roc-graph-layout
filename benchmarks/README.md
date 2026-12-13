@@ -76,6 +76,7 @@ stress iterations, so projection has to do the work. The
 | Does rule order affect validation? | Compare `constrained-validate-repeat` with `constrained-validate-back`. Both close a cycle twice. Compare feasible two-way gaps in `forward`, `tight` and `loose`, then compare the same pinned chain in `fits` and `conflict`. |
 | Can signed gaps force repeated passes? | In `constrained-validate-zigzag-ring`, gaps alternate between +2 and −1. The `repeat` case duplicates the closing rule. The `conflict` case tightens it enough to make the cycle impossible. Compare `returns` with `shuffle` to change the order of overlapping return paths. |
 | Does a change at a hub revisit every outgoing rule? | Compare `constrained-validate-hub-rising` and `constrained-validate-hub-descending`. The first tightens the lower bound for each incoming gap. The second sets the strongest bound first. The early case checks the outgoing rules first. |
+| How much does a shortcut cost? | Compare `stress-prepare-cycle-chord`, `stress-prepare-cycle-shortcuts` and `stress-prepare-binary-chord` with the simple cycle and binary tree. The cycle gains one or eight shortcuts. The tree gains a link between the root’s children. The corresponding `stress-…-exact` cases include one iteration. Growth checks count nodes for preparation and reachable pairs for placement. |
 | Can exact preparation skip a graph search? | Compare `stress-prepare-clique-edges`, `stress-prepare-bipartite-edges` and `stress-prepare-parallel-cycle-edges`. Size counts input edges. The last two fixtures have the same node and edge counts, but the cycle repeats each edge. |
 | Does scoring a drawing repeat searches? | The `metrics-stress-clique-edges`, `metrics-stress-bipartite-edges` and `metrics-stress-parallel-cycle-edges` cases score the same graphs on a grid. Compare them with `metrics-stress-path`, where distant neighbors still need a search. |
 | How do deep and branching trees compare? | `stress-prepare-comb` has a long spine with a leaf at each step. `stress-prepare-binary` has many short branches. `constrained-binary` also runs one exact iteration. |
@@ -175,7 +176,7 @@ roc build --opt=speed --debug package/bench_layered.roc --output=layered-bench
 
 | Target | Cases |
 | --- | --- |
-| [Graph paths](../package/bench_paths.roc) | Building the adjacency index and finding components in a prepared index, including parallel edges, self-loops and a graph with no edges |
+| [Graph paths](../package/bench_paths.roc) | Building the adjacency index and finding components in a prepared index, including parallel edges, self-loops and a graph with no edges. The `edge routes` cases measure routing with fixed node positions. Compare `path` and `reverse` with `last duplicate`, which repeats the first link in reverse at the end. |
 | [Layered](../package/bench_layered.roc) | One-call layouts and separate ranking, ordering, placement and routing phases by node count. Lane ranks count segments. |
 | [Coordinated flows](../package/bench_flow.roc) | Chains, wide flows and port ordering by edge count, collection of distinct port coordinates by port count and lane dependencies by segment count |
 | [Layout families](bench_families.roc) | Public operations on generated fixtures, including nested groups, model order, end labels, tree depth, ring order, solver iterations, packing, overlap and routing |
