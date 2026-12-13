@@ -322,12 +322,16 @@ target = Star.suite([
 	force_hints("edgeless", "hinted_budget"),
 	force_hints("star", "hinted_pairs"),
 	force_hints("star", "hinted_neighbors"),
+	force_hints("star", "hinted_close_pairs"),
 	force_hints("star", "hinted_distinct"),
 	force_hints("star", "hinted_repeated"),
 	force_hints("star", "hinted_repeated_exact"),
 	force_hints("star", "hinted_signed"),
 	force_hints("star", "hinted_signed_exact"),
 	force_hints("star", "hinted_outlier"),
+	force_hints("star", "hinted_cloud"),
+	force_hints("star", "hinted_cloud_row"),
+	force_hints("star", "hinted_pinned"),
 	Bench.workload({
 		name: "stress path, one iteration",
 		max_growth: Linear,
@@ -1063,17 +1067,19 @@ force_case = |name, fixture, hinted, iterations| Bench.workload({
 	run: |s| ForceLayout.place_force(s.prepared, { ..ForceLayout.force_default_run, hints: s.hints }).positions.len(),
 })
 
+long_force_series = |operation| operation.starts_with("hinted_repeated") or operation.starts_with("hinted_signed") or operation.starts_with("hinted_cloud") or operation == "hinted_pinned"
+
 force_hints : Str, Str -> Target
 force_hints = |fixture, operation| Bench.workload({
 	name: "force ${fixture} ${operation}",
-	max_growth: if fixture == "edgeless" or operation == "hinted_outlier" or operation.starts_with("hinted_repeated") or operation.starts_with("hinted_signed") {
+	max_growth: if fixture == "edgeless" or operation == "hinted_outlier" or long_force_series(operation) {
 		Linear
 	} else {
 		NLogN
 	},
 	cases: if fixture == "edgeless" {
 		[500, 1000, 2000, 4000, 8000]
-	} else if operation.starts_with("hinted_repeated") or operation.starts_with("hinted_signed") {
+	} else if long_force_series(operation) or operation == "hinted_close_pairs" {
 		[2000, 4000, 8000, 16000, 32000, 64000]
 	} else {
 		[2000, 4000, 8000, 16000]
@@ -1090,8 +1096,10 @@ force_hints = |fixture, operation| Bench.workload({
 		} else {
 			ForceLayout.force_defaults.opening_angle
 		}
-		match ForceLayout.prepare_force(g, { ..ForceLayout.force_defaults, max_iterations: iterations, opening_angle: angle }) {
-			Ok(prepared) => { prepared, hints: Generators.force_hints(n, operation) }
+		hints = Generators.force_hints(n, operation)
+		pins = Generators.force_pins(hints, operation)
+		match ForceLayout.prepare_force(g, { ..ForceLayout.force_defaults, max_iterations: iterations, opening_angle: angle, pins }) {
+			Ok(prepared) => { prepared, hints }
 			Err(_) => crash "invalid force input"
 		}
 	},

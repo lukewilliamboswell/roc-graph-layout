@@ -73,10 +73,14 @@ target = Star.suite([
 	rank("grid", large),
 	rank("grid corner", large),
 	rank("grid diagonals", large),
-	span_grid("tail", large),
-	span_grid("first", [256, 512, 1024, 2048, 4096]),
-	span_grid("row", [256, 512, 1024, 2048, 4096]),
-	span_grid("mixed", [256, 512, 1024, 2048, 4096]),
+	span_grid("grid", "tail", large),
+	span_grid("grid", "first", [256, 512, 1024, 2048, 4096]),
+	span_grid("grid", "row", [256, 512, 1024, 2048, 4096]),
+	span_grid("grid", "mixed", [256, 512, 1024, 2048, 4096]),
+	span_grid("grid corner", "first", [256, 512, 1024, 2048, 4096]),
+	span_grid("grid corner", "mixed", [256, 512, 1024, 2048, 4096]),
+	span_grid("grid diagonals", "first", [256, 512, 1024, 2048, 4096]),
+	span_grid("grid diagonals", "mixed", [256, 512, 1024, 2048, 4096]),
 	paired_grid("contiguous", "first"),
 	paired_grid("interleaved", "first"),
 	paired_grid("contiguous", "mixed"),
@@ -118,6 +122,9 @@ target = Star.suite([
 	one_round("dag"),
 	one_round("dense"),
 	order("wide", doubling),
+	hub_preferences(Shared),
+	hub_preferences(Split),
+	hub_preferences(Chain),
 	preferences(BinaryForward),
 	preferences(BinaryShuffled),
 	preferences(FiveShuffled),
@@ -389,18 +396,18 @@ rank = |shape, cases| Bench.workload({
 ## Right edges precede down edges. The first row contains width - 1
 ## edges. The scale suite also fixes the alignment of every seventh
 ## edge by choosing widths with the same remainder modulo seven.
-span_grid : Str, List(U64) -> Target
-span_grid = |kind, cases| Bench.workload({
-	name: "rank grid ${kind} span",
+span_grid : Str, Str, List(U64) -> Target
+span_grid = |shape, kind, cases| Bench.workload({
+	name: "rank ${shape} ${kind} span",
 	max_growth: Linear,
 	cases,
-	setup: |n| grid_input(kind, n),
+	setup: |n| grid_input(shape, kind, n),
 	run: |s| LayeredRank.rank(s.g.count, s.g.edges, [], s.spans).last() ?? 0,
 })
 
-grid_input : Str, U64 -> { g : Graph, spans : List(U64) }
-grid_input = |kind, n| {
-	g = graph("grid", n)
+grid_input : Str, Str, U64 -> { g : Graph, spans : List(U64) }
+grid_input = |shape, kind, n| {
+	g = graph(shape, n)
 	width = g.count.to_f64().sqrt().to_u64_wrap()
 	spans = g.edges.map_with_index(
 		|_, i| {
@@ -429,7 +436,7 @@ paired_grid = |numbering, kind| Bench.workload({
 	max_growth: Linear,
 	cases: [512, 1024, 2048, 4096, 8192],
 	setup: |n| {
-		{ g, spans } = grid_input(kind, n // 2)
+		{ g, spans } = grid_input("grid", kind, n // 2)
 		index = |v, copy| match numbering {
 			"contiguous" => v + copy * g.count
 			"interleaved" => v * 2 + copy
@@ -451,7 +458,7 @@ renumbered_grid = |numbering, kind| Bench.workload({
 	max_growth: Linear,
 	cases: [256, 529, 1024, 2025, 4096],
 	setup: |n| {
-		{ g, spans } = grid_input(kind, n)
+		{ g, spans } = grid_input("grid", kind, n)
 		width = g.count.to_f64().sqrt().to_u64_wrap()
 		index = |v| match numbering {
 			"serpentine" if v // width % 2 == 1 => v // width * width + width - 1 - v % width
@@ -481,7 +488,7 @@ expect {
 		(353, 354667, 0x2BEC596A311F7F98),
 	].all(
 		|(width, cost, fingerprint)| {
-			{ g, spans } = grid_input("mixed", width * width)
+			{ g, spans } = grid_input("grid", "mixed", width * width)
 			ranks = LayeredRank.rank(g.count, g.edges, [], spans)
 			if ranks.len() != g.count or ranks.first() != Ok(0) {
 				return False
@@ -562,6 +569,45 @@ one_round = |shape| Bench.workload({
 
 order : Str, List(U64) -> Target
 order = |shape, cases| Bench.workload({ name: "order ${shape}", max_growth: Linear, cases, setup: |n| stage(graph(shape, n)), run: |s| LayeredOrder.order(s.layers, s.unit_edges, 4, Median).len() })
+
+# Each sink prefers to come before its own source. The hard path
+# through a hub prevents that. Chain also links consecutive pairs.
+HubCase : [Shared, Split, Chain]
+
+hub_input = |kind, n| {
+	ids = indices(n)
+	hub = |i| if (kind == Split) n + i else n
+	hard = ids.map(|i| { before: i, after: hub(i) }).concat(ids.map(|i| { before: hub(i), after: 2 * n + i }))
+	preferred = ids.join_map(
+		|i| {
+			e = { before: 2 * n + i, after: i }
+			if kind == Chain and i + 1 < n {
+				[e, { before: i, after: 2 * n + i + 1 }]
+			} else [e]
+		},
+	)
+	{ n: 3 * n, hard, preferred }
+}
+
+hub_preferences : HubCase -> Target
+hub_preferences = |kind| Bench.workload({
+	name: match kind {
+		Shared => "order preferences shared hub"
+		Split => "order preferences separate hubs"
+		Chain => "order preferences shared hub chain"
+	},
+	max_growth: Linear,
+	cases: [256, 512, 1024, 2048, 4096, 8192, 16384, 32768],
+	setup: |n| hub_input(kind, n),
+	run: |s| LayeredPreferences.accept(s.n, s.hard, s.preferred).len(),
+})
+
+expect [Shared, Split, Chain].all(
+	|kind| {
+		s = hub_input(kind, 32)
+		LayeredPreferences.accept(s.n, s.hard, s.preferred) == s.hard.concat(s.preferred.keep_if(|e| e.before < 32))
+	},
+)
 
 ## Isolate the preference search from layout. As in a wide flow,
 ## the first and last nodes lie outside the ordered layer.

@@ -151,6 +151,7 @@ run_case! = |family, operation, source, fixture, n, seed| {
 		}
 		settings = {
 			..ForceLayout.force_defaults,
+			pins: Generators.force_pins(args.hints, operation),
 			opening_angle: if operation.ends_with("_exact") {
 				0
 			} else {

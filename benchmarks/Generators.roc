@@ -294,13 +294,18 @@ Generators := [].{
 				(i // width * width + width).min(n) - 1 - i % width
 			} else i
 			grid.edges.map(|e| { from: number(e.from), to: number(e.to) })
-		} else if name == "grid_dag" {
+		} else if name == "grid_dag" or name == "grid_corner" or name == "grid_diagonals" {
 			# The scale cases are square. A partial last row is valid too.
 			width = n.to_f64().sqrt().to_u64_wrap().max(1)
 			ids = Generators.indices(n)
 			right = ids.keep_if(|i| i % width + 1 < width and i + 1 < n).map(|i| { from: i, to: i + 1 })
 			down = ids.keep_if(|i| i + width < n).map(|i| { from: i, to: i + width })
-			right.concat(down)
+			links = right.concat(down)
+			if name == "grid_corner" and width > 1 {
+				links.append({ from: 0, to: n - 1 })
+			} else if name == "grid_diagonals" {
+				links.concat(ids.keep_if(|i| i % width + 1 < width and i + width + 1 < n).map(|i| { from: i, to: i + width + 1 }))
+			} else links
 		} else if name == "wide" {
 			# One root fanning out to every other node, which all join one sink.
 			Generators.indices(n - 2).map(|i| { from: 0, to: i + 1 }).concat(Generators.indices(n - 2).map(|i| { from: i + 1, to: n - 1 }))
@@ -452,6 +457,12 @@ Generators := [].{
 			[]
 		} else {
 			match operation {
+				"hints_shared_hub" | "hints_separate_hubs" => {
+					count = (n - 2) // 3
+					ids = Generators.indices(count)
+					hub = |i| if (operation == "hints_shared_hub") count + 1 else count + 1 + i
+					ids.map(|i| { before: i + 1, after: hub(i) }).concat(ids.map(|i| { before: hub(i), after: 2 * count + 1 + i }))
+				}
 				"hints_hard" => [{ before: 1, after: n - 2 }]
 				"hints_join" => Generators.indices(n - 3).map(|i| { before: i + 1, after: n - 2 })
 				"hints_fan" => Generators.indices(n - 3).map(|i| { before: 1, after: i + 2 })
@@ -487,7 +498,18 @@ Generators := [].{
 		} else {
 			Generators.indices(n).map(
 				|node| {
-					x = if operation.starts_with("hints_shuffled_") {
+					x = if (operation == "hints_shared_hub" or operation == "hints_separate_hubs") and n >= 4 and node > 0 and node + 1 < n {
+						# Alternate sinks and sources, then place the hubs.
+						count = (n - 2) // 3
+						i = node - 1
+						if i < count {
+							2 * i + 2
+						} else if i < 2 * count {
+							count + i + 1
+						} else {
+							2 * (i - 2 * count) + 1
+						}
+					} else if operation.starts_with("hints_shuffled_") {
 						node.times_wrap(11400714819323198485)
 					} else if operation == "hints_zigzag" or operation == "hints_diamond" {
 						if node < n // 2 {
@@ -569,11 +591,24 @@ Generators := [].{
 		_ => Pivots(n.min(16))
 	}
 
+	force_pins = |hints, operation| if operation == "hinted_pinned" {
+		hints.map_with_index(|p, node| { node, x: p.x, y: p.y })
+	} else []
+
 	## Repeated positions can be adjacent in the input or a half-list apart.
 	## Signed cases alternate the sign of zero at each return to a position.
 	force_hints = |n, operation| {
-		if operation == "hinted_plane" or operation == "hinted_plane_exact" {
-			return Generators.indices(n).map(|i| Geom.point((i * 77177 % n).to_f64(), ((i * 874407 + i * i) % n).to_f64()))
+		if operation == "hinted_plane" or operation == "hinted_plane_exact" or operation == "hinted_pinned" or operation.starts_with("hinted_cloud") {
+			return Generators.indices(n).map(
+				|i| {
+					row = operation == "hinted_cloud_row"
+					if i == 0 and operation.starts_with("hinted_cloud") {
+						Geom.point(1e25, if (row) 0 else 1e25)
+					} else {
+						Geom.point((i * 77177 % n).to_f64(), if (row) 0 else ((i * 874407 + i * i) % n).to_f64())
+					}
+				},
+			)
 		}
 		width = n.to_f64().sqrt().to_u64_wrap().max(1)
 		Generators.indices(n).map(
@@ -581,6 +616,7 @@ Generators := [].{
 				match operation {
 					"hinted_pairs" => (i % (n // 2).max(1)).to_f64()
 					"hinted_neighbors" => (i // 2).to_f64()
+					"hinted_close_pairs" => (i // 2).to_f64() + (i % 2).to_f64() * 1e-8
 					"hinted_repeated" | "hinted_repeated_exact" | "hinted_signed" | "hinted_signed_exact" => (i % width).to_f64()
 					"hinted_distinct" => i.to_f64()
 					"hinted_outlier" if i + 1 == n => 1
