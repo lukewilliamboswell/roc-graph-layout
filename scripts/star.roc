@@ -86,8 +86,17 @@ main! = |args| {
 								"--seed=1",
 								OsStr.from_str("--report-dir=${output}"),
 							]).timeout(Duration.seconds(deadline)).call!()?
+							Path.delete_all!(corpus)?
 						} else {
 							run.cmd(["check", OsStr.from_str("--report-dir=${output}")]).timeout(Duration.seconds(30)).call!()?
+						}
+						# Only one target runs at a time. Release its binary and
+						# reports before the next build. The enclosing temporary
+						# directory also cleans up when a target fails.
+						Path.delete!(executable)?
+						reports = Path.join(build, name)
+						if Path.exists!(reports)? {
+							Path.delete_all!(reports)?
 						}
 					}
 				}
