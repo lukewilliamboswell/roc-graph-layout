@@ -27,6 +27,7 @@ RouteInternals :: {}.{
 		group_boxes : List(Bounds),
 		obstacles : RouteIndex.Boxes,
 		visibility : RouteIndex.Boxes,
+		outlines : Outlines,
 		mode : RouteIndex.Strategy,
 	}
 
@@ -1151,6 +1152,51 @@ RouteInternals :: {}.{
 		{ ids, boxes, outer: RouteIndex.ranges_for(boxes), inner }
 	}
 
+	# In heap order, climb past right children to reach the next sibling.
+	after_subtree : U64 -> U64
+	after_subtree = |at| {
+		var $next = at
+		while $next % 2 == 1 {
+			$next = $next // 2
+		}
+		if $next == 0 {
+			0
+		} else {
+			$next + 1
+		}
+	}
+
+	# A segment misses every padded group in a subtree if it misses
+	# their union bound. If either end of the view lies strictly inside
+	# their common interior, the view skips every group in the subtree.
+	# Expand the bounds in the same order as group_bounds. Subtracting
+	# the gap from a query point instead can round differently.
+	group_blocked : Outlines, U64, F64, Geom.Point, Geom.Point, Geom.Point, Geom.Point, (U64 -> Bool) -> Bool
+	group_blocked = |index, offset, gap, start, finish, a, b, skip| {
+		n = index.ids.len()
+		var $at = 1.U64
+		while $at != 0 {
+			box = RouteIndex.bound_at(index.boxes, index.outer, $at)
+			padded = { min_x: box.min_x - gap, max_x: box.max_x + gap, min_y: box.min_y - gap, max_y: box.max_y + gap }
+			var $descend = False
+			if RouteIndex.segment_hits(a, b, padded) {
+				if $at < n {
+					inner = index.inner.get($at) ?? crash "missing intersection"
+					inside = |p| p.x > inner.max_x - gap and p.x < inner.min_x + gap and p.y > inner.max_y - gap and p.y < inner.min_y + gap
+					$descend = !inside(start) and !inside(finish)
+				} else if !skip(offset + (index.ids.get($at - n) ?? crash "missing group id")) {
+					return True
+				}
+			}
+			$at = if $descend {
+				$at * 2
+			} else {
+				RouteInternals.after_subtree($at)
+			}
+		}
+		False
+	}
+
 	crossing_groups : Outlines, Bounds -> List(U64)
 	crossing_groups = |index, area| {
 		n = index.ids.len()
@@ -1169,15 +1215,10 @@ RouteInternals :: {}.{
 					$matches = $matches.append(index.ids.get($at - n) ?? crash "missing group id")
 				}
 			}
-			if $descend {
-				$at = $at * 2
+			$at = if $descend {
+				$at * 2
 			} else {
-				while $at % 2 == 1 {
-					$at = $at // 2
-				}
-				if $at > 0 {
-					$at = $at + 1
-				}
+				RouteInternals.after_subtree($at)
 			}
 		}
 		matches = $matches
@@ -1641,26 +1682,36 @@ RouteInternals :: {}.{
 		input.graph.edges.map_with_index(|_, i| { from: places.get(i * 2) ?? { rank: 0, count: 1 }, to: places.get(i * 2 + 1) ?? { rank: 0, count: 1 } })
 	}
 
+	# A sparse grid can keep groups and nodes together. A missing
+	# grid means too many cells were covered to store it compactly.
+	crowded : RouteIndex.Boxes -> Bool
+	crowded = |index| {
+		var $previous = 0.U64
+		for end in index.offsets {
+			if end - $previous > 16 {
+				return True
+			}
+			$previous = end
+		}
+		index.offsets.is_empty()
+	}
+
 	## Everything routing reads about the resolved input, computed once.
 	context : Route.Input, Route.Settings, GroupIndex -> Context
 	context = |input, settings, ancestry| {
 		node_boxes = RouteInternals.node_bounds(input, settings)
 		group_boxes = RouteInternals.group_bounds(input, settings)
 		obstacles = RouteIndex.boxes(node_boxes.concat(group_boxes))
-		# When every node center lies strictly inside every padded
-		# group, Whole views skip all groups. Keep the full index for
-		# portal legs and searches, which also use the grid extent.
-		visibility = if group_boxes.len() > 8 and input.graph.edges.len() > 1 {
-			inside = group_boxes.fold({ min_x: 0 - F64.highest, min_y: 0 - F64.highest, max_x: F64.highest, max_y: F64.highest }, |a, b| { min_x: a.min_x.max(b.min_x), min_y: a.min_y.max(b.min_y), max_x: a.max_x.min(b.max_x), max_y: a.max_y.min(b.max_y) })
-			if input.positions.all(|p| p.x > inside.min_x and p.y > inside.min_y and p.x < inside.max_x and p.y < inside.max_y) {
-				RouteIndex.boxes(node_boxes)
-			} else {
-				obstacles
-			}
-		} else {
-			obstacles
-		}
+		# The outline tree handles group visibility separately, so overlapping
+		# groups cannot crowd the node grid. Keep the combined index for
+		# searches, whose coordinate order depends on its cells.
 		edge_count = input.graph.edges.len()
+		outlines = RouteInternals.outline_index(input.groups, edge_count + input.shared_ends.len())
+		visibility = if outlines.ids.is_empty() or !RouteInternals.crowded(obstacles) {
+			obstacles
+		} else {
+			RouteIndex.boxes(node_boxes)
+		}
 		waypoint_rules = RouteInternals.first_in_slot(edge_count, input.waypoints, |rule| rule.edge)
 		guide_rules = RouteInternals.first_in_slot(edge_count, input.guides, |rule| rule.edge)
 		selected = RouteInternals.terminals(input)
@@ -1688,6 +1739,7 @@ RouteInternals :: {}.{
 			group_boxes,
 			obstacles,
 			visibility,
+			outlines,
 			mode: RouteIndex.strategy(node_boxes, input.positions, input.graph.edges),
 		}
 	}
@@ -1752,19 +1804,32 @@ RouteInternals :: {}.{
 		$boxes
 	}
 
+	segment_blocked : Context, View, Geom.Point, Geom.Point, (U64 -> Bool) -> Bool
+	segment_blocked = |ctx, view, a, b, skip| {
+		if RouteIndex.segment_blocked(ctx.visibility, a, b, skip) {
+			return True
+		}
+		if ctx.visibility.boxes.len() == ctx.obstacles.boxes.len() {
+			return False
+		}
+		(start, finish) = match view.leg {
+			Whole => (ctx.input.positions.get(view.from) ?? crash "missing start", ctx.input.positions.get(view.to) ?? crash "missing finish")
+			Between(p, q) => (p, q)
+		}
+		gap = ctx.settings.obstacle_gap
+		offset = ctx.node_boxes.len()
+		RouteInternals.group_blocked(ctx.outlines, offset, gap, start, finish, a, b, skip)
+	}
+
 	## Whether every segment of `points` is axis-aligned and clear of the
 	## view's obstacles.
 	view_visible : Context, View, List(Geom.Point) -> Bool
 	view_visible = |ctx, view, points| {
-		obstacle_index = match view.leg {
-			Whole => ctx.visibility
-			Between(_, _) => ctx.obstacles
-		}
 		skip = RouteInternals.skips(ctx, view)
 		points.fold_with_index(
 			True,
 			|clear, a, i| match points.get(i + 1) {
-				Ok(b) => clear and (a.x == b.x or a.y == b.y) and !RouteIndex.segment_blocked(obstacle_index, a, b, skip)
+				Ok(b) => clear and (a.x == b.x or a.y == b.y) and !RouteInternals.segment_blocked(ctx, view, a, b, skip)
 				Err(_) => clear
 			},
 		)
@@ -2002,10 +2067,11 @@ RouteInternals :: {}.{
 		# Lane moves and jog removal can extend the first or last
 		# segment. Their interior checks stop at the adjacent bends.
 		# Check the part of each stem beyond its required escape.
-		skip = RouteInternals.skips(ctx, { from: edge.from, to: edge.to, endpoints: True, leg: Whole })
+		view = { from: edge.from, to: edge.to, endpoints: True, leg: Whole }
+		skip = RouteInternals.skips(ctx, view)
 		points.first() == Ok(a.point) and points.last() == Ok(b.point) and orthogonal and from_straight and to_straight and from_advance >= from_required and to_advance >= to_required and body_clear and RouteInternals.simple_path(points)
-			and (from_next == from_escape or !RouteIndex.segment_blocked(ctx.visibility, from_escape, from_next, skip))
-			and (to_previous == to_escape or !RouteIndex.segment_blocked(ctx.visibility, to_escape, to_previous, skip))
+			and (from_next == from_escape or !RouteInternals.segment_blocked(ctx, view, from_escape, from_next, skip))
+			and (to_previous == to_escape or !RouteInternals.segment_blocked(ctx, view, to_escape, to_previous, skip))
 	}
 
 	route_through = |ctx, view, start, finish, waypoints, prior| {
@@ -2101,7 +2167,7 @@ RouteInternals :: {}.{
 			extension = settings.edge_gap * (parallel.rank + 1).to_f64()
 			extend = |base, outward| {
 				tip = { x: base.x + outward.x * extension, y: base.y + outward.y * extension }
-				if RouteIndex.segment_blocked(ctx.visibility, base, tip, skip) {
+				if RouteInternals.segment_blocked(ctx, body, base, tip, skip) {
 					base
 				} else {
 					tip
@@ -2194,7 +2260,7 @@ RouteInternals :: {}.{
 			# Check the common fan steps only once. A zero-length step
 			# lies on the adjacent segment, which is checked below.
 			skip = RouteInternals.skips(ctx, body)
-			common_clear = (ap == af or !RouteIndex.segment_blocked(ctx.visibility, ap, af, skip)) and (bp == bf or !RouteIndex.segment_blocked(ctx.visibility, bf, bp, skip))
+			common_clear = (ap == af or !RouteInternals.segment_blocked(ctx, body, ap, af, skip)) and (bp == bf or !RouteInternals.segment_blocked(ctx, body, bf, bp, skip))
 			clear = |candidate| common_clear and RouteInternals.view_visible(ctx, body, candidate.drop_first(2).drop_last(2))
 			# Candidates in order of preference; a later one must be strictly
 			# cheaper to replace an earlier one.
@@ -3112,7 +3178,7 @@ RouteInternals :: {}.{
 				)
 			},
 		)
-		outlines = RouteInternals.outline_index(input.groups, raw_routes.len() + shared.len())
+		outlines = ctx.outlines
 		group_crossings = if input.groups.is_empty() {
 			raw_routes.map(|_| [])
 		} else {
@@ -3896,4 +3962,33 @@ expect {
 	found = RouteInternals.route_crossings(route, groups, RouteInternals.outline_index(groups, 2))
 	reference = RouteInternals.route_crossings(route, groups, RouteInternals.outline_index(groups, 1))
 	found == reference and found.len() == 6
+}
+
+## Nested groups may contain an end by membership or by position.
+## Portal legs use their own endpoints. Exactly touching the padded
+## boundary does not put an endpoint inside.
+expect {
+	groups = List.repeat({}, 19).map_with_index(
+		|_, i| {
+			rect: { x: 0.F64, y: 0.F64, width: 40.F64, height: 40.F64 },
+			parent: if i == 0 {
+				Root
+			} else {
+				Parent(i - 1)
+			},
+		},
+	).append({ rect: { x: 60, y: 0, width: 10, height: 40 }, parent: Root })
+	input = {
+		..Route.default_input,
+		graph: { nodes: List.repeat({ width: 2, height: 2 }, 3), edges: [{ from: 0, to: 1 }, { from: 1, to: 2 }] },
+		positions: [Geom.point(-20, 5), Geom.point(100, 5), Geom.point(-1, 5)],
+		groups,
+		memberships: [{ node: 0, group: 18 }],
+	}
+	ctx = RouteInternals.context(input, { ..Route.default_settings, obstacle_gap: 2 }, RouteInternals.index_groups(input))
+	whole = { from: 0.U64, to: 1.U64, leg: Whole, endpoints: True }
+	between = |x| { ..whole, leg: Between(Geom.point(x, 20), Geom.point(100, 20)) }
+	clear = |view, x| RouteInternals.view_visible(ctx, view, [Geom.point(-10, 20), Geom.point(x, 20)])
+	ctx.visibility.boxes.len() == 3 and clear(whole, 58) and !clear(whole, 59)
+		and clear({ ..whole, from: 2 }, 58) and clear(between(-1), 58) and !clear(between(-2), 58)
 }
