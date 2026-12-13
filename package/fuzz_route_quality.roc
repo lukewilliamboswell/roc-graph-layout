@@ -4,6 +4,7 @@ import star.Fuzz
 import Geom
 import Metrics
 import Route
+import RouteApproach
 
 ## Measure the finished drawing, including port assignment, lane separation
 ## and refinement. These small scenes have known solutions. Different paths
@@ -34,6 +35,7 @@ target = Fuzz.target_with({
 		Fuzz.example({ name: "off-center root inside a branch", revision: "1", make: || [8, 0, 48, 24] }),
 		Fuzz.example({ name: "leaving a branch through its side", revision: "1", make: || [24, 7, 0, 255] }),
 		Fuzz.example({ name: "branch offset rounds below its port", revision: "1", make: || [8, 24, 51, 0] }),
+		Fuzz.example({ name: "two approaches competing for the same gap", revision: "1", make: || [10, 0, 0, 59, 80] }),
 	],
 	name: "graph-layout-route-quality",
 	generator: Fuzz.raw_bytes,
@@ -80,6 +82,9 @@ test = |bytes| {
 	}
 	if (bytes.first() ?? 0) % 16 == 9 {
 		check_opening(a, b, bytes.get(3) ?? 0)
+	}
+	if (bytes.first() ?? 0) % 16 == 10 {
+		check_approaches(a, b, bytes.get(3) ?? 10, bytes.get(4) ?? 80)
 	}
 	Fuzz.keep
 }
@@ -239,6 +244,69 @@ points_of = |route| {
 		}
 	}
 	points
+}
+
+# A four-bend route shares a turn coordinate with a two-bend route.
+# Compare all coordinate pairs directly, including the fixed box sides.
+# Preserving each separation up to the requested gap also protects
+# short approaches, since the port itself is fixed.
+check_approaches : U8, U8, U8, U8 -> {}
+check_approaches = |flags, offsets, spacing, wall| {
+	sign = if (flags % 2 == 0) 1.F64 else -1.F64
+	p = |u, v| if (flags % 4 < 2) Geom.point(sign * u, v) else Geom.point(v, sign * u)
+	width = 36 + (flags // 4).to_f64()
+	a = 1 + (offsets % 16).to_f64()
+	b = width - 1 - (offsets // 16).to_f64()
+	gap = 4 + (spacing % 64).to_f64() / 4
+	side = (wall % 128).to_f64()
+	before = [
+		Polyline([p(0, 0), p(a, 0), p(a, 20), p(width, 20)]),
+		Polyline([p(width, 10), p(b, 10), p(b, -20), p(a, -20), p(a, -40), p(0, -40)]),
+	]
+	space = || RouteApproach.space(before, [p(side + 2, 60)], [{ width: 4, height: 4 }], gap)
+	after = space()
+	if after != space() or after.len() != before.len() or Metrics.bends(after) != Metrics.bends(before) {
+		crash "approach spacing changed on repetition or lost a bend"
+	}
+	for i in 0..<before.len() {
+		old = points_of(before.get(i) ?? crash "missing original route")
+		new = points_of(after.get(i) ?? crash "missing spaced route")
+		if old.len() != new.len() or old.first() != new.first() or old.last() != new.last() {
+			crash "approach spacing moved a port or changed a route's point count"
+		}
+	}
+	walls = [p(side, 58), p(side + 4, 62)]
+	coords = |routes| walls.concat(routes.join_map(points_of))
+	pairs = coords(before).map2(coords(after), |old, new| (old, new))
+	ordered = |x, y, u, v| if x == y {
+		u == v
+	} else if x < y {
+		v - u >= (y - x).min(gap)
+	} else True
+	for (x, u) in pairs {
+		for (y, v) in pairs {
+			if !ordered(x.x, y.x, u.x, v.x) or !ordered(x.y, y.y, u.y, v.y) {
+				crash "approach spacing changed coordinate order or narrowed a short gap"
+			}
+		}
+	}
+	if side >= width and width >= 3 * gap and a < gap and width - b < gap {
+		first = points_of(after.first() ?? crash "missing spaced route")
+		last = points_of(after.last() ?? crash "missing spaced route")
+		if first.get(1) != Ok(p(gap, 0)) or last.get(1) != Ok(p(width - gap, 10)) {
+			crash "both approaches fit in the open channel"
+		}
+	}
+	{}
+}
+
+expect {
+	for flags in 0.U64..<4 {
+		check_approaches(flags.to_u8_wrap(), 0, 32, 80)
+		check_approaches(flags.to_u8_wrap(), 0, 59, 80)
+		check_approaches(flags.to_u8_wrap(), 0, 8, 1)
+	}
+	True
 }
 
 # Two nested shortcuts leave the same side of a row. A crossing

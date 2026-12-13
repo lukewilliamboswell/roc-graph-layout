@@ -1,4 +1,5 @@
 import EdgeIndex
+import RouteApproach
 import RouteChannel
 import OrthogonalSweep
 import EdgeRoutes
@@ -3893,7 +3894,12 @@ RouteInternals :: {}.{
 			},
 		)
 		branch_indexed = input.shared_ends.fold(refined.segments, |index, rule| rule.edges.fold(index, |acc, edge| RouteIndex.set_route(acc, edge, RouteInternals.route_points(shared_branches.get(edge) ?? Polyline([])))))
-		raw_routes = RouteInternals.tidy(ctx, shared_branches, branch_indexed)
+		settled = RouteInternals.tidy(ctx, shared_branches, branch_indexed)
+		# Shared trunks, group crossings and mandatory waypoints have
+		# additional fixed coordinates outside the individual polylines.
+		raw_routes = if input.groups.is_empty() and input.shared_ends.is_empty() and input.waypoints.is_empty() and settings.edge_gap > 0 {
+			RouteApproach.space(settled, input.positions, input.graph.nodes, settings.obstacle_gap + settings.edge_gap)
+		} else settled
 		label_routes = input.shared_ends.fold_with_index(
 			raw_routes,
 			|routes, rule, shared_index| {
@@ -4079,7 +4085,11 @@ Route :: {}.{
 	## `edge_gap` sets the desired spacing for parallel lanes, flexible
 	## group ports and bundles leaving one fixed point. Between facing
 	## ports, parallel tracks can move together into an opening. A narrow
-	## opening can reduce the spacing. Increase `bend_penalty` to favor
+	## opening can reduce the spacing. Without groups, shared ends or
+	## waypoints, the router also tries to leave one lane beyond the
+	## obstacle gap before the first and last turns. It keeps the order
+	## of coordinate lines, so a nearby bend can limit that space.
+	## Increase `bend_penalty` to favor
 	## fewer turns or `shared_path_penalty` to discourage shared paths.
 	## Zero disables the corresponding penalty.
 	##

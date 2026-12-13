@@ -37,14 +37,29 @@ try {
     const errors = [];
     page.on('pageerror', (e) => errors.push(e.message));
     page.on('requestfailed', (r) => errors.push(r.url().slice(0, 120)));
+    // A worker crash stops the queue without causing a page error.
+    const fault = new Promise((resolve) => {
+      page.on('console', (message) => {
+        if (message.text().startsWith('roc engine fault')) {
+          errors.push(message.text());
+          resolve(message.text());
+        }
+      });
+    });
     page.setDefaultTimeout(15000);
     const grid = base + '#routing/v1/1';
-    const finished = (n) =>
-      page.waitForFunction(
+    const finished = async (n) => {
+      const ready = page.waitForFunction(
         (count) => document.querySelectorAll('.tile[data-ready]').length === count,
         n,
         { timeout: 60000 },
       );
+      const result = await Promise.race([ready, fault]);
+      if (typeof result === 'string') {
+        const seed = await page.locator('.tile:not([data-ready]) .preview').first().getAttribute('href');
+        assert.fail(seed + ' ' + result);
+      }
+    };
     const drawing = () => page.locator('#output').textContent();
     await page.goto(grid);
     await finished(256);
@@ -76,7 +91,7 @@ try {
     }
     // The same totals can spread across more drawings. Check what a reviewer sees.
     const matches = {};
-    const limits = { blocked: 0, cross: 25, shared: 1, tight: 217, risk: 227 };
+    const limits = { blocked: 0, cross: 25, shared: 1, tight: 156, risk: 167 };
     for (const [filter, limit] of Object.entries(limits)) {
       await page.selectOption('#filter', filter);
       matches[filter] = await page

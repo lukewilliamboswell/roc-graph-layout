@@ -51,6 +51,10 @@ shared track and bend totals for seeds 1–512 and fails if any total
 increases beyond its limit. It also checks how many drawings each filter
 flags, including approaches of 12 units or less after the last bend.
 
+If the worker stops while filling the grid, the test reports the first
+unfinished seed and the engine error. Open the seed in the playground
+to replay it with the same graph, direction and spacing.
+
 Every route in the batch must clear the interior of unrelated nodes.
 Individual cases also check for arrowhead clearance, shared segments,
 ambiguous junctions and nearly coincident turns. Seeds 83 and 107 allow

@@ -339,6 +339,27 @@ Keep checking edges with soft guides because a later sweep can recover a
 guide. Check general lane separation separately. It can still move a
 segment after refinement.
 
+### Room for the first and last turns
+
+[RouteApproach](package/RouteApproach.roc) uses a restricted version of
+[constrained nudging](https://arxiv.org/pdf/2309.01671#page=7).
+Keep ports and node sides fixed. Move equal coordinates together and
+preserve their strict order on each axis. An orthogonal intersection
+depends only on those comparisons, so a move cannot add a crossing,
+create a junction or merge bends. Independent segments that happen
+to line up can constrain one another even far apart.
+
+Aim for one lane beyond the obstacle clearance. Pin a line when two
+approaches would move it in opposite directions. Between adjacent
+lines keep the target separation or their existing distance, whichever
+is smaller. Each line now requests space in at most one interval.
+For two requests sharing an interval, divide spare room equally up to
+the smaller request and give the other request any remaining room it
+can use. This maximizes the smaller allocation first. Check the gap
+after rounding. The two sweeps use linear space and linear work after
+sorting the coordinates. Fixed waypoints, group crossings and shared
+trunks require additional anchors, so those drawings skip this pass.
+
 ## Determinism and numerics
 
 The same version, input, settings and run arguments must produce identical

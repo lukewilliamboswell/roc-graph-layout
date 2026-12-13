@@ -1143,6 +1143,32 @@ In 4,096 native v1 drawings the interval sweep preserved 459 crossings,
 from 3,315 to 3,324. A wider separation between tracks can leave less
 room for the last turn. Compare seeds 131, 191 and 329.
 
+[Spacing the first and last turns](design.md#room-for-the-first-and-last-turns)
+preserved the crossing, shared track and bend counts of every native
+drawing. Approaches of 12 units or less fell from 3,324 to 2,367.
+The count fell in 688 drawings and rose in none. Total length rose
+from 4,899,384 to 4,900,158 units. None of the 4,096 drawings had a
+route through an unrelated node.
+
+Two controls show why the choice of path still matters. Removing
+the playground's second routing attempt on open layered drawings
+added two crossings on seed 1494. Applying the larger clearance to
+every such drawing added four crossings across seeds 3011 and 3174
+and 30 bends overall. The spacing pass preserves path order and cannot
+resolve a crossing. The playground still tries a wider route on
+crossed drawings with room for extra lanes. It accepts the result
+only if neither the crossing count nor the bend count rises.
+
+Against `fbdbca2`, all 65 routing workloads stayed within their linear
+instruction limits across 428 cases. The extra pass costs most on
+`loop_blocked`. Across 125 to 1,000 edges the instruction exponent was
+1.009. At 1,000 edges, instructions rose from 31.61 to 33.51 million
+and time from 2.43 to 2.48 ms. Calls rose from 5,161 to 5,166 and
+requests from 3,600 to 4,163 KiB. Peak memory stayed at 1,229 KiB.
+At 8,000 edges, `shared_port` took 60.58 ms instead of 59.30 ms
+and requested 57.0 MiB instead of 52.8 MiB. The 300-edge parallel
+bundle stayed at 6.24 million instructions with unchanged allocations.
+
 Use the [playground replay test](playground/README.md#check-seed-replay)
 to compare the same 512 graphs across builds. The v1 generator fixes
 the graph, node sizes, direction and settings for each seed. From
