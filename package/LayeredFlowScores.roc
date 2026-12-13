@@ -2,9 +2,9 @@ import LayeredFlowRandom
 import RouteSort
 
 # The full lane pass scores every pair. For a set of overlapping
-# spans whose port groups are disjoint at both ends, crossings
-# depend on two orders and the signed counts at each end. Adjust
-# the scores for nearby ports where conflict penalties differ.
+# spans, first assume that port groups at each end are disjoint.
+# Crossings then depend on two orders and the signed port counts.
+# Apply exact corrections for nearby and overlapping groups.
 # Reproduce its two FIFO queues and its random choices on ties.
 LayeredFlowScores :: {}.{
 	Band : { low : I64, high : I64 }
@@ -341,8 +341,8 @@ LayeredFlowScores :: {}.{
 	# when a candidate lies on the wrong side of the end rank.
 	# A split visits both children and spends one unit of the
 	# same inspection budget as the cycle search.
-	watch_varied : List(Band), List(Extremes), U64, List(U64), U64, Bool, U64 -> { slot : U64, left : U64 }
-	watch_varied = |bands, tree, base, ranks, i, outgoing, budget| {
+	watch_varied : List(Band), List(Extremes), U64, List(U64), U64, Bool, U64, List(U64) -> { slot : U64, left : U64 }
+	watch_varied = |bands, tree, base, ranks, i, outgoing, budget, excluded| {
 		c = bands.get(i) ?? crash "missing port counts"
 		rank = |k| ranks.get(k) ?? crash "missing end"
 		y = rank(i)
@@ -358,7 +358,9 @@ LayeredFlowScores :: {}.{
 				view = |v| tree.get(2 * base * v + node) ?? crash "missing port range"
 				ends = view(3)
 				var $split = False
-				if ends.first < bands.len() {
+				if !excluded.is_empty() and excluded.get(node) == Ok(i) {
+					$split = node < base
+				} else if ends.first < bands.len() {
 					lower = rank(ends.first) < y
 					upper = rank(ends.last) > y
 					a = view(if (earlier) 1 else 2)
@@ -413,9 +415,18 @@ LayeredFlowScores :: {}.{
 		{ slot: tree.len(), left: $left }
 	}
 
-	Changes : { heads : List(U64), links : List({ other : U64, delta : I64, next : U64 }), limit : I64 }
+	# Net contribution of b to a before local corrections. The
+	# later start and the earlier end lie inside the opposite span.
+	pair_weight : Band, Band, Bool, Bool -> I64
+	pair_weight = |a, b, starts_first, ends_first| {
+		x = if (starts_first) b.low else 0 - a.low
+		y = if (ends_first) a.high else 0 - b.high
+		x + y
+	}
+
+	Changes : { heads : List(U64), links : List({ other : U64, delta : I64, next : U64 }), limit : I64, reversed : Bool }
 	no_changes : Changes
-	no_changes = { heads: [], links: [], limit: 0 }
+	no_changes = { heads: [], links: [], limit: 0, reversed: False }
 
 	# When b leaves, the score of lane c can gain c.low or
 	# -b.low at the start and b.high or -c.high at the end.
@@ -554,7 +565,8 @@ LayeredFlowScores :: {}.{
 		# Allow at most eight buckets per lane per class plus one.
 		# Even a very large port count then costs linear space.
 		var $rows = []
-		# With many sizes each pair contributes at most
+		# When classes are exact, the initial allowance covers
+		# just the corrections. With many sizes each pair contributes at most
 		# weight_limit in either direction. A live pair can
 		# lower the score by this much. A removed one can
 		# increase the bound by this much, never both.
@@ -585,6 +597,10 @@ LayeredFlowScores :: {}.{
 			$rows = $rows.append({ base: $buckets.len(), limit: $limit, unit, first: 0.U64, count })
 			$buckets = $buckets.append($first).concat(List.repeat(n, count - 1))
 		}
+		# A changed pair can lose its original sign only when the
+		# correction is worth at least one crossing. Mark the paths to
+		# those leaves so a whole-range watch cannot rely on them.
+		var $excluded = List.repeat(n, if (changes.reversed) 2 * base else 0)
 		var $extra = List.with_capacity(changes.heads.len())
 		for head in changes.heads {
 			var $at = head
@@ -619,10 +635,42 @@ LayeredFlowScores :: {}.{
 					$links.get(slot) ?? crash "watch list"
 				}
 				if $state.get(i) == Ok(Pending) {
-					regular = if ordered {
+					var $other = $tree.len()
+					if changes.reversed {
+						var $at = changes.heads.get(i) ?? crash "missing head"
+						while $at > 0 {
+							if $budget == 0 {
+								return None
+							}
+							$budget = $budget - 1
+							link = changes.links.get($at - 1) ?? crash "missing correction"
+							p = link.other
+							if $state.get(p) != Ok(Gone) {
+								b = band(p)
+								c = band(i)
+								w = LayeredFlowScores.pair_weight(c, b, i < p, rank(i) < rank(p))
+								corrected = w + link.delta
+								if corrected != 0 and (corrected > 0) == (slot % 2 == 0) {
+									$other = (base + p) * width + part(p)
+									break
+								}
+								if w != 0 and (w > 0) == (slot % 2 == 0) {
+									var $node = base + p
+									while $node > 0 {
+										$excluded = $excluded.set($node, i) ?? []
+										$node = $node // 2
+									}
+								}
+							}
+							$at = link.next
+						}
+					}
+					regular = if $other != $tree.len() {
+						$other
+					} else if ordered {
 						LayeredFlowScores.watch_advancing(bands, $tree, base, i, slot % 2 == 0)
 					} else if wide {
-						hit = LayeredFlowScores.watch_varied(bands, $tree, base, ranks, i, slot % 2 == 0, $budget)
+						hit = LayeredFlowScores.watch_varied(bands, $tree, base, ranks, i, slot % 2 == 0, $budget, $excluded)
 						if hit.left == 0 {
 							return None
 						}
@@ -631,11 +679,9 @@ LayeredFlowScores :: {}.{
 					} else {
 						LayeredFlowScores.watch(data, $tree, i, slot % 2 == 0)
 					}
-					# A conflict can add a positive edge to a tied
-					# pair, but never reverse a positive edge. If
-					# the usual search found none, check these too.
-					var $other = regular
-					if regular == $tree.len() and changes.limit > 0 {
+					$other = regular
+					# With every strict sign preserved, only ties can add edges.
+					if regular == $tree.len() and changes.limit > 0 and !changes.reversed {
 						var $at = changes.heads.get(i) ?? crash "missing head"
 						while $at > 0 {
 							if $budget == 0 {
@@ -647,10 +693,8 @@ LayeredFlowScores :: {}.{
 								p = link.other
 								b = band(p)
 								c = band(i)
-								x = if (i < p) b.low else 0 - c.low
-								y = if (rank(i) < rank(p)) c.high else 0 - b.high
-								if x + y == 0 {
-									$other = base + p
+								if LayeredFlowScores.pair_weight(c, b, i < p, rank(i) < rank(p)) == 0 {
+									$other = (base + p) * width + part(p)
 									break
 								}
 							}

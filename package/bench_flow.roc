@@ -83,7 +83,7 @@ target = Star.suite(
 		["equal", "asymmetric", "many", "separate", "shuffle equal", "shuffle asymmetric", "shuffle many", "shuffle separate"].map(varied_lanes),
 	).concat(
 		["bands", "shuffle bands", "varied", "shuffle varied", "nested", "unequal", "shuffle unequal", "nested unequal", "same direction", "separated"].map(close_lanes),
-	).concat(["ordered", "reverse", "ties", "equal", "mixed"].map(port_positions)).append(
+	).concat(["both", "shuffle", "lower", "upper", "wide", "reverse", "separated"].map(sparse_lanes)).concat(["ordered", "reverse", "ties", "equal", "mixed"].map(port_positions)).append(
 		Bench.workload({
 			name: "place and route independent copies",
 			cases: [8, 16, 32, 64],
@@ -466,6 +466,47 @@ varied_lanes = |kind| Bench.workload({
 	run: |segs| match LayeredFlowRoute.lane_dependencies(segs, 0.2, 4, LayeredFlowRandom.from_seed(1)) {
 		Some(done) => done.gap.deps.len()
 		None => crash "varied port benchmark fell back to pair scoring"
+	},
+})
+
+# Extend one port past its neighbor at either end or both.
+# The wide pairs stay disjoint but incur a penalty larger than
+# one crossing. The separated control has neither effect.
+sparse_lanes : Str -> Target
+sparse_lanes = |kind| Bench.workload({
+	name: "lane dependencies sparse ${kind}",
+	max_growth: Linear,
+	cases: [128.U64, 256, 512, 1024, 2048, 4096, 8192, 16384],
+	setup: |n| LayeredFlowRoute.upto(n).map(
+		|i| {
+			x = 157 * i % n
+			j = if kind == "shuffle" {
+				53 * x % n
+			} else if kind == "reverse" {
+				n - x - 1
+			} else x
+			a = (32 * x).to_f64()
+			b = (32 * n + 32 * j).to_f64()
+			low = if kind == "wide" {
+				LayeredFlowRoute.upto(21).map(|k| a - 29 * (x % 2).to_f64() + k.to_f64() * 0.125)
+			} else if kind == "upper" or kind == "separated" {
+				[a, a + 1]
+			} else [a, a + 33]
+			high = if kind == "lower" or kind == "separated" or kind == "wide" {
+				[b, b + 1]
+			} else [b, b + 33]
+			LayeredFlowRoute.with_extent(
+				if x % 2 == 0 {
+					{ ..LayeredFlowRoute.no_segment, incoming: low, outgoing: high }
+				} else {
+					{ ..LayeredFlowRoute.no_segment, incoming: high, outgoing: low }
+				},
+			)
+		},
+	),
+	run: |segs| match LayeredFlowRoute.lane_dependencies(segs, 0.05, 4, LayeredFlowRandom.from_seed(1)) {
+		Some(done) => done.gap.deps.len()
+		None => crash "interleaved groups fell back to pair scoring"
 	},
 })
 

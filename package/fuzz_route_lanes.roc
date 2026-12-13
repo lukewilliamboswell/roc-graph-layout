@@ -184,6 +184,33 @@ check_port_groups = |bytes| {
 		)
 		check_dependencies(varied, 4, seed, True)
 	}
+	if byte(1) % 8 == 5 {
+		# Groups cross the next start by one unit. In the reversed
+		# order, even the two ends of the last lane interleave.
+		family = byte(1) // 8 % 4
+		far = RouteSort.by(n, |i, j| byte(32 + i) < byte(32 + j))
+		interleaved = RouteSort.by(n, |i, j| byte(16 + i) < byte(16 + j)).map(
+			|i| {
+				j = if (family == 0) n - 1 - i else far.get(i) ?? crash "missing far end"
+				a = (32 * i).to_f64()
+				b = (32 * n + 32 * j).to_f64()
+				low = if family == 3 {
+					LayeredFlowRoute.upto(21).map(|k| a - 29 * (i % 2).to_f64() + k.to_f64() * 0.125)
+				} else if family == 2 {
+					[a, a + 1]
+				} else [a, a + 33]
+				high = if (family == 3) [b, b + 1] else [b, b + 33]
+				LayeredFlowRoute.with_extent(
+					if (i + byte(2 + i)) % 2 == 0 {
+						{ ..LayeredFlowRoute.no_segment, incoming: low, outgoing: high }
+					} else {
+						{ ..LayeredFlowRoute.no_segment, incoming: high, outgoing: low }
+					},
+				)
+			},
+		)
+		check_dependencies(interleaved, 4, seed, True)
+	}
 	if byte(1) % 8 == 2 {
 		# Disjoint groups can be close enough to incur penalties.
 		# Preserve the relative positions within each pair when
@@ -312,6 +339,9 @@ test! = |bytes| {
 
 target = Fuzz.target_with!({
 	examples: [
+		Fuzz.example({ name: "ports interleaved across the middle", revision: "1", make: || [7, 5] }),
+		Fuzz.example({ name: "shuffled neighboring port groups", revision: "1", make: || [9, 13].concat(List.repeat(0, 48).map_with_index(|_, i| (i * 7 % 11).to_u8_wrap())) }),
+		Fuzz.example({ name: "more than sixteen nearby ports", revision: "1", make: || [6, 29] }),
 		Fuzz.example({ name: "distinct port counts with shuffled ends", revision: "1", make: || [7, 7].concat(List.repeat(0, 90).map_with_index(|_, i| (i * 7 % 97).to_u8_wrap())) }),
 		Fuzz.example({ name: "distinct port counts in both directions", revision: "1", make: || [5, 3].concat(List.repeat(0, 72).map_with_index(|_, i| (i * 13 % 79).to_u8_wrap())) }),
 		Fuzz.example({ name: "interleaved tied cycle choices", revision: "1", make: || [3, 8, 5, 14, 9, 2, 13, 1, 8, 6, 7, 0, 3, 10, 12, 4, 11] }),
@@ -372,4 +402,16 @@ expect {
 			same_bits(RouteLanes.lanes(line, 0.25), reference(line, 0.25))
 		},
 	)
+}
+
+## Two extra crossings reverse the dependency predicted from
+## disjoint groups. Both input orders must keep the exact lanes.
+expect {
+	segment = |incoming, outgoing| LayeredFlowRoute.with_extent({ ..LayeredFlowRoute.no_segment, incoming, outgoing })
+	a = segment([50, 55], [0, 6, 10])
+	b = segment([5], [56, 58])
+	seed = LayeredFlowRandom.from_seed(1)
+	check_dependencies([a, b], 1, seed, True)
+	check_dependencies([b, a], 1, seed, True)
+	True
 }
