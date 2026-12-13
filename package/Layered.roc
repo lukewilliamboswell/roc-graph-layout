@@ -556,7 +556,7 @@ LayeredInternals :: {}.{
 	# The hard chain already connects those two visits.
 	chain_conflict = |reach, query, index| {
 		{ before, after, stamp } = query
-		{ offsets, mask, tree, count } = index
+		{ offsets, mask, tree, count, direct } = index
 		var $reach = reach.set(after.chain, { stamp, at: after.at }) ?? []
 		var $pending = (1.U64).shl_wrap(after.chain.to_u8_wrap())
 		var $round = 1.U64
@@ -566,18 +566,26 @@ LayeredInternals :: {}.{
 			$round = $round + 1
 			while $current != 0 {
 				c = $current.count_trailing_zero_bits().to_u64()
-				$current = $current.bitwise_and($current - 1)
+				$current = $current.bitwise_and($current.minus_wrap(1))
 				at = ($reach.get(c) ?? crash "missing frontier").at
+				# Both chain numbers are below count, at most 64.
+				# Each nonzero slot indexes its own allocated row,
+				# so base + slot is at most tree.len().
+				offset = c.times_wrap(count)
 				var $rest = mask.get(c) ?? 0
 				while $rest != 0 {
 					next = $rest.count_trailing_zero_bits().to_u64()
 					bit = PrefixCounts.low_bit($rest)
-					$rest = $rest - bit
-					base = offsets.get(c * count + next) ?? crash "missing chain offset"
-					var $slot = at
-					var $best = 0.U64
+					$rest = $rest.minus_wrap(bit)
+					base = offsets.get(offset.plus_wrap(next)) ?? crash "missing chain offset"
+					var $best = tree.get(base.plus_wrap(at).minus_wrap(1)) ?? crash "missing crossing"
+					var $slot = if direct {
+						0.U64
+					} else {
+						at - PrefixCounts.low_bit(at)
+					}
 					while $slot > 0 {
-						$best = $best.max(tree.get(base + $slot - 1) ?? crash "missing crossing")
+						$best = $best.max(tree.get(base.plus_wrap($slot).minus_wrap(1)) ?? crash "missing crossing")
 						$slot = $slot - PrefixCounts.low_bit($slot)
 					}
 					if next == before.chain {
@@ -588,7 +596,11 @@ LayeredInternals :: {}.{
 						prev = $reach.get(next) ?? crash "missing chain"
 						if prev.stamp != stamp or prev.at < $best {
 							$reach = $reach.set(next, { stamp, at: $best }) ?? []
-							$pending = $pending.bitwise_or(bit)
+							# A chain still in this round will read the
+							# improved position when its turn comes.
+							if $current.bitwise_and(bit) == 0 {
+								$pending = $pending.bitwise_or(bit)
+							}
 						}
 					}
 				}
@@ -597,7 +609,7 @@ LayeredInternals :: {}.{
 		{ blocked: False, reach: $reach }
 	}
 
-	# A Fenwick table per directed pair of chains stores the earliest
+	# A table per directed pair of chains stores the earliest
 	# destination over a suffix of the source chain. Allocate only
 	# for pairs we use. If the tables would exceed eight slots per
 	# node, leave the decision to the vertex search instead.
@@ -608,6 +620,20 @@ LayeredInternals :: {}.{
 		}
 		var $offsets = List.repeat(0.U64, count * count)
 		var $mask = List.repeat(0.U64, count)
+		# Keep each entire prefix maximum while the number of writes is
+		# small. After a linear budget, switch to Fenwick updates. An
+		# existing prefix maximum is valid for every query that visits
+		# that slot and includes the smaller range Fenwick needs there.
+		# Favor cheap lookups with many chains. Above half a word
+		# of chains the search can inspect many more slots than it
+		# updates. Finish the last prefix before switching modes,
+		# which costs at most another node_count writes.
+		budget = if count > 32 {
+			64 * node_count
+		} else {
+			0
+		}
+		var $writes = 0.U64
 		var $tree = []
 		var $accepted = List.with_capacity(rules.len())
 		var $reach = List.repeat({ stamp: 0.U64, at: 0.U64 }, count)
@@ -621,7 +647,7 @@ LayeredInternals :: {}.{
 				$blocked = $index > required and after.at >= before.at
 			} else {
 				if $index > required {
-					result = LayeredInternals.chain_conflict($reach, { before, after, stamp: $index }, { offsets: $offsets, mask: $mask, tree: $tree, count })
+					result = LayeredInternals.chain_conflict($reach, { before, after, stamp: $index }, { offsets: $offsets, mask: $mask, tree: $tree, count, direct: $writes < budget })
 					$reach = result.reach
 					$blocked = result.blocked
 				}
@@ -641,10 +667,16 @@ LayeredInternals :: {}.{
 						}
 					}
 					base = $offsets.get(pair) ?? crash "missing chain offset"
+					direct = $writes < budget
 					var $slot = before.at
 					while $slot <= width and after.at > ($tree.get(base + $slot - 1) ?? crash "missing crossing") {
 						$tree = $tree.set(base + $slot - 1, after.at) ?? []
-						$slot = $slot + PrefixCounts.low_bit($slot)
+						if direct {
+							$slot = $slot + 1
+							$writes = $writes + 1
+						} else {
+							$slot = $slot + PrefixCounts.low_bit($slot)
+						}
 					}
 				}
 			}
@@ -653,6 +685,47 @@ LayeredInternals :: {}.{
 			}
 		}
 		Some($accepted)
+	}
+
+	# Record which sampled nodes reach each vertex (or are reachable
+	# in the reverse traversal). One new rule propagates only the bits
+	# missing from its destination. Each vertex enters the queue once
+	# for this update because the same bits travel along every path.
+	propagate = |known, queue, root, bits, heads, links, forward| {
+		var $known = known
+		var $queue = queue
+		old = $known.get(root) ?? 0
+		if old.bitwise_or(bits) != old {
+			$known = $known.set(root, old.bitwise_or(bits)) ?? []
+			$queue = $queue.set(0, root) ?? []
+			var $head = 0.U64
+			var $tail = 1.U64
+			while $head < $tail {
+				v = $queue.get($head) ?? crash "missing vertex"
+				$head = $head + 1
+				var $next = heads.get(v) ?? 0
+				while $next != 0 {
+					link = links.get($next - 1) ?? crash "missing link"
+					w = if forward {
+						link.after
+					} else {
+						link.before
+					}
+					$next = if forward {
+						link.outgoing
+					} else {
+						link.incoming
+					}
+					prior = $known.get(w) ?? 0
+					if prior.bitwise_or(bits) != prior {
+						$known = $known.set(w, prior.bitwise_or(bits)) ?? []
+						$queue = $queue.set($tail, w) ?? []
+						$tail = $tail + 1
+					}
+				}
+			}
+		}
+		{ known: $known, queue: $queue }
 	}
 
 	## Each preferred chain follows one layer's hinted order. Without
@@ -706,6 +779,12 @@ LayeredInternals :: {}.{
 		var $links = List.with_capacity(rules.len())
 		var $accepted = List.with_capacity(rules.len())
 		var $seen = List.repeat(0.U64, node_count)
+		# One bit per sampled meeting point. For each vertex, upstream
+		# records samples that reach it and downstream records samples
+		# it reaches. Only accepted rules propagate these facts.
+		var $upstream = []
+		var $downstream = []
+		var $sample = 0.U64
 		var $queue = List.repeat(0.U64, node_count)
 		var $index = 0.U64
 		for rule in rules {
@@ -713,6 +792,7 @@ LayeredInternals :: {}.{
 			source = rule.after
 			target = rule.before
 			$index = $index + 1
+			var $meeting = node_count
 			var $blocked = False
 			if $index > hard.len() {
 				from = $positions.get(target) ?? crash "precedence start"
@@ -720,7 +800,7 @@ LayeredInternals :: {}.{
 				start = forest.first.get(source) ?? crash "precedence end"
 				end = forest.end.get(source) ?? crash "precedence end"
 				goal = forest.first.get(target) ?? crash "precedence start"
-				$blocked = source == target
+				$blocked = source == target or ($downstream.get(source) ?? 0.U64).bitwise_and($upstream.get(target) ?? 0) != 0
 				if !$blocked and to <= from {
 					# A node enters at most one queue. The two marks for
 					# each rule keep old visits distinct without a reset.
@@ -749,6 +829,9 @@ LayeredInternals :: {}.{
 							mark = $seen.get(w) ?? 0
 							if mark == back {
 								$blocked = True
+								if $count > 256 and $sample < 64 {
+									$meeting = w
+								}
 							} else if mark != front and ($positions.get(w) ?? 0) <= from {
 								$seen = $seen.set(w, front) ?? []
 								$queue = $queue.set($left, w) ?? []
@@ -766,6 +849,9 @@ LayeredInternals :: {}.{
 							mark = $seen.get(w) ?? 0
 							if mark == front {
 								$blocked = True
+								if $count > 256 and $sample < 64 {
+									$meeting = w
+								}
 							} else if mark != back and ($positions.get(w) ?? 0) >= to {
 								$seen = $seen.set(w, back) ?? []
 								$right = $right - 1
@@ -800,6 +886,44 @@ LayeredInternals :: {}.{
 				$accepted = $accepted.append(rule)
 				$outgoing_heads = $outgoing_heads.set(target, $accepted.len()) ?? []
 				$incoming_heads = $incoming_heads.set(source, $accepted.len()) ?? []
+			}
+			# A meeting after a long search can certify future conflicts.
+			# At most 64 samples fit in the two masks per vertex.
+			if $meeting != node_count or (!$blocked and $sample > 0) {
+				sampling = $meeting != node_count
+				if $sample == 0 {
+					$upstream = List.repeat(0.U64, node_count)
+					$downstream = List.repeat(0.U64, node_count)
+				}
+				bit = (1.U64).shl_wrap($sample.to_u8_wrap())
+				start = if sampling {
+					$meeting
+				} else {
+					source
+				}
+				bits = if sampling {
+					bit
+				} else {
+					$upstream.get(target) ?? 0
+				}
+				f = LayeredInternals.propagate($upstream, $queue, start, bits, $outgoing_heads, $links, True)
+				$upstream = f.known
+				finish = if sampling {
+					$meeting
+				} else {
+					target
+				}
+				back_bits = if sampling {
+					bit
+				} else {
+					$downstream.get(source) ?? 0
+				}
+				b = LayeredInternals.propagate($downstream, f.queue, finish, back_bits, $incoming_heads, $links, False)
+				$downstream = b.known
+				$queue = b.queue
+				if sampling {
+					$sample = $sample + 1
+				}
 			}
 		}
 		$accepted
@@ -1141,11 +1265,17 @@ LayeredInternals :: {}.{
 			},
 		)
 
-		LayeredInternals.indices_up_to(node_total).map(
-			|v| {
-				values = [ul, ur, ll, lr].map_with_index(|xs, i| (xs.get(v) ?? 0) + (shifts.get(i) ?? 0))
-				LayeredBalance.middle_mean(values)
-			},
+		ul_shift = shifts.get(0) ?? 0
+		ur_shift = shifts.get(1) ?? 0
+		ll_shift = shifts.get(2) ?? 0
+		lr_shift = shifts.get(3) ?? 0
+		ul.map_with_index(
+			|x, v| LayeredBalance.middle_mean(
+				x + ul_shift,
+				(ur.get(v) ?? 0) + ur_shift,
+				(ll.get(v) ?? 0) + ll_shift,
+				(lr.get(v) ?? 0) + lr_shift,
+			),
 		)
 	}
 
@@ -1201,8 +1331,9 @@ LayeredInternals :: {}.{
 			clipped_first = Geom.clip_to_node(first, source_size, second)
 			clipped_last = Geom.clip_to_node(last, target_size, second_last)
 
-			with_first = points.set(0, clipped_first) ?? points
-			with_first.set(count - 1, clipped_last) ?? with_first
+			# Both indices exist because count is at least two.
+			with_first = points.set(0, clipped_first) ?? []
+			with_first.set(count - 1, clipped_last) ?? []
 		}
 	}
 
@@ -1279,6 +1410,11 @@ LayeredInternals :: {}.{
 		)
 	}
 
+	# An edge without interior points needs no temporary list. Clip
+	# each end toward the other node's original center.
+	clipped_line : Geom.Point, Geom.Point, { width : F64, height : F64 }, { width : F64, height : F64 } -> Geom.Route
+	clipped_line = |from, to, source_size, target_size| Line(Geom.clip_to_node(from, source_size, to), Geom.clip_to_node(to, target_size, from))
+
 	## Builds one route from an already clipped source-to-target point list.
 	## Two points always draw a straight `Line`; longer chains keep their
 	## bends as a `Polyline` or smooth them into a `Curves` chain, per the
@@ -1293,6 +1429,13 @@ LayeredInternals :: {}.{
 					Curved => Curves(LayeredInternals.curve_through(points))
 				}
 		}
+
+	# Fold the two endpoints of a line in place. Keep the same order
+	# as a walk over the full list, including control points on curves.
+	fold_route = |route, initial, visit| match route {
+		Line(a, b) => visit(visit(initial, a), b)
+		_ => LayeredInternals.route_extent_points(route).fold(initial, visit)
+	}
 
 	## Every point a route can reach, control points included — the set a
 	## bounding box must cover.
@@ -1752,17 +1895,25 @@ LayeredInternals :: {}.{
 
 		routes = prepared.chains.map_with_index(
 			|chain, edge_index| {
-				points = chain.keep_oks(|index| all_positions.get(index))
-				oriented_points = if prepared.reversed_flags.get(edge_index) ?? False {
-					points.rev()
-				} else {
-					points
-				}
 				edge = prepared.edges.get(edge_index) ?? { from: 0, to: 0 }
 				source_size = canonical_nodes.get(edge.from) ?? { width: 0, height: 0 }
 				target_size = canonical_nodes.get(edge.to) ?? { width: 0, height: 0 }
-				clipped = LayeredInternals.clip_route_ends(oriented_points, source_size, target_size)
-				LayeredInternals.make_route(clipped, prepared.route_style)
+				if chain.len() == 2 {
+					# The original edge already has the source-to-target
+					# direction, even when ranking reversed its chain.
+					from = all_positions.get(edge.from) ?? crash "missing source position"
+					to = all_positions.get(edge.to) ?? crash "missing target position"
+					LayeredInternals.clipped_line(from, to, source_size, target_size)
+				} else {
+					points = chain.keep_oks(|index| all_positions.get(index))
+					oriented_points = if prepared.reversed_flags.get(edge_index) ?? False {
+						points.rev()
+					} else {
+						points
+					}
+					clipped = LayeredInternals.clip_route_ends(oriented_points, source_size, target_size)
+					LayeredInternals.make_route(clipped, prepared.route_style)
+				}
 			},
 		)
 
@@ -1799,7 +1950,8 @@ LayeredInternals :: {}.{
 		extent = routes.fold(
 			{ min_x: 0, min_y: 0, max_x: max_right, max_y: max_bottom },
 			|acc, route|
-				LayeredInternals.route_extent_points(route).fold(
+				LayeredInternals.fold_route(
+					route,
 					acc,
 					|inner, point| {
 						min_x: if point.x < inner.min_x {
@@ -1874,7 +2026,8 @@ LayeredInternals :: {}.{
 		)
 		extent2 = transformed_routes.fold(
 			node_extent,
-			|acc, route| LayeredInternals.route_extent_points(route).fold(
+			|acc, route| LayeredInternals.fold_route(
+				route,
 				acc,
 				|inner, p| {
 					min_x: inner.min_x.min(p.x),
@@ -1938,8 +2091,15 @@ LayeredInternals :: {}.{
 			|edge, i| {
 				from = positions.get(edge.from) ?? Geom.point(0, 0)
 				to = positions.get(edge.to) ?? from
-				points = [from].concat(layer_points.get(i) ?? []).append(to)
-				LayeredInternals.make_route(LayeredInternals.clip_route_ends(points, spec.nodes.get(edge.from) ?? zero, spec.nodes.get(edge.to) ?? zero), Straight)
+				source_size = spec.nodes.get(edge.from) ?? zero
+				target_size = spec.nodes.get(edge.to) ?? zero
+				middle = layer_points.get(i) ?? []
+				if middle.is_empty() {
+					LayeredInternals.clipped_line(from, to, source_size, target_size)
+				} else {
+					points = [from].concat(middle).append(to)
+					LayeredInternals.make_route(LayeredInternals.clip_route_ends(points, source_size, target_size), Straight)
+				}
 			},
 		)
 		anchors = spec.edge_labels.map(
@@ -1971,7 +2131,7 @@ LayeredInternals :: {}.{
 				grow(box, p.x - n.width / 2, p.y - n.height / 2, p.x + n.width / 2, p.y + n.height / 2)
 			},
 		)
-		with_routes = routes.fold(with_nodes, |box, route| LayeredInternals.route_extent_points(route).fold(box, |inner, p| grow(inner, p.x, p.y, p.x, p.y)))
+		with_routes = routes.fold(with_nodes, |box, route| LayeredInternals.fold_route(route, box, |inner, p| grow(inner, p.x, p.y, p.x, p.y)))
 		with_labels = spec.edge_labels.fold_with_index(
 			with_routes,
 			|box, label, i| {
@@ -4359,4 +4519,27 @@ expect {
 		{ before: 2, after: 3 },
 	]
 	LayeredInternals.compatible_precedences(6, hard, preferred) == hard.concat(preferred.take_first(2)).concat(preferred.drop_first(3))
+}
+
+## Cross two long chains from the last pair back to the first.
+## The prefix updates run out of budget partway through. A return
+## link to an earlier index then conflicts, but a later index is safe.
+expect {
+	chain = |start| LayeredInternals.indices_up_to(319).map(|i| { before: start + i, after: start + i + 1 })
+	extra = LayeredInternals.indices_up_to(31).map(|i| { before: 640 + i, after: 671 + i })
+	hard = chain(0).concat(chain(320)).concat(extra)
+	links = LayeredInternals.indices_up_to(320).map(|i| { before: 319 - i, after: 639 - i })
+	safe = { before: 320, after: 1 }
+	preferred = links.concat([{ before: 321, after: 0 }, safe])
+	LayeredInternals.compatible_precedences(702, hard, preferred) == hard.concat(links).append(safe)
+}
+
+## A search along 300 joined pairs meets in the middle. Extending
+## the path on both ends must carry the meeting point to the new ends.
+expect {
+	hard = LayeredInternals.indices_up_to(300).map(|i| { before: 2 * i, after: 2 * i + 1 })
+	links = LayeredInternals.indices_up_to(299).map(|i| { before: 2 * i + 1, after: 2 * i + 2 })
+	extend = [{ before: 600, after: 0 }, { before: 599, after: 601 }]
+	preferred = links.append({ before: 599, after: 0 }).concat(extend).append({ before: 601, after: 600 })
+	LayeredInternals.compatible_precedences(602, hard, preferred) == hard.concat(links).concat(extend)
 }

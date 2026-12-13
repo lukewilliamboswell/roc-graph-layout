@@ -119,7 +119,12 @@ LayeredPlace :: {}.{
 		at = LayeredPlace.positions(size, layers)
 		outgoing = LayeredRank.adjacency(size, edges, True)
 		incoming = LayeredRank.adjacency(size, edges, False)
-		marked = LayeredPlace.conflicts(layers, at, real_count, edges, outgoing, incoming)
+		marked = if real_count == size {
+			# Only segments between two virtual nodes can block alignment.
+			[]
+		} else {
+			LayeredPlace.conflicts(layers, at, real_count, edges, outgoing, incoming)
+		}
 		none = layers.len()
 		var $root = List.repeat(0, node_total).map_with_index(|_, i| i)
 		var $align = $root
@@ -131,48 +136,62 @@ LayeredPlace :: {}.{
 			layer = layers.get(t) ?? []
 			var $taken = -1.I64
 			for v in layer {
+				# Most nodes have only one distinct neighbor on the previous
+				# layer. Store it directly until a second neighbor appears.
+				var $first = size
 				var $neighbors = []
-				for e in LayeredRank.edges_of(incoming, v).concat(LayeredRank.edges_of(outgoing, v)) {
-					edge = edges.get(e) ?? { from: 0, to: 0 }
-					u = if edge.to == v {
-						edge.from
+				for side in 0..<2.U64 {
+					row = if side == 0 {
+						LayeredRank.edges_of(incoming, v)
 					} else {
-						edge.to
+						LayeredRank.edges_of(outgoing, v)
 					}
-					if (at.layer_of.get(u) ?? none) == t - 1 {
-						if ($seen.get(u) ?? size) != v {
-							$seen = $seen.set(u, v) ?? []
-							$flag = $flag.set(u, False) ?? []
-							$neighbors = $neighbors.append(u)
+					for e in row {
+						edge = edges.get(e) ?? { from: 0, to: 0 }
+						u = if edge.to == v {
+							edge.from
+						} else {
+							edge.to
 						}
-						if marked.get(e) ?? False {
-							$flag = $flag.set(u, True) ?? []
+						if (at.layer_of.get(u) ?? none) == t - 1 {
+							if ($seen.get(u) ?? size) != v {
+								$seen = $seen.set(u, v) ?? []
+								$flag = $flag.set(u, False) ?? []
+								if $first == size {
+									$first = u
+								} else {
+									if $neighbors.is_empty() {
+										$neighbors = $neighbors.append($first)
+									}
+									$neighbors = $neighbors.append(u)
+								}
+							}
+							if marked.get(e) ?? False {
+								$flag = $flag.set(u, True) ?? []
+							}
 						}
 					}
 				}
-				neighbors = $neighbors
-				if !neighbors.is_empty() {
-					sorted = LayeredPlace.by_position(neighbors, at.pos)
-					d = sorted.len()
-					if ($align.get(v) ?? v) == v {
-						chosen = LayeredBalance.select_median(
-							d,
-							True,
-							$taken,
-							|index| {
-								u = sorted.get(index) ?? 0
-								{ node: u, position: (at.pos.get(u) ?? 0).to_i64_wrap(), blocked: $flag.get(u) ?? False }
-							},
-						)
-						match chosen {
-							None => {}
-							Some(choice) => {
-								block = $root.get(choice.node) ?? choice.node
-								$align = $align.set(choice.node, v) ?? []
-								$root = $root.set(v, block) ?? []
-								$align = $align.set(v, block) ?? []
-								$taken = choice.position
-							}
+				if $first != size and ($align.get(v) ?? v) == v {
+					sorted = LayeredPlace.by_position($neighbors, at.pos)
+					d = sorted.len().max(1)
+					chosen = LayeredBalance.select_median(
+						d,
+						True,
+						$taken,
+						|index| {
+							u = sorted.get(index) ?? $first
+							{ node: u, position: (at.pos.get(u) ?? 0).to_i64_wrap(), blocked: $flag.get(u) ?? False }
+						},
+					)
+					match chosen {
+						None => {}
+						Some(choice) => {
+							block = $root.get(choice.node) ?? choice.node
+							$align = $align.set(choice.node, v) ?? []
+							$root = $root.set(v, block) ?? []
+							$align = $align.set(v, block) ?? []
+							$taken = choice.position
 						}
 					}
 				}
@@ -293,4 +312,14 @@ expect {
 	pos = nodes.map(|i| (i * 37) % 101)
 	sorted = LayeredPlace.by_position(nodes, pos)
 	sorted.len() == 101 and sorted.map(|v| pos.get(v) ?? 0) == nodes
+}
+
+## Duplicate links in either direction contribute one neighbor.
+## The middle of the three distinct neighbors is node 1.
+expect {
+	links = [{ from: 2, to: 3 }, { from: 3, to: 2 }, { from: 2, to: 3 }]
+	more = [{ from: 3, to: 0 }, { from: 1, to: 3 }]
+	layers = [[0, 1, 2], [3]]
+	LayeredPlace.block_roots(4, layers, 4, links) == [0, 1, 2, 2]
+		and LayeredPlace.block_roots(4, layers, 4, links.concat(more)) == [0, 1, 2, 1]
 }

@@ -1333,10 +1333,11 @@ LayeredFlowPlace :: {}.{
 		extents = positions.map(extent)
 		base = extents.get($min_layout) ?? { lo: 0, hi: 0 }
 		shifts = extents.map_with_index(|e, i| if ((kinds.get(i) ?? { down: True, right: True }).down) base.lo - e.lo else base.hi - e.hi)
+		shifted = |i, n| ((positions.get(i) ?? []).get(n) ?? 0) + (shifts.get(i) ?? 0)
 		var $balanced = List.repeat(0, size)
 		for n in all_nodes {
-			values = positions.map_with_index(|ys, i| (ys.get(n) ?? 0) + (shifts.get(i) ?? 0))
-			$balanced = $balanced.set(n, LayeredBalance.middle_mean(values)) ?? $balanced
+			value = LayeredBalance.middle_mean(shifted(0, n), shifted(1, n), shifted(2, n), shifted(3, n))
+			$balanced = $balanced.set(n, value) ?? $balanced
 		}
 		chosen = if LayeredFlowPlace.feasible(m0, ni, $balanced) {
 			$balanced
