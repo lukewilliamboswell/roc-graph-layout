@@ -248,7 +248,7 @@ RouteInternals :: {}.{
 				c
 			},
 		)
-		obstacles = RouteInternals.waypoint_index(input, settings)
+		obstacles = RouteInternals.waypoint_index(input, settings, group_index)
 		p6a = input.waypoints.fold_with_index(
 			p6,
 			|acc, rule, i| {
@@ -939,9 +939,10 @@ RouteInternals :: {}.{
 	group_bounds = |input, settings| input.groups.map(|group| { min_x: group.rect.x - settings.obstacle_gap, min_y: group.rect.y - settings.obstacle_gap, max_x: group.rect.x + group.rect.width + settings.obstacle_gap, max_y: group.rect.y + group.rect.height + settings.obstacle_gap })
 
 	# Reuse one obstacle index across all waypoint rules.
-	WaypointIndex : [Empty, Indexed(RouteIndex.Boxes)]
-	waypoint_index : Route.Input, Route.Settings -> WaypointIndex
-	waypoint_index = |input, settings| {
+	WaypointTree : { nodes : RouteIndex.Boxes, boxes : List(Bounds), outer : List(Bounds), deepest : List(U64) }
+	WaypointIndex : [Empty, Indexed(RouteIndex.Boxes), Nested(WaypointTree)]
+	waypoint_index : Route.Input, Route.Settings, GroupIndex -> WaypointIndex
+	waypoint_index = |input, settings, ancestry| {
 		if input.waypoints.is_empty() or !F64.is_finite(settings.obstacle_gap) or settings.obstacle_gap < 0 {
 			return Empty
 		}
@@ -958,13 +959,64 @@ RouteInternals :: {}.{
 				{ min_x: 0, max_x: 0, min_y: 0, max_y: 0 }
 			},
 		)
-		Indexed(RouteIndex.boxes(items))
+		combined = RouteIndex.boxes(items)
+		if ancestry.starts.len() <= 8 or !ancestry.sizes.any(|size| size > 1) or !RouteInternals.crowded(combined) {
+			return Indexed(combined)
+		}
+		# Each valid group has a unique preorder number. Store leaves
+		# in this order so interleaved branches become contiguous.
+		n = ancestry.starts.len()
+		var $deepest = List.repeat(RouteInternals.no_edge, n * 2)
+		for group in 0..<n {
+			first = ancestry.starts.get(group) ?? crash "missing group"
+			$deepest = $deepest.set(n + first, group) ?? []
+		}
+		# If all groups in a range belong to one chain, membership
+		# in its deepest group implies membership in every ancestor.
+		# Sibling branches have no such representative.
+		var $at = n
+		while $at > 1 {
+			$at = $at - 1
+			a = $deepest.get(2 * $at) ?? RouteInternals.no_edge
+			b = $deepest.get(2 * $at + 1) ?? RouteInternals.no_edge
+			if a < n and b < n {
+				if RouteInternals.contains_group(ancestry, a, b) {
+					$deepest = $deepest.set($at, b) ?? []
+				} else if RouteInternals.contains_group(ancestry, b, a) {
+					$deepest = $deepest.set($at, a) ?? []
+				}
+			}
+		}
+		deepest = $deepest
+		count = input.positions.len()
+		groups = deepest.drop_first(n).map(|id| items.get(count + id) ?? crash "missing group box")
+		Nested({ nodes: RouteIndex.boxes(items.take_first(count)), boxes: groups, outer: RouteIndex.ranges_for(groups), deepest })
 	}
 
 	waypoint_blocked : WaypointIndex, Geom.Point, (U64 -> Bool) -> Bool
 	waypoint_blocked = |index, point, skip| match index {
 		Empty => False
 		Indexed(boxes) => RouteIndex.point_blocked(boxes, point, skip)
+		Nested(tree) => {
+			if RouteIndex.point_blocked(tree.nodes, point, skip) {
+				return True
+			}
+			n = tree.boxes.len()
+			var $at = 1.U64
+			while $at != 0 {
+				box = RouteIndex.bound_at(tree.boxes, tree.outer, $at)
+				id = tree.deepest.get($at) ?? crash "missing group range"
+				if RouteIndex.segment_hits(point, point, box) and (id >= n or !skip(tree.nodes.boxes.len() + id)) {
+					if $at >= n {
+						return True
+					}
+					$at = $at * 2
+				} else {
+					$at = RouteInternals.after_subtree($at)
+				}
+			}
+			False
+		}
 	}
 
 	proper_segment_intersection = |a, b, c, d| {
@@ -1388,6 +1440,11 @@ RouteInternals :: {}.{
 	contains_node : GroupIndex, U64, U64 -> Bool
 	contains_node = |index, group, node| {
 		member = index.members.get(node) ?? RouteInternals.no_edge
+		RouteInternals.contains_group(index, group, member)
+	}
+
+	contains_group : GroupIndex, U64, U64 -> Bool
+	contains_group = |index, group, member| {
 		first = index.starts.get(group) ?? crash "unknown group"
 		start = index.starts.get(member) ?? RouteInternals.no_edge
 		start >= first and start < first + (index.sizes.get(group) ?? 0)
@@ -3991,4 +4048,37 @@ expect {
 	clear = |view, x| RouteInternals.view_visible(ctx, view, [Geom.point(-10, 20), Geom.point(x, 20)])
 	ctx.visibility.boxes.len() == 3 and clear(whole, 58) and !clear(whole, 59)
 		and clear({ ..whole, from: 2 }, 58) and clear(between(-1), 58) and !clear(between(-2), 58)
+}
+
+## Two chains interleaved in source order share space. Each waypoint
+## must clear groups outside its edge's ancestry, even when an endpoint
+## sits inside a group it does not belong to.
+expect {
+	groups = List.repeat({}, 21).map_with_index(
+		|_, i| {
+			rect: { x: (i % 2).to_f64() * 20, y: 0.F64, width: 40.F64, height: 40.F64 },
+			parent: if i < 2 {
+				Root
+			} else {
+				Parent(i - 2)
+			},
+		},
+	)
+	input = {
+		..Route.default_input,
+		graph: { nodes: List.repeat({ width: 2, height: 2 }, 3), edges: [{ from: 0, to: 1 }, { from: 0, to: 2 }, { from: 1, to: 2 }] },
+		positions: [Geom.point(10, 5), Geom.point(50, 5), Geom.point(30, 5)],
+		groups,
+		memberships: [{ node: 0, group: 20 }, { node: 1, group: 19 }],
+		waypoints: [
+			{ edge: 0, points: [Geom.point(30, 25)] },
+			{ edge: 1, points: [Geom.point(10, 25), Geom.point(30, 25)] },
+			{ edge: 2, points: [Geom.point(50, 25)] },
+		],
+	}
+	settings = { ..Route.default_settings, obstacle_gap: 2 }
+	match RouteInternals.waypoint_index(input, settings, RouteInternals.index_groups(input)) {
+		Nested(_) => Route.validate(input, settings) == [BlockedWaypoint(1)]
+		_ => False
+	}
 }
