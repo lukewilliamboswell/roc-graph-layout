@@ -466,6 +466,17 @@ A pass with no change certifies neither a minimum nor even the best
 single replacement among all possible paths. Check the final geometry
 again after lane spacing and straightening.
 
+Count pairs of edges that cross more than once. Two successive
+crossings can enclose a region called a lens. The swap and reroute
+operations in [Simple Topological Drawings of k-Planar Graphs](https://par.nsf.gov/servlets/purl/10253548#page=3)
+explain how to remove a lens when the curves can move freely.
+Orthogonal connectors must also clear the boxes and meet fixed ports.
+Check whether moving the intervening segments together can remove both
+crossings. Preserve the order of the other tracks, check every changed
+leg against obstacles and compare the result with all other paths.
+The [playground test](playground/test_routing.mjs) identifies the two
+edges by index so distinct parallel edges remain distinguishable.
+
 ### Separating segments on one line
 
 Four return paths can approach the same line from alternating sides.

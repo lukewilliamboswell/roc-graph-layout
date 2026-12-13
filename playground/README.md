@@ -88,6 +88,18 @@ A point where a route ends or turns on another line looks like a junction.
 The test reports the seed, both zero-based edge indices and the coordinates
 of each such contact. Two corners meeting at one point count once.
 
+Check how often the same two edges cross. Use edge indices because
+parallel edges can share both endpoints. On [seed 471](https://lukewilliamboswell.github.io/roc-graph-layout/playground/#case/v1/471),
+edge 5 crosses edges 0 and 4 twice each. The test counts two pairs.
+It reports the seed, edge indices and crossing coordinates if another
+pair starts crossing twice or any pair crosses a third time.
+
+To see how ordering affects finished paths, try **Crossing search** on
+seeds 1302, 2862, 3351 and 3975. Each has a pair of edges that share
+a node and can cross twice after the layer order improves. The test
+checks these drawings with both orderings and allows the double
+crossing to disappear.
+
 To check crowded lanes, the test counts parallel segments on different
 edges that run alongside each other for at least two units. It reports
 gaps below three and six units. The larger count includes the smaller

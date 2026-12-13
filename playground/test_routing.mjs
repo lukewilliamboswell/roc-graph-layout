@@ -16,6 +16,7 @@ function inspectRoutes(seed, paths, minGap = 0) {
   const segments = [];
   const parallel = [];
   const junctions = new Map();
+  const crossingPairs = new Map();
   let crossings = 0;
   let bends = 0;
   let short = 0;
@@ -53,13 +54,26 @@ function inspectRoutes(seed, paths, minGap = 0) {
         }
         assert.ok(dx === 0 && dy === 0, pair + ' share a track');
         const [h, v] = s.y1 === s.y2 ? [s, box] : [box, s];
-        if (h.x1 < x && x < h.x2 && v.y1 < y && y < v.y2) crossings++;
-        else junctions.set([s.edge, edge, x, y].join('/'), { seed, first: s.edge, second: edge, x, y });
+        if (h.x1 < x && x < h.x2 && v.y1 < y && y < v.y2) {
+          crossings++;
+          // Parallel edges can share both endpoints. The earlier edge
+          // index always comes first, even when a path doubles back.
+          if (!crossingPairs.has(pair)) crossingPairs.set(pair, []);
+          crossingPairs.get(pair).push({ x, y });
+        } else {
+          junctions.set([s.edge, edge, x, y].join('/'), { seed, first: s.edge, second: edge, x, y });
+        }
       }
       segments.push(box);
     }
   }
-  return { crossings, bends, short, parallel, junctions: [...junctions.values()] };
+  const repeated = [...crossingPairs].filter(([, points]) => points.length > 1);
+  return { crossings, bends, short, parallel, repeated, junctions: [...junctions.values()] };
+}
+
+function checkRepeated({ repeated }, limit) {
+  if (repeated.length > limit || repeated.some(([, points]) => points.length > 2))
+    assert.fail('Repeated crossings exceed the limit of ' + limit + ' double crossings. ' + JSON.stringify(repeated));
 }
 
 // Count pairs of segments, including multiple runs between the same
@@ -189,9 +203,15 @@ try {
       [3, 3], [7, 0], [9, 0], [20, 10], [23, 0], [29, 1], [53, 0],
       [61, 3], [65, 1], [75, 0], [79, 4], [83, 3], [107, 0],
     ]);
+    // Improvements on one drawing cannot pay for a new double crossing
+    // elsewhere. Seed 471 has three different edges between A and B.
+    const doubleCrossings = new Map([[257, 1], [375, 1], [424, 1], [447, 1], [471, 2]]);
     let short = 0;
+    let repeated = 0;
     for (const [i, card] of batch.entries()) {
       const actual = inspectRoutes(card.seed, card.paths);
+      checkRepeated(actual, doubleCrossings.get(i + 1) ?? 0);
+      repeated += actual.repeated.length;
       assert.equal(actual.crossings, card.crossings, card.seed + ' crossing count');
       assert.equal(actual.bends, card.bends, card.seed + ' bend count');
       junctions.push(...actual.junctions);
@@ -202,7 +222,7 @@ try {
       if (card.seed === '#case/v1/261') checkParallel(card.seed, actual.parallel, 1, 1);
       short += actual.short;
     }
-    console.log('Routing v1 seeds 1–512 short approaches', short, 'junctions', junctions);
+    console.log('Routing v1 seeds 1–512 short approaches', short, 'junctions', junctions, 'repeated pairs', repeated);
     assert.ok(short <= 259, 'more short approaches across seeds 1–512');
     assert.deepEqual(junctions, []);
     const gaps = checkParallel('Routing v1 seeds 1–512', parallel, 44, 522);
@@ -244,6 +264,7 @@ try {
     }
     // Crossing counts alone miss T-junctions and collinear overlaps.
     // Check every pair of segments in the reported graphs, fans and a feedback loop.
+    const doubleWithSearch = new Set([1302, 2862, 3351, 3975]);
     for (const [seed, budget, maxCrossings = 0, minGap = 0] of [
       [3, 20],
       [7, 19],
@@ -274,6 +295,9 @@ try {
       [534, 12, 1],
       [1180, 23, 1],
       [1302, 26, 2],
+      [2862, 28, 2],
+      [3351, 33, 2],
+      [3975, 31, 2],
       [1494, 30, 3],
       [2373, 21, 1],
       [3570, 18, 1],
@@ -316,14 +340,20 @@ try {
       }
       if ([7, 22, 83, 534, 1180, 1302, 1494, 2373, 3570].includes(seed))
         assert.equal(actual.short, 0, 'seed ' + seed + ' has a short approach');
-      if (seed === 83 || seed === 107) {
+      if (seed === 83 || seed === 107 || doubleWithSearch.has(seed)) {
+        checkRepeated(actual, 0);
         await page.selectOption('#search', { label: 'Crossing search' });
         await page.waitForFunction(() => document.querySelector('#orderProof')?.textContent.startsWith('Minimum proved'));
         const searched = await page.locator('#stats b').allTextContents();
-        assert.equal(+searched[0], seed === 83 ? 3 : 1);
+        if (doubleWithSearch.has(seed)) {
+          assert.ok(+searched[0] <= 3, 'extra crossings with search on seed ' + seed);
+        } else {
+          assert.equal(+searched[0], seed === 83 ? 3 : 1);
+        }
         assert.equal(+searched[2], 0);
         const ordered = JSON.parse(await drawing()).routes.map((r) => r.Polyline || r.Line);
         const checked = inspectRoutes('#case/v1/' + seed, ordered);
+        checkRepeated(checked, doubleWithSearch.has(seed) ? 1 : 0);
         assert.deepEqual(checked.junctions, []);
         assert.equal(checked.crossings, +searched[0]);
         assert.equal(await page.locator('#sweeps').count(), 0);
