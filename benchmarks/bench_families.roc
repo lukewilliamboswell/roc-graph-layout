@@ -347,6 +347,10 @@ target = Star.suite([
 	crossing_case("diagonal_pairs"),
 	crossing_case("diagonal_column"),
 	crossing_case("diagonal_bundles"),
+	crossing_case("diagonal_five"),
+	crossing_case("diagonal_sixteen"),
+	crossing_case("diagonal_many"),
+	crossing_case("diagonal_vertical"),
 	crossing_case("diagonal_ordered"),
 	crossing_case("diagonal_reversed"),
 	crossing_case("diagonal_parallel"),
@@ -688,6 +692,14 @@ expect Metrics.crossings(Generators.routes("chords", 64)) == 1044
 expect Metrics.crossings(Generators.routes("diagonal_pairs", 33)) == 16
 
 expect Metrics.crossings(Generators.routes("diagonal_column", 33)) == 16
+
+## Of 528 pairs, only lines of equal slope miss one another.
+## Five directions have groups of 7, 7, 7, 6 and 6. Sixteen have
+## one group of three and fifteen groups of two.
+expect Metrics.crossings(Generators.routes("diagonal_five", 33)) == 528 - 3 * 21 - 2 * 15
+	and Metrics.crossings(Generators.routes("diagonal_sixteen", 33)) == 528 - 3 - 15
+	and Metrics.crossings(Generators.routes("diagonal_vertical", 33)) == 528 - 3 - 15
+	and Metrics.crossings(Generators.routes("diagonal_many", 33)) == 528
 
 expect ["diagonal_bundles", "diagonal_ordered", "diagonal_reversed"].all(|shape| Metrics.crossings(Generators.routes(shape, 33)) == 17 * 16)
 

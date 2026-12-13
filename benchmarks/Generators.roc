@@ -1134,6 +1134,37 @@ Generators := [].{
 				}
 				Line(Geom.point(dx, j.to_f64() * 4), Geom.point(6 * n.to_f64() - dx, k.to_f64() * 4))
 			}
+		} else if name == "diagonal_five" or name == "diagonal_sixteen" or name == "diagonal_vertical" or name == "diagonal_many" {
+			# Vary the lengths of parallel lines independently so endpoint
+			# rows can change order outside the common strip. Every pair
+			# with different slopes crosses strictly within that strip.
+			j = (37 * i) % n
+			k = match name {
+				"diagonal_five" => 5.U64
+				"diagonal_many" => n
+				_ => 16
+			}
+			slope = (1 + j % k).to_f64()
+			a = if name == "diagonal_many" {
+				(4 + j % 4).to_f64()
+			} else {
+				(256 + j % 17).to_f64()
+			}
+			b = if name == "diagonal_many" {
+				(7 - j % 4).to_f64()
+			} else {
+				(274 - j % 19).to_f64()
+			}
+			h = ((j // k) % 127).to_f64()
+			p = Geom.point(0 - a, h - a * slope)
+			q = Geom.point(b, h + b * slope)
+			if name == "diagonal_vertical" {
+				Line(Geom.point(p.y, p.x), Geom.point(q.y, q.x))
+			} else if i % 2 == 0 {
+				Line(p, q)
+			} else {
+				Line(q, p)
+			}
 		} else if name == "diagonal_sparse" {
 			x = i.to_f64() * 4
 			Line(Geom.point(x, 0), Geom.point(x + 2, 2))
