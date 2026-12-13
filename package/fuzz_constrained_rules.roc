@@ -6,6 +6,29 @@ import Constrained
 byte_at : List(U8), U64 -> U8
 byte_at = |bytes, index| bytes.get(index) ?? 0
 
+# Pin an alignment on one axis and use single-coordinate bands on
+# the other. Every possible starting position has the same projection.
+check_fixed = |graph, members, gap, mode, args| {
+	rows = members.map(
+		|node| {
+			y = node.to_f64() * gap
+			Inside({ axis: Y, nodes: [node], low: y, high: y })
+		},
+	)
+	steps = members.drop_first(1).map(|node| Separate({ axis: Y, first: node - 1, second: node, gap }))
+	input = { graph, constraints: [Align({ axis: X, nodes: members })].concat(rows).concat(steps) }
+	settings = { ..Constrained.default_settings, mode, pins: [{ node: 0, x: 7, y: 0 }], max_iterations: 3 }
+	match Constrained.layout(input, settings, args) {
+		Ok(r) => {
+			expected = members.map(|node| { x: 7.F64, y: node.to_f64() * gap })
+			if r.layout.positions != expected or r.convergence != { iterations: 1, converged: True } or !r.unsatisfied.is_empty() {
+				crash "fixed projection changed a coordinate or failed to settle"
+			}
+		}
+		Err(_) => crash "fixed projection satisfies all separations"
+	}
+}
+
 test : List(U8) -> Fuzz.Outcome
 test = |bytes| {
 	node_count = 2 + (byte_at(bytes, 0) % 6).to_u64()
@@ -36,6 +59,7 @@ test = |bytes| {
 	settings = { ..Constrained.default_settings, mode, max_iterations: 40 }
 	args = { ..Constrained.default_run, seed: byte_at(bytes, 2 + node_count * 2).to_u32() }
 
+	check_fixed(input.graph, members, gap, mode, args)
 	match Constrained.layout(input, settings, args) {
 		Err(_) => crash "bounded feasible constraints failed preparation"
 		Ok(result) => {

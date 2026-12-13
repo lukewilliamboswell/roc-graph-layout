@@ -68,20 +68,28 @@ StressKernel :: {}.{
 		}
 	}
 
+	# For at most 2^64 hops each distance is between 1e-40 and
+	# 1e60. With coordinates of magnitude at most 1e40,
+	# a squared relative error stays below 1e201, with at most
+	# 2^64 weight on each of fewer than 2^128 pairs.
+	is_bounded_unit : F64 -> Bool
+	is_bounded_unit = |unit| unit >= 1e-40 and unit <= 1e40
+
+	is_bounded_coordinate : F64 -> Bool
+	is_bounded_coordinate = |coord| coord.abs() <= 1e40
+
 	# When every non-loop edge has fixed endpoints, every reachable
 	# pair stays fixed. Isolated nodes can still move under projection.
-	# Keep the real distances outside this range since a nonfinite
-	# objective can change convergence. Here each distance is between
-	# 1e-40 and 1e60 even at 2^64 hops. A squared relative error stays
-	# below 1e201, with at most 2^64 weight on each of < 2^128 pairs.
+	# Keep the real distances outside the bounds above since a
+	# nonfinite objective can change convergence.
 	fixed_pairs : List({ from : U64, to : U64 }), F64, List(PinSlot) -> Bool
 	fixed_pairs = |edges, unit, pin_at| {
-		if pin_at.is_empty() or unit < 1e-40 or unit > 1e40 {
+		if pin_at.is_empty() or !StressKernel.is_bounded_unit(unit) {
 			return False
 		}
 		fixed = |i| match pin_at.get(i) ?? Free {
 			Free => False
-			Pin(p) => p.x.abs() <= 1e40 and p.y.abs() <= 1e40
+			Pin(p) => StressKernel.is_bounded_coordinate(p.x) and StressKernel.is_bounded_coordinate(p.y)
 		}
 		edges.all(|e| e.from == e.to or (fixed(e.from) and fixed(e.to)))
 	}
@@ -1231,7 +1239,7 @@ StressKernel :: {}.{
 				# with fewer than 2^128 pairs. Outside this range check the
 				# objective once, since an infinite or NaN sum never settles.
 				safe = match distances {
-					AllPairs(data) => data.unit >= 1e-40 and data.unit <= 1e40 and start.all(|p| p.x.abs() <= 1e40 and p.y.abs() <= 1e40)
+					AllPairs(data) => StressKernel.is_bounded_unit(data.unit) and start.all(|p| StressKernel.is_bounded_coordinate(p.x) and StressKernel.is_bounded_coordinate(p.y))
 					PivotRows(_) => False
 				}
 				settled = safe or F64.is_finite(StressKernel.stress_of(start, distances))

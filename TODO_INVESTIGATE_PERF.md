@@ -1014,6 +1014,32 @@ and proof status. The number of possible permutations is still
 factorial. The budget limits choices, and each completed gap can
 require another pass over its edges.
 
+### Ordering previous positions
+
+Isolate a single layer before placement with the `hint order` workloads.
+On Apple Silicon, optimized Roc nightly `baadc6a` measured n log n
+instructions for `List.sort_with` on shuffled coordinates. The same
+sort was linear on ascending, descending and equal coordinates.
+The following measurements compare against `1ab14d5` with roc-star
+0.10.0. Both memory columns use KiB.
+
+| Coordinates | Nodes | Instructions (M) | Time (µs) | Allocations | Requested | Peak live |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Shuffled | 16,384 | 8.91 → 2.20 | 865 → 170 | 3 → 4 | 256 → 384 | 256 → 384 |
+| Shuffled | 32,768 | 19.11 → 4.46 | 1,940 → 414 | 3 → 4 | 512 → 768 | 512 → 768 |
+| Shuffled | 65,536 | 40.15 → 8.93 | 4,140 → 804 | 3 → 4 | 1,024 → 1,536 | 1,024 → 1,536 |
+| Ascending | 65,536 | 1.21 → 0.92 | 67.7 → 44.1 | 3 → 1 | 1,024 → 0.04 | 1,024 → 0.04 |
+| Descending | 65,536 | 1.55 → 1.31 | 81.8 → 66.3 | 3 → 2 | 1,024 → 512 | 1,024 → 512 |
+| Equal | 65,536 | 1.40 → 0.92 | 90.0 → 41.0 | 3 → 1 | 1,024 → 0.04 | 1,024 → 0.04 |
+
+[LayeredOrder](package/LayeredOrder.roc) receives each layer in node
+index order. Leave nondecreasing layers alone and reverse only strictly
+decreasing layers. For the rest, [RouteSort](package/RouteSort.roc)
+orders numeric keys stably. It limits insertion work within buckets
+and falls back to at most eight byte passes. The extra key array costs
+space on shuffled layers. The [layered fuzz target](package/fuzz_layered_contract.roc)
+compares every result with sorting by coordinate then node index.
+
 ## Preparation and position hints
 
 In a shared hub, every proposed reversal from sink to source conflicts
@@ -3410,6 +3436,36 @@ The simple cycle, tree and other controls used 3–8% more instructions.
 Each exact step still visits every reachable pair. The placement
 checks count pairs. On 8,192 generated inputs, all 45,551,856 ordered
 distances and 583,226 positions matched the reference bit for bit.
+
+## When constraints fix every coordinate
+
+Intersect all bounds and pins within each alignment group. If both
+axis intervals for every group reduce to single coordinates, check
+the separations by subtracting those coordinates in the same order
+as the solver. The objective stays constant when every check passes.
+[Constrained](package/Constrained.roc) can skip the distance rows when
+the coordinate and unit bounds also guarantee finite stress. Outside
+those bounds the convergence test still needs the objective.
+
+These optimized Roc 0.1.0 measurements on Apple Silicon compare
+roc-star 0.10.0 runs against `1ab14d5`. Size counts nodes in a path.
+The first three rows fix every node with two zero-width bands.
+The pivot case requests one pivot per node. The alignment case fixes
+both coordinates through one pin. The last row leaves one coordinate
+free. Its exact iteration still visits every pair in the component.
+
+| Rules | Size | Instructions (M) | Time (µs) | Allocations | Requested | Peak live |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Bands | 256 | 8.05 → 0.37 | 345 → 26 | 80 → 70 | 250 → 221 KiB | 71 → 59 KiB |
+| Bands | 512 | 31.35 → 0.72 | 1,320 → 52 | 86 → 76 | 538 → 482 KiB | 150 → 126 KiB |
+| Bands | 1,024 | 123.88 → 1.52 | 5,230 → 116 | 92 → 82 | 1.1 → 1.0 MiB | 317 → 269 KiB |
+| Bands with pivots | 1,024 | 369.22 → 1.52 | 52,840 → 121 | 2,272 → 82 | 17.3 → 1.0 MiB | 8.3 MiB → 269 KiB |
+| Alignment | 1,024 | 123.66 → 1.29 | 5,270 → 119 | 73 → 63 | 850 → 737 KiB | 205 → 156 KiB |
+| One free coordinate | 1,024 | 123.91 → 124.54 | 5,630 → 5,320 | 92 | 1.1 MiB | 317 KiB |
+
+Native comparisons on 20,000 inputs per compiler preserved every
+coordinate bit, convergence result and unsatisfied rule on Roc 0.1.0
+and nightly `baadc6a`.
 
 ## Constraints and overlap
 

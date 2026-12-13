@@ -612,6 +612,8 @@ Generators := [].{
 						} else {
 							2 * (i - 2 * count) + 1
 						}
+					} else if operation == "hints_tied" {
+						0
 					} else if operation.starts_with("hints_shuffled_") {
 						node.times_wrap(11400714819323198485)
 					} else if operation == "hints_zigzag" or operation == "hints_diamond" {
@@ -638,6 +640,26 @@ Generators := [].{
 			Ok(prepared) => { prepared, args: { hints, stability } }
 			Err(_) => crash "invalid hinted layout"
 		}
+	}
+
+	# Both coordinates are fixed either by bands or by alignment
+	# with a pinned member. Leave one node free in the control.
+	fixed_path = |g, operation| {
+		n = g.nodes.len()
+		ids = Generators.indices(n)
+		aligned = operation == "fixed_aligned"
+		constraints : List(Constrained.Constraint)
+		constraints = if aligned {
+			[Align({ axis: X, nodes: ids }), Align({ axis: Y, nodes: ids })]
+		} else {
+			[
+				Inside({ axis: X, nodes: ids, low: 7, high: 7 }),
+				Inside({ axis: Y, nodes: if (operation == "fixed_except_one") ids.drop_first(1) else ids, low: 3, high: 3 }),
+			]
+		}
+		pins = if (aligned and n > 0) [{ node: 0, x: 7.F64, y: 3.F64 }] else []
+		mode = if (operation == "fixed_pivots") Pivots(n) else Exact
+		{ input: { graph: g, constraints }, settings: { ..Constrained.default_settings, mode, pins, max_iterations: 1 } }
 	}
 
 	## Align the same path in three orders, or propagate a gap

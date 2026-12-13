@@ -1,4 +1,5 @@
 import PrefixCounts
+import RouteSort
 import LayeredRank
 
 ## Internal layer construction and crossing reduction for the layered
@@ -199,6 +200,31 @@ LayeredOrder :: {}.{
 		}
 		{ ranks: $ranks, unit_edges: $unit_edges, interiors }
 	}
+
+	# Within each rank the nodes arrive in index order, so a stable
+	# coordinate sort keeps the smaller index first on ties. Only a
+	# strict decrease permits reversal without reversing ties.
+	by_hint : List(List(U64)), List(F64) -> List(List(U64))
+	by_hint = |layers, keys| layers.map(
+		|layer| {
+			if layer.len() < 2 {
+				return layer
+			}
+			first = keys.get(layer.first() ?? crash "missing node") ?? crash "missing hint"
+			second = keys.get(layer.get(1) ?? crash "missing node") ?? crash "missing hint"
+			decreasing = first > second
+			var $previous = first
+			for node in layer.drop_first(1) {
+				x = keys.get(node) ?? crash "missing hint"
+				if ($previous > x) != decreasing {
+					xs = layer.map(|v| keys.get(v) ?? crash "missing hint")
+					return RouteSort.by_value(xs).map(|i| layer.get(i) ?? crash "missing node")
+				}
+				$previous = x
+			}
+			if (decreasing) layer.rev() else layer
+		},
+	)
 
 	## The fixed shape of a layering: where each layer starts in the flat
 	## node list, each node's layer (the layer count for none), and the
@@ -1138,4 +1164,19 @@ expect {
 		{ values: [0, 64, 64, 71, 72], positions: Many([0, 64, 64, 71, 72]) },
 	]
 	samples.all(|a| samples.all(|b| LayeredOrder.changes(a.positions, b.positions) == LayeredOrder.pair_order(a.values, b.values))) and LayeredOrder.median_key(Pair(71, 71), 5) == 142
+}
+
+## Equal coordinates stay in source order even in a descending layer.
+expect {
+	layers = [[], [2], [0, 3, 5, 7], [1, 4, 6]]
+	LayeredOrder.by_hint(layers, [8, 3, 9, 2, 2, 2, 1, 0]) == [[], [2], [7, 3, 5, 0], [6, 4, 1]]
+}
+
+## One distant coordinate leaves the other keys in the same bucket.
+## Reverse the pairs, keeping the lower index first within each tie.
+expect {
+	ids = LayeredOrder.indices(513)
+	keys = ids.map(|i| if (i == 512) F64.highest else (256 - i // 2).to_f64())
+	pairs = LayeredOrder.indices(256).rev().join_map(|i| [2 * i, 2 * i + 1])
+	LayeredOrder.by_hint([ids], keys) == [pairs.append(512)]
 }

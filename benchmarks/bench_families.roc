@@ -78,6 +78,8 @@ target = Star.suite([
 	layout_hints("wide", "shuffled_thirty_two"),
 	layout_hints("wide", "shuffled_sixty_four"),
 	layout_hints("edgeless", "reverse"),
+	layout_hints("edgeless", "tied"),
+	layout_hints("edgeless", "shuffled_positions"),
 	layout_hints("wide", "aligned_tree"),
 	layout_hints("wide", "opposed_tree"),
 	layout_hints("wide", "shuffled_tree"),
@@ -291,6 +293,9 @@ target = Star.suite([
 			Err(_) => crash "invalid constrained benchmark input"
 		},
 	}),
+	fixed_path("fixed_bands"),
+	fixed_path("fixed_pivots"),
+	fixed_path("fixed_aligned"),
 	Bench.workload({
 		name: "constrained path, one iteration",
 		max_growth: Quadratic,
@@ -1328,4 +1333,30 @@ expect {
 	s = Generators.hinted_layout(Generators.graph("edgeless", 8, 0), "hints_reverse")
 	points = Layered.layout_prepared(s.prepared, s.args).layout.positions
 	points.len() == 8 and points.drop_first(1).fold_with_index(True, |ok, p, i| ok and p.x < (points.get(i) ?? crash "missing position").x)
+}
+
+fixed_path : Str -> Target
+fixed_path = |operation| Bench.workload({
+	name: "constrained path ${operation}",
+	max_growth: Linear,
+	cases: [125, 250, 500, 1000, 2000, 4000, 8000],
+	setup: |n| Generators.fixed_path(Generators.graph("path", n, 0), operation),
+	run: |s| match Constrained.layout(s.input, s.settings, Constrained.default_run) {
+		Ok(r) => r.layout.positions.len()
+		Err(_) => crash "invalid fixed path"
+	},
+})
+
+expect {
+	graph = Generators.graph("path", 8, 0)
+	["fixed_bands", "fixed_pivots", "fixed_aligned", "fixed_except_one"].all(
+		|operation| {
+			s = Generators.fixed_path(graph, operation)
+			match Constrained.layout(s.input, s.settings, Constrained.default_run) {
+				Ok(r) => r.unsatisfied.is_empty() and r.layout.positions.all(|p| p.x == 7)
+					and (r.layout.positions.all(|p| p.y == 3) == (operation != "fixed_except_one"))
+				Err(_) => False
+			}
+		},
+	)
 }

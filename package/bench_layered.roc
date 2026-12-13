@@ -28,6 +28,11 @@ import RouteSort
 ## the one-call API with default settings, including orthogonal routing.
 target = Star.suite([
 	layout("chain", doubling),
+	hint_order(Ordered),
+	hint_order(Reverse),
+	hint_order(Tied),
+	hint_order(Shuffled),
+	hint_order(Clustered),
 	layout("tree", doubling),
 	layout("grid", large),
 	layout("dag", large),
@@ -965,4 +970,33 @@ lane_ranks = |kind| Bench.workload({
 		},
 	),
 	run: |segments| (RouteLanes.lanes(segments, 4).get(segments.len() // 2) ?? 0).to_bits(),
+})
+
+# Measure ordering before placement. One large outlier forces the
+# descending run into one bucket without making the layer monotone.
+hint_order : [Ordered, Reverse, Tied, Shuffled, Clustered] -> Target
+hint_order = |mode| Bench.workload({
+	name: match mode {
+		Ordered => "hint order ascending"
+		Reverse => "hint order descending"
+		Tied => "hint order equal"
+		Shuffled => "hint order shuffled"
+		Clustered => "hint order clustered"
+	},
+	max_growth: Linear,
+	cases: [512, 1024, 2048, 4096, 8192, 16384, 32768, 65536],
+	setup: |n| {
+		ids = LayeredOrder.indices(n)
+		keys = ids.map(
+			|i| match mode {
+				Ordered => i.to_f64()
+				Reverse => (n - i).to_f64()
+				Tied => 0.F64
+				Shuffled => i.times_wrap(11400714819323198485).to_f64()
+				Clustered => if (i + 1 == n) F64.highest else (n - i).to_f64()
+			},
+		)
+		{ layers: [ids], keys }
+	},
+	run: |s| (LayeredOrder.by_hint(s.layers, s.keys).first() ?? []).first() ?? 0,
 })

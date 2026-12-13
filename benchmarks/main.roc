@@ -273,6 +273,24 @@ run_case! = |family, operation, source, fixture, n, seed| {
 			Err(_) => crash "invalid constrained preparation"
 		}
 	} else if family == "constrained" {
+		if operation.starts_with("fixed_") {
+			s = Generators.fixed_path(graph, operation)
+			_ = Measure.start!()
+			value = Constrained.layout(s.input, s.settings, Constrained.default_run)
+			return match value {
+				Ok(r) => {
+					measured = GeometryHash.layout(Measure.finish!(r.layout.positions.len() + r.unsatisfied.len()), r.layout)
+					if !r.unsatisfied.is_empty() or r.layout.positions.len() != n {
+						crash "fixed path lost a rule or node"
+					}
+					if operation != "fixed_except_one" and (r.convergence != { iterations: 1, converged: True } or !r.layout.positions.all(|p| p.x == 7 and p.y == 3)) {
+						crash "fixed coordinates moved"
+					}
+					measured
+				}
+				Err(_) => crash "invalid fixed path"
+			}
+		}
 		if operation.starts_with("align_") or operation.starts_with("gap_") {
 			s = Generators.path_rules(graph, operation)
 			_ = Measure.start!()

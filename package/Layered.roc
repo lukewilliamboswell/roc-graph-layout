@@ -151,26 +151,7 @@ LayeredInternals :: {}.{
 				}
 			}
 		}
-		keys = $keys
-		layers.map(
-			|layer| layer.sort_with(
-				|a, b| {
-					ak = keys.get(a) ?? 0
-					bk = keys.get(b) ?? 0
-					if ak < bk {
-						Before
-					} else if ak > bk {
-						After
-					} else if a < b {
-						Before
-					} else if a > b {
-						After
-					} else {
-						Same
-					}
-				},
-			),
-		)
+		LayeredOrder.by_hint(layers, $keys)
 	}
 
 	canonical_hints : List({ node : U64, x : F64, y : F64 }), U64, [Down, Up, Left, Right] -> [Some({ points : List({ x : F64, y : F64 }), by_node : List([Some({ node : U64, x : F64, y : F64 }), None]) }), None]

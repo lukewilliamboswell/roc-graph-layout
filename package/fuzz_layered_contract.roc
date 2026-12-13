@@ -3,6 +3,7 @@ app [target] { star: platform "https://github.com/lukewilliamboswell/roc-star/re
 import star.Fuzz
 import Layered
 import LayeredPreferences
+import LayeredOrder
 import Route
 
 byte_at : List(U8), U64 -> U8
@@ -165,9 +166,45 @@ check_pins = |bytes| {
 	}
 }
 
+# Compare with the direct two-key order, including layers wider
+# than the coordinate sort's small input limit. Each layer starts
+# in source order. Missing ranks and duplicate coordinates are legal.
+check_hint_order : List(U8) -> {}
+check_hint_order = |bytes| {
+	flag = byte_at(bytes, 0)
+	n = if (flag % 8 == 7) 256 + byte_at(bytes, 1).to_u64() else (flag % 24).to_u64()
+	ids = List.repeat({}, n).map_with_index(|_, i| i)
+	keys = ids.map(
+		|i| {
+			value = byte_at(bytes, 2 + i % 16).to_f64()
+			if (flag >= 128 and i + 1 == n) F64.highest else value - 128
+		},
+	)
+	layers = if flag % 2 == 1 {
+		[ids]
+	} else LayeredOrder.group_by_rank(ids.map(|i| byte_at(bytes, 2 + i).to_u64() % 4))
+	expected = layers.map(
+		|layer| layer.sort_with(
+			|a, b| {
+				x = keys.get(a) ?? crash "missing hint"
+				y = keys.get(b) ?? crash "missing hint"
+				if x < y or (x == y and a < b) {
+					Before
+				} else if x > y or (x == y and a > b) {
+					After
+				} else Same
+			},
+		),
+	)
+	if LayeredOrder.by_hint(layers, keys) != expected {
+		crash "hinted layer lost coordinate or index order"
+	}
+}
+
 test : List(U8) -> Fuzz.Outcome
 test = |bytes| {
 	check_pins(bytes)
+	check_hint_order(bytes)
 	check_rules(bytes)
 	check_preferences(bytes)
 	node_count = (byte_at(bytes, 0) % 8).to_u64()
@@ -337,6 +374,7 @@ LayeredInternalsForFuzz :: {}.{
 
 target = Fuzz.target_with({
 	examples: [
+		Fuzz.example({ name: "tied coordinates beside an outlier", revision: "1", make: || [135, 255, 21, 21, 2, 17] }),
 		Fuzz.example({ name: "rounded gap across a zero width pin", revision: "1", make: || [0, 0, 0, 11, 6, 0, 10] }),
 		Fuzz.example({ name: "hint closes three chains", revision: "1", make: || [0, 5, 1, 3, 0, 2, 4] }),
 		Fuzz.example({ name: "reverse layer rules with both extremes", revision: "1", make: || [2, 0, 0, 0, 0, 0, 0, 1, 3, 0, 4, 2, 3, 2, 1, 2, 3, 0, 1, 0, 0, 0] }),

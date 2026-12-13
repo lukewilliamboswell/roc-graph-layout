@@ -510,6 +510,25 @@ ConstrainedInternals :: {}.{
 		{ root_of, separations: edges, intervals: ruled.intervals, problems }
 	}
 
+	# A point interval fixes every member of the alignment group
+	# before the separation solver runs. Check its exact subtraction
+	# too. A rounded gap violation could move the anchor and the
+	# entire group even when the intervals pass validation.
+	is_fixed_axis : AxisAnalysis -> Bool
+	is_fixed_axis = |analysis| {
+		if analysis.intervals.is_empty() {
+			return False
+		}
+		bounds = |root| analysis.intervals.get(root) ?? crash "missing alignment interval"
+		for root in analysis.root_of {
+			band = bounds(root)
+			if band.lo != band.hi or !StressKernel.is_bounded_coordinate(band.lo) {
+				return False
+			}
+		}
+		analysis.separations.all(|rule| bounds(rule.right).lo - bounds(rule.left).lo >= rule.gap)
+	}
+
 	## The run-time projection data for one axis, from the axis's analysis:
 	## resolved roots and member counts of the alignment merge, then the
 	## unified constraint list — the merged separations in constraint order
@@ -848,7 +867,16 @@ ConstrainedPrepared := {
 						|acc, pin| acc.set(pin.node, Pin({ x: pin.x, y: pin.y })) ?? [],
 					)
 				}
-				distances = if settings.max_iterations == 0 or StressKernel.fixed_pairs(edges, unit, pin_at) {
+				# Projection discards every proposed move when both axes
+				# are fixed. A constant finite objective converges in one
+				# iteration even when the graph has many reachable pairs.
+				skip_distances =
+					settings.max_iterations == 0
+						or StressKernel.fixed_pairs(edges, unit, pin_at)
+						or (StressKernel.is_bounded_unit(unit)
+							and ConstrainedInternals.is_fixed_axis(analysis_x)
+							and ConstrainedInternals.is_fixed_axis(analysis_y))
+				distances = if skip_distances {
 					AllPairs(StressKernel.empty_table)
 				} else {
 					StressKernel.build_distances(Paths.adjacency(node_count, edges), unit, settings.mode)
@@ -1008,8 +1036,8 @@ Constrained := [].{
 	## `max_iterations`. Pinned nodes keep exactly the given position; a
 	## node pinned twice keeps the last pin in the list.
 	##
-	## The default `Exact` visits every pair in each connected component
-	## on every iteration. Components with at most
+	## When nodes can move, the default `Exact` visits every pair in
+	## each connected component on every iteration. Components with at most
 	## eight distinct neighbors per node on average use linear space
 	## for distances. Some recompute distances on each pass to save
 	## memory. Denser components can store one distance per pair.
@@ -1853,4 +1881,66 @@ expect {
 		Ok(r) => r.convergence == { iterations: 1, converged: True } and r.unsatisfied == []
 			and r.layout.positions == [{ x: 2, y: 4 }, { x: 6, y: 8 }, { x: 9, y: 1 }]
 	}
+}
+
+## One pin fixes an alignment group. Intersecting bands fix the
+## other node. Both axes stay fixed even after the gap check.
+expect {
+	input = {
+		graph: {
+			nodes: List.repeat({ width: 10, height: 10 }, 3),
+			edges: [{ from: 0, to: 1 }, { from: 1, to: 2 }],
+		},
+		constraints: [
+			Align({ axis: X, nodes: [0, 1] }),
+			Align({ axis: Y, nodes: [0, 1, 2] }),
+			Inside({ axis: X, nodes: [2], low: 15, high: 20 }),
+			Inside({ axis: X, nodes: [2], low: 20, high: 30 }),
+			Separate({ axis: X, first: 1, second: 2, gap: 15 }),
+		],
+	}
+	for mode in [Exact, Pivots(3)] {
+		settings = { ..Constrained.default_settings, mode, pins: [{ node: 0, x: 5, y: -0.F64 }] }
+		match Constrained.prepare(input, settings) {
+			Ok(prepared) => {
+				match prepared.distances {
+					AllPairs(data) if data.rows.is_empty() => {}
+					_ => crash "fixed coordinates need no distance rows"
+				}
+				result = Constrained.layout_prepared(prepared, Constrained.default_run)
+				if result.layout.positions.map(|p| p.x) != [5, 5, 20] or !result.layout.positions.all(|p| p.y == 0) or result.convergence != { iterations: 1, converged: True } or !result.unsatisfied.is_empty() {
+					crash "fixed layout moved or failed to settle"
+				}
+			}
+			Err(_) => crash "fixed coordinates are feasible"
+		}
+	}
+	True
+}
+
+## A free coordinate can still move. An extreme fixed coordinate
+## can make the objective nonfinite and change convergence.
+expect {
+	rules = |hi| [Inside({ axis: X, nodes: [0, 1], low: 2, high: hi })]
+	fixed = |constraints| ConstrainedInternals.is_fixed_axis(ConstrainedInternals.axis_analysis(constraints, [], 2, X))
+	fixed(rules(2)) and !fixed(rules(3)) and !fixed([])
+		and !fixed([Inside({ axis: X, nodes: [0, 1], low: F64.highest, high: F64.highest })])
+		and !fixed([Inside({ axis: X, nodes: [0], low: 2, high: 2 })])
+}
+
+## At 2^54 adding or subtracting one rounds back to the same
+## coordinate. The solver checks the difference first, so its
+## separation test still fails and the projection must run in full.
+expect {
+	x = 18014398509481984.F64
+	axis = ConstrainedInternals.axis_analysis(
+		[
+			Inside({ axis: X, nodes: [0, 1], low: x, high: x }),
+			Separate({ axis: X, first: 0, second: 1, gap: 1 }),
+		],
+		[],
+		2,
+		X,
+	)
+	axis.problems.is_empty() and !ConstrainedInternals.is_fixed_axis(axis)
 }
