@@ -3292,19 +3292,41 @@ RouteInternals :: {}.{
 	# its own offset. Test just the proposed interior segment.
 	lane_occupied : Geom.Route, RouteIndex.Segments, U64 -> Bool
 	lane_occupied = |route, others, excluded| match RouteInternals.route_points(route) {
-		[_, a, b, _] => match RouteIndex.score(others, RouteInternals.route_points(route).sublist({ start: 1, len: 2 }), excluded) {
-			# The tree skips whole bundles of perpendicular legs meeting
-			# at an endpoint. A grid or fractional overlap needs a scan.
-			Ok(score) => score.shared > 0
-			Err(_) => RouteIndex.any_meeting(
-				others,
-				{ query: RouteIndex.segment_extent(a, b), excluded, crossings_only: False },
-				|id| {
-					c = others.starts.get(id) ?? a
-					d = others.ends.get(id) ?? a
-					RouteInternals.shared_length(a, b, c, d) > 0
-				},
-			)
+		[_, a, b, _] => {
+			query = RouteIndex.segment_extent(a, b)
+			overlaps = |id| {
+				c = others.starts.get(id) ?? a
+				d = others.ends.get(id) ?? a
+				RouteInternals.shared_length(a, b, c, d) > 0
+			}
+			if others.mode != Hierarchy {
+				return RouteIndex.any_meeting(others, { query, excluded, crossings_only: False }, overlaps)
+			}
+			# Perpendicular legs can meet either endpoint without
+			# occupying the lane. Stop at the first shared span.
+			horizontal = a.y == b.y
+			perpendicular = if horizontal {
+				Vertical
+			} else {
+				Horizontal
+			}
+			lane = RouteIndex.along(query, horizontal)
+			for head in others.heads {
+				var $at = head
+				while $at != RouteIndex.no_link {
+					node = others.trees.get($at) ?? crash "missing segment tree"
+					$at = node.next
+					outer = RouteIndex.along(node.outer, horizontal)
+					if node.live > 0 and node.axis != perpendicular and outer.min_x < lane.max_x and lane.min_x < outer.max_x and outer.min_y <= lane.min_y and lane.min_y <= outer.max_y {
+						if node.size > 1 {
+							$at = node.first
+						} else if (others.owners.get(node.first) ?? excluded) != excluded and overlaps(node.first) {
+							return True
+						}
+					}
+				}
+			}
+			False
 		}
 		_ => False
 	}
@@ -3423,7 +3445,9 @@ RouteInternals :: {}.{
 						opposite = middle.coord - (at - middle.coord)
 						if F64.is_finite(opposite) {
 							alternate = RouteInternals.nudge_one(ctx, route, edge_index, edge, owned, lanes.set(1, opposite) ?? [])
-							if RouteInternals.crossings_up_to(alternate, $others, edge_index, budget) <= budget and !RouteInternals.lane_occupied(alternate, $others, edge_index) {
+							# A blocked reflection keeps the original route. Its
+							# shared lane needs no further occupancy check.
+							if alternate != route and RouteInternals.crossings_up_to(alternate, $others, edge_index, budget) <= budget and !RouteInternals.lane_occupied(alternate, $others, edge_index) {
 								$chosen = alternate
 							}
 						}
@@ -4019,6 +4043,20 @@ expect {
 		and RouteInternals.crossings_up_to(route, others, 1, 0) > 0
 		and RouteInternals.lane_occupied(route, others, 1)
 		and !RouteInternals.lane_occupied(route, others, 2)
+}
+
+## Fractional overlaps occupy a lane. A collinear segment touching
+## just its endpoint, a perpendicular crossing and a dead span do not.
+expect {
+	p = Geom.point
+	route = Polyline([p(0, 0), p(0, 5), p(10, 5), p(10, 10)])
+	ends = RouteIndex.set_route(RouteIndex.segments(3), 0, [p(-10, 5), p(0, 5)])
+	cross = RouteIndex.set_route(ends, 1, [p(2, 0), p(2, 10)])
+	partial = RouteIndex.set_route(cross, 2, [p(9.75, 5), p(11, 5)])
+	moved = RouteIndex.set_route(partial, 2, [p(9.75, 6), p(11, 6)])
+	RouteInternals.lane_occupied(route, partial, 0)
+		and !RouteInternals.lane_occupied(route, partial, 2)
+		and !RouteInternals.lane_occupied(route, moved, 1)
 }
 
 ## Source order would move the first track left across the second
