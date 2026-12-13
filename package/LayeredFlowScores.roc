@@ -282,8 +282,10 @@ LayeredFlowScores :: {}.{
 	# contributes c.high + b.low, and every lane to the left gives
 	# -c.low - b.high. Keep the positions of the extreme signed
 	# counts in each range instead of a table per pair of counts.
-	merge : Extremes, Extremes, List(Band), Bool -> Extremes
-	merge = |left, right, bands, high| {
+	# With shuffled ends, two further views track the difference
+	# between the counts and the end rank.
+	merge : Extremes, Extremes, List(Band), U64, List(U64) -> Extremes
+	merge = |left, right, bands, view, ranks| {
 		if left.first == bands.len() {
 			return right
 		}
@@ -292,7 +294,12 @@ LayeredFlowScores :: {}.{
 		}
 		value = |i| {
 			c = bands.get(i) ?? crash "missing count"
-			if (high) c.high else c.low
+			match view {
+				0 => c.low
+				1 => c.high
+				2 => c.low - c.high
+				_ => (ranks.get(i) ?? crash "missing end").to_i64_wrap()
+			}
 		}
 		{
 			first: if (value(left.first) <= value(right.first)) left.first else right.first,
@@ -328,13 +335,90 @@ LayeredFlowScores :: {}.{
 		tree.len()
 	}
 
-	# Removing b increases the score of any remaining lane c by
-	# c.low + b.high or by -c.high - b.low. Bound those gains
-	# separately for rising and falling lanes, splitting each by
-	# count to reduce unnecessary score checks. This costs four
-	# rows however many different port counts the lanes have.
-	advancing : List(U64), List(Band), LayeredFlowRandom.Random -> [Some({ lanes : List(U64), random : LayeredFlowRandom.Random }), None]
-	advancing = |order, bands, seed| {
+	# A sibling range can span both earlier and later ends.
+	# Check the extrema of each possible weight and split only
+	# when a candidate lies on the wrong side of the end rank.
+	# A split visits both children and spends one unit of the
+	# same inspection budget as the cycle search.
+	watch_varied : List(Band), List(Extremes), U64, List(U64), U64, Bool, U64 -> { slot : U64, left : U64 }
+	watch_varied = |bands, tree, base, ranks, i, outgoing, budget| {
+		c = bands.get(i) ?? crash "missing port counts"
+		rank = |k| ranks.get(k) ?? crash "missing end"
+		y = rank(i)
+		qualifies = |w| w != 0 and (w > 0) == outgoing
+		var $left = budget
+		var $pos = base + i
+		while $pos > 1 {
+			earlier = $pos % 2 == 1
+			root = $pos.bitwise_xor(1)
+			var $node = root
+			while $node >= root {
+				node = $node
+				view = |v| tree.get(2 * base * v + node) ?? crash "missing port range"
+				ends = view(3)
+				var $split = False
+				if ends.first < bands.len() {
+					lower = rank(ends.first) < y
+					upper = rank(ends.last) > y
+					a = view(if (earlier) 1 else 2)
+					b = view(0)
+					low = |k| {
+						p = bands.get(k) ?? crash "missing earlier ports"
+						qualifies(if (earlier) 0 - c.low - p.high else p.low - p.high)
+					}
+					high = |k| {
+						p = bands.get(k) ?? crash "missing later ports"
+						qualifies(if (earlier) c.high - c.low else c.high + p.low)
+					}
+					x = if (outgoing != earlier) a.last else a.first
+					z = if (outgoing) b.last else b.first
+					lo = lower and low(x)
+					hi = upper and high(z)
+					if lo or hi {
+						all_lo = !lower or (lo and low(if (outgoing != earlier) a.first else a.last))
+						all_hi = !upper or (hi and (earlier or high(if (outgoing) b.first else b.last)))
+						if all_lo and all_hi {
+							return { slot: node, left: $left }
+						}
+						if lo and (all_lo or rank(x) < y) {
+							return { slot: base + if (all_lo) ends.first else x, left: $left }
+						}
+						if hi and (all_hi or rank(z) > y) {
+							return { slot: base + if (all_hi) ends.last else z, left: $left }
+						}
+						$split = True
+					}
+				}
+				if $split {
+					if $left == 0 {
+						return { slot: tree.len(), left: 0 }
+					}
+					$left = $left - 1
+					$node = 2 * node
+				} else {
+					# Skip completed right branches, then visit the
+					# sibling of the last completed left branch.
+					while $node > root and $node % 2 == 1 {
+						$node = $node // 2
+					}
+					if $node == root {
+						break
+					}
+					$node = $node + 1
+				}
+			}
+			$pos = $pos // 2
+		}
+		{ slot: tree.len(), left: $left }
+	}
+
+	# When b leaves, the score of lane c can gain c.low or
+	# -b.low at the start and b.high or -c.high at the end.
+	# Store the maximum low and minimum high for each group.
+	# Split each direction by count to reduce unnecessary score
+	# checks. This costs four rows however many port counts occur.
+	varied : List(U64), List(Band), List(U64), LayeredFlowRandom.Random -> [Some({ lanes : List(U64), random : LayeredFlowRandom.Random }), None]
+	varied = |order, bands, ranks, seed| {
 		var $base = 1.U64
 		while $base < order.len() {
 			$base = $base * 2
@@ -359,7 +443,7 @@ LayeredFlowScores :: {}.{
 			b = $bounds.get(g) ?? crash "missing bucket"
 			$bounds = $bounds.set(g, { low: b.low.max(c.low), high: b.high.min(c.high) }) ?? []
 		}
-		data = { order, classes: $bounds, base: $base, ids: $groups, ranks: [], ends: [] }
+		data = { order, classes: $bounds, base: $base, ids: $groups, ranks, ends: [] }
 		LayeredFlowScores.rank_lanes(data, seed, 2 * $largest, bands)
 	}
 
@@ -374,19 +458,21 @@ LayeredFlowScores :: {}.{
 		LayeredFlowScores.rank_lanes(data, seed, 0, [])
 	}
 
-	# With ordered ends the bands give each lane's signed port
-	# counts and classes give bounds on the gains. For shuffled
-	# ends classes already give the exact counts by group.
+	# For many port sizes the bands give each lane's signed port
+	# counts and classes give bounds on the gains. With a few
+	# sizes, classes already give the exact counts by group.
 	rank_lanes : Lanes, LayeredFlowRandom.Random, I64, List(Band) -> [Some({ lanes : List(U64), random : LayeredFlowRandom.Random }), None]
 	rank_lanes = |data, seed, weight_limit, bands| {
 		{ order, classes, ids, base, ranks, .. } = data
 		n = order.len()
-		ordered = !bands.is_empty()
-		width = if (ordered) 1 else classes.len()
+		wide = !bands.is_empty()
+		ordered = wide and ranks.is_empty()
+		views = if (ordered) 2.U64 else 4
+		width = if (wide) 1 else classes.len()
 		groups = classes.len()
 		group_for = |i| ids.get(i) ?? crash "missing lane type"
-		part = |i| if (ordered) 0 else group_for(i)
-		band = |i| if ordered {
+		part = |i| if (wide) 0 else group_for(i)
+		band = |i| if wide {
 			bands.get(i) ?? crash "missing port counts"
 		} else {
 			classes.get(group_for(i)) ?? crash "missing port class"
@@ -394,19 +480,24 @@ LayeredFlowScores :: {}.{
 		rank = |i| if (ordered) i else ranks.get(i) ?? crash "missing lane end"
 		index = |i| order.get(i) ?? crash "missing lane start"
 		empty = { first: n, last: 0.U64 }
-		var $tree = List.repeat(empty, if (ordered) 4 * base else 2 * base * width)
+		var $tree = List.repeat(empty, if (wide) 2 * views * base else 2 * base * width)
 		zero = { count: 0.I64, weight: 0.I64 }
 		var $lo = List.repeat(zero, n + 1)
 		var $hi = List.repeat(zero, if (ordered) 0 else n + 1)
 		var $low_total = 0.I64
 		for i in 0..<n {
 			y = rank(i)
-			$tree = $tree.set((base + i) * width + part(i), { first: y, last: y }) ?? []
+			if wide {
+				for v in 0..<views {
+					$tree = $tree.set((2 * v + 1) * base + i, { first: i, last: i }) ?? []
+				}
+			} else {
+				$tree = $tree.set((base + i) * width + part(i), { first: y, last: y }) ?? []
+			}
 			c = band(i)
 			if ordered {
 				# One tree for each signed count. Both prefix sums
 				# use the same rank, so store their sum just once.
-				$tree = $tree.set(3 * base + i, { first: i, last: i }) ?? []
 				$lo = LayeredFlowScores.change($lo, i, c.low + c.high, 1)
 			} else {
 				$lo = LayeredFlowScores.change($lo, i, c.low, 1)
@@ -416,11 +507,12 @@ LayeredFlowScores :: {}.{
 		}
 		for k in 1..<base {
 			row = (base - k) * width
-			if ordered {
-				for shift in [0, 2 * base] {
+			if wide {
+				for v in 0..<views {
+					shift = 2 * v * base
 					l = $tree.get(shift + 2 * row) ?? empty
 					r = $tree.get(shift + 2 * row + 1) ?? empty
-					$tree = $tree.set(shift + row, LayeredFlowScores.merge(l, r, bands, shift > 0)) ?? []
+					$tree = $tree.set(shift + row, LayeredFlowScores.merge(l, r, bands, v, ranks)) ?? []
 				}
 			} else {
 				for id in 0..<width {
@@ -457,14 +549,14 @@ LayeredFlowScores :: {}.{
 		# Allow at most eight buckets per lane per class plus one.
 		# Even a very large port count then costs linear space.
 		var $rows = []
-		# For ordered ends each pair contributes at most
+		# With many sizes each pair contributes at most
 		# weight_limit in either direction. A live pair can
 		# lower the score by this much. A removed one can
 		# increase the bound by this much, never both.
 		initial = weight_limit * n.to_i64_wrap()
 		span = 2 * initial
 		scale = 1 + span // (8 * n.to_i64_wrap())
-		var $buckets = List.with_capacity(if (ordered) groups * ((span // scale).to_u64_wrap() + 1) else 0)
+		var $buckets = List.with_capacity(if (wide) groups * ((span // scale).to_u64_wrap() + 1) else 0)
 		var $next = List.repeat(n, n)
 		var $checked = List.repeat(n, n)
 		for group in 0..<groups {
@@ -473,7 +565,7 @@ LayeredFlowScores :: {}.{
 			var $range = span
 			var $first = n
 			for j in 0..<n {
-				if !ordered {
+				if !wide {
 					b = band(j)
 					$limit = $limit + b.low.max(0 - c.low) + c.high.max(0 - b.high)
 					$range = $range + (c.low + b.low).abs() + (c.high + b.high).abs()
@@ -513,6 +605,13 @@ LayeredFlowScores :: {}.{
 				if $state.get(i) == Ok(Pending) {
 					other = if ordered {
 						LayeredFlowScores.watch_advancing(bands, $tree, base, i, slot % 2 == 0)
+					} else if wide {
+						hit = LayeredFlowScores.watch_varied(bands, $tree, base, ranks, i, slot % 2 == 0, $budget)
+						if hit.left == 0 {
+							return None
+						}
+						$budget = hit.left
+						hit.slot
 					} else {
 						LayeredFlowScores.watch(data, $tree, i, slot % 2 == 0)
 					}
@@ -627,8 +726,10 @@ LayeredFlowScores :: {}.{
 			for g in 0..<groups {
 				row = $rows.get(g) ?? crash "score shift"
 				b = classes.get(g) ?? crash "score group"
-				gain = if ordered {
-					if (b.low == I64.lowest) 0 else (b.low + c.high).max(0 - b.high - c.low)
+				gain = if b.low == I64.lowest {
+					0
+				} else if ordered {
+					(b.low + c.high).max(0 - b.high - c.low)
 				} else {
 					b.low.max(0 - c.low) + c.high.max(0 - b.high)
 				}
@@ -645,26 +746,33 @@ LayeredFlowScores :: {}.{
 			id = part(i)
 			var $pos = base + i
 			$tree = $tree.set($pos * width + id, empty) ?? []
-			if ordered {
-				$tree = $tree.set(2 * base + $pos, empty) ?? []
+			if wide {
+				for v in 1..<views {
+					$tree = $tree.set(2 * v * base + $pos, empty) ?? []
+				}
 			}
 			$slot = $heads.get($pos * width + id) ?? crash "leaf watches"
 			while $pos > 1 {
 				$pos = $pos // 2
 				l = $tree.get(2 * $pos * width + id) ?? empty
 				r = $tree.get((2 * $pos + 1) * width + id) ?? empty
-				if ordered {
-					# When the removed position supplies neither extreme
-					# in either tree, all ancestor ranges are unchanged.
-					lo = $tree.get($pos) ?? crash "missing lower range"
-					hi = $tree.get(2 * base + $pos) ?? crash "missing upper range"
-					if lo.first != i and lo.last != i and hi.first != i and hi.last != i {
+				if wide {
+					# A deletion can only affect a range when the
+					# removed lane supplies one of its extrema.
+					var $changed = False
+					for v in 0..<views {
+						shift = 2 * base * v
+						old = $tree.get(shift + $pos) ?? empty
+						if old.first == i or old.last == i {
+							left = $tree.get(shift + 2 * $pos) ?? empty
+							right = $tree.get(shift + 2 * $pos + 1) ?? empty
+							$tree = $tree.set(shift + $pos, LayeredFlowScores.merge(left, right, bands, v, ranks)) ?? []
+							$changed = True
+						}
+					}
+					if !$changed {
 						break
 					}
-					$tree = $tree.set($pos, LayeredFlowScores.merge(l, r, bands, False)) ?? []
-					left = $tree.get(2 * base + 2 * $pos) ?? empty
-					right = $tree.get(2 * base + 2 * $pos + 1) ?? empty
-					$tree = $tree.set(2 * base + $pos, LayeredFlowScores.merge(left, right, bands, True)) ?? []
 				} else {
 					$tree = $tree.set($pos * width + id, { first: l.first.min(r.first), last: l.last.max(r.last) }) ?? []
 				}
