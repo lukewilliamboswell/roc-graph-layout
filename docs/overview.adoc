@@ -81,7 +81,10 @@ roc examples/mermaid_svg/main.roc
 ----
 
 `Mermaid.svg(source)` selects a diagram family from its declaration and
-returns a standalone SVG. Use `Mermaid.draw(source)` for outlines and text
+returns a standalone SVG. To keep lines from showing through edge labels,
+use `Mermaid.svg_with` with `Theme.Options.{ label_background: Drawing.white,
+label_background_opacity: 1 }`, as in the example.
+Use `Mermaid.draw(source)` for outlines and text
 you can draw yourself. Each family also provides `parse` to inspect its model
 in source order.
 

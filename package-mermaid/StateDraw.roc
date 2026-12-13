@@ -378,13 +378,15 @@ StateDraw :: {}.{
 			match (flow.edges.get(i), geometry.edges.get(i)) {
 				(Ok(edge), Ok(route)) => {
 					edge_items = StateDrawEdge.draw(edge, route.points, hops.get(i) ?? [], options)
-					$strokes = edge_items.fold(
-						$strokes,
-						|acc, item| match item {
-							Shape({ path, paint: { fill: NoFill, stroke: Stroke(stroke) } }) => acc.append({ path, color: stroke.color, width: stroke.width })
-							_ => acc
-						},
-					)
+					if options.label_background_opacity < 1 {
+						$strokes = edge_items.fold(
+							$strokes,
+							|acc, item| match item {
+								Shape({ path, paint: { fill: NoFill, stroke: Stroke(stroke) } }) => acc.append({ path, color: stroke.color, width: stroke.width })
+								_ => acc
+							},
+						)
+					}
 					$items = $items.concat(edge_items)
 				}
 				_ => {}
