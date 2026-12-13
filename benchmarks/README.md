@@ -63,6 +63,8 @@ stress iterations, so projection has to do the work. The
 | Can removing a bend send an edge through a node? | `route-jog-blocked` checks every segment against the nearby node. Compare with `route-jog-clear`, which moves that node, and `route-jog-unguided`, which removes the guide. |
 | Does a loop turn before its neighbor? | `route-loop-blocked` places another node across the approach to a lane. `route-loop-clear` moves it farther away. The scale check verifies both ports and the clearance after it stops timing. |
 | What does one more group cost? | `route-depth-roots` and `route-depth-sparse` use independent or nested groups in a small part of the grid. `route-depth-deep` removes the distant node. `route-depth-empty` removes the edge too. In `route-depth-members`, each group contains all but one node. Size counts groups. |
+| How many groups must a route check? | In `route-groups-plain`, each edge occupies a separate row. Compare `-shared` and `-deep` for nested groups, `-siblings` for one group per row, and `-outside` for groups far from the routes. |
+| Does each edge cross the expected boundary? | `route-groups-crossed` puts just the source inside a group. The `-wide` case rotates the drawing. The `-shuffled` case reorders groups. All three check the group and crossing point for every edge. |
 | Does checking routing rules repeat work? | Compare `route-validate-plain` with `waypoints` and `blocked` for obstacle checks, `groups` and `nested` for ancestry, or `fan`, `pairs` and `attachments` for shared ends. All use the same fan. Only `blocked` expects a problem for each edge. |
 | How expensive is sharing a port? | Compare `route-shared-port` with its `-no-refinement`, `-no-penalty` and `-no-gap` variants. Each changes one setting on the same set of edges. |
 | Do two adjacent hubs slow down circular layout? | Compare `circular-double-star` with `circular-reverse-hubs`, `circular-shuffled-hubs` and `circular-parallel-hubs`. Hub degrees stay the same as leaf order and the number of distinct neighbors change. |
@@ -106,6 +108,7 @@ stress iterations, so projection has to do the work. The
 | Can the counter skip distant diagonal segments? | `metrics-crossings-diagonal-pairs` puts pairs side by side. `metrics-crossings-diagonal-column` stacks pairs in reverse order on fractional coordinates. In `metrics-crossings-fractional-strip` every pair crosses. |
 | What if all diagonal bounds overlap? | In `metrics-crossings-diagonal-bundles`, every rising line crosses every falling line. Compare `-ordered` and `-reversed` for input order, `-parallel` and `-collinear` for zero crossings, and `-sparse` for disjoint bounds. |
 | Do different node widths change the crossing count? | Compare `metrics-crossings-staggered-ports` and `-shuffled` with `-aligned`. They have the same endpoint order. In `-reversed` every pair crosses. |
+| Do shared ports count as crossings? | In `metrics-crossings-staggered-fanin` four lines share a finish. Compare `-fanout` for shared starts and `-shared` for both. The `-shared-reversed` case reverses the far ends. The `-vertical` case exchanges axes. Ties at either end contribute zero. |
 
 After timing each dense unguided sample, the harness checks that all
 routes use horizontal and vertical segments and leave eight units of
