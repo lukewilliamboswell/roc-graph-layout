@@ -1693,8 +1693,39 @@ LayeredFlowRoute :: {}.{
 		Some($pairs)
 	}
 
+	# For overlapping spans i < j with both ends advancing, one
+	# order crosses the high ports of i and low ports of j inside
+	# the overlap. The reverse crosses the low ports of i and high
+	# ports of j there. Bound these latter counts by using the next
+	# start after i and the previous end before j.
+	#
+	# If any low port of i reaches j, all high ports of i do too.
+	# Otherwise i still contributes its end. The same argument holds
+	# for j at the other end. A common gap guarantees both inner
+	# groups contribute in full. A prefix minimum checks all i < j.
+	advancing_groups : List(Segment), List(U64), Bool, Bool -> Bool
+	advancing_groups = |segs, order, rising, common| {
+		at = |k| segs.get(order.get(k) ?? crash "missing bundle index") ?? crash "missing bundle"
+		cap = if (common) I64.highest else 1
+		var $least = I64.highest
+		for k in 1..<order.len() {
+			a = at(k - 1)
+			b = at(k)
+			(a_low, a_high) = if (rising) (a.outgoing, a.incoming) else (a.incoming, a.outgoing)
+			(b_low, b_high) = if (rising) (b.outgoing, b.incoming) else (b.incoming, b.outgoing)
+			left = a_high.len().to_i64_wrap() - LayeredFlowRoute.count_crossings(a_low, b.start, b.end)
+			right = b_low.len().to_i64_wrap() - LayeredFlowRoute.count_crossings(b_high, a.start, a.end)
+			$least = $least.min(left.min(cap))
+			if $least + right.min(cap) <= 0 {
+				return False
+			}
+		}
+		True
+	}
+
 	## Multi-port lanes can share the same ordering as single ports.
-	## Check the whole run. No low group may reach a high group.
+	## With advancing spans, check for a strict chain before requiring
+	## the whole run to overlap.
 	bundle_fan : List(Segment), List(U64), F64, F64 -> [Some(Gap), None]
 	bundle_fan = |segs, order, critical_threshold, conflict_threshold| {
 		margin = critical_threshold.max(conflict_threshold)
@@ -1707,6 +1738,7 @@ LayeredFlowRoute :: {}.{
 		var $one_way = True
 		var $advancing = True
 		var $uniform = True
+		var $same_side = True
 		larger_side = |s| if s.incoming.len() > s.outgoing.len() {
 			Incoming
 		} else if s.incoming.len() < s.outgoing.len() {
@@ -1723,39 +1755,51 @@ LayeredFlowRoute :: {}.{
 				None => return None
 				Some(ends) => ends
 			}
+			# For a one-way run, exclude conflicts between an
+			# earlier low group and a later high group. Any remaining
+			# conflicts, even critical ones, agree with the chain.
+			if $low + margin >= f.high_start or f.high_start - margin <= $low {
+				return None
+			}
 			$low = $low.max(f.low_end)
 			$high = $high.min(f.high_start)
 			$lows = $lows.append({ index: i, start: s.start, end: f.low_end })
 			$highs = $highs.append({ index: i, start: f.high_start, end: s.end })
 			$one_way = $one_way and f.rising == rising
 			$uniform = $uniform and s.incoming.len() == first.incoming.len() and s.outgoing.len() == first.outgoing.len()
-			if larger_side(s) != larger {
-				return None
-			}
+			$same_side = $same_side and larger_side(s) == larger
 			match $previous {
 				None => {}
 				Some(prev) => {
-					$advancing = $advancing and prev.start < s.start and prev.end < s.end
+					$advancing = $advancing and prev.start < s.start and prev.end < s.end and prev.end >= s.start
 				}
+			}
+			if !$same_side and (!$one_way or !$advancing) {
+				return None
 			}
 			$previous = Some({ start: s.start, end: s.end })
 		}
-		if $low + margin >= $high or $high - margin <= $low {
-			return None
-		}
-		if $one_way and $advancing and ($uniform or larger == Equal) {
-			# When both extremes advance, the more expensive order
+		common = $low + margin < $high and $high - margin > $low
+		if $one_way and $advancing {
+			# Across a common gap, the more expensive order
 			# crosses every port in the two inner groups. Its reverse
 			# misses at least one port at each extreme. This also
 			# holds when neighbouring groups overlap. Uniform counts
 			# on each side or equal counts per lane give both orders
 			# the same total before subtracting the misses.
+			simple = common and ($uniform or ($same_side and larger == Equal))
+			if !simple and !LayeredFlowRoute.advancing_groups(segs, order, rising, common) {
+				return None
+			}
 			lanes = if rising {
 				order
 			} else {
 				order.rev()
 			}
 			return Some(LayeredFlowRoute.lane_chain(segs, lanes, critical_threshold, conflict_threshold))
+		}
+		if !common {
+			return None
 		}
 		# With opposite directions the crossings can involve ports
 		# from different lanes. Require equal counts across all ends.
@@ -3002,12 +3046,32 @@ expect {
 	nested = [segment([39, 40], [0]), segment([29, 30], [4]), segment([34, 35, 36], [8, 9])]
 	bundles = [segment([49, 50], [0, 1]), segment([8, 9], [33, 34]), segment([41, 42], [16, 17])]
 	opposing = [segment([39, 40], [0, 1]), segment([4, 5], [43, 44]), segment([47, 48], [8, 9])]
-	[crowded, nested, bundles, opposing].all(
+	mixed = [segment([40], [0, 5]), segment([39, 43, 44], [4, 9]), segment([48], [8, 13]), segment([47, 51, 52], [12, 17])]
+	[crowded, nested, bundles, opposing, mixed].all(
 		|run| {
 			reverse = run.map(|s| segment(s.outgoing, s.incoming))
 			[run, run.rev(), reverse, reverse.rev()].all(same_lanes)
 		},
 	)
+}
+
+## Overlapping port groups can agree on lane order even when
+## distant spans touch at critical ports. Checking neighbours
+## alone would miss a reversed preference across the middle lane.
+expect {
+	segment = |incoming, outgoing| LayeredFlowRoute.with_extent({ ..LayeredFlowRoute.no_segment, incoming, outgoing })
+	partial = LayeredFlowRoute.upto(12).map(
+		|i| {
+			a = (4 * i).to_f64()
+			b = a + 24
+			segment(if (i % 2 == 0) [b] else [b - 5, b - 1, b], [a, a + 5])
+		},
+	)
+	reverse = partial.rev().map(|s| segment(s.outgoing, s.incoming))
+	cycle = [segment([40], [0, 10, 11, 12]), segment([43, 44, 45], [4, 5, 6]), segment([39, 41, 43, 46], [8])]
+	LayeredFlowRoute.dependencies(partial, 1, 4).critical_count >= 2
+		and same_lanes(partial) and same_lanes(reverse)
+		and LayeredFlowRoute.fan_dependencies(cycle, 1, 4) == None
 }
 
 ## Partial overlaps and touching spans can reuse a lane. The critical
