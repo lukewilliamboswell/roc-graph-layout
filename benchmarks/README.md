@@ -81,6 +81,8 @@ stress iterations, so projection has to do the work. The
 | Does clearing overlaps dominate disconnected layouts? | `stress-disconnected-exact` stops after preparation and placement. `stress-disconnected-exact-layout` includes overlap removal and routing. `stress-disconnected-pivots-layout` runs the same layout with 16 pivots. |
 | Which projection rules cause repeated merges? | `constrained-backward` reverses the direction of every gap. `constrained-fractional` also changes the gap to 0.1. In `constrained-inward` every rule points to the same node. In `constrained-cascade` the last gap forces earlier nodes to move. |
 | Does the solver keep revisiting satisfied rules? | `constrained-cascade-head` and `constrained-cascade-tail` add a satisfied rule at either end of the scan. `constrained-cascade-dual` puts two independent chains in the same solve. |
+| Can columns be separated independently? | Compare `overlap-columns-adjacent` with `overlap-columns-apart` to isolate horizontal movement. The `-four` case adds two columns. The `-staggered` case shifts alternate rows one unit, linking neighboring columns. |
+| Does row order or size affect the vertical pass? | Compare `overlap-columns-shuffled` and `overlap-columns-alternating` with `overlap-columns-adjacent`. Use `-mixed` for three box heights and `-decimal` for fractional row spacing. |
 | Do piled boxes need a rule for every pair? | Compare `overlap-pile-fixed` with `overlap-pile-width` and `overlap-pile-height`. Compare `overlap-pile-ordered`, `-ascending`, `-unordered` and `-fractional` to vary the dimension along which boxes move. The horizontal and square cases exercise the choice of axis. |
 | Does floating-point rounding change the cost? | Compare `overlap-pile-saw` with `overlap-pile-decimal-height` and `overlap-pile-decimal-gap`. Each repeats 137 heights. Only the height step or the requested gap changes to 0.1. |
 | How many sizes can share a center? | Compare `overlap-pile-mixed`, `overlap-pile-mixed-nine` and `overlap-pile-mixed-fifteen` at the same box count. Wider boxes are shorter, so separating the pile requires both axes. |
@@ -200,6 +202,16 @@ alternating direction. Compare `mixed separate` to group the directions
 and `mixed reversed` to nest the spans. The `mixed bands`, `mixed
 asymmetric` and `mixed staggered` cases change which ends have two
 ports. Each check fails if ordering falls back to scoring every pair.
+
+Use `lane dependencies mixed shuffle opposing` to permute the far ends
+by a stride of 53. Compare `shuffle separate`, `shuffle bands`,
+`shuffle staggered` and `shuffle branches` to vary the directions and
+port counts with the same permutation.
+
+In `lane dependencies tied cycle`, each third of the lanes ends in
+reverse order. The middle third has two ports at each end. Compare
+`tied interleaved` to change the input order and `tied acyclic` to
+remove the cycle. These checks also fail on a return to pair scoring.
 
 The `search` workloads hold the route fixed. Compare `search staggered`
 with `search nested` to vary how many grid lines cross each box. In
