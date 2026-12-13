@@ -313,6 +313,17 @@ run_case! = |family, operation, source, fixture, n, seed| {
 		_ = Measure.start!({})
 		score = Metrics.stress(graph, positions, 40)
 		Measure.finish!(score.to_u64_wrap())
+	} else if family == "route" and operation == "elbow" {
+		input = RouteCases.elbows(fixture, n)
+		_ = Measure.start!({})
+		match Route.layout(input, RouteCases.elbow_settings) {
+			Ok(value) => {
+				measured = Measure.finish!(value.layout.routes.len())
+				RouteCases.check_elbows(fixture, input, value.layout.routes)
+				GeometryHash.layout(measured, value.layout)
+			}
+			Err(_) => crash "invalid elbow fixture"
+		}
 	} else if family == "route" and operation == "stops" {
 		input = RouteCases.stops(fixture, n)
 		_ = Measure.start!({})

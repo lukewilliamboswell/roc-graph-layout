@@ -392,6 +392,86 @@ RouteCases := [].{
 		count
 	}
 
+	## The middle spans either nest, overlap in source order, or stay
+	## separate. Rotate each drawing to exercise the other axis.
+	elbows : Str, U64 -> Route.Input
+	elbows = |kind, n| {
+		rotated = kind.ends_with("_rotated")
+		ids = List.repeat({}, n).map_with_index(|_, i| i)
+		last = n.to_f64() * 40
+		positions = ids.join_map(
+			|i| {
+				x = i.to_f64() * 40
+				target = match kind {
+					"nested" | "nested_rotated" => last * 2 - x
+					"shifted" | "shifted_rotated" => last + x
+					"separate" | "separate_rotated" => x + 20
+					_ => crash "unknown elbow fixture"
+				}
+				if rotated {
+					[Geom.point(0, x), Geom.point(50000, target)]
+				} else {
+					[Geom.point(x, 0), Geom.point(target, 50000)]
+				}
+			},
+		)
+		nodes = List.repeat({ width: 12, height: 12 }, positions.len())
+		edges = ids.map(|i| { from: 2 * i, to: 2 * i + 1 })
+		start = if rotated {
+			Right
+		} else {
+			Bottom
+		}
+		finish = if rotated {
+			Left
+		} else {
+			Top
+		}
+		attachments = ids.join_map(
+			|edge| [
+				{ edge, endpoint: From, attachment: Fixed({ side: start, offset: 0.5 }) },
+				{ edge, endpoint: To, attachment: Fixed({ side: finish, offset: 0.5 }) },
+			],
+		)
+		{ ..Route.default_input, graph: { nodes, edges }, positions, attachments }
+	}
+
+	elbow_settings : Route.Settings
+	elbow_settings = { ..Route.default_settings, max_sweeps: 0, shared_path_penalty: 0 }
+
+	## Check the fixed ports and every segment after stopping the timer.
+	check_elbows : Str, Route.Input, List(Geom.Route) -> {}
+	check_elbows = |kind, input, routes| {
+		if routes.len() != input.graph.edges.len() {
+			crash "missing elbow route"
+		}
+		port = |i, offset| {
+			center = input.positions.get(i) ?? crash "missing elbow endpoint"
+			if kind.ends_with("_rotated") {
+				Geom.point(center.x + offset, center.y)
+			} else {
+				Geom.point(center.x, center.y + offset)
+			}
+		}
+		for i in 0..<routes.len() {
+			points = match routes.get(i) {
+				Ok(Polyline(ps)) if ps.len() >= 4 => ps
+				_ => crash "expected an elbow at each end of the middle span"
+			}
+			if points.first() != Ok(port(2 * i, 6)) or points.last() != Ok(port(2 * i + 1, -6)) {
+				crash "elbow left its fixed ports"
+			}
+			for j in 1..<points.len() {
+				a = points.get(j - 1) ?? crash "missing segment start"
+				b = points.get(j) ?? crash "missing segment end"
+				if a.x != b.x and a.y != b.y {
+					crash "diagonal elbow segment"
+				}
+			}
+		}
+		{}
+	}
+
 	make : Str, U64 -> Route.Input
 	make = |fixture, n| {
 		if fixture.starts_with("groups_") {
@@ -654,6 +734,17 @@ expect {
 		match Route.layout(input, Route.default_settings) {
 			Ok(value) => RouteCases.check_loops(input, value.layout.routes)
 			Err(_) => crash "invalid loop fixture"
+		}
+	}
+	True
+}
+
+expect {
+	for kind in ["nested", "shifted", "separate", "nested_rotated", "shifted_rotated", "separate_rotated"] {
+		input = RouteCases.elbows(kind, 8)
+		match Route.layout(input, RouteCases.elbow_settings) {
+			Ok(value) => RouteCases.check_elbows(kind, input, value.layout.routes)
+			Err(_) => crash "invalid elbow fixture"
 		}
 	}
 	True

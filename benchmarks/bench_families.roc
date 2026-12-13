@@ -424,6 +424,12 @@ target = Star.suite([
 		run: |input| Metrics.stress(input.graph, input.positions, 40),
 		max_growth: Linear,
 	}),
+	elbow("nested"),
+	elbow("shifted"),
+	elbow("separate"),
+	elbow("nested_rotated"),
+	elbow("shifted_rotated"),
+	elbow("separate_rotated"),
 	stops("guide_steps"),
 	stops("guide_row"),
 	stops("waypoints_steps"),
@@ -790,6 +796,15 @@ tree_size = |result| match result {
 	Ok(value) => value.layout.positions.len() + value.depths.len()
 	Err(_) => crash "invalid benchmark input"
 }
+
+elbow : Str -> Target
+elbow = |fixture| Bench.workload({
+	name: "route elbow ${fixture}",
+	max_growth: Linear,
+	cases: [500, 1000, 2000, 4000, 8000],
+	setup: |n| RouteCases.elbows(fixture, n),
+	run: |input| routed_count(input, RouteCases.elbow_settings),
+})
 
 stops : Str -> Target
 stops = |fixture| Bench.workload({
