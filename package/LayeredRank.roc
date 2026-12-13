@@ -2452,6 +2452,30 @@ expect {
 	LayeredRank.dual_tree(5, edges, [], [0, 1, 2, 3, 4], [True, True, True, True, False, False]).edges.is_empty()
 }
 
+## Sum the spans along each row and column. After cancellation,
+## the differences from 8 to 13 and 2 to 7 cost at least 2 each,
+## 4 to 14 and 1 to 11 cost at least 5 each, and 0 to 15 costs
+## at least 8 twice. Only node 5 can vary at the minimum of 30.
+## With rightward edges first, the first exchange uses the
+## entire one-step budget without moving any node.
+expect {
+	ids = List.repeat(0, 16).map_with_index(|_, i| i)
+	right = ids.keep_if(|i| i % 4 != 3).map(|i| { from: i, to: i + 1 })
+	down = ids.take_first(12).map(|i| { from: i, to: i + 4 })
+	edges = right.concat(down)
+	minimums = |arcs| arcs.map(|e| if (e.to == 2 or e.to == 4 or e.to == 8) 2.U64 else 1)
+	spans = minimums(edges)
+	initial = [0.I64, 1, 3, 4, 2, 3, 4, 5, 4, 5, 6, 7, 5, 6, 7, 8]
+	forest = LayeredRank.tight_forest(16, edges, spans, initial)
+	solve = |cap| LayeredRank.incremental(16, edges, [], spans, forest.ranks, forest.tree, cap, 4 * edges.len())
+	optimum = |middle| [0.U64, 2, 4, 5, 2, middle, 5, 6, 4, 5, 6, 7, 5, 6, 7, 8]
+	swapped = down.concat(right)
+	solve(1) == initial
+		and solve(2) == optimum(4).map(|r| r.to_i64_wrap())
+		and LayeredRank.rank(16, edges, [], spans) == optimum(4)
+		and LayeredRank.rank(16, swapped, [], minimums(swapped)) == optimum(3)
+}
+
 ## Compare the dynamic tree with explicit scans before normalizing.
 ## Also compare intermediate states with short exchange budgets.
 expect {
