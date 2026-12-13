@@ -1191,6 +1191,101 @@ RouteInternals :: {}.{
 		{ group, point, side, offset }
 	}
 
+	# Spread a 13-bit rank into every fourth bit for Morton order.
+	# Four such ranks make a 52-bit key, exact in RouteSort.by_value.
+	spread_bits : U64 -> U64
+	spread_bits = |rank| {
+		a = rank.bitwise_or(rank.shl_wrap(24)).bitwise_and(0x000000FF000000FF)
+		b = a.bitwise_or(a.shl_wrap(12)).bitwise_and(0x000F000F000F000F)
+		c = b.bitwise_or(b.shl_wrap(6)).bitwise_and(0x0303030303030303)
+		c.bitwise_or(c.shl_wrap(3)).bitwise_and(0x1111111111111111)
+	}
+
+	add_outline_ranks : List(U64), List(F64), List(U64) -> List(U64)
+	add_outline_ranks = |keys, values, order| {
+		n = values.len()
+		bucket = n.to_f64() / 8192
+		var $prior = 0.F64
+		var $rank = 0.U64
+		var $out = keys
+		for i in 0..<n {
+			id = order.get(i) ?? crash "missing group order"
+			x = values.get(id) ?? crash "missing coordinate"
+			if i == 0 or x != $prior {
+				$rank = RouteInternals.spread_bits((i.to_f64() / bucket).to_u64_wrap().min(8191))
+				$prior = x
+			}
+			# The order permutes 0..<n and keys has exactly n entries.
+			$out = $out.set(id, ($out.get(id) ?? 0).shl_wrap(1).bitwise_or($rank)) ?? []
+		}
+		$out
+	}
+
+	# If no group spans the next eight starts, this order alone
+	# already keeps all but a bounded number of groups apart.
+	separated : List(Route.Group), List(U64), List(F64), Bool -> Bool
+	separated = |groups, order, starts, horizontal| {
+		var $i = 8.U64
+		while $i < order.len() {
+			at = order.get($i - 8) ?? crash "missing start"
+			r = (groups.get(at) ?? crash "missing group").rect
+			extent = if (horizontal) r.width else r.height
+			next = order.get($i) ?? crash "missing later start"
+			if (starts.get(at) ?? crash "missing start") + extent >= (starts.get(next) ?? crash "missing later start") {
+				return False
+			}
+			$i = $i + 1
+		}
+		True
+	}
+
+	# Keep an outside-in chain intact. Allow one break so that two
+	# chains share only the subtrees that straddle the break.
+	nested_runs : List(Route.Group) -> Bool
+	nested_runs = |groups| {
+		var $previous = (groups.first() ?? crash "missing group").rect
+		var $split = False
+		for g in groups {
+			r = g.rect
+			if r.x < $previous.x or r.y < $previous.y or r.x + r.width > $previous.x + $previous.width or r.y + r.height > $previous.y + $previous.height {
+				if $split {
+					return False
+				}
+				$split = True
+			}
+			$previous = r
+		}
+		True
+	}
+
+	outline_order : List(Route.Group) -> List(U64)
+	outline_order = |groups| {
+		if RouteInternals.nested_runs(groups) {
+			return groups.map_with_index(|_, i| i)
+		}
+		left = groups.map(|g| g.rect.x)
+		across = RouteSort.by_value(left)
+		if RouteInternals.separated(groups, across, left, True) {
+			return across
+		}
+		top = groups.map(|g| g.rect.y)
+		down = RouteSort.by_value(top)
+		if RouteInternals.separated(groups, down, top, False) {
+			return down
+		}
+		# Centers alone can interleave tall rectangles on either side
+		# of a route or concentric rectangles of different sizes.
+		# Cluster by all four boundaries. Ties share the earliest rank,
+		# and the stable sort uses the input index for equal keys.
+		right = groups.map(|g| g.rect.x + g.rect.width)
+		bottom = groups.map(|g| g.rect.y + g.rect.height)
+		min_x = RouteInternals.add_outline_ranks(List.repeat(0, groups.len()), left, across)
+		max_x = RouteInternals.add_outline_ranks(min_x, right, RouteSort.by_value(right))
+		min_y = RouteInternals.add_outline_ranks(max_x, top, down)
+		max_y = RouteInternals.add_outline_ranks(min_y, bottom, RouteSort.by_value(bottom))
+		RouteSort.by_value(max_y.map(|key| key.to_f64()))
+	}
+
 	# The outer rectangle bounds a set of groups. A route cannot
 	# cross any of their outlines if it misses this rectangle or
 	# stays strictly inside their intersection. Swapping each pair
@@ -1201,20 +1296,7 @@ RouteInternals :: {}.{
 		if groups.len() <= 8 or edges < 2 {
 			return { ids: [], boxes: [], outer: [], inner: [] }
 		}
-		xs = groups.map(|g| g.rect.x + g.rect.width / 2)
-		ys = groups.map(|g| g.rect.y + g.rect.height / 2)
-		span = |keys| {
-			lo = keys.fold(F64.highest, |a, b| a.min(b))
-			hi = keys.fold(0 - F64.highest, |a, b| a.max(b))
-			hi - lo
-		}
-		ids = RouteSort.by_value(
-			if span(xs) > span(ys) {
-				xs
-			} else {
-				ys
-			},
-		)
+		ids = RouteInternals.outline_order(groups)
 		boxes = ids.map(
 			|i| {
 				r = (groups.get(i) ?? crash "missing group").rect
@@ -1284,7 +1366,8 @@ RouteInternals :: {}.{
 					if !(area.min_x > inside.max_x and area.min_y > inside.max_y and area.max_x < inside.min_x and area.max_y < inside.min_y) {
 						$descend = True
 					}
-				} else {
+				} else if !(area.min_x > box.min_x and area.min_y > box.min_y and area.max_x < box.max_x and area.max_y < box.max_y) {
+					# A leaf can also contain the entire route.
 					$matches = $matches.append(index.ids.get($at - n) ?? crash "missing group id")
 				}
 			}
@@ -4080,6 +4163,22 @@ expect {
 	found = RouteInternals.route_crossings(route, groups, RouteInternals.outline_index(groups, 2))
 	reference = RouteInternals.route_crossings(route, groups, RouteInternals.outline_index(groups, 1))
 	found == reference and found.len() == 6
+}
+
+## Interleave concentric groups containing the whole segment,
+## groups missing it, and groups it crosses. Report the crossings
+## in source order, including ties.
+expect {
+	half_widths = [100.F64, 10, 50, 10, 100, 50, 100, 20, 60, 100, 50, 60, 10]
+	groups = half_widths.map(|w| { rect: { x: 0 - w, y: -15.F64, width: w * 2, height: 30.F64 }, parent: Root })
+	route = Line(Geom.point(30, 0), Geom.point(75, 0))
+	index = RouteInternals.outline_index(groups, 2)
+	found = RouteInternals.route_crossings(route, groups, index)
+	reference = RouteInternals.route_crossings(route, groups, RouteInternals.outline_index(groups, 1))
+	expected = [2.U64, 5, 8, 10, 11]
+	area = RouteIndex.segment_extent(Geom.point(30, 0), Geom.point(75, 0))
+	RouteInternals.crossing_groups(index, area) == expected
+		and found == reference and found.map(|crossing| crossing.group) == expected
 }
 
 ## Nested groups may contain an end by membership or by position.
