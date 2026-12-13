@@ -1,16 +1,12 @@
 """The versioned compiler must work with both source packages and release archives."""
 
-import hashlib
-import io
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
-import tarfile
 import tempfile
 import unittest
-from unittest.mock import patch
 
 from scripts import setup_roc_release as stable
 
@@ -18,7 +14,7 @@ from scripts import setup_roc_release as stable
 WORKFLOW = Path(".github/workflows/release.yml")
 TAG = "1.23.4"
 ASSET = {"name": f"roc-linux_x86_64-{TAG}.tar.gz", "size": 17, "digest": "sha256:" + "f" * 64}
-RELEASE = {"tag_name": TAG, "draft": False, "prerelease": False, "assets": [ASSET]}
+RELEASE = {"tag_name": TAG, "draft": False, "immutable": True, "prerelease": False, "assets": [ASSET]}
 
 
 class StableSelectionTests(unittest.TestCase):
@@ -38,42 +34,57 @@ class StableSelectionTests(unittest.TestCase):
 
     def test_rejects_nonfinal_versions_and_unverified_assets(self):
         for invalid in [
-            {"draft": True}, {"prerelease": True}, {"assets": []}, {"assets": [ASSET, ASSET]},
+            {"draft": True}, {"prerelease": True}, {"immutable": False}, {"assets": []}, {"assets": [ASSET, ASSET]},
             {"assets": [dict(ASSET, size=0)]}, {"assets": [dict(ASSET, digest=None)]},
             {"assets": [dict(ASSET, digest="sha256:abc")]},
             {"assets": [dict(ASSET, name="roc-linux_arm64-1.23.4.tar.gz")]},
         ]:
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 stable.select({**RELEASE, **invalid})
-        for tag in ["nightly", "0.1", "1.2.3-rc1", "01.2.3", "1.2.3\npath=bad", "../rogue"]:
+        for tag in ["", "nightly", "0.1", "1.2.3-rc1", "01.2.3", "1.2.3\npath=bad", "../rogue"]:
             with self.subTest(tag=tag), self.assertRaises(ValueError):
                 stable.archive_root(tag)
 
-    def test_verifies_bytes_before_execution_and_checks_the_executable_version(self):
-        with tempfile.TemporaryDirectory() as tmp, patch.object(subprocess, "check_output") as version:
+    def test_checks_archive_identity_and_path_before_executing_the_compiler(self):
+        with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            archive = root / "compiler.tar.gz"
-            with tarfile.open(archive, "w:gz") as bundle:
-                exe = tarfile.TarInfo(f"roc-linux_x86_64-{TAG}/roc")
-                exe.size = 3
-                bundle.addfile(exe, io.BytesIO(b"roc"))
-                bundle.addfile(tarfile.TarInfo("unexpected"))
-            size = archive.stat().st_size
-            digest = "sha256:" + hashlib.sha256(archive.read_bytes()).hexdigest()
-            for length, checksum in [(size + 1, digest), (size, "sha256:" + "0" * 64)]:
-                with self.assertRaises(ValueError):
-                    stable.verify_and_extract(archive, root, TAG, length, checksum)
-            version.assert_not_called()
-            version.return_value = "Roc compiler version nightly\n"
-            with self.assertRaisesRegex(ValueError, "Expected Roc"):
-                stable.verify_and_extract(archive, root, TAG, size, digest)
-            other = root / "second"
-            other.mkdir()
-            version.return_value = f"Roc compiler version {TAG}\n"
-            self.assertEqual(stable.verify_and_extract(archive, other, TAG, size, digest), other)
-            version.assert_called_with([other / "roc", "version"], text=True)
-            self.assertTrue(os.access(other / "roc", os.X_OK))
-            self.assertFalse((other / "unexpected").exists())
+            stable_dir = root / "release"
+            stable_dir.mkdir()
+            marker = root / "invoked"
+            compiler = stable_dir / "roc"
+            compiler.write_text('#!/bin/sh\necho yes > "$MARKER"\necho "Roc compiler version $VERSION"\n')
+            compiler.chmod(0o755)
+            nightly = root / "roc"
+            nightly.write_text('#!/bin/sh\necho nightly > "$MARKER"\n')
+            nightly.chmod(0o755)
+            environment = {
+                **os.environ, "PATH": os.pathsep.join([str(stable_dir), str(root)]),
+                "INSTALLED_TAG": TAG, "INSTALLED_SHA256": ASSET["digest"][7:],
+                "INSTALLED_ROC": str(compiler), "ROC_RELEASE": json.dumps(stable.select(RELEASE)),
+                "MARKER": str(marker), "VERSION": TAG,
+            }
+
+            def verify(**changes):
+                return subprocess.run(
+                    [sys.executable, "scripts/setup_roc_release.py", "verify"],
+                    env={**environment, **changes}, capture_output=True, text=True,
+                )
+
+            for incorrect in [
+                {"INSTALLED_TAG": ""}, {"INSTALLED_TAG": "0.1.0"},
+                {"INSTALLED_SHA256": "0" * 64}, {"INSTALLED_SHA256": ""},
+                {"INSTALLED_ROC": ""}, {"PATH": os.pathsep.join([str(root), str(stable_dir)])},
+            ]:
+                with self.subTest(incorrect=incorrect):
+                    self.assertNotEqual(verify(**incorrect).returncode, 0)
+                    self.assertFalse(marker.exists())
+            wrong = verify(VERSION="nightly")
+            self.assertNotEqual(wrong.returncode, 0)
+            self.assertIn("Expected Roc", wrong.stderr)
+            self.assertEqual(marker.read_text(), "yes\n")
+            verified = verify()
+            self.assertEqual(verified.returncode, 0, verified.stderr)
+            self.assertIn(f"Verified Roc compiler version {TAG} ({ASSET['digest']})", verified.stdout)
 
 
 class StableWorkflowTests(unittest.TestCase):
@@ -91,7 +102,19 @@ class StableWorkflowTests(unittest.TestCase):
         self.assertIn("needs: [build, stable]", bundle)
         self.assertIn("needs.stable.outputs.compiler", bundle)
         self.assertIn("dist/layout-*.tar.zst dist/mermaid-*.tar.zst", bundle)
-        nightly, stable_bundle = bundle.split("python3 scripts/setup_roc_release.py install")
+        self.assertIn("if: needs.stable.result != 'success' || ", bundle)
+        verify = "python3 scripts/setup_roc_release.py verify"
+        for job, selected in [(source, "steps.select.outputs.compiler"), (bundle, "needs.stable.outputs.compiler")]:
+            before, install = job.split("id: stable_roc")
+            self.assertIn(f"{selected} == '' || !fromJSON({selected}).tag\n        run: exit 1", before)
+            action, checks = install.split(verify)
+            self.assertRegex(action, r"uses: lukewilliamboswell/roc-automation/actions/setup-roc-nightly@[a-f0-9]{40}\n")
+            self.assertIn("nightly-tag: ${{ fromJSON(" + selected + ").tag }}", action)
+            self.assertIn("ROC_RELEASE: ${{ " + selected + " }}", action)
+            for variable, output in [("TAG", "tag"), ("SHA256", "sha256"), ("ROC", "roc")]:
+                self.assertIn("INSTALLED_" + variable + ": ${{ steps.stable_roc.outputs." + output + " }}", action)
+            self.assertIn("roc test ", checks)
+        nightly, stable_bundle = bundle.split(verify)
         self.assertIn("blueprint run test-bundle", nightly)
         self.assertIn("roc test main.roc --opt=dev", stable_bundle)
         self.assertIn("blueprint run test-bundle", stable_bundle)

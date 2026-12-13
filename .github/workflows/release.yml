@@ -52,16 +52,25 @@ jobs:
           gh api --hostname github.com repos/roc-lang/roc/releases/latest |
             python3 scripts/setup_roc_release.py select
 
+      # An empty tag would make the installer select a nightly.
+      - name: Require a stable compiler tag
+        if: steps.select.outputs.compiler == '' || !fromJSON(steps.select.outputs.compiler).tag
+        run: exit 1
+
       - name: Install the selected stable compiler
-        env:
-          ROC_RELEASE: ${{ steps.select.outputs.compiler }}
-        run: python3 scripts/setup_roc_release.py install
+        id: stable_roc
+        uses: lukewilliamboswell/roc-automation/actions/setup-roc-nightly@c554614bc0fe370558c10845ba94e9ef355fe11e
+        with:
+          nightly-tag: ${{ fromJSON(steps.select.outputs.compiler).tag }}
 
       - name: Check and test both packages with stable Roc
         env:
-          STABLE_TAG: ${{ fromJSON(steps.select.outputs.compiler).tag }}
+          ROC_RELEASE: ${{ steps.select.outputs.compiler }}
+          INSTALLED_TAG: ${{ steps.stable_roc.outputs.tag }}
+          INSTALLED_SHA256: ${{ steps.stable_roc.outputs.sha256 }}
+          INSTALLED_ROC: ${{ steps.stable_roc.outputs.roc }}
         run: |
-          test "$(roc version)" = "Roc compiler version $STABLE_TAG"
+          python3 scripts/setup_roc_release.py verify
           python3 scripts/admit_release_sources.py seed --source font
           roc check package/main.roc
           roc test package/main.roc --opt=dev
@@ -252,21 +261,24 @@ jobs:
       - name: Test the examples archive, unchanged, against the bundles
         run: blueprint run test-bundle
 
-      - name: Require successful stable package checks
-        env:
-          STABLE_RESULT: ${{ needs.stable.result }}
-        run: test "$STABLE_RESULT" = success
+      - name: Require successful stable package checks and the selected tag
+        if: needs.stable.result != 'success' || needs.stable.outputs.compiler == '' || !fromJSON(needs.stable.outputs.compiler).tag
+        run: exit 1
 
       - name: Install the same stable compiler as the package checks
-        env:
-          ROC_RELEASE: ${{ needs.stable.outputs.compiler }}
-        run: python3 scripts/setup_roc_release.py install
+        id: stable_roc
+        uses: lukewilliamboswell/roc-automation/actions/setup-roc-nightly@c554614bc0fe370558c10845ba94e9ef355fe11e
+        with:
+          nightly-tag: ${{ fromJSON(needs.stable.outputs.compiler).tag }}
 
       - name: Check and test the published modules in both bundles with stable Roc
         env:
-          STABLE_TAG: ${{ fromJSON(needs.stable.outputs.compiler).tag }}
+          ROC_RELEASE: ${{ needs.stable.outputs.compiler }}
+          INSTALLED_TAG: ${{ steps.stable_roc.outputs.tag }}
+          INSTALLED_SHA256: ${{ steps.stable_roc.outputs.sha256 }}
+          INSTALLED_ROC: ${{ steps.stable_roc.outputs.roc }}
         run: |
-          test "$(roc version)" = "Roc compiler version $STABLE_TAG"
+          python3 scripts/setup_roc_release.py verify
           export XDG_CACHE_HOME
           XDG_CACHE_HOME="$(mktemp -d)"
           python3 scripts/admit_release_sources.py seed --source font
