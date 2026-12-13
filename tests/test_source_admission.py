@@ -106,7 +106,7 @@ class DescriptorTests(unittest.TestCase):
         mkdir.assert_not_called()
 
     def test_inventory_counts_and_sizes(self):
-        for name, count, content in (("font", 43, 7986382),
+        for name, count, content in (("font", 53, 8077753),
                                      ("basic-cli", 217, 89256198), ("legacy-http", 5, 5991)):
             source = admission.SOURCES[name]
             self.assertEqual(len(source.members), count)
@@ -114,7 +114,7 @@ class DescriptorTests(unittest.TestCase):
 
     def test_published_url_and_bare_unbundle_name_bind_to_same_fixed_source(self):
         for name, repository, tag in (
-                ("font", "roc-font", "0.1.2"),
+                ("font", "roc-font", "0.3.0"),
                 ("basic-cli", "basic-cli", "0.28.1"),
                 ("legacy-http", "http", "1.0.0")):
             source = admission.SOURCES[name]
@@ -130,7 +130,7 @@ class DescriptorTests(unittest.TestCase):
         self.assertEqual(len(native), 12)
         self.assertEqual(sum(size for _, size in native), 86234724)
         self.assertEqual(max(size for _, size in native), 17849612)
-        self.assertEqual(admission.SOURCES["font"].tar_size, 8019456)
+        self.assertEqual(admission.SOURCES["font"].tar_size, 8119296)
         self.assertEqual(admission.SOURCES["legacy-http"].tar_size, 10752)
 
     def test_legacy_input_cannot_claim_immutable_authority(self):
@@ -209,7 +209,7 @@ class RawTests(Fixture):
             with self.assertRaises(admission.AdmissionError) as failure:
                 admission.prepare(source, self.root / "raw")
         message = str(failure.exception)
-        self.assertIn("prepare source=font asset=765552269", message)
+        self.assertIn("prepare source=font asset=872344528", message)
         self.assertIn("code=56", message)
         self.assertIn("HTTP 403", message)
         self.assertIn("[REDACTED]", message)
