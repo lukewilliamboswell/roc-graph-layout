@@ -21,6 +21,7 @@ target = Fuzz.target_with({
 		Fuzz.example({ name: "wall beyond both search windows", revision: "1", make: || [0, 32, 32, 24, 1] }),
 		Fuzz.example({ name: "blocked corridor", revision: "1", make: || [0, 32, 32, 16] }),
 		Fuzz.example({ name: "parallel crossings", revision: "1", make: || [1, 1, 0] }),
+		Fuzz.example({ name: "three tracks in an off-center opening", revision: "1", make: || [9, 0, 1, 2] }),
 		Fuzz.example({ name: "parallel overlap", revision: "1", make: || [1, 1, 4] }),
 		Fuzz.example({ name: "coincident ports", revision: "1", make: || [2, 0, 20] }),
 		Fuzz.example({ name: "compact loop", revision: "1", make: || [2, 4, 20] }),
@@ -75,6 +76,9 @@ test = |bytes| {
 	}
 	if (bytes.first() ?? 0) % 16 == 8 {
 		check_branch(a, b, bytes.get(3) ?? 32)
+	}
+	if (bytes.first() ?? 0) % 16 == 9 {
+		check_opening(a, b, bytes.get(3) ?? 0)
 	}
 	Fuzz.keep
 }
@@ -713,6 +717,49 @@ check_parallel = |count, orientation, attachments| {
 				$tracks = $tracks.append(track)
 			}
 			_ => crash "check_parallel expected two turns in ${Str.inspect(points)}"
+		}
+	}
+	{}
+}
+
+## One wall cuts the departure and another cuts the approach. The
+## two inside faces bound every legal two-bend track. Generate enough
+## room for the requested spacing and check the finished routes.
+check_opening : U8, U8, U8 -> {}
+check_opening = |offset, flags, extra| {
+	count = 2 + (flags % 4).to_u64()
+	gap = Route.default_settings.edge_gap
+	padding = 10 + Route.default_settings.obstacle_gap
+	low = 48 + (offset % 50).to_f64()
+	high = low + gap * (count - 1).to_f64() + (extra % 21).to_f64()
+	horizontal = flags // 4 % 2 == 0
+	sign = if (flags // 8 % 2 == 0) 1.F64 else -1.F64
+	point = |u, v| {
+		x = sign * u
+		y = if (flags // 16 % 2 == 0) v else 0 - v
+		if (horizontal) Geom.point(x, y) else Geom.point(y, x)
+	}
+	edge = if (flags // 32 % 2 == 0) { from: 0.U64, to: 1.U64 } else { from: 1, to: 0 }
+	routes = routes_for({
+		..Route.default_input,
+		graph: { nodes: List.repeat({ width: 20, height: 20 }, 4), edges: List.repeat(edge, count) },
+		positions: [point(0, 0), point(200, 100), point(high + padding, 0), point(low - padding, 100)],
+	})
+	if Metrics.crossings(routes) != 0 {
+		crash "tracks cross in an open channel"
+	}
+	var $turns = []
+	for route in routes {
+		match points_of(route) {
+			[_, a, b, _] => {
+				turn = sign * (if (horizontal) a.x else a.y)
+				other = sign * (if (horizontal) b.x else b.y)
+				if turn != other or turn < low or turn > high or $turns.any(|v| (turn - v).abs() < gap) {
+					crash "parallel tracks missed the available opening in ${Str.inspect(routes)}"
+				}
+				$turns = $turns.append(turn)
+			}
+			_ => crash "two bends suffice in this channel"
 		}
 	}
 	{}

@@ -1,3 +1,5 @@
+import EdgeIndex
+import RouteChannel
 import OrthogonalSweep
 import EdgeRoutes
 import Geom
@@ -9,12 +11,15 @@ import RouteSort
 
 ## Internal implementation for the placement-independent orthogonal router.
 RouteInternals :: {}.{
+	Rank : { rank : U64, count : U64 }
+	Fans : { from : Rank, to : Rank }
 	Terminal : { point : Geom.Point, outward : Geom.Point, side : Route.Side }
 	Bounds : { min_x : F64, min_y : F64, max_x : F64, max_y : F64 }
 	Portal : { group : U64, point : Geom.Point, outward : Geom.Point, side : Route.Side, offset : F64, leaving : Bool }
 	View : { from : U64, to : U64, endpoints : Bool, leg : [Whole, Between(Geom.Point, Geom.Point)] }
 	Prior : { segments : RouteIndex.Segments, excluded : U64 }
 	Context : {
+		tracks : List([Track(Geom.Route), SearchPath]),
 		input : Route.Input,
 		settings : Route.Settings,
 		from_terminals : List(Terminal),
@@ -739,80 +744,129 @@ RouteInternals :: {}.{
 		}
 	}
 
-	# Spread the middle segments of a bundle across the free channel.
-	# For a rightward, downward edge the top port must turn last.
-	# Reflecting either axis reverses that order, reflecting both keeps it.
-	parallel_path = |ctx, body, a, b, ap, bp, parallel, gap| {
-		horizontal = a.outward.x != 0
-		dx = bp.x - ap.x
-		dy = bp.y - ap.y
-		along = if horizontal {
-			dx
-		} else {
-			dy
-		}
-		across = if horizontal {
-			dy
-		} else {
-			dx
-		}
-		span = (parallel.count - 1).to_f64() * gap
-		if a.outward.x + b.outward.x != 0 or a.outward.y + b.outward.y != 0 or dx * a.outward.x + dy * a.outward.y <= span or across == 0 or gap == 0 {
-			return []
-		}
+	# Escape coordinates depend on the chosen side, not the offset of
+	# each port along that side. All turns in a bundle share this space.
+	channel_space : Context, { from : U64, to : U64 }, Bool, Geom.Point, Geom.Point -> RouteChannel.Space
+	channel_space = |ctx, edge, horizontal, ap, bp| {
+		from = ctx.input.positions.get(edge.from) ?? crash "missing source position"
+		to = ctx.input.positions.get(edge.to) ?? crash "missing destination position"
 		start = if (horizontal) ap.x else ap.y
 		end = if (horizontal) bp.x else bp.y
-		center = start / 2 + end / 2
-		direction = if (along > 0) 1.F64 else -1.F64
-		# Use a common probe through the centers of the two faces so a
-		# neighbor that blocks one lane shifts the whole bundle together.
-		from = ctx.input.positions.get(body.from) ?? crash "missing source position"
-		to = ctx.input.positions.get(body.to) ?? crash "missing destination position"
-		skip = RouteInternals.skips(ctx, body)
 		first = if (horizontal) from.y else from.x
 		last = if (horizontal) to.y else to.x
+		range = { low: start.min(end), high: start.max(end) }
+		left = if (start < end) first else last
+		right = if (start < end) last else first
 		point = |u, v| if (horizontal) { x: u, y: v } else { x: v, y: u }
-		open = |p, q| (p.x == q.x or p.y == q.y) and !RouteInternals.segment_blocked(ctx, body, p, q, skip)
-		# A bundle that fits through the centers of the faces can
-		# still have one port blocked. Check its actual path too.
-		path = |turn| {
-			x = point(turn, if (horizontal) ap.y else ap.x)
-			y = point(turn, if (horizontal) bp.y else bp.x)
-			if open(ap, x) and open(x, y) and open(y, bp) {
-				[a.point, ap, x, y, bp, b.point]
-			} else []
-		}
-		clear = |mid, radius| {
-			low = mid - radius
-			high = mid + radius
-			# The two outer paths start together and finish together.
-			# Test the union of each pair of collinear legs once, then
-			# the two turns. Include both extremes even for a turn at
-			# the escape, where rounding can put it just outside.
-			open(point(start.min(low), first), point(start.max(high), first))
-				and open(point(end.min(low), last), point(end.max(high), last))
-				and open(point(low, first), point(low, last))
-				and open(point(high, first), point(high, last))
-		}
-		offset = parallel.rank.to_f64() * gap - span / 2
-		shift = if (along > 0) == (across > 0) {
-			0 - offset
-		} else offset
-		# Keep room for the final approach. Try full spacing first,
-		# allowing a turn at the source escape before halving the gap.
-		for scale in [1.F64, 0.5] {
-			radius = span / 2 * scale
-			if clear(center, radius) {
-				return path(center + shift * scale)
-			}
-			inset = (radius + gap * scale).min(F64.abs(along) / 2)
-			for mid in [start + direction * inset, end - direction * inset, start + direction * radius] {
-				if clear(mid, radius) {
-					return path(mid + shift * scale)
+		window = RouteIndex.segment_extent(point(start, first), point(end, last))
+		skip = RouteInternals.skips(ctx, { from: edge.from, to: edge.to, endpoints: True, leg: Whole })
+		var $blocked = []
+		for id in RouteInternals.window_boxes(ctx, window) {
+			if !skip(id) {
+				box = ctx.obstacles.boxes.get(id) ?? crash "missing channel obstacle"
+				x = { low: box.min_x, high: box.max_x }
+				y = { low: box.min_y, high: box.max_y }
+				(along, across) = if (horizontal) (x, y) else (y, x)
+				match RouteChannel.project(range, left, right, along, across) {
+					Free => {}
+					Blocked(interval) => {
+						$blocked = $blocked.append(interval)
+					}
 				}
 			}
 		}
-		path(center + shift)
+		RouteChannel.widest(range, $blocked)
+	}
+
+	# Only facing ports with enough separation for the requested
+	# bundle can share this construction. Keep the general path
+	# search for mandatory stops, group crossings and shared ports.
+	channel_ends = |ctx, i, rank, edge, fan| {
+		input = ctx.input
+		if rank.count < 2 or edge.from == edge.to or fan.from.count > 1 or fan.to.count > 1 or !(ctx.portals.get(i) ?? []).is_empty() or !(ctx.waypoints.get(i) ?? []).is_empty() {
+			return Separate
+		}
+		a = ctx.from_terminals.get(i) ?? crash "missing source"
+		b = ctx.to_terminals.get(i) ?? crash "missing destination"
+		if a.outward.x + b.outward.x != 0 or a.outward.y + b.outward.y != 0 {
+			return Separate
+		}
+		horizontal = a.outward.x != 0
+		ap = RouteInternals.escape_point(a, edge.from, input, ctx.settings.obstacle_gap)
+		bp = RouteInternals.escape_point(b, edge.to, input, ctx.settings.obstacle_gap)
+		along = (bp.x - ap.x) * a.outward.x + (bp.y - ap.y) * a.outward.y
+		if !along.is_finite() or along <= (rank.count - 1).to_f64() * ctx.settings.edge_gap {
+			return Separate
+		}
+		Facing({ horizontal, a, b, ap, bp })
+	}
+
+	# Visit edges by source. Index by destination and axis so each
+	# channel is solved once, including across refinement sweeps.
+	with_channels : Context, List(Rank), List(Fans) -> Context
+	with_channels = |ctx, ranks, fans| {
+		input = ctx.input
+		edges = input.graph.edges
+		gap = ctx.settings.edge_gap
+		if gap == 0 or !ranks.any(|r| r.count > 1) {
+			return ctx
+		}
+		n = input.graph.nodes.len()
+		rows = EdgeIndex.build(n, edges, True)
+		empty = { mid: 0.F64, width: 0.F64 }
+		var $tracks = List.repeat(SearchPath, edges.len())
+		var $last = List.repeat({ source: n, space: empty }, 2 * n)
+		for i in rows.items {
+			rank = ranks.get(i) ?? crash "missing track rank"
+			edge = edges.get(i) ?? crash "missing edge"
+			fan = fans.get(i) ?? crash "missing fan rank"
+			match RouteInternals.channel_ends(ctx, i, rank, edge, fan) {
+				Separate => {}
+				Facing(ends) => {
+					key = 2 * edge.to + (if (ends.horizontal) 0 else 1)
+					prior = $last.get(key) ?? crash "missing channel slot"
+					space = if prior.source == edge.from {
+						prior.space
+					} else {
+						value = RouteInternals.channel_space(ctx, edge, ends.horizontal, ends.ap, ends.bp)
+						$last = $last.set(key, { source: edge.from, space: value }) ?? []
+						value
+					}
+					body = { from: edge.from, to: edge.to, endpoints: True, leg: Whole }
+					track = RouteInternals.parallel_path(ctx, space, body, ends, rank)
+					$tracks = $tracks.set(i, track) ?? []
+				}
+			}
+		}
+		{ ..ctx, tracks: $tracks }
+	}
+
+	# Spread the middle segments of a bundle across the free channel.
+	# For a rightward, downward edge the top port must turn last.
+	# Reflecting either axis reverses that order, reflecting both keeps it.
+	parallel_path = |ctx, space, body, ends, parallel| {
+		{ a, b, ap, bp, horizontal } = ends
+		if space.width <= 0 {
+			return SearchPath
+		}
+		along = if (horizontal) bp.x - ap.x else bp.y - ap.y
+		across = if (horizontal) bp.y - ap.y else bp.x - ap.x
+		if across == 0 {
+			return SearchPath
+		}
+		steps = (parallel.count - 1).to_f64()
+		spacing = ctx.settings.edge_gap.min(space.width / steps)
+		offset = (parallel.rank.to_f64() - steps / 2) * spacing
+		turn = if (along > 0) == (across > 0) {
+			space.mid - offset
+		} else space.mid + offset
+		x = if (horizontal) { ..ap, x: turn } else { ..ap, y: turn }
+		y = if (horizontal) { ..bp, x: turn } else { ..bp, y: turn }
+		skip = RouteInternals.skips(ctx, body)
+		open = |p, q| !RouteInternals.segment_blocked(ctx, body, p, q, skip)
+		if open(ap, x) and open(x, y) and open(y, bp) {
+			Track(Polyline(RouteInternals.simplify([a.point, ap, x, y, bp, b.point])))
+		} else SearchPath
 	}
 
 	## Try the middle of the channel between facing ports. A single
@@ -1890,7 +1944,7 @@ RouteInternals :: {}.{
 
 	## For every edge end, its place among the ends that share its exact
 	## attachment point, ordered by their opposite endpoints.
-	endpoint_fan_table : Route.Input, { from : List(Terminal), to : List(Terminal) } -> List({ from : { rank : U64, count : U64 }, to : { rank : U64, count : U64 } })
+	endpoint_fan_table : Route.Input, { from : List(Terminal), to : List(Terminal) } -> List(Fans)
 	endpoint_fan_table = |input, selected| {
 		nowhere = { point: { x: 0, y: 0 }, outward: { x: 0, y: 0 }, side: Top }
 		uses = List.repeat(0, input.graph.edges.len() * 2).map_with_index(
@@ -1983,6 +2037,7 @@ RouteInternals :: {}.{
 		{
 			input,
 			settings,
+			tracks: [],
 			from_terminals: selected.from,
 			to_terminals: selected.to,
 			ancestry,
@@ -2551,7 +2606,7 @@ RouteInternals :: {}.{
 	untracked : Geom.Route -> Choice
 	untracked = |route| { route, region: All }
 
-	route_one : Context, U64, { from : U64, to : U64 }, { rank : U64, count : U64 }, { from : { rank : U64, count : U64 }, to : { rank : U64, count : U64 } }, Prior, Bool, [Initial, Refine(Geom.Route)] -> Choice
+	route_one : Context, U64, { from : U64, to : U64 }, Rank, Fans, Prior, Bool, [Initial, Refine(Geom.Route)] -> Choice
 	route_one = |ctx, index, edge, parallel, endpoint_fan, prior, use_guides, previous| {
 		input = ctx.input
 		settings = ctx.settings
@@ -2686,16 +2741,14 @@ RouteInternals :: {}.{
 				RouteInternals.route_one(ctx, index, edge, parallel, endpoint_fan, prior, False, previous)
 			}
 		} else if portals.is_empty() {
+			match ctx.tracks.get(index) {
+				Ok(Track(route)) => return RouteInternals.untracked(route)
+				_ => {}
+			}
 			ap = RouteInternals.escape_point(a, edge.from, input, settings.obstacle_gap)
 			bp = RouteInternals.escape_point(b, edge.to, input, settings.obstacle_gap)
 			af = RouteInternals.fan_point(ap, a, endpoint_fan.from, settings.edge_gap)
 			bf = RouteInternals.fan_point(bp, b, endpoint_fan.to, settings.edge_gap)
-			if parallel.count > 1 and endpoint_fan.from.count == 1 and endpoint_fan.to.count == 1 {
-				track = RouteInternals.parallel_path(ctx, body, a, b, ap, bp, parallel, settings.edge_gap)
-				if !track.is_empty() {
-					return RouteInternals.untracked(Polyline(RouteInternals.simplify(track)))
-				}
-			}
 			# With identical x coordinates both elbow choices only
 			# repeat an endpoint and there is no Z candidate. Compare
 			# bits so either elbow keeps the same sign on zero.
@@ -3120,7 +3173,7 @@ RouteInternals :: {}.{
 	## Visit edges in alternating order and keep only strict improvements.
 	## Revisit crossings, shared legs and group portals when another move
 	## could have changed the choice of path.
-	refine_routes : Context, List({ rank : U64, count : U64 }), List({ from : { rank : U64, count : U64 }, to : { rank : U64, count : U64 } }), List(Geom.Route), RouteIndex.Segments -> { routes : List(Geom.Route), segments : RouteIndex.Segments }
+	refine_routes : Context, List(Rank), List(Fans), List(Geom.Route), RouteIndex.Segments -> { routes : List(Geom.Route), segments : RouteIndex.Segments }
 	refine_routes = |ctx, ranks, fan_table, routes, segments| {
 		edge_count = ctx.input.graph.edges.len()
 		var $routes = routes
@@ -3160,7 +3213,14 @@ RouteInternals :: {}.{
 				)
 				edge = ctx.input.graph.edges.get(edge_index) ?? { from: 0, to: 0 }
 				old = $routes.get(edge_index) ?? Polyline([])
-				affected = !skip and (!(ctx.portals.get(edge_index) ?? []).is_empty() or RouteInternals.has_conflict(old, $segments, edge_index, ctx.settings))
+				# A clear parallel track depends only on ports and obstacles.
+				# Other routes cannot change it. A discarded soft guide can
+				# become usable again, so keep those edges in the sweep.
+				fixed_track = match ctx.tracks.get(edge_index) {
+					Ok(Track(_)) => (ctx.guides.get(edge_index) ?? []).is_empty()
+					_ => False
+				}
+				affected = !fixed_track and !skip and (!(ctx.portals.get(edge_index) ?? []).is_empty() or RouteInternals.has_conflict(old, $segments, edge_index, ctx.settings))
 				if affected {
 					choice = RouteInternals.route_one(ctx, edge_index, edge, ranks.get(edge_index) ?? { rank: 0, count: 1 }, fan_table.get(edge_index) ?? { from: { rank: 0.U64, count: 1.U64 }, to: { rank: 0.U64, count: 1.U64 } }, { segments: $segments, excluded: edge_index }, True, Refine(old))
 					candidate = choice.route
@@ -3718,7 +3778,7 @@ RouteInternals :: {}.{
 	)
 
 	## Routes for every edge in edge order, each avoiding those before it.
-	initial_routes : Context, List({ rank : U64, count : U64 }), List({ from : { rank : U64, count : U64 }, to : { rank : U64, count : U64 } }) -> { blocked : Bool, routes : List(Geom.Route), segments : RouteIndex.Segments }
+	initial_routes : Context, List(Rank), List(Fans) -> { blocked : Bool, routes : List(Geom.Route), segments : RouteIndex.Segments }
 	initial_routes = |ctx, ranks, fan_table| {
 		edge_count = ctx.input.graph.edges.len()
 		var $routes = List.with_capacity(edge_count)
@@ -3766,7 +3826,7 @@ RouteInternals :: {}.{
 	# Flexible ports to the same neighbour follow input order. With fixed
 	# ports, use the actual order at the lower-indexed node instead. Both
 	# directions of a bundle must agree on which end determines that order.
-	track_ranks : Context, List(Route.AttachmentRule) -> List({ rank : U64, count : U64 })
+	track_ranks : Context, List(Route.AttachmentRule) -> List(Rank)
 	track_ranks = |ctx, rules| {
 		edges = ctx.input.graph.edges
 		has_fixed = rules.any(
@@ -3808,17 +3868,18 @@ RouteInternals :: {}.{
 
 	compute : Route.Input, Route.Settings -> Route.Result
 	compute = |original, settings| {
-		primary = RouteInternals.prepare(original, settings)
-		input = primary.input
-		ranks = RouteInternals.track_ranks(primary, original.attachments)
-		fan_table = RouteInternals.endpoint_fan_table(input, { from: primary.from_terminals, to: primary.to_terminals })
+		prepared = RouteInternals.prepare(original, settings)
+		input = prepared.input
+		ranks = RouteInternals.track_ranks(prepared, original.attachments)
+		fan_table = RouteInternals.endpoint_fan_table(input, { from: prepared.from_terminals, to: prepared.to_terminals })
+		primary = RouteInternals.with_channels(prepared, ranks, fan_table)
 		first = RouteInternals.initial_routes(primary, ranks, fan_table)
 		# Overlapping clearance boxes can leave an escape inside a
 		# neighbor. Retry the drawing once so parallel edges still
 		# agree on the usable channel and the lane order.
 		(ctx, initial) = if first.blocked and settings.obstacle_gap > 0 and input.groups.is_empty() and input.shared_ends.is_empty() and input.waypoints.is_empty() {
 			options = { ..settings, obstacle_gap: settings.obstacle_gap / 2 }
-			retry = RouteInternals.context_with_guides(input, options, primary.ancestry, primary.guides)
+			retry = RouteInternals.with_channels(RouteInternals.context_with_guides(input, options, primary.ancestry, primary.guides), ranks, fan_table)
 			(retry, RouteInternals.initial_routes(retry, ranks, fan_table))
 		} else (primary, first)
 		refined = RouteInternals.refine_routes(ctx, ranks, fan_table, initial.routes, initial.segments)
@@ -4015,8 +4076,10 @@ Route :: {}.{
 	## boxes, drawings without groups, shared ends or waypoints get
 	## one more routing attempt at half the requested clearance.
 	##
-	## `edge_gap` sets the spacing for parallel lanes, flexible group ports
-	## and bundles leaving one fixed point. Increase `bend_penalty` to favor
+	## `edge_gap` sets the desired spacing for parallel lanes, flexible
+	## group ports and bundles leaving one fixed point. Between facing
+	## ports, parallel tracks can move together into an opening. A narrow
+	## opening can reduce the spacing. Increase `bend_penalty` to favor
 	## fewer turns or `shared_path_penalty` to discourage shared paths.
 	## Zero disables the corresponding penalty.
 	##
@@ -4661,6 +4724,25 @@ expect {
 			_ => False
 		}
 		Err(_) => False
+	}
+}
+
+## Two walls leave an opening to one side of the midpoint. Three turns
+## fit between their clearance boxes at 48 and 62. Equal turns would
+## merge tracks even if the drawing had no crossings.
+expect {
+	input = {
+		..Route.default_input,
+		graph: { nodes: List.repeat({ width: 20, height: 20 }, 4), edges: List.repeat({ from: 0, to: 1 }, 3) },
+		positions: [Geom.point(0, 0), Geom.point(200, 100), Geom.point(80, 0), Geom.point(30, 100)],
+	}
+	settings = Route.default_settings
+	match Route.layout(input, settings) {
+		Err(_) => False
+		Ok(result) => match result.layout.routes {
+			[Polyline([_, a, _, _]), Polyline([_, b, _, _]), Polyline([_, c, _, _])] => [a.x, b.x, c.x] == [61, 55, 49] and Route.layout(input, { ..settings, max_sweeps: 0 }) == Ok(result)
+			_ => False
+		}
 	}
 }
 

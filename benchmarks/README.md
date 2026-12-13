@@ -201,7 +201,7 @@ of checks on bends, approach lengths and crossings, see the
 
 The targets use the published [roc-star 0.10.0 platform](https://github.com/lukewilliamboswell/roc-star/releases/tag/0.10.0).
 Run `blueprint run star` for a smoke check. Use `blueprint run star -- growth`
-to measure all four suites at their declared sizes. It runs each case
+to measure all benchmark suites at their declared sizes. It runs each case
 three to five times with a 120-second timeout and saves a `bench.json`
 per suite in `.roc-star/growth/`. The command checks the growth limits
 declared by the workloads when instruction counters are available.
@@ -209,6 +209,12 @@ The Benchmarks workflow runs on Mondays at 04:23 UTC and on request
 on the default branch. It uploads the reports alongside the scale
 results. Check the job summary for unjudged limits. Rerun the growth
 command on a host with instruction counters to check those workloads.
+
+Compare `route parallel_tracks` with `route parallel_walls` to measure
+the cost of routing three edges through an opening. Both grow by adding
+independent groups. In `route parallel_bundle` all edges use the same
+two nodes. The channel has room for the requested spacing at every
+declared size. Check this case when changing conflict detection.
 
 For dense routing, compare `route dense` with `route dense guided`.
 Both start from the same node positions. Only the second supplies the

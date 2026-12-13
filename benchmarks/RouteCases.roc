@@ -627,6 +627,27 @@ RouteCases := [].{
 			)
 			return { ..Route.default_input, graph: { nodes, edges }, positions, attachments: ends }
 		}
+		if fixture == "parallel_bundle" or fixture == "parallel_reflected" {
+			# All turns fit at the requested spacing through 300 edges.
+			return {
+				..Route.default_input,
+				graph: { nodes: List.repeat({ width: 20, height: 20 }, 2), edges: List.repeat({ from: 0, to: 1 }, n) },
+				positions: [Geom.point(0, 0), if (fixture == "parallel_reflected") Geom.point(1000, -2000) else Geom.point(2000, 1000)],
+			}
+		}
+		if fixture == "parallel_walls" {
+			# Each group of three must turn between two staggered walls.
+			nodes = List.repeat({ width: 20, height: 20 }, 4 * ((n + 2) // 3))
+			row = [Geom.point(0, 0), Geom.point(200, 100), Geom.point(80, 0), Geom.point(30, 100)]
+			positions = nodes.map_with_index(
+				|_, i| {
+					p = row.get(i % 4) ?? crash "missing wall fixture position"
+					{ ..p, y: p.y + (i // 4).to_f64() * 200 }
+				},
+			)
+			edges = List.repeat({}, n).map_with_index(|_, i| { from: 4 * (i // 3), to: 4 * (i // 3) + 1 })
+			return { ..Route.default_input, graph: { nodes, edges }, positions }
+		}
 		shared = fixture == "shared_port"
 		loops = fixture == "loop_ports"
 		tracks = fixture == "parallel_tracks"

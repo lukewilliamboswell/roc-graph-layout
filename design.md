@@ -283,6 +283,45 @@ of Mermaid syntax and font measurement.
   separation violations and displacement. Crossing counts use chords for
   curves. Compare the same inputs and measurement conventions across runs.
 
+### Choosing and spacing orthogonal routes
+
+A crossing count cannot detect two connectors drawn on top of one
+another. Test path choice, track order and spacing separately. This
+division follows Wybrow, Marriott and Stuckey’s
+[Orthogonal Connector Routing](https://users.monash.edu/~mwybrow/papers/wybrow-gd-2009.pdf).
+Their optimality result concerns a single connector and a cost that
+increases with length and bends. Here the router also considers prior
+edges, soft guides and a bounded search region. A sweep can improve the
+drawing without finding a global minimum.
+
+- **Path choice.** [RouteGrid](package/RouteGrid.roc) searches visible
+  moves on obstacle coordinates. The grid is implicit, but the number
+  of intersections can still be quadratic. Compare search changes
+  against a full search on small inputs. The
+  [one-bend visibility graph](https://ialab.it.monash.edu/~mwybrow/papers/marriott-diagrams-2014.pdf)
+  reduces equivalent paths for the length and bend objective. Moving
+  a path around a box can also change which previous routes it crosses,
+  so equivalence needs a separate check for that cost.
+- **Order.** Once the sides are known, order parallel edges by port
+  position at the same end of the bundle. Reverse the order of turns
+  when reflecting one axis. Test reflected drawings and reversed edges.
+- **Spacing.** Hegemann and Wolff express spacing as inequalities
+  between ordered segments in
+  [A Simple Pipeline for Orthogonal Graph Drawing](https://arxiv.org/pdf/2309.01671#page=8).
+  For equally spaced turns in a single opening of width `w`, the
+  inequalities reduce to `(k - 1) * gap <= w` for `k` tracks.
+  [RouteChannel](package/RouteChannel.roc) projects the clearance boxes
+  onto the turn axis and finds the widest uninterrupted interval. Centering
+  the bundle there maximizes the smaller side margin at the chosen gap.
+
+That spacing calculation assumes approaches through the face centers.
+Check each actual port against the obstacles. Fall back to path search
+when it cannot use its track. An unobstructed track depends only on
+the boxes and ports, so another edge cannot change its selection.
+Keep checking edges with soft guides because a later sweep can recover a
+guide. Check general lane separation separately. It can still move a
+segment after refinement.
+
 ## Determinism and numerics
 
 The same version, input, settings and run arguments must produce identical
@@ -313,7 +352,7 @@ P unordered pairs of nodes that can reach each other.
 | Stress iteration | O(nk) with k pivots, O(n + P) with exact distances |
 | Overlap removal | O((n + C) log n) |
 | Component packing | O(c log c) |
-| Orthogonal routing | Per edge, shortest path over its visibility structure |
+| Orthogonal routing | One interval sweep per directed bundle and axis, plus visibility searches and bounded refinement for other paths |
 
 Target O(n + m) working memory for sparse phases, including O(n) for the
 quadtree. Account separately for intermediate layer points, generated

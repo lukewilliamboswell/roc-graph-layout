@@ -9,6 +9,7 @@ calls, cumulative requested bytes and peak live bytes separately. For
 example, a program that repeatedly copies one large list can have a small
 live set while requesting gigabytes over a run.
 
+The baseline predates the additional force index and channel workloads.
 On Apple Silicon with Roc `nightly-2026-12-13-baadc6a`, roc-star 0.10.0
 and `--opt=speed`, all 2,449 scale cases completed with 7,359 measured samples.
 Repeated samples agreed on results, allocation counters and 1,658 geometry
@@ -1312,6 +1313,32 @@ requested memory from 13.37 to 5.30 MB and peak memory from 319 to 311 kB.
 The control with reversed hints alone took 1.25 and 1.22 ms.
 
 ## Routing quality and cost
+
+Compare `parallel_bundle` with refinement disabled to isolate conflict
+checks. On `6b20abb`, at 30, 60, 120, 240 and 300 edges, the default
+grew as n^1.53. At 300 edges, disabling the shared path penalty left
+24.85 million instructions unchanged. Disabling refinement reduced that
+to 6.46 million. The conflict checks visited the same crowded grid cells
+even when the selected tracks could never change.
+
+The [channel sweep](design.md#choosing-and-spacing-orthogonal-routes)
+and skipping those checks passed the linear limit on all five sizes,
+including the reflected case. At 300 edges the default took 6.20 million
+instructions and 0.41 ms, down from 1.91 ms. Calls rose from 1,366 to
+1,371 and peak space from 334 to 348 KiB. Requested space stayed near
+1.1 MiB. Routes that can change still pay for conflict checks.
+
+At 120 edges, `parallel_walls` took 2.40 million instructions and 157 µs,
+down from 61.56 million and 3.13 ms. Allocation calls fell from 36,700 to
+1,290, requested space from 9.2 MiB to 477 KiB and peak from 164 to
+157 KiB. The open control took 143 µs, down from 192 µs. Calls rose
+from 1,081 to 1,125. Each bundle queries its obstacle window once per
+direction and axis. Overlapping windows can still revisit many boxes.
+
+In 4,096 native v1 drawings the interval sweep preserved 459 crossings,
+31 shared tracks and 54,853 bends. Approaches of at most 12 units rose
+from 3,315 to 3,324. A wider separation between tracks can leave less
+room for the last turn. Compare seeds 131, 191 and 329.
 
 Use the [playground replay test](playground/README.md#check-seed-replay)
 to compare the same 512 graphs across builds. The v1 generator fixes

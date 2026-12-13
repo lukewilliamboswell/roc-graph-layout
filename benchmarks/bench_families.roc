@@ -549,6 +549,10 @@ target = Star.suite([
 	shared_port("shared port without penalty", { ..Route.default_settings, shared_path_penalty: 0 }),
 	shared_port("shared port without gap", { ..Route.default_settings, edge_gap: 0 }),
 	route("parallel_tracks", [30, 60, 120]),
+	route("parallel_walls", [30, 60, 120, 240, 300]),
+	route("parallel_bundle", [30, 60, 120, 240, 300]),
+	route("parallel_reflected", [30, 60, 120, 240, 300]),
+	route_with("parallel bundle without refinement", "parallel_bundle", [30, 60, 120, 240, 300], { ..Route.default_settings, max_sweeps: 0 }),
 	route("loop_ports", [30, 60, 120]),
 	route("loop_blocked", [125, 250, 500, 1000]),
 	route("loop_clear", [125, 250, 500, 1000]),
@@ -978,11 +982,14 @@ route_validation = |kind| Bench.workload({
 	},
 })
 
-route = |fixture, cases| Bench.workload({
-	name: "route ${fixture}",
+route = |fixture, cases| route_with(fixture, fixture, cases, Route.default_settings)
+
+route_with : Str, Str, List(U64), Route.Settings -> Target
+route_with = |name, fixture, cases, settings| Bench.workload({
+	name: "route ${name}",
 	cases,
 	setup: |n| RouteCases.make(fixture, n),
-	run: |input| routed_count(input, Route.default_settings),
+	run: |input| routed_count(input, settings),
 	max_growth: Linear,
 })
 
