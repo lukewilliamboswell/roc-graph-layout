@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Roc graph layout · Playground</title>
+<style>/*STYLE*/</style></head>
+<body>
+<header><div class="logo"><svg viewBox="0 0 38 32" width="38" aria-hidden="true"><path d="M6 6H31L6 26H31" fill="none" stroke="currentColor" stroke-width="2.5"/><g fill="currentColor"><circle cx="6" cy="6" r="5"/><circle cx="31" cy="6" r="5"/><circle cx="6" cy="26" r="5"/><circle cx="31" cy="26" r="5"/></g></svg> Roc graph layout</div>
+<strong>Playground</strong><div class="spacer"></div><a href="https://lukewilliamboswell.github.io/roc-graph-layout/">Guide ↗</a>
+<a href="https://lukewilliamboswell.github.io/roc-graph-layout/docs/">API ↗</a></header>
+<div class="app">
+<nav><a id="labLink" href="#routing/v1/1" data-key="routing"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="1" y="1" width="5" height="5" rx="1"/><rect x="10" y="1" width="5" height="5" rx="1"/><rect x="1" y="10" width="5" height="5" rx="1"/><rect x="10" y="10" width="5" height="5" rx="1"/></svg>Routing stress test</a><h2>Examples</h2><div id="examples"></div>
+<div id="more"><h2>More to explore</h2><div id="gallery"></div>
+<a href="https://github.com/lukewilliamboswell/roc-graph-layout/tree/roc-star-migration/examples/node_editor">Run the node editor ↗</a></div></nav>
+<section id="lab" aria-label="Routing stress test" hidden>
+<small>Routing lab · Generator v1</small>
+<h1>Routing stress test</h1>
+<p>Open a graph to inspect its routes. Flag examples and copy the seeds to share them.</p>
+<div class="tools">
+<form id="seedForm"><label for="firstSeed">Start at seed</label><input type="number" inputmode="numeric" min="0" max="4294967295" required id="firstSeed" value="1"><button>Go</button></form>
+<select id="filter" aria-label="Show graphs"><option value="all">All graphs</option><option value="flag">Flagged</option><option value="risk">Worth a look</option><option value="cross">Crossings</option><option value="shared">Shared tracks</option><option value="tight">Short approaches</option><option value="Layered">Layered flow</option><option value="Compound">Nested groups</option></select>
+<span class="spacer"></span>
+<button id="density" aria-pressed="false">Larger graphs</button>
+<button id="copyFlags" disabled>Copy flags (0)</button>
+<button id="shuffle">Random batch</button>
+<button class="primary" id="nextBatch">Next 256 →</button>
+<div class="meter"><i id="progress"></i></div>
+</div>
+<div class="labSummary"><span id="done"></span><span id="found"></span></div>
+<div id="tiles"></div>
+<div id="noMatch" hidden></div>
+<div class="end"><button id="append">Load 256 more</button></div>
+</section>
+<main>
+<div id="caseBar" hidden><a id="returnLab">← All graphs</a><button id="pinCase">Flag</button><button id="copyCase">Copy seed</button><button id="copyLink">Copy link</button><a id="prevCase" aria-label="Previous seed">←</a><a id="nextCase" aria-label="Next seed">→</a></div>
+<div class="title"><div><small id="category"></small><h1 id="title"></h1></div><button id="save" disabled>↓ Save SVG</button></div>
+<p id="intro"></p>
+<article>
+<div class="bar"><b id="kind">Starting Roc…</b><span id="count"></span><div class="spacer"></div><button id="minus" aria-label="Zoom out">−</button><button id="fit">Fit</button><button id="plus" aria-label="Zoom in">+</button></div>
+<div id="canvas"></div>
+<div class="bar stats" aria-live="polite" id="stats"></div><div id="approach" aria-live="polite"></div></article>
+<div id="inspect">Choose a node to trace its connections.</div>
+<p id="error" role="alert"></p>
+<details id="geometry"><summary>Inspect geometry</summary><pre id="output"></pre></details>
+<footer><span>Roc 0.1.0 · roc-signals 0.10.1</span><a id="source">View Roc example ↗</a></footer>
+</main>
+<aside><div class="bar"><b>Layout</b><div class="spacer"></div><button id="reset">Reset</button></div>
+<select id="mode" aria-label="Layout"></select>
+<div id="controls"></div>
+<details id="edit"><summary>Edit graph</summary><label>Graph data · JSON<textarea id="draft" spellcheck="false" rows="14"></textarea></label><button id="apply">Apply changes</button><p id="problem" role="alert"></p></details>
+</aside></div>
+<div id="toast" role="status"></div>
+<noscript>This interactive preview requires JavaScript.</noscript>
+<!--MOUNT-->
+<script type="module">
+import { mountRocEngineApp } from "./runtime.mjs";
+/*APP*/
+</script>
+</body></html>

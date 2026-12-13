@@ -44,6 +44,10 @@ the repository root to regenerate this drawing. See the
 [complete example](examples/build_pipeline/main.roc) or
 [browse the gallery](examples/README.md).
 
+[Build the playground](playground/README.md) to edit nine examples and
+review hundreds of generated routes. Each graph has a seed you can share
+to reproduce the layout.
+
 ## Development
 
 Run `blueprint run check` before submitting changes.

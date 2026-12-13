@@ -83,8 +83,8 @@ def main():
     page = replace(page, "/*STYLE*/", read("ui.css") + "\n" + read("stress.css"))
     scripts = "\n".join(read(path) for path in ("stress.js", "ui.js", "boot.js"))
     page = replace(page, "/*APP*/", scripts)
-    page = replace(page, "/*PRESETS*/", javascript(json.loads(read("presets.json"))))
-    page = replace(page, "/*GALLERY*/", javascript(gallery()))
+    page = replace(page, "__PRESETS__", javascript(json.loads(read("presets.json"))))
+    page = replace(page, "__GALLERY__", javascript(gallery()))
 
     site = ROOT / "site/playground"
     relative = assets.relative_to(BUILD)

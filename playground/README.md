@@ -5,6 +5,23 @@ The browser runs [the layout engine](demo/main.roc) against the local package
 through roc-signals 0.10.1. Edit [presets.json](presets.json) to change the
 starting graphs.
 
+## Review routing by seed
+
+Choose **Routing stress test**. Each batch shows 256 graphs. Use **Larger
+graphs** to compare two at a time, or filter for crossings, shared tracks
+or final approaches of 12 units or less. These are prompts for inspection.
+Some graphs need crossings.
+
+Open a card to inspect paths and zoom in. Select **Flag** on any card
+and **Copy flags** to collect its replay code with the others. Flags stay
+in this browser when local storage is available. A code such as
+`#case/v1/23` restores the graph and original settings. If you change
+them, include the edits in your report. Include the commit when comparing
+drawings across versions. Use `#routing/v1/23` to start a batch at seed 23.
+
+For automated checks, run the [native routing tests](../benchmarks/README.md#stress-test-routing).
+Their seeds drive the fuzzer independently of the browser generator.
+
 ## Build the playground
 
 Use Roc 0.1.0 and Python 3.8 or later. From the repository root, run
@@ -23,6 +40,13 @@ Relative URLs keep the app working under the project path.
 
 Rebuild the engine after changing Roc code. For changes to the interface,
 presets or example SVGs, rerun only `python3 pack.py`.
+
+## Check seed replay
+
+With Playwright and Chromium installed, run `node playground/test_routing.mjs`
+from the repository root. The test checks standalone and hosted copies,
+navigation during rendering, flags, seed wraparound, graph replay at
+different window sizes, and all 16 examples.
 
 ## Legacy app
 
