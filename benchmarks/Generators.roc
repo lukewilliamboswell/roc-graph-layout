@@ -1008,6 +1008,9 @@ Generators := [].{
 				"chords" => Line(point(i), point(n + (i * 37) % n))
 				_ => Line(point(i), point(n + i))
 			}
+		} else if name == "diagonal_sparse" {
+			x = i.to_f64() * 4
+			Line(Geom.point(x, 0), Geom.point(x + 2, 2))
 		} else if name == "diagonal_pairs" or name == "diagonal_column" {
 			j = if name == "diagonal_pairs" {
 				i
@@ -1024,6 +1027,23 @@ Generators := [].{
 				Line(Geom.point(left, first), Geom.point(left + 4, 4 - first))
 			} else {
 				Line(Geom.point(first + 0.25, left + 0.25), Geom.point(4.25 - first, left + 4.25))
+			}
+		} else if name.starts_with("diagonal_") {
+			# Each rising line crosses every falling line inside both
+			# segments. The parallel controls have equally wide boxes.
+			j = match name {
+				"diagonal_ordered" => i
+				"diagonal_reversed" => n - 1 - i
+				_ => (i * 37) % n
+			}
+			x = j.to_f64()
+			w = 4 * n.to_f64()
+			if name == "diagonal_collinear" {
+				Line(Geom.point(x, x), Geom.point(x + w, x + w))
+			} else if name == "diagonal_parallel" or j % 2 == 0 {
+				Line(Geom.point(x, 2 * x), Geom.point(x + w, 2 * x + w))
+			} else {
+				Line(Geom.point(x, w), Geom.point(x + w, 0))
 			}
 		} else if name == "fractional_strip" {
 			Line(Geom.point(0, (i + 1).to_f64()), Geom.point(n.to_f64() + 0.5, (n - i).to_f64()))

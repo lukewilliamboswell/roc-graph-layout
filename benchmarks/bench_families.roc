@@ -321,6 +321,12 @@ target = Star.suite([
 	crossing_case("boundary"),
 	crossing_case("diagonal_pairs"),
 	crossing_case("diagonal_column"),
+	crossing_case("diagonal_bundles"),
+	crossing_case("diagonal_ordered"),
+	crossing_case("diagonal_reversed"),
+	crossing_case("diagonal_parallel"),
+	crossing_case("diagonal_collinear"),
+	crossing_case("diagonal_sparse"),
 	crossing_case("fractional_strip"),
 	separation("spread"),
 	separation("pileup"),
@@ -537,7 +543,7 @@ crossing_case = |shape| Bench.workload({
 	max_growth: Linear,
 	cases: if shape == "diameters" or shape == "chords" or shape == "boundary" {
 		[125, 250, 500, 1000, 2000, 4000, 8000]
-	} else if shape.starts_with("orthogonal") {
+	} else if shape.starts_with("orthogonal") or shape.starts_with("diagonal_") {
 		[125, 250, 500, 1000, 2000, 4000, 8000, 16000]
 	} else {
 		small
@@ -609,6 +615,10 @@ expect Metrics.crossings(Generators.routes("chords", 64)) == 1044
 expect Metrics.crossings(Generators.routes("diagonal_pairs", 33)) == 16
 
 expect Metrics.crossings(Generators.routes("diagonal_column", 33)) == 16
+
+expect ["diagonal_bundles", "diagonal_ordered", "diagonal_reversed"].all(|shape| Metrics.crossings(Generators.routes(shape, 33)) == 17 * 16)
+
+expect ["diagonal_parallel", "diagonal_collinear", "diagonal_sparse"].all(|shape| Metrics.crossings(Generators.routes(shape, 33)) == 0)
 
 expect Metrics.crossings(Generators.routes("fractional_strip", 32)) == 496
 
