@@ -1,3 +1,4 @@
+import EdgeIndex
 import Geom
 import Layered
 import Graph
@@ -213,9 +214,10 @@ Compound := [
 	## retain global node and edge order; group geometry uses root preorder.
 	layout : Input, RunArgs -> [Ok(Result), Err(List(Problem))]
 	layout = |input, args| {
-		problems = CompoundInternals.problems(input)
+		walked = CompoundInternals.walk(input)
+		problems = CompoundInternals.problems(input, walked)
 		if problems.is_empty() {
-			Ok(CompoundInternals.place(input, args))
+			Ok(CompoundInternals.place(input, args, walked))
 		} else {
 			Err(problems)
 		}
@@ -229,28 +231,21 @@ CompoundInternals :: {}.{
 	# A group's parent always has a smaller preorder index. Moving the
 	# larger endpoint up until both coincide visits exactly the boundaries
 	# the edge crosses. Validation gives every node one immediate owner.
-	routing_loads : Input -> List(U64)
-	routing_loads = |input| {
+	routing_loads : Input, List(Frame) -> List(U64)
+	routing_loads = |input, frames| {
 		var $owners = List.repeat(0.U64, input.graph.nodes.len())
-		var $parents = []
-		var $stack = [(input.root, 0.U64)]
-		while !$stack.is_empty() {
-			(Group(group), parent) = $stack.last() ?? crash "missing group"
-			$stack = $stack.drop_last(1)
-			index = $parents.len()
-			$parents = $parents.append(parent)
-			for child in group.children.rev() {
+		for index in 0..<frames.len() {
+			Group(group) = (frames.get(index) ?? crash "missing group").value
+			for child in group.children {
 				match child {
 					Node(node) => {
 						$owners = $owners.set(node, index) ?? []
 					}
-					Nested(nested) => {
-						$stack = $stack.append((nested, index))
-					}
+					Nested(_) => {}
 				}
 			}
 		}
-		var $loads = List.repeat(0.U64, $parents.len())
+		var $loads = List.repeat(0.U64, frames.len())
 		for edge in input.graph.edges {
 			var $a = $owners.get(edge.from) ?? crash "missing start"
 			var $b = $owners.get(edge.to) ?? crash "missing end"
@@ -258,7 +253,7 @@ CompoundInternals :: {}.{
 				index = $a.max($b)
 				$loads = $loads.set(index, ($loads.get(index) ?? 0) + 1) ?? []
 				$a = $a.min($b)
-				$b = $parents.get(index) ?? crash "missing parent"
+				$b = (frames.get(index) ?? crash "missing parent").parent
 			}
 		}
 		$loads
@@ -283,28 +278,9 @@ CompoundInternals :: {}.{
 		}
 	}
 
-	reserve_routing : Compound, List(U64), U64, Route.Settings -> { value : Compound, next : U64 }
-	reserve_routing = |group_value, loads, index, settings| {
+	reserve_routing : Compound, U64, U64, Route.Settings -> Compound
+	reserve_routing = |group_value, own_load, max_child_load, settings| {
 		Group(group) = group_value
-		var $children = List.with_capacity(group.children.len())
-		var $next = index + 1
-		var $max_child_load = 0.U64
-		for child in group.children {
-			match child {
-				Node(node) => {
-					$children = $children.append(Node(node))
-				}
-				Nested(nested) => {
-					$max_child_load = $max_child_load.max(loads.get($next) ?? 0)
-					result = CompoundInternals.reserve_routing(nested, loads, $next, settings)
-					$children = $children.append(Nested(result.value))
-					$next = result.next
-				}
-			}
-		}
-		children = $children
-		max_child_load = $max_child_load
-		own_load = loads.get(index) ?? 0
 		corridor : F64
 		corridor = if max_child_load == CompoundInternals.zero_count {
 			0
@@ -317,18 +293,16 @@ CompoundInternals :: {}.{
 		} else {
 			(own_load + 1).to_f64() * settings.edge_gap
 		}
-		value = Group({
+		Group({
 			..group,
-			children,
 			algorithm: CompoundInternals.reserve_algorithm_corridor(group.algorithm, corridor),
 			min_width: group.min_width.max(capacity),
 			min_height: group.min_height.max(capacity),
 		})
-		{ value, next: $next }
 	}
 
-	problems : Input -> List(Problem)
-	problems = |input| {
+	problems : Input, Walk -> List(Problem)
+	problems = |input, walked| {
 		node_count = input.graph.nodes.len()
 		node_problems = input.graph.nodes.map_with_index(
 			|node, i| {
@@ -360,7 +334,6 @@ CompoundInternals :: {}.{
 				List.concat(start, end)
 			},
 		).join()
-		walked = CompoundInternals.check_group(input.root, node_count, input.graph.edges, 0)
 		root_attachment_problems = input.group_attachments.fold_with_index(
 			[],
 			|acc, rule, i| if rule.group == 0 {
@@ -369,7 +342,21 @@ CompoundInternals :: {}.{
 				acc
 			},
 		)
-		infos = CompoundInternals.group_infos(input.root, 0).infos
+		infos = if input.group_attachments.is_empty() and input.attachments.is_empty() {
+			[]
+		} else {
+			walked.groups.map_with_index(
+				|frame, index| {
+					Group(group) = frame.value
+					{
+						index,
+						members: walked.members.sublist({ start: frame.start, len: frame.end - frame.start }),
+						header: group.header != None,
+						top_inset: group.insets.top,
+					}
+				},
+			)
+		}
 		# A stable sort keeps the first occurrence, including for invalid
 		# references. Collect the diagnostics in the original rule order.
 		rule_at = |i| input.group_attachments.get(i) ?? crash "missing attachment"
@@ -482,7 +469,7 @@ CompoundInternals :: {}.{
 	membership_problems = |members, node_count| {
 		var $counts = List.repeat(CompoundInternals.zero_count, node_count)
 		for node in members {
-			# check_group already reports references outside the graph.
+			# walk already reports references outside the graph.
 			if node < node_count {
 				count = $counts.get(node) ?? 0
 				$counts = $counts.set(node, count + 1) ?? []
@@ -498,11 +485,67 @@ CompoundInternals :: {}.{
 		)
 	}
 
-	check_group : Compound, U64, List({ from : U64, to : U64 }), U64 -> { members : List(U64), problems : List(Problem), next : U64 }
-	check_group = |group_value, node_count, edges, group_index| {
-		group = match group_value {
-			Group(spec) => spec
+	# Group and member ranges are contiguous in preorder. Diagnostics
+	# for settings precede the children. Algorithm checks follow them.
+	Frame : { value : Compound, parent : U64, start : U64, end : U64, next : U64 }
+	Walk : { groups : List(Frame), members : List(U64), problems : List(Problem), outgoing : EdgeIndex.Table }
+
+	walk : Input -> Walk
+	walk = |input| {
+		count = input.graph.nodes.len()
+		var $groups = [{ value: input.root, parent: 0.U64, start: 0.U64, end: 0.U64, next: 0.U64 }]
+		var $members = []
+		var $issues = CompoundInternals.group_settings(input.root, 0)
+		var $outgoing = { offsets: [], items: [] }
+		var $scratch = []
+		var $stack = [(0.U64, 0.U64)]
+		while !$stack.is_empty() {
+			(index, i) = $stack.last() ?? crash "group traversal"
+			$stack = $stack.drop_last(1)
+			frame = $groups.get(index) ?? crash "missing group"
+			Group(spec) = frame.value
+			match spec.children.get(i) {
+				Ok(child) => {
+					$stack = $stack.append((index, i + 1))
+					match child {
+						Nested(value) => {
+							child_index = $groups.len()
+							$groups = $groups.append({ value, parent: index, start: $members.len(), end: 0, next: 0 })
+							$issues = $issues.concat(CompoundInternals.group_settings(value, child_index))
+							$stack = $stack.append((child_index, 0))
+						}
+						Node(node) => {
+							$members = $members.append(node)
+							if node >= count {
+								$issues = $issues.append(MissingGroupNode(index, node))
+							}
+						}
+					}
+				}
+				Err(_) => {
+					# Each cursor points at a group we already entered.
+					next = $groups.len()
+					$groups = $groups.set(index, { ..frame, end: $members.len(), next }) ?? []
+					match spec.algorithm {
+						Rows(_) | Columns(_) => {}
+						_ => {
+							if $outgoing.offsets.is_empty() and index != 0 {
+								$outgoing = EdgeIndex.build(count, input.graph.edges, True)
+							}
+							local = CompoundInternals.project_children(index, $groups, $members, input.graph, $outgoing, $scratch)
+							$issues = $issues.concat(CompoundInternals.algorithm_problems(frame.value, count, input.graph.edges, index, next, local))
+							$scratch = local.owners.by_node
+						}
+					}
+				}
+			}
 		}
+		{ groups: $groups, members: $members, problems: $issues, outgoing: $outgoing }
+	}
+
+	group_settings : Compound, U64 -> List(Problem)
+	group_settings = |group_value, group_index| {
+		Group(group) = group_value
 		inset_problem = |amount, side| if F64.is_finite(amount) and amount >= 0 {
 			[]
 		} else {
@@ -513,7 +556,7 @@ CompoundInternals :: {}.{
 			Reserve({ height }) if F64.is_finite(height) and height >= 0 => []
 			Reserve(_) => [InvalidHeaderHeight(group_index)]
 		}
-		settings = [
+		[
 			inset_problem(group.insets.top, Top),
 			inset_problem(group.insets.right, Right),
 			inset_problem(group.insets.bottom, Bottom),
@@ -538,151 +581,89 @@ CompoundInternals :: {}.{
 				[InvalidGap(group_index)]
 			},
 		].join()
-		initial = { members: [], problems: settings, next: group_index + 1 }
-		children_checked = group.children.fold(
-			initial,
-			|state, child|
-				match child {
-					Node(node) => {
-						missing = if node < node_count {
-							[]
-						} else {
-							[MissingGroupNode(group_index, node)]
-						}
-						{ members: state.members.append(node), problems: List.concat(state.problems, missing), next: state.next }
-					}
-					Nested(nested) => {
-						checked = CompoundInternals.check_group(nested, node_count, edges, state.next)
-						{ members: List.concat(state.members, checked.members), problems: List.concat(state.problems, checked.problems), next: checked.next }
-					}
-				},
-		)
-		# Rows and columns have only a gap, checked above. They do not
-		# consume edges or need a trial layout to validate their settings.
-		match group.algorithm {
-			Rows(_) | Columns(_) => children_checked
-			_ => {
-				pins = match group.algorithm {
-					GraphForce(payload) => payload.pins
-					GraphStress(payload) => payload.pins
-					ConstrainedStress(payload) => payload.pins
-					_ => []
-				}
-				constraints = match group.algorithm {
-					ConstrainedStress(payload) => payload.constraints
-					_ => []
-				}
-				owners = CompoundInternals.index_children(group.children.map(|child| CompoundInternals.members_of(child)), node_count, group.children)
-				pin_problems = pins.map_with_index(
-					|pin, i|
-						if pin.node >= node_count or CompoundInternals.child_of(owners, pin.node) == None {
-							[MissingPin(group_index, i)]
-						} else if !F64.is_finite(pin.x) or !F64.is_finite(pin.y) {
-							[InvalidPin(group_index, i)]
-						} else {
-							[]
-						},
-				).join()
-				constraint_problems = constraints.map_with_index(
-					|constraint, i| {
-						CompoundInternals.constraint_nodes(constraint).map(
-							|node| if node < node_count and CompoundInternals.child_of(owners, node) != None {
-								[]
-							} else {
-								[MissingConstraintNode(group_index, i, node)]
-							},
-						).join()
-					},
-				).join()
-				indexed_local_edges = edges.fold_with_index(
-					[],
-					|found, edge, edge_index| match (CompoundInternals.child_of(owners, edge.from), CompoundInternals.child_of(owners, edge.to)) {
-						(Some(from), Some(to)) if from != to => found.append({ edge: edge_index, from, to })
-						_ => found
-					},
-				)
-				local_edges = indexed_local_edges.map(|edge| { from: edge.from, to: edge.to })
-				layer_rules = match group.algorithm {
-					LayeredSweep(payload) => { same_layers: payload.same_layers, sibling_order: payload.sibling_order, non_ranking_edges: payload.non_ranking_edges, edge_weights: payload.edge_weights, min_spans: payload.min_spans }
-					LayeredExact(payload) => { same_layers: payload.same_layers, sibling_order: payload.sibling_order, non_ranking_edges: payload.non_ranking_edges, edge_weights: payload.edge_weights, min_spans: payload.min_spans }
-					_ => { same_layers: [], sibling_order: [], non_ranking_edges: [], edge_weights: [], min_spans: [] }
-				}
-				target_rule_problems = layer_rules.same_layers.map_with_index(
-					|rule, i| CompoundInternals.target_pair_problems(owners, group_index, children_checked.next, i, rule.first, rule.second),
-				).join().concat(
-					layer_rules.sibling_order.map_with_index(
-						|rule, i| CompoundInternals.target_pair_problems(owners, group_index, children_checked.next, i, rule.before, rule.after),
-					).join(),
-				)
-				non_ranking_problems = layer_rules.non_ranking_edges.map_with_index(
-					|edge, i| if edge >= edges.len() {
-						[MissingNonRankingEdge(group_index, i, edge)]
-					} else if !indexed_local_edges.any(|local| local.edge == edge) {
-						[NonRankingEdgeNotBetweenSiblings(group_index, i, edge)]
-					} else {
-						[]
-					},
-				).join()
-				tree_problem = match group.algorithm {
-					TreeTidy(_) | TreeRadial(_) if CompoundInternals.tree_order(group.children.len(), local_edges) == None => [InvalidTreeTopology(group_index)]
-					_ => []
-				}
-				local_constraints = constraints.keep_oks(|constraint| CompoundInternals.local_constraint(constraint, owners))
-				projected = CompoundInternals.project_layer_rules(owners, group_index, indexed_local_edges, edges.len(), layer_rules, [])
-				algorithm_check = CompoundInternals.algorithm_positions(group.algorithm, List.repeat({ width: 0, height: 0 }, group.children.len()), local_edges, [], [], local_constraints, projected, 0)
-				algorithm_problem = if algorithm_check.valid {
-					[]
+	}
+
+	algorithm_problems : Compound, U64, List({ from : U64, to : U64 }), U64, U64, Projection -> List(Problem)
+	algorithm_problems = |group_value, node_count, edges, group_index, group_end, projection| {
+		Group(group) = group_value
+		{ owners, indexed_local_edges } = projection
+		pins = match group.algorithm {
+			GraphForce(payload) => payload.pins
+			GraphStress(payload) => payload.pins
+			ConstrainedStress(payload) => payload.pins
+			_ => []
+		}
+		constraints = match group.algorithm {
+			ConstrainedStress(payload) => payload.constraints
+			_ => []
+		}
+		pin_problems = pins.map_with_index(
+			|pin, i|
+				if pin.node >= node_count or CompoundInternals.child_of(owners, pin.node) == None {
+					[MissingPin(group_index, i)]
+				} else if !F64.is_finite(pin.x) or !F64.is_finite(pin.y) {
+					[InvalidPin(group_index, i)]
 				} else {
-					[InvalidGroupAlgorithm(group_index)]
-				}
-				{ members: children_checked.members, problems: [children_checked.problems, pin_problems, constraint_problems, target_rule_problems, non_ranking_problems, tree_problem, algorithm_problem].join(), next: children_checked.next }
-			}
-		}
-	}
-
-	group_infos = |group_value, group_index| {
-		group = match group_value {
-			Group(spec) => spec
-		}
-		children = group.children.fold(
-			{ infos: [], next: group_index + 1 },
-			|state, child| match child {
-				Node(_) => state
-				Nested(nested) => {
-					nested_infos = CompoundInternals.group_infos(nested, state.next)
-					{ infos: state.infos.concat(nested_infos.infos), next: nested_infos.next }
-				}
+					[]
+				},
+		).join()
+		constraint_problems = constraints.map_with_index(
+			|constraint, i| {
+				CompoundInternals.constraint_nodes(constraint).map(
+					|node| if node < node_count and CompoundInternals.child_of(owners, node) != None {
+						[]
+					} else {
+						[MissingConstraintNode(group_index, i, node)]
+					},
+				).join()
 			},
+		).join()
+		local_edges = indexed_local_edges.map(|edge| { from: edge.from, to: edge.to })
+		layer_rules = match group.algorithm {
+			LayeredSweep(payload) => { same_layers: payload.same_layers, sibling_order: payload.sibling_order, non_ranking_edges: payload.non_ranking_edges, edge_weights: payload.edge_weights, min_spans: payload.min_spans }
+			LayeredExact(payload) => { same_layers: payload.same_layers, sibling_order: payload.sibling_order, non_ranking_edges: payload.non_ranking_edges, edge_weights: payload.edge_weights, min_spans: payload.min_spans }
+			_ => { same_layers: [], sibling_order: [], non_ranking_edges: [], edge_weights: [], min_spans: [] }
+		}
+		target_rule_problems = layer_rules.same_layers.map_with_index(
+			|rule, i| CompoundInternals.target_pair_problems(owners, group_index, group_end, i, rule.first, rule.second),
+		).join().concat(
+			layer_rules.sibling_order.map_with_index(
+				|rule, i| CompoundInternals.target_pair_problems(owners, group_index, group_end, i, rule.before, rule.after),
+			).join(),
 		)
-		info = {
-			index: group_index,
-			members: CompoundInternals.members_of(Nested(group_value)),
-			header: match group.header {
-				None => False
-				Reserve(_) => True
+		non_ranking_problems = layer_rules.non_ranking_edges.map_with_index(
+			|edge, i| if edge >= edges.len() {
+				[MissingNonRankingEdge(group_index, i, edge)]
+			} else if !indexed_local_edges.any(|local| local.edge == edge) {
+				[NonRankingEdgeNotBetweenSiblings(group_index, i, edge)]
+			} else {
+				[]
 			},
-			top_inset: group.insets.top,
+		).join()
+		tree_problem = match group.algorithm {
+			TreeTidy(_) | TreeRadial(_) if CompoundInternals.tree_order(group.children.len(), local_edges) == None => [InvalidTreeTopology(group_index)]
+			_ => []
 		}
-		{ infos: [info].concat(children.infos), next: children.next }
+		local_constraints = constraints.keep_oks(|constraint| CompoundInternals.local_constraint(constraint, owners))
+		projected = CompoundInternals.project_layer_rules(owners, group_index, indexed_local_edges, edges.len(), layer_rules, [])
+		algorithm_check = CompoundInternals.algorithm_positions(group.algorithm, List.repeat({ width: 0, height: 0 }, group.children.len()), local_edges, [], [], local_constraints, projected, 0)
+		algorithm_problem = if algorithm_check.valid {
+			[]
+		} else {
+			[InvalidGroupAlgorithm(group_index)]
+		}
+		[pin_problems, constraint_problems, target_rule_problems, non_ranking_problems, tree_problem, algorithm_problem].join()
 	}
 
-	place : Input, RunArgs -> Result
-	place = |input, args| {
-		prepared_root = match input.routing {
-			Straight => input.root
-			Orthogonal(_) if input.graph.edges.is_empty() => input.root
-			Orthogonal(settings) => CompoundInternals.reserve_routing(input.root, CompoundInternals.routing_loads(input), 0, settings).value
+	place : Input, RunArgs, Walk -> Result
+	place = |input, args, walked| {
+		loads = match input.routing {
+			Orthogonal(_) if !input.graph.edges.is_empty() => CompoundInternals.routing_loads(input, walked.groups)
+			_ => []
 		}
-		placed = CompoundInternals.place_group(prepared_root, input.graph.nodes, input.graph.edges, input.edge_labels, args.hints, args.seed, 0)
-		root_spec = match prepared_root {
-			Group(spec) => spec
-		}
-		# Validation proves that each source index occurs exactly once.
-		var $by_node = List.repeat({ x: 0, y: 0 }, input.graph.nodes.len())
-		for item in placed.nodes {
-			$by_node = $by_node.set(item.node, { x: Geom.saturate(item.x), y: Geom.saturate(item.y) }) ?? []
-		}
-		positions = $by_node
+		placed = CompoundInternals.place_groups(input, args, walked, loads)
+		Group(root_spec) = input.root
+		positions = placed.positions
 		straight = || CompoundRouting.straight_routes(input.graph.edges, input.graph.nodes, positions, input.attachments)
 		routed = match input.routing {
 			Orthogonal(settings) if !input.graph.edges.is_empty() => {
@@ -811,45 +792,19 @@ CompoundInternals :: {}.{
 		$best
 	}
 
-	place_group : Compound,
-	List({ width : F64, height : F64 }),
-	List({ from : U64, to : U64 }),
-	List(Route.EdgeLabel),
-	List({ x : F64, y : F64 }),
-	U32,
-	U64 -> {
-		nodes : List({ node : U64, x : F64, y : F64 }),
-		groups : List(Compound.GroupGeometry),
-		rect : { x : F64, y : F64, width : F64, height : F64 },
-		next : U64,
-	}
-	place_group = |group_value, sizes, edges, labels, hints, seed, group_index| {
-		group = match group_value {
-			Group(spec) => spec
-		}
-		built = group.children.fold(
-			{ items: [], next: group_index + 1 },
-			|state, child|
-				match child {
-					Node(node) => {
-						size = sizes.get(node) ?? { width: 0, height: 0 }
-						item = { nodes: [{ node, x: size.width / 2, y: size.height / 2 }], groups: [], members: [node], width: size.width, height: size.height }
-						{ items: state.items.append(item), next: state.next }
-					}
-					Nested(nested) => {
-						child_placed = CompoundInternals.place_group(nested, sizes, edges, labels, hints, seed, state.next)
-						item = { nodes: child_placed.nodes, groups: child_placed.groups, members: child_placed.nodes.map(|p| p.node), width: child_placed.rect.width, height: child_placed.rect.height }
-						{ items: state.items.append(item), next: child_placed.next }
-					}
-				},
-		)
-		items = built.items
-		proxy_nodes = items.map(|item| { width: item.width, height: item.height })
-		proxy_positions = match group.algorithm {
+	proxy_positions_for = |group_value, proxy_nodes, input, args, group_index, projection| {
+		Group(group) = group_value
+		sizes = input.graph.nodes
+		edges = input.graph.edges
+		labels = input.edge_labels
+		hints = args.hints
+		seed = args.seed
+		match group.algorithm {
 			Rows(payload) => CompoundInternals.linear_positions(proxy_nodes, payload.gap, False)
 			Columns(payload) => CompoundInternals.linear_positions(proxy_nodes, payload.gap, True)
 			_ => {
-				local_hints = items.map(|item| CompoundInternals.member_hint(item.members, hints))
+				{ owners, indexed_local_edges } = projection
+				local_hints = owners.partitions.map(|members| CompoundInternals.member_hint(members, hints))
 				pins = match group.algorithm {
 					GraphForce(payload) => payload.pins
 					GraphStress(payload) => payload.pins
@@ -860,7 +815,6 @@ CompoundInternals :: {}.{
 					ConstrainedStress(payload) => payload.constraints
 					_ => []
 				}
-				owners = CompoundInternals.index_children(items.map(|item| item.members), sizes.len(), group.children)
 				local_pins = pins.keep_oks(
 					|pin| match CompoundInternals.child_of(owners, pin.node) {
 						Some(node) => Ok({ node, x: pin.x, y: pin.y })
@@ -873,13 +827,6 @@ CompoundInternals :: {}.{
 					LayeredExact(payload) => { same_layers: payload.same_layers, sibling_order: payload.sibling_order, non_ranking_edges: payload.non_ranking_edges, edge_weights: payload.edge_weights, min_spans: payload.min_spans }
 					_ => { same_layers: [], sibling_order: [], non_ranking_edges: [], edge_weights: [], min_spans: [] }
 				}
-				indexed_local_edges = edges.fold_with_index(
-					[],
-					|found, edge, edge_index| match (CompoundInternals.child_of(owners, edge.from), CompoundInternals.child_of(owners, edge.to)) {
-						(Some(from), Some(to)) if from != to => found.append({ edge: edge_index, from, to })
-						_ => found
-					},
-				)
 				local_edges = indexed_local_edges.map(|edge| { from: edge.from, to: edge.to })
 				projected = CompoundInternals.project_layer_rules(owners, group_index, indexed_local_edges, edges.len(), layer_rules, labels)
 				usable_hints = if hints.len() == sizes.len() and local_hints.all(|p| F64.is_finite(p.x) and F64.is_finite(p.y)) {
@@ -890,25 +837,12 @@ CompoundInternals :: {}.{
 				CompoundInternals.algorithm_positions(group.algorithm, proxy_nodes, local_edges, usable_hints, local_pins, local_constraints, projected, seed).positions
 			}
 		}
-		laid = items.map_with_index(
-			|item, i| {
-				position = proxy_positions.get(i) ?? { x: item.width / 2, y: item.height / 2 }
-				header_height = match group.header {
-					None => 0
-					Reserve(payload) => payload.height
-				}
-				dx = position.x - item.width / 2 + group.insets.left
-				dy = position.y - item.height / 2 + group.insets.top + header_height
-				{
-					nodes: item.nodes.map(|p| { node: p.node, x: p.x + dx, y: p.y + dy }),
-					groups: item.groups.map(|geometry| CompoundInternals.move_group_geometry(geometry, { x: dx, y: dy })),
-				}
-			},
-		)
-		laid_nodes = laid.map(|item| item.nodes).join()
-		laid_groups = laid.map(|item| item.groups).join()
-		content_width = items.map_with_index(|item, i| (proxy_positions.get(i) ?? { x: 0, y: 0 }).x + item.width / 2).fold(0, |a, b| a.max(b))
-		content_height = items.map_with_index(|item, i| (proxy_positions.get(i) ?? { x: 0, y: 0 }).y + item.height / 2).fold(0, |a, b| a.max(b))
+	}
+
+	local_geometry = |group_value, proxy_nodes, proxy_positions| {
+		Group(group) = group_value
+		content_width = proxy_nodes.map_with_index(|item, i| (proxy_positions.get(i) ?? { x: 0, y: 0 }).x + item.width / 2).fold(0, |a, b| a.max(b))
+		content_height = proxy_nodes.map_with_index(|item, i| (proxy_positions.get(i) ?? { x: 0, y: 0 }).y + item.height / 2).fold(0, |a, b| a.max(b))
 		header_height = match group.header {
 			None => 0
 			Reserve(payload) => payload.height
@@ -919,8 +853,6 @@ CompoundInternals :: {}.{
 		height = Geom.saturate(natural_height.max(group.min_height))
 		center_dx = (width - natural_width).max(0) / 2
 		center_dy = (height - natural_height).max(0) / 2
-		centered_nodes = laid_nodes.map(|p| { node: p.node, x: Geom.saturate(p.x + center_dx), y: Geom.saturate(p.y + center_dy) })
-		centered_children = laid_groups.map(|geometry| CompoundInternals.move_group_geometry(geometry, { x: center_dx, y: center_dy }))
 		root_rect = { x: 0, y: 0, width, height }
 		content = { x: group.insets.left, y: group.insets.top + header_height, width: Geom.saturate(width - group.insets.left - group.insets.right), height: Geom.saturate(height - group.insets.top - header_height - group.insets.bottom) }
 		header = match group.header {
@@ -928,7 +860,204 @@ CompoundInternals :: {}.{
 			Reserve(_) => Some({ x: 0, y: 0, width, height: header_height })
 		}
 		root_geometry = { rect: root_rect, content, header }
-		{ nodes: centered_nodes, groups: List.concat([root_geometry], centered_children), rect: root_rect, next: built.next }
+		{ geometry: root_geometry, center: { x: center_dx, y: center_dy }, header_height }
+	}
+
+	# Each child moves first into its parent's content, then by the
+	# centering adjustment. Preserve that rounding order on both axes.
+	Shift : { amount : F64, total : F64, unit : U64, repeats : U64, after : U64 }
+
+	# Spacing of the largest power-of-two grid containing this offset,
+	# expressed as an exponent. Zero lies on every grid.
+	unit_of : F64 -> U64
+	unit_of = |value| {
+		bits = value.to_bits()
+		if bits == 0 {
+			U64.highest
+		} else if value > 0 and F64.is_finite(value) {
+			bits.shr_zf_wrap(52).max(1) + bits.count_trailing_zero_bits().to_u64().min(52)
+		} else {
+			0
+		}
+	}
+
+	append_shift : List(Shift), U64, F64 -> List(Shift)
+	append_shift = |steps, parent, amount| {
+		prev = steps.get(parent) ?? crash "missing ancestor offset"
+		if amount.to_bits() == 0 and prev.amount > 0 {
+			return steps.append(prev)
+		}
+		total = prev.total + amount
+		common = prev.unit.min(CompoundInternals.unit_of(amount))
+		unit = if (total.to_bits().shr_zf_wrap(52) <= common and F64.is_finite(total)) common else 0
+		same = prev.amount == amount and amount > 0
+		steps.append({
+			amount,
+			total,
+			unit,
+			repeats: if (same) prev.repeats + 1 else 1,
+			after: if (same) prev.after else parent,
+		})
+	}
+
+	make_paths = |frames, translations| {
+		identity = { amount: 0.F64, total: 0.F64, unit: U64.highest, repeats: 0.U64, after: 0.U64 }
+		var $x = List.with_capacity(frames.len() * 2).append(identity).append(identity)
+		var $y = List.with_capacity(frames.len() * 2).append(identity).append(identity)
+		for i in 1..<frames.len() {
+			parent = (frames.get(i) ?? crash "missing frame").parent * 2 + 1
+			shift = translations.get(i) ?? crash "missing translation"
+			$x = CompoundInternals.append_shift($x, parent, shift.center.x)
+			$y = CompoundInternals.append_shift($y, parent, shift.center.y)
+			$x = CompoundInternals.append_shift($x, i * 2, shift.delta.x)
+			$y = CompoundInternals.append_shift($y, i * 2, shift.delta.y)
+		}
+		{ x: $x, y: $y }
+	}
+
+	# Equal positive shifts advance by a fixed number of representable
+	# values while the exponent stays constant. On a half-way tie the
+	# first addition rounds to even, so the following strides agree.
+	repeat_shift : F64, F64, U64 -> F64
+	repeat_shift = |start, amount, count| {
+		var $value = start
+		var $left = count
+		while $left > 0 {
+			before = $value
+			$value = Geom.saturate(before + amount)
+			$left = $left - 1
+			if $left == 0 or $value == before {
+				break
+			}
+			bits = $value.to_bits()
+			exp = bits.shr_zf_wrap(52)
+			if before >= 0 and before.to_bits().shr_zf_wrap(52) == exp {
+				next = Geom.saturate($value + amount)
+				if next == $value {
+					break
+				}
+				if next.to_bits().shr_zf_wrap(52) == exp {
+					stride = next.to_bits() - bits
+					end = bits.bitwise_or(4503599627370495)
+					jump = ((end - bits) // stride).min($left)
+					$value = F64.from_bits(bits + jump * stride)
+					$left = $left - jump
+				}
+			}
+		}
+		$value
+	}
+
+	translate : List(Shift), U64, F64 -> F64
+	translate = |steps, owner, start| {
+		var $i = owner * 2 + 1
+		var $value = start
+		while $i > 1 {
+			step = steps.get($i) ?? crash "missing shift"
+			# Positive partial sums never exceed the final sum. If the
+			# spacing there divides every operand, any order is exact.
+			if step.unit > 0 {
+				total = $value + step.total
+				common = step.unit.min(CompoundInternals.unit_of($value))
+				if total.to_bits().shr_zf_wrap(52).max(1) <= common and F64.is_finite(total) {
+					return total
+				}
+			}
+			$value = if step.repeats > 1 {
+				CompoundInternals.repeat_shift($value, step.amount, step.repeats)
+			} else {
+				Geom.saturate($value + step.amount)
+			}
+			$i = step.after
+		}
+		$value
+	}
+
+	translate_point = |paths, owner, point| {
+		x: CompoundInternals.translate(paths.x, owner, point.x),
+		y: CompoundInternals.translate(paths.y, owner, point.y),
+	}
+
+	# Allocate one record per group. The reverse pass needs only
+	# child sizes. The forward pass shares each path to the root.
+	place_groups : Input, RunArgs, Walk, List(U64) -> { positions : List({ x : F64, y : F64 }), groups : List(Compound.GroupGeometry), rect : { x : F64, y : F64, width : F64, height : F64 } }
+	place_groups = |input, args, walked, loads| {
+		count = walked.groups.len()
+		sizes = input.graph.nodes
+		zero = { x: 0.F64, y: 0.F64 }
+		empty = { x: 0.F64, y: 0.F64, width: 0.F64, height: 0.F64 }
+		var $groups = List.repeat({ rect: empty, content: empty, header: None }, count)
+		var $translations = List.repeat({ delta: zero, center: zero }, count)
+		var $local = List.repeat({ owner: 0.U64, point: zero }, sizes.len())
+		var $scratch = []
+		for offset in 0..<count {
+			index = count - 1 - offset
+			frame = walked.groups.get(index) ?? crash "missing group"
+			Group(spec) = frame.value
+			var $next = index + 1
+			var $max_load = 0.U64
+			var $boxes = List.with_capacity(spec.children.len())
+			for child in spec.children {
+				match child {
+					Node(node) => {
+						size = sizes.get(node) ?? crash "missing node size"
+						$boxes = $boxes.append({ width: size.width, height: size.height, id: node, nested: False })
+					}
+					Nested(_) => {
+						rect = ($groups.get($next) ?? crash "missing child geometry").rect
+						$boxes = $boxes.append({ width: rect.width, height: rect.height, id: $next, nested: True })
+						$max_load = $max_load.max(loads.get($next) ?? 0)
+						$next = (walked.groups.get($next) ?? crash "missing child").next
+					}
+				}
+			}
+			value = match input.routing {
+				Orthogonal(settings) if !loads.is_empty() => CompoundInternals.reserve_routing(frame.value, loads.get(index) ?? 0, $max_load, settings)
+				_ => frame.value
+			}
+			boxes = $boxes
+			proxy = boxes.map(|box| { width: box.width, height: box.height })
+			projection = CompoundInternals.project_children(index, walked.groups, walked.members, input.graph, walked.outgoing, $scratch)
+			points = CompoundInternals.proxy_positions_for(value, proxy, input, args, index, projection)
+			$scratch = projection.owners.by_node
+			{ geometry, center, header_height } = CompoundInternals.local_geometry(value, proxy, points)
+			$groups = $groups.set(index, geometry) ?? []
+			# Walk assigned each group a distinct slot. Validation
+			# proved that every node occurs in exactly one group.
+			for i in 0..<boxes.len() {
+				box = boxes.get(i) ?? crash "missing box"
+				x = box.width / 2
+				y = box.height / 2
+				point = points.get(i) ?? { x, y }
+				dx = point.x - x + spec.insets.left
+				dy = point.y - y + spec.insets.top + header_height
+				if box.nested {
+					$translations = $translations.set(box.id, { delta: { x: dx, y: dy }, center }) ?? []
+				} else {
+					p = { x: Geom.saturate(x + dx + center.x), y: Geom.saturate(y + dy + center.y) }
+					$local = $local.set(box.id, { owner: index, point: p }) ?? []
+				}
+			}
+		}
+		paths = CompoundInternals.make_paths(walked.groups, $translations)
+		positions = $local.map(|item| CompoundInternals.translate_point(paths, item.owner, item.point))
+		groups = $groups.map_with_index(
+			|geometry, i| {
+				move = |rect| {
+					point = CompoundInternals.translate_point(paths, i, { x: rect.x, y: rect.y })
+					{ ..rect, x: point.x, y: point.y }
+				}
+				{
+					rect: move(geometry.rect),
+					content: move(geometry.content),
+					header: match geometry.header {
+						None => None
+						Some(rect) => Some(move(rect))
+					},
+				}
+			},
+		)
+		{ positions, groups, rect: (groups.first() ?? crash "missing root").rect }
 	}
 
 	move_group_geometry = |geometry, delta| {
@@ -1035,50 +1164,89 @@ CompoundInternals :: {}.{
 		},
 	).positions
 
-	members_of : [Node(U64), Nested(Compound)] -> List(U64)
-	members_of = |child| match child {
-		Node(node) => [node]
-		Nested(Group(spec)) => spec.children.map(|nested| CompoundInternals.members_of(nested)).join()
-	}
+	# Reuse a single node table for every group in a pass. The group
+	# index distinguishes live entries from previous groups' children.
+	Owners : { group : U64, by_node : List({ group : U64, child : U64 }), by_group : List(U64), partitions : List(List(U64)) }
+	Projection : { owners : Owners, indexed_local_edges : List({ edge : U64, from : U64, to : U64 }) }
 
-	group_count = |group_value| match group_value {
-		Group(spec) => 1.U64 + spec.children.fold(
-			0,
-			|total, child| match child {
-				Node(_) => total
-				Nested(nested) => total + CompoundInternals.group_count(nested)
-			},
-		)
-	}
-
-	Owners : { by_node : List([Some(U64), None]), by_group : List(U64), partitions : List(List(U64)) }
-
-	index_children : List(List(U64)), U64, List([Node(U64), Nested(Compound)]) -> Owners
-	index_children = |partitions, count, children| {
-		var $by_node = List.repeat(None, count)
+	project_children = |index, frames, members, graph, outgoing, scratch| {
+		frame = frames.get(index) ?? crash "missing group"
+		Group(spec) = frame.value
+		match spec.algorithm {
+			Rows(_) | Columns(_) => return { owners: { group: index, by_node: scratch, by_group: [], partitions: [] }, indexed_local_edges: [] }
+			_ => {}
+		}
+		count = graph.nodes.len()
+		var $by_node = if (scratch.is_empty()) List.repeat({ group: U64.highest, child: 0.U64 }, count) else scratch
+		var $partitions = []
 		var $by_group = []
-		var $i = 0.U64
-		for members in partitions {
-			for node in members {
-				# Keep the first occurrence while reporting duplicate members.
-				if ($by_node.get(node) ?? None) == None and node < count {
-					$by_node = $by_node.set(node, Some($i)) ?? []
+		var $next = index + 1
+		var $unique = True
+		for child in spec.children {
+			i = $partitions.len()
+			nodes = match child {
+				Node(node) => [node]
+				Nested(_) => {
+					item = frames.get($next) ?? crash "missing child"
+					$by_group = $by_group.concat(List.repeat(i, item.next - $next))
+					$next = item.next
+					members.sublist({ start: item.start, len: item.end - item.start })
 				}
 			}
-			match children.get($i) {
-				Ok(Nested(nested)) => {
-					$by_group = $by_group.concat(List.repeat($i, CompoundInternals.group_count(nested)))
+			for node in nodes {
+				# Keep the first occurrence while reporting duplicate members.
+				match $by_node.get(node) {
+					Ok(old) if old.group != index => {
+						$by_node = $by_node.set(node, { group: index, child: i }) ?? []
+					}
+					_ => {
+						$unique = False
+					}
+				}
+			}
+			$partitions = $partitions.append(nodes)
+		}
+		owners = { group: index, by_node: $by_node, by_group: $by_group, partitions: $partitions }
+		# Disjoint groups see only their own outgoing edges. Restore
+		# source order for tree siblings, local rules and tie breaks.
+		# Scan globally for a large group or invalid membership, where an
+		# edge can itself mention a missing node.
+		var $indices = []
+		if $unique and frame.end - frame.start < count // 2 and !outgoing.offsets.is_empty() {
+			for nodes in owners.partitions {
+				for node in nodes {
+					$indices = $indices.concat(EdgeIndex.items(outgoing, node))
+				}
+			}
+		} else {
+			$indices = graph.edges.map_with_index(|_, i| i)
+		}
+		indices = $indices
+		at = |i| indices.get(i) ?? crash "missing edge index"
+		# Use the linear numeric sort only when every edge index
+		# converts exactly. The comparison path also handles tiny lists.
+		order = if indices.len() >= 256 and graph.edges.len() <= 9007199254740992 {
+			RouteSort.by_value(indices.map(|edge| edge.to_f64()))
+		} else {
+			RouteSort.by(indices.len(), |a, b| at(a) < at(b))
+		}
+		var $edges = []
+		for i in order {
+			edge = at(i)
+			item = graph.edges.get(edge) ?? crash "missing edge"
+			match (CompoundInternals.child_of(owners, item.from), CompoundInternals.child_of(owners, item.to)) {
+				(Some(from), Some(to)) if from != to => {
+					$edges = $edges.append({ edge, from, to })
 				}
 				_ => {}
 			}
-			$i = $i + 1
 		}
-		{ by_node: $by_node, by_group: $by_group, partitions }
+		{ owners, indexed_local_edges: $edges }
 	}
 
 	child_of : Owners, U64 -> [Some(U64), None]
 	child_of = |owners, node| match owners.by_node.get(node) {
-		Ok(owner) => owner
+		Ok(owner) => if (owner.group == owners.group) Some(owner.child) else None
 		# Preserve independent diagnostics when both a member and an edge
 		# refer to the same missing node.
 		Err(_) => match owners.partitions.find_first_index(|members| members.contains(node)) {
@@ -1138,7 +1306,11 @@ CompoundInternals :: {}.{
 		owner = |target| CompoundInternals.target_owner(owners, group_index, target)
 		none = indexed_edges.len() + edge_count
 		# indexed_edges carries source indices from the global edge list.
-		local_of = indexed_edges.fold_with_index(List.repeat(none, edge_count), |table, local, i| table.set(local.edge, i) ?? [])
+		local_of = if rules.edge_weights.is_empty() and rules.min_spans.is_empty() and labels.is_empty() {
+			[]
+		} else {
+			indexed_edges.fold_with_index(List.repeat(none, edge_count), |table, local, i| table.set(local.edge, i) ?? [])
+		}
 		local_edge : U64 -> [Some(U64), None]
 		local_edge = |edge| if edge >= edge_count {
 			Some(indexed_edges.len() + edge)
@@ -1768,7 +1940,8 @@ expect {
 	root = Group({ ..base, children: [Nested(left), Nested(right)] })
 	edges = [{ from: 2, to: 0 }, { from: 1, to: 2 }, { from: 2, to: 1 }, { from: 2, to: 2 }]
 	graph = { nodes: List.repeat({ width: 4, height: 4 }, 3), edges }
-	CompoundInternals.routing_loads({ ..Compound.default_input, root, graph }) == [0, 2, 3, 2]
+	input = { ..Compound.default_input, root, graph }
+	CompoundInternals.routing_loads(input, CompoundInternals.walk(input).groups) == [0, 2, 3, 2]
 }
 
 ## Report only subsequent uses of a boundary, in source order.
@@ -1862,4 +2035,78 @@ expect {
 		Ok(_) => False
 	}
 	spaced and reported
+}
+
+## A row inside each column retains every rounded shift, including when
+## the common decimal inset cannot be represented exactly.
+expect {
+	Group(spec) = Compound.default_group
+	group = |child, i| Group({
+		..spec,
+		children: [child],
+		insets: Compound.uniform_insets(0.1),
+		algorithm: if (i % 2 == 0) Rows({ gap: 0 }) else Columns({ gap: 0 }),
+	})
+	levels = List.repeat({}, 256)
+	root = levels.fold_with_index(group(Node(0), 0.U64), |child, _, i| group(Nested(child), i))
+	input = { ..Compound.default_input, root, graph: { nodes: [{ width: 16, height: 8 }], edges: [] }, routing: Straight }
+	shifted = |initial| levels.fold(initial, |p, _| p + 0.1.F64).to_bits()
+	match Compound.layout(input, Compound.default_run) {
+		Err(_) => False
+		Ok(result) => match (result.groups.last(), result.layout.positions.first()) {
+			(Ok(leaf), Ok(node)) =>
+				result.groups.len() == 257 and leaf.rect.x.to_bits() == shifted(0) and leaf.content.y.to_bits() == shifted(0.1) and node.x.to_bits() == shifted(8.1) and node.y.to_bits() == shifted(4.1)
+			_ => False
+		}
+	}
+}
+
+## Skipping equal shifts gives the same bits at ties, exponent changes,
+## the normal boundary and saturation.
+expect {
+	tiny = F64.from_bits(1)
+	half = F64.from_bits((970.U64).shl_wrap(52))
+	[
+		(0.F64, 0.1),
+		(1, half),
+		(F64.from_bits((1.F64).to_bits() + 1), half * 3),
+		(F64.from_bits((2.F64).to_bits() - 7), half * 5),
+		(F64.from_bits(4503599627370488), tiny),
+		(F64.highest / 8, F64.highest / 16),
+	].all(
+		|(initial, amount)| {
+			expected = List.repeat({}, 129).fold(initial, |x, _| Geom.saturate(x + amount))
+			CompoundInternals.repeat_shift(initial, amount, 129).to_bits() == expected.to_bits()
+		},
+	)
+}
+
+## Visit settings, child problems and algorithm diagnostics in traversal
+## order even when multiple levels are invalid.
+expect {
+	Group(spec) = Compound.default_group
+	bad = Group({ ..spec, min_height: -1, children: [Node(4), Node(5)], algorithm: TreeTidy(Tree.default_settings) })
+	root = Group({ ..spec, min_width: -1, children: [Node(2), Nested(bad), Node(3)] })
+	input = { ..Compound.default_input, root, routing: Straight }
+	match Compound.layout(input, Compound.default_run) {
+		Ok(_) => False
+		Err(issues) => issues == [InvalidMinimumWidth(0), MissingGroupNode(0, 2), InvalidMinimumHeight(1), MissingGroupNode(1, 4), MissingGroupNode(1, 5), InvalidTreeTopology(1), InvalidGroupAlgorithm(1), MissingGroupNode(0, 3)]
+	}
+}
+
+## An edge can leave a small tree, and siblings follow edge input order
+## even when the node list has the opposite order.
+expect {
+	Group(spec) = Compound.default_group
+	branch = Group({ ..spec, children: [Node(2), Node(1), Node(0)], algorithm: TreeTidy(Tree.default_settings) })
+	root = Group({ ..spec, children: [Nested(branch), Node(3), Node(4), Node(5), Node(6), Node(7)] })
+	edges = [{ from: 2, to: 0 }, { from: 2, to: 3 }, { from: 2, to: 1 }, { from: 4, to: 1 }]
+	input = { ..Compound.default_input, root, graph: { nodes: List.repeat({ width: 10, height: 10 }, 8), edges }, routing: Straight }
+	match Compound.layout(input, Compound.default_run) {
+		Ok(result) => match (result.layout.positions.get(0), result.layout.positions.get(1)) {
+			(Ok(a), Ok(b)) => a.x < b.x and a.y == b.y
+			_ => False
+		}
+		Err(_) => False
+	}
 }
