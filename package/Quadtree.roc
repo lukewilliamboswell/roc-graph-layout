@@ -58,7 +58,11 @@ Quadtree :: {}.{
 	## cell list; otherwise cell 0 is the root. An axis-aligned line
 	## needs only two children per split. Store columns with axes
 	## swapped so north precedes south just as west precedes east.
-	Tree : { cells : List(Cell), line : [Row, Column, Plane] }
+	Tree : {
+		cells : List(Cell),
+		line : [Row, Column, Plane],
+		spacing : [Uniform(F64), General],
+	}
 
 	## A cell containing no points, covering the given square.
 	empty_cell : { x : F64, y : F64 }, F64 -> Cell
@@ -332,13 +336,8 @@ Quadtree :: {}.{
 	# Split once per cell instead of walking from the root for every
 	# insertion. On the scaled grid n*(n-1)/2 < 2^52, so the balanced
 	# splits reach single points well before the depth limit of 48.
-	regular_line : List({ x : F64, y : F64 }), Cell, [Row, Column, Plane] -> List(Cell)
-	regular_line = |points, root, line| {
-		step = match Quadtree.grid_step(points, root, line) {
-			UseInsertion => return []
-			Regular(value) => value
-		}
-		count = points.len()
+	regular_line : Cell, { count : U64, step : F64 } -> List(Cell)
+	regular_line = |root, { count, step }| {
 		size = count.to_f64()
 		# Both children of every split are occupied. Each of the
 		# count - 1 internal cells contributes exactly two slots.
@@ -372,7 +371,7 @@ Quadtree :: {}.{
 	build_tree : List({ x : F64, y : F64 }), Bool -> Tree
 	build_tree = |points, compress| {
 		if points.is_empty() {
-			{ cells: [], line: Plane }
+			{ cells: [], line: Plane, spacing: General }
 		} else {
 			first = points.get(0) ?? { x: 0, y: 0 }
 			seed = { min_x: first.x, max_x: first.x, min_y: first.y, max_y: first.y }
@@ -412,9 +411,14 @@ Quadtree :: {}.{
 			line_root = if (line == Column) { ..root, center_x: root.center_y, center_y: root.center_x } else root
 			check_line = line != Plane and count >= 64 and extent.is_finite()
 			if check_line and depth_limit == Quadtree.depth_cap {
-				regular = Quadtree.regular_line(points, line_root, line)
-				if !regular.is_empty() {
-					return { cells: regular, line }
+				match Quadtree.grid_step(points, line_root, line) {
+					Regular(step) => {
+						regular = Quadtree.regular_line(line_root, { count, step })
+						if !regular.is_empty() {
+							return { cells: regular, line, spacing: Uniform(step) }
+						}
+					}
+					UseInsertion => {}
 				}
 			}
 			ordered = if check_line {
@@ -443,7 +447,7 @@ Quadtree :: {}.{
 					Quadtree.insert(acc, { x: point.x, y: point.y, depth_limit, count, line, next_x })
 				},
 			)
-			{ cells, line }
+			{ cells, line, spacing: General }
 		}
 	}
 
@@ -672,12 +676,87 @@ Quadtree :: {}.{
 		{ ax: $ax, ay: $ay, bx: $bx, by: $by }
 	}
 
+	# A complete binary tree over a uniform grid has one translated
+	# subtree shape per level. Index its force by the displacement
+	# from the center of mass in half steps. For every even mass,
+	# those displacements are odd. The grid check makes all half steps
+	# exact and keeps every nonzero squared distance finite and positive.
+	# Store only positive displacements that open the cell. More distant
+	# queries take its mass directly.
+	complete_line : Tree,
+	{
+		positions : List(Geom.Point),
+		step : F64,
+		theta : F64,
+	} -> List(Geom.Point)
+	complete_line = |tree, { positions, step, theta }| {
+		n = positions.len()
+		half_step = step / 2
+		var $previous = List.with_capacity(n)
+		var $current = List.with_capacity(n)
+		var $mass = 2.U64
+		while $mass <= n {
+			# The builder appends siblings in breadth-first order.
+			cell = tree.cells.get(n // $mass - 1) ?? crash "missing level"
+			h = $mass // 2
+			children = $previous
+			contribution = |units| {
+				if units == 0 {
+					return 0.F64
+				}
+				match children.get(units // 2) {
+					Ok(value) => value
+					Err(_) => {
+						delta = units.to_f64() * half_step
+						delta * (h.to_f64() / (delta * delta))
+					}
+				}
+			}
+			# With 2h consecutive points the farthest possible query
+			# lies 2(n - h) - 1 half steps away. The two child centers
+			# lie h half steps to either side of the parent center.
+			for i in 0..<(n - h) {
+				d = 2 * i + 1
+				if Quadtree.use_mass(cell, d.to_f64() * half_step, theta) {
+					break
+				}
+				left = contribution(d + h)
+				right = if (d >= h) contribution(d - h) else 0 - contribution(h - d)
+				$current = $current.append(left + right)
+			}
+			$previous = $current
+			$current = children.drop_last(children.len())
+			$mass = $mass * 2
+		}
+		# With theta <= 1 every inserted point opens the root.
+		# Reflection preserves cancellation at positive zero.
+		first = positions.first() ?? crash "missing first point"
+		last = positions.last() ?? crash "missing last point"
+		row = tree.line == Row
+		ascending = if (row) first.x < last.x else first.y < last.y
+		xy = |f| if (row) { x: f, y: 0.F64 } else { x: 0.F64, y: f }
+		var $out = List.repeat({ x: 0.F64, y: 0.F64 }, n)
+		for i in 0..<(n // 2) {
+			value = $previous.get(i) ?? crash "missing root force"
+			right = if (ascending) value else 0 - value
+			# Write each pair of positions once, from the center out.
+			$out = $out.set(n // 2 + i, xy(right)) ?? []
+			$out = $out.set(n // 2 - 1 - i, xy(0 - right)) ?? []
+		}
+		$out
+	}
+
 	# Pair consecutive runs of identical coordinates. The quadtree
 	# stores columns transposed, so exchange the axes at both ends.
 	# Pass a permutation of all indices or [] for input order. Return
 	# [] if a root contribution requires individual queries.
-	line_repulsions : Tree, List(Geom.Point), List(U64), F64 -> List(Geom.Point)
-	line_repulsions = |tree, positions, order, theta| {
+	line_repulsions : Tree,
+	{
+		positions : List(Geom.Point),
+		order : List(U64),
+		theta : F64,
+	} -> List(Geom.Point)
+	line_repulsions = |tree, { positions, order, theta }| {
 		root = tree.cells.first() ?? crash "missing root"
 		n = positions.len()
 		takes_root = |q| Quadtree.use_mass(root, (q - root.com_x).abs().min(F64.highest), theta)
@@ -686,6 +765,22 @@ Quadtree :: {}.{
 		value = |i| {
 			p = positions.get(id(i)) ?? crash "missing point"
 			if (row) p.x else p.y
+		}
+		match tree.spacing {
+			Uniform(step) if theta <= 1 and n.bitwise_and(n - 1) == 0 => {
+				# Each split of an even count has equal halves. A power
+				# of two therefore gives a complete tree. Use the input
+				# order directly regardless of the requested query order.
+				return Quadtree.complete_line(
+					tree,
+					{
+						positions,
+						step,
+						theta,
+					},
+				)
+			}
+			_ => {}
 		}
 		mirrored = Quadtree.mirrored_line(tree.cells, root, n, value)
 		limit = if (mirrored) n // 2 else n
@@ -1059,8 +1154,7 @@ expect {
 				|points| {
 					tree = Quadtree.build(points)
 					full = Quadtree.build_tree(points, False)
-					root = tree.cells.first() ?? crash "missing root"
-					tree.cells.len() == 2 * count - 1 and Quadtree.regular_line(points, root, tree.line) == tree.cells and
+					tree.cells.len() == 2 * count - 1 and tree.spacing == Uniform(0.375) and
 						[0.F64, 0.3, 0.9, 4].all(
 							|theta| {
 								[{ x: -24.F64, y: 7.F64 }, { x: 7, y: 0 }, { x: -0.875, y: 0.125 }].all(|query|
@@ -1079,20 +1173,19 @@ expect {
 	perturbed = row(0, 1).set(64, { x: 64.001, y: 0 }) ?? []
 	[perturbed, row(1e15, 1), row(0, 0.1), row(0, 0)].all(
 		|points| {
-			root = Quadtree.build(points).cells.first() ?? crash "missing root"
-			Quadtree.regular_line(points, root, Row).is_empty()
+			Quadtree.build(points).spacing == General
 		},
 	)
 }
 
-# The low bit disappears in the sum. Both operand orders must detect it.
+## The low bit disappears in the sum. Both operand orders must detect it.
 expect {
 	next = F64.from_bits((1.F64).to_bits() + 1)
 	next + 3 == 4 and !Quadtree.reflected(next, 3, 4) and !Quadtree.reflected(3, next, 4)
 }
 
-# Matching query pairs do not guarantee a mirrored tree. Ties at
-# the splitting coordinate all enter the right child.
+## Matching query pairs do not guarantee a mirrored tree. Ties at
+## the splitting coordinate all enter the right child.
 expect {
 	check = |xs| {
 		points = xs.map(|x| { x, y: 0.F64 })
@@ -1101,4 +1194,32 @@ expect {
 		Quadtree.mirrored_line(tree.cells, root, xs.len(), |i| xs.get(i) ?? crash "missing point")
 	}
 	check([-3.F64, -1, 1, 3]) and !check([-3.F64, 0, 0, 3])
+}
+
+## The mass test is strict. For n = 128 the cells of mass 32
+## have width 31.75 steps. At a displacement of 63.5 steps their
+## opening decision changes immediately above theta = 0.5.
+expect {
+	bits = |p| (p.x.to_bits(), p.y.to_bits())
+	check = |points, step| {
+		tree = Quadtree.build(points)
+		full = Quadtree.build_tree(points, False)
+		tree.spacing == Uniform(step) and [0.F64, 0.5, F64.from_bits((0.5.F64).to_bits() + 1), 0.9, 1].all(
+			|theta| {
+				got = Quadtree.line_repulsions(
+					tree,
+					{
+						positions: points,
+						order: [],
+						theta,
+					},
+				)
+				got.map(bits) == points.map(|p| bits(Quadtree.repulsion_at(full, p, theta)))
+			},
+		)
+	}
+	ids = List.repeat(0.U64, 128).map_with_index(|_, i| i.to_f64())
+	tiny = 1.F64 / 4503599627370496
+	check(ids.map(|i| { x: i * tiny, y: 0.F64 }), tiny)
+		and check(ids.map(|i| { x: 8.F64, y: 8192 - i * 0.375 }), 0.375)
 }

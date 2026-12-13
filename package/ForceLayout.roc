@@ -491,7 +491,14 @@ ForceInternals :: {}.{
 				Free => False
 			},
 		) {
-			pairs = Quadtree.line_repulsions(tree, positions, order, theta)
+			pairs = Quadtree.line_repulsions(
+				tree,
+				{
+					positions,
+					order,
+					theta,
+				},
+			)
 			if !pairs.is_empty() {
 				return pairs
 			}

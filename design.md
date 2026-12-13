@@ -245,6 +245,29 @@ zero to get its partner, including exact cancellations. Query nonfinite
 results separately. The check costs one pass over the points and cells.
 Spring forces and position updates still follow input order.
 
+For evenly spaced points in order, the tree builder checks that
+coordinates and running sums fit on a common binary grid. Each split
+must divide the points into two runs whose sizes differ by at most
+one. When the count is a power of two, every split gives equal halves.
+At each level, moving a subtree and its query by the same number of
+grid steps preserves every displacement. The force therefore depends
+only on the level and the signed distance to the center of mass.
+
+[Quadtree](package/Quadtree.roc) builds a table for one level at a
+time, starting just above the leaves. Measure distance in half steps.
+For a cell with 2h points and a query at distance d to its right,
+the left and right child displacements are d + h and d − h. Add their
+forces in that order. Store positive distances only, using reflection
+for negative distances. Stop when the opening test first accepts the
+whole mass. The test then accepts all greater distances.
+
+With a fixed opening angle in (0, 1], the number of entries per level
+is proportional to the width of one cell. The widths double, giving
+O(n) total work. At angle zero the table needs up to n entries at
+each of log₂ n levels, giving O(n log n) work. Two buffers suffice in
+both cases. These bounds cover the repulsion queries on that grid.
+Other positions and uneven splits still use individual or paired walks.
+
 `Graph.layout_stress` reduces weighted error between drawn distances and
 scaled graph distances. The simultaneous update reads the same previous
 positions for every node. In exact mode a node's position along a path

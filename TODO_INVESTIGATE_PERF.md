@@ -2230,6 +2230,28 @@ made nine calls, requested 453.3 KiB and peaked at 421.9 KiB. Halving
 the queries leaves quadratic work at angle zero and the usual n log n
 estimate for well-spread points at a fixed positive angle.
 
+When every split gives two equal halves, [one force table per level](design.md#the-graph-class)
+can replace the walks. The new `force-hints-complete` series tests
+the default angle through 65,536 points. The `-exact` series tests angle
+zero through 8,192. Each has six sizes. The first met its linear limit
+and the second met its n log n limit. Compare these five-run medians
+against `8e2783f` with optimized nightly `baadc6a`.
+
+| Opening angle | Points | Million instructions | Time (ms) | Calls | Requested (MiB) | Peak (MiB) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Zero | 2,048 | 114.17 → 3.24 | 4.67 → 0.24 | 9 → 11 | 0.45 → 0.48 | 0.42 → 0.44 |
+| Zero | 4,096 | 453.49 → 6.64 | 18.45 → 0.50 | 9 → 11 | 0.91 → 0.97 | 0.84 → 0.88 |
+| Zero | 8,192 | 1,810 → 13.96 | 73.34 → 1.06 | 9 → 11 | 1.8 → 1.9 | 1.7 → 1.8 |
+| Default | 65,536 | 107.05 → 43.12 | 6.07 → 3.15 | 9 → 11 | 14.5 → 15.5 | 13.5 → 14.0 |
+| Default, uneven splits | 64,000 | 104.25 → 101.15 | 5.94 → 5.78 | 9 | 14.2 | 13.2 |
+| Default, seeded star | 64,000 | 436.71 → 436.95 | 52.88 → 53.41 | 72 | 30.9 | 17.3 |
+
+Two buffers hold consecutive levels. All 18 geometry hashes for the
+two new series and the uneven row matched. Each case repeated its
+allocation counts, requested bytes and peak space over four runs.
+At angle zero, an uneven row or an arbitrary cloud of distinct points
+can still take quadratic work.
+
 Compare the following single steps on 64,000-node stars with `6c39a3a`.
 A fixed component needs no simulation. A point far outside a cloud can
 force its neighbors down the same branch until subdivision stops. Check

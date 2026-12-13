@@ -8,7 +8,9 @@ import Quadtree
 test : List(U8) -> Fuzz.Outcome
 test = |bytes| {
 	byte = |i| (bytes.get(i) ?? 0).to_u64()
-	count = byte(0)
+	# Exercise complete trees often enough to vary angles, scales
+	# and traversal order without losing the adjacent uneven sizes.
+	count = if (byte(4) % 8 >= 6) (64.U64).shl_wrap((byte(0) % 3).to_u8_wrap()) else byte(0)
 	step = [0.F64, 0.375, 0.5, 1, 27, 0.1, 1e-20, 1e14].get(byte(1) % 8) ?? crash "missing step"
 	offset = byte(2).to_f64() - 128
 	point = |v| if byte(3) % 2 == 0 {
@@ -31,8 +33,15 @@ test = |bytes| {
 		# The result must still be in the original point order.
 		order = if (byte(6) % 2 == 0) [] else points.map_with_index(|_, i| count - 1 - i)
 		theta = (byte(7) % 33).to_f64() / 32
-		forces = Quadtree.line_repulsions(tree, points, order, theta)
-		if forces.map(bits) != points.map(|p| bits(Quadtree.repulsion_at(tree, p, theta))) {
+		forces = Quadtree.line_repulsions(
+			tree,
+			{
+				positions: points,
+				order,
+				theta,
+			},
+		)
+		if forces.map(bits) != points.map(|p| bits(Quadtree.repulsion_at(full, p, theta))) {
 			crash "batched line forces disagree with individual queries"
 		}
 	}
@@ -52,6 +61,7 @@ target = Fuzz.target_with({
 	test,
 	show: Str.inspect,
 	examples: [
+		Fuzz.example({ name: "exact complete column", revision: "1", make: || [128, 1, 78, 1, 1, 0, 1, 0] }),
 		Fuzz.example({ name: "mirrored row", revision: "1", make: || [128, 3, 128, 0, 0, 0, 0, 29] }),
 		Fuzz.example({ name: "mirrored column in reverse order", revision: "1", make: || [130, 1, 78, 1, 0, 0, 1, 32] }),
 		Fuzz.example({ name: "uneven halves", revision: "1", make: || [129, 1, 8] }),

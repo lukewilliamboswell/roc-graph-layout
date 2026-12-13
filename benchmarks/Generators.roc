@@ -649,7 +649,7 @@ Generators := [].{
 					"hinted_neighbors" => (i // 2).to_f64()
 					"hinted_close_pairs" => (i // 2).to_f64() + (i % 2).to_f64() * 1e-8
 					"hinted_repeated" | "hinted_repeated_exact" | "hinted_signed" | "hinted_signed_exact" => (i % width).to_f64()
-					"hinted_distinct" => i.to_f64()
+					"hinted_distinct" | "hinted_complete" | "hinted_complete_exact" => i.to_f64()
 					"hinted_outlier" if i + 1 == n => 1
 					_ => 0
 				},
