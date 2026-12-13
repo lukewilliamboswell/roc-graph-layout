@@ -9,6 +9,17 @@ RouteCases := [].{
 	validation : Str, U64 -> Route.Input
 	validation = |kind, n| {
 		ids = List.repeat({}, n).map_with_index(|_, i| i)
+		if kind == "waypoints_deep" or kind == "waypoints_split" {
+			scene = RouteCases.group_rows(
+				if kind == "waypoints_deep" {
+					"groups_deep"
+				} else {
+					"groups_split"
+				},
+				n,
+			)
+			return { ..scene, waypoints: ids.map(|edge| { edge, points: [Geom.point(32, edge.to_f64() * 128)] }) }
+		}
 		nodes = List.repeat({ width: 12, height: 8 }, n + 1)
 		positions = nodes.map_with_index(|_, i| Geom.point(64 * i.to_f64(), 0))
 		edges = ids.map(|i| { from: 0, to: i + 1 })
@@ -140,9 +151,28 @@ RouteCases := [].{
 		rotate = kind == "groups_wide"
 		crossed = rotate or kind == "groups_crossed" or kind == "groups_shuffled"
 		separate = crossed or kind == "groups_siblings" or kind == "groups_outside"
-		nodes = List.repeat({ width: 12.F64, height: 8.F64 }, 2 * n)
+		# A single distant box breaks the common intersection fast path.
+		extra = kind == "groups_extra"
+		distant = kind == "groups_distant"
+		split = kind == "groups_split"
+		m = if split {
+			(n + 1) // 2
+		} else {
+			n
+		}
+		nodes = List.repeat(
+			{ width: 12.F64, height: 8.F64 },
+			2 * n + if extra {
+				1
+			} else {
+				0
+			},
+		)
 		positions = nodes.map_with_index(
 			|_, i| {
+				if i == 2 * n {
+					return Geom.point(n.to_f64() + 400, 0)
+				}
 				x = (i % 2).to_f64() * 64
 				y = (i // 2).to_f64() * 128
 				if rotate {
@@ -163,8 +193,8 @@ RouteCases := [].{
 		}
 		groups = ids.map(
 			|i| {
-				inset = if kind == "groups_deep" {
-					(n - i).to_f64()
+				inset = if kind == "groups_deep" or split or distant or extra {
+					(m - i % m).to_f64()
 				} else {
 					0
 				}
@@ -176,7 +206,7 @@ RouteCases := [].{
 				y = if separate {
 					row(i).to_f64() * 128 - 24
 				} else {
-					0 - 24 - inset
+					(i // m * m).to_f64() * 128 - 24 - inset
 				}
 				width = if crossed {
 					64.F64
@@ -186,14 +216,14 @@ RouteCases := [].{
 				height = if separate {
 					48.F64
 				} else {
-					128 * n.to_f64() + 2 * inset
+					128 * m.to_f64() + 2 * inset
 				}
 				rect = if rotate {
 					{ x: y, y: x, width: height, height: width }
 				} else {
 					{ x, y, width, height }
 				}
-				parent = if separate or i == 0 {
+				parent = if separate or i % m == 0 {
 					Root
 				} else {
 					Parent(i - 1)
@@ -206,18 +236,28 @@ RouteCases := [].{
 		} else if crossed {
 			ids.map(|i| { node: 2 * row(i), group: i })
 		} else {
-			nodes.map_with_index(
+			nodes.take_first(2 * n).map_with_index(
 				|_, node| {
 					node,
 					group: if separate {
 						node // 2
 					} else {
-						n - 1
+						((node // 2 // m + 1) * m).min(n) - 1
 					},
 				},
 			)
 		}
-		{ ..Route.default_input, graph, positions, groups, memberships }
+		{
+			..Route.default_input,
+			graph,
+			positions,
+			groups: if distant {
+				groups.append({ rect: { x: n.to_f64() + 400, y: 0, width: 60, height: 24 }, parent: Root })
+			} else {
+				groups
+			},
+			memberships,
+		}
 	}
 
 	check_groups : Str, Route.Input, Route.Result -> {}

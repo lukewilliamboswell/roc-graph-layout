@@ -70,6 +70,12 @@ target = Star.suite([
 	layout_hints("wide", "diamond"),
 	layout_hints("wide", "shuffled_chains"),
 	layout_hints("wide", "shuffled_tree"),
+	exact_gap("parallel", True),
+	exact_gap("parallel", False),
+	exact_gap("deep", True),
+	exact_gap("deep", False),
+	exact_gap("wide", True),
+	exact_gap("wide", False),
 	layer_rules("plain"),
 	layer_rules("forward"),
 	layer_rules("reverse"),
@@ -374,6 +380,8 @@ target = Star.suite([
 	route_validation("plain"),
 	route_validation("waypoints"),
 	route_validation("blocked"),
+	route_validation("waypoints_deep"),
+	route_validation("waypoints_split"),
 	route_validation("groups"),
 	route_validation("nested"),
 	route_validation("fan"),
@@ -382,6 +390,9 @@ target = Star.suite([
 	route("groups_plain", [125, 250, 500, 1000, 2000, 4000, 8000, 16000]),
 	route("groups_shared", [125, 250, 500, 1000, 2000, 4000, 8000, 16000]),
 	route("groups_deep", [125, 250, 500, 1000, 2000, 4000, 8000, 16000]),
+	route("groups_extra", [125, 250, 500, 1000, 2000, 4000, 8000, 16000]),
+	route("groups_distant", [125, 250, 500, 1000, 2000, 4000, 8000, 16000]),
+	route("groups_split", [125, 250, 500, 1000, 2000, 4000, 8000, 16000]),
 	route("groups_siblings", [125, 250, 500, 1000, 2000, 4000, 8000, 16000]),
 	route("groups_outside", [125, 250, 500, 1000, 2000, 4000, 8000, 16000]),
 	route("groups_crossed", [125, 250, 500, 1000, 2000, 4000, 8000, 16000]),
@@ -906,7 +917,7 @@ expect {
 		and fingerprint("pile_height") != fingerprint("pile_fixed")
 }
 
-expect ["groups_plain", "groups_shared", "groups_deep", "groups_siblings", "groups_outside", "groups_crossed", "groups_wide", "groups_shuffled"].all(
+expect ["groups_plain", "groups_shared", "groups_deep", "groups_extra", "groups_distant", "groups_split", "groups_siblings", "groups_outside", "groups_crossed", "groups_wide", "groups_shuffled"].all(
 	|kind| {
 		input = RouteCases.make(kind, 32)
 		match Route.layout(input, Route.default_settings) {
@@ -915,6 +926,45 @@ expect ["groups_plain", "groups_shared", "groups_deep", "groups_siblings", "grou
 				True
 			}
 			Err(_) => False
+		}
+	},
+)
+
+# With the search off, preparation still ranks and scores the same input.
+exact_gap : Str, Bool -> Target
+exact_gap = |kind, search| Bench.workload({
+	name: if search {
+		"exact gap ${kind}"
+	} else {
+		"exact gap ${kind} zero effort"
+	},
+	max_growth: Linear,
+	cases: [128.U64, 256, 512, 1024, 2048, 4096, 8192, 16384],
+	setup: |n| {
+		graph = Generators.graph("exact_gap_${kind}", n, 0)
+		effort_cap = if search {
+			graph.nodes.len() + 8
+		} else {
+			0
+		}
+		{ input: { ..Layered.default_input, graph }, settings: { ..Layered.default_exact_settings, effort_cap, routing: Straight } }
+	},
+	run: |s| match Layered.prepare_exact(s.input, s.settings) {
+		Ok(_) => 1
+		Err(_) => crash "invalid exact gap input"
+	},
+})
+
+expect ["waypoints_deep", "waypoints_split"].all(|kind| Route.validate(RouteCases.validation(kind, 31), Route.default_settings).is_empty())
+
+expect ["parallel", "deep", "wide"].all(
+	|kind| {
+		graph = Generators.graph("exact_gap_${kind}", 32, 0)
+		input = { ..Layered.default_input, graph }
+		settings = { ..Layered.default_exact_settings, routing: Straight, effort_cap: graph.nodes.len() + 8 }
+		match Layered.layout_exact(input, settings) {
+			Err(_) => False
+			Ok(result) => result.layout.positions.len() == graph.nodes.len() and result.layout.routes.len() == graph.edges.len() and result.proven_optimal == (kind != "wide")
 		}
 	},
 )

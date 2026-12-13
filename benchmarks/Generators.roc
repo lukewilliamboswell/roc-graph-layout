@@ -47,6 +47,42 @@ Generators := [].{
 
 	graph : Str, U64, U64 -> { nodes : List({ width : F64, height : F64 }), edges : List({ from : U64, to : U64 }) }
 	graph = |name, n, seed| {
+		# A complete two-by-two gap always has a crossing. Grow its
+		# multiplicity, precede it with a chain or add isolated nodes.
+		if name.starts_with("exact_gap_") {
+			if n < 4 {
+				crash "need at least four nodes or edges"
+			}
+			deep = name == "exact_gap_deep"
+			parallel = name == "exact_gap_parallel"
+			k = if deep {
+				n - 4
+			} else {
+				0
+			}
+			count = if parallel {
+				n
+			} else {
+				4
+			}
+			gap = Generators.indices(count).map(|i| { from: k + i % 2, to: k + 2 + i // 2 % 2 })
+			edges = if k == 0 {
+				gap
+			} else {
+				Generators.indices(k).map(|i| { from: i, to: i + 1 }).append({ from: k - 1, to: k + 1 }).concat(gap)
+			}
+			return {
+				nodes: List.repeat(
+					{ width: 24, height: 16 },
+					if parallel {
+						4
+					} else {
+						n
+					},
+				),
+				edges,
+			}
+		}
 		# Size counts input edges for dense graphs. The two square
 		# cases have the same node and edge counts but different
 		# numbers of distinct neighbors.

@@ -83,6 +83,18 @@ run_case! = |family, operation, source, fixture, n, seed| {
 			_ = Measure.start!({})
 			result = Layered.layout_prepared(s.prepared, s.args)
 			GeometryHash.layout(Measure.finish!(result.layout.positions.len() + result.layout.routes.len() + result.layers.len()), result.layout)
+		} else if operation == "exact_gap" or operation == "exact_gap_control" {
+			effort_cap = if operation == "exact_gap" {
+				graph.nodes.len() + 8
+			} else {
+				0
+			}
+			settings = { ..Layered.default_exact_settings, effort_cap, routing: Straight }
+			_ = Measure.start!({})
+			match Layered.prepare_exact(input, settings) {
+				Ok(_) => Measure.finish!(1)
+				Err(_) => crash "invalid exact gap input"
+			}
 		} else if operation.starts_with("prepare_") {
 			s = Generators.preparation(graph, operation)
 			_ = Measure.start!({})
