@@ -93,6 +93,16 @@ to the same input. `Layered.layout` must produce the same result as those
 two operations together, including preparation errors. Other families
 can expose a single operation when there is no useful work to retain.
 
+For `PreserveOrder`, start with a position for every real node, including
+isolated nodes. Interpolate only the internal points of a long edge.
+Process preferred orders in sequence and reject a preference if its end
+already reaches its start. On a required chain, reaching one node reaches
+all later nodes. Track the earliest reachable position on each chain and
+propagate it across links between chains. With k chains this needs at
+most k − 1 rounds because a return to a chain can only reach a later
+position. Use the general search if more than 64 chains participate or
+the index would require more than eight entries per node on average.
+
 ## Spec classes and their algorithms
 
 ### The tree class
@@ -181,11 +191,18 @@ its immediate neighbors.
 
 For other connected components with at least 32 nodes and at most
 eight distinct neighbors per node on average, keep the adjacency index.
-Visit each source once per pass with a reusable breadth-first queue.
+Call a node with more than two distinct neighbors a junction. If at most
+16 nodes and at most a quarter of the component are junctions, store
+one row of hop distances per junction. Removing the junctions leaves
+paths. A shortest route either stays on one path or reaches a junction
+at one of its ends. Take the minimum over the available choices.
+
+With more junctions, visit each source once per pass with a reusable
+breadth-first queue.
 A source index marks the current traversal, so no pass clears a
 graph-sized array between components. Each row takes linear time in
 its component size. This keeps working space linear and each exact
-step within O(n + P). Repeated steps spend more time finding distances.
+step within O(n + P). Only the queue version repeats the searches.
 Count all pairs directly when the longest possible distance is finite.
 When only one hop fits, count distinct links. Otherwise count finite
 distances in a separate pass.
