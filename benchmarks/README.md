@@ -72,6 +72,8 @@ stress iterations, so projection has to do the work. The
 | What if each group is farther from its member? | In `route-groups-portal-span` the distance grows by about one unit per row. Check both crossings against the right boundary. Compare the fixed distance in `route-groups-portal`. |
 | Do waypoints inside groups stay clear? | `route-validate-waypoints-deep` places one waypoint per edge inside a chain of groups. The `-split` case separates two chains so neither blocks the other’s waypoints. |
 | Does depth make a group copy its descendants? | Size counts groups. Compare `compound-empty` and `compound-deep` for a chain with zero or one node. Add a node per level with `compound-comb`, change the child order with `compound-reverse`, or use 0.1 insets with `compound-fraction`. The `compound-branches` control puts one tree edge in each of several independent groups. |
+| Does each level rescan all edges? | Compare `compound-deep-tree` with `compound-deep-reverse` for opposite child orders and `compound-deep-star` for edges from the innermost node. Switch to `compound-deep-layered` or `compound-deep-circular` for the same chain of edges. Size counts groups from 32 to 1,024, each with one node. |
+| Do rounded offsets add work at every level? | Compare `compound-deep-circular` with `compound-deep-edgeless` to remove the edges while keeping the circular layout. Use `compound-deep-decimal` for rows with insets from 0.1 to 7.3. All three use straight routing. |
 | Where does an edge cross a group? | In `route-portal-align-flex`, each edge enters a separate group above an off-center node. Compare `-reverse` for outgoing edges, `-center` for centered nodes and `-fixed` for explicit crossings. Size counts edges. |
 | How much does grouping add? | Start with a path in a row. Compare `compound-plain` with `compound-nested` for straight edges, then `compound-flat-edges` with `compound-nested-edges` for orthogonal routing. Each nested node has its own box. Use `compound-one-edge` to isolate box lookup. |
 | Do ports change the cost? | Compare `compound-attached` and `compound-attached-reverse` with `compound-plain` for straight routes. Compare `compound-nested-ports` with `compound-nested-edges` for explicit and automatic group crossings. |
@@ -169,6 +171,20 @@ quadruples, check for repeated scans. Confirm either explanation with an
 isolated workload. The allocator counters exclude memory outside the Roc
 allocator. See the [platform provenance](platform/PROVENANCE.md) for native
 build inputs.
+
+## Stress test routing
+
+Run `blueprint run star -- routing` to exercise six native routing
+targets with coverage instrumentation. The default runs 3,000 attempts
+per target with seed 9. Use `blueprint run star -- routing 42 10000`
+to change the seed and attempts per target. Each target starts with a
+fresh corpus. Keep the report and any reproducer from
+`.roc-star/routing/42-10000/` before repeating that run.
+
+The targets check detours, ports, lanes, obstacle indexing, search and
+route geometry. A valid path can still be hard to read. For examples
+of checks on bends, approach lengths and crossings, see the
+[routing quality tests](../TODO_INVESTIGATE_PERF.md#routing-quality-and-cost).
 
 ## roc-star workloads
 

@@ -15,6 +15,7 @@ import src/Script
 ## Run smoke checks for both packages by default. Select `layout` or
 ## `mermaid` to run just that package. Pass `full` for 200 seeded inputs
 ## per target or `growth` to measure the optimized benchmark suites.
+## Use `routing` for coverage-guided testing of the six routing targets.
 main! = |args| {
 	layout = ["package", "benchmarks"]
 	mermaid = ["package-mermaid"]
@@ -24,7 +25,14 @@ main! = |args| {
 		["mermaid"] => { mode: Smoke, roots: mermaid }
 		["full"] => { mode: Full, roots: layout.concat(mermaid) }
 		["growth"] => { mode: Growth, roots: layout }
-		_ => return Script.fail!("usage: blueprint run star [-- layout|mermaid|full|growth]")
+		["routing"] => { mode: Routing("9", "3000"), roots: [] }
+		["routing", seed, runs] => {
+			match (U64.from_str(seed), U64.from_str(runs)) {
+				(Ok(key), Ok(n)) if n > 0 => { mode: Routing(key.to_str(), n.to_str()), roots: [] }
+				_ => return Script.fail!("routing needs an unsigned seed and a positive run count")
+			}
+		}
+		_ => return Script.fail!("usage: blueprint run star [-- layout|mermaid|full|growth|routing [SEED RUNS]]")
 	}
 	roc = Script.roc!()?
 	Script.section!("Native roc-star checks")?
@@ -37,6 +45,10 @@ main! = |args| {
 	}
 	Env.with_temp_dir!(
 		|build| {
+			match mode {
+				Routing(key, count) => return routing!(roc, build, key, count)
+				_ => {}
+			}
 			for root in roots {
 				for target in Files.direct_roc_files!(Path.utf8(root))? {
 					name = Script.file_name(target)?
@@ -71,12 +83,12 @@ main! = |args| {
 							# A phase case measures multiple sizes and checks ownership.
 							# Run every named example in both modes.
 							runs = match mode {
-								Full | Growth => "--runs=200"
+								Full | Growth | Routing(_, _) => "--runs=200"
 								Smoke if name.starts_with("fuzz_layered_phase_") or name.ends_with("_scaling.roc") => "--runs=4"
 								Smoke => "--runs=32"
 							}
 							deadline = match mode {
-								Full | Growth => 600
+								Full | Growth | Routing(_, _) => 600
 								Smoke => 30
 							}
 							run.cmd([
@@ -126,4 +138,30 @@ measure! = |roc, target, build, name| {
 		"--timeout=120",
 		OsStr.from_str("--output=.roc-star/growth/${name.drop_suffix(".roc")}"),
 	])
+}
+
+# Start each target with a fresh corpus. Preserve reports and failing
+# inputs after the temporary build directory goes away.
+routing! = |roc, build, key, count| {
+	for name in ["fuzz_route_quality", "fuzz_route", "fuzz_route_index", "fuzz_route_lanes", "fuzz_route_ports", "fuzz_route_search"] {
+		target = "package/${name}.roc"
+		executable = Path.join(build, name)
+		report = ".roc-star/routing/${key}-${count}/${name}"
+		Script.section!("${target} (seed ${key}, ${count} runs)")?
+		roc.run!(["build", "--fuzz", OsStr.from_str(target), OsStr.from_str("--output=${Path.display(executable)}")])?
+		corpus = Path.join(Path.join(build, "corpus"), name)
+		Path.create_all!(corpus)?
+		Script.command(Path.to_os_str(executable)).cmd([
+			"run",
+			Path.to_os_str(corpus),
+			OsStr.from_str("--seed=${key}"),
+			OsStr.from_str("--runs=${count}"),
+			"--timeout=10",
+			"--memory-limit=2048",
+			"--max-input-size=4096",
+			OsStr.from_str("--report-dir=${report}"),
+		]).timeout(Duration.seconds(1200)).call!()?
+		Path.delete!(executable)?
+	}
+	Ok({})
 }
