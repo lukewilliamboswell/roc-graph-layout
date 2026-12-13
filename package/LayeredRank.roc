@@ -2280,6 +2280,110 @@ LayeredRank :: {}.{
 		{ edges: $spanning, weights: $spanning_weights, spans: $spanning_spans }
 	}
 
+	# Batch the improving pivots of a rectangular mesh. Horizontal
+	# edges come first, then vertical edges, each in row-major order.
+	# The initial tight tree consists of the top row and all columns.
+	# In the other rows the slack may vary by column but must agree
+	# across rows. Actual spans and column heights need not be uniform.
+	#
+	# The first j lower columns form a subtree rooted at the jth
+	# down edge from the top. Its cut is j - (height - 1). While
+	# negative, it leaves before any deeper edge. All right edges
+	# across its boundary have equal slack, so the first lower row
+	# supplies the entering edge. This lifts the prefix by that slack
+	# and joins it to the next column. The new horizontal links have
+	# positive cuts (the opposite signs of those prefix cuts), and the
+	# top edges still separate only forward crossings. Thus at most
+	# width - 1 improving pivots occur, within rank's exchange limit.
+	#
+	# At that point no further pivot can improve the objective.
+	# Pair each lower row with a distinct column from the left until
+	# one runs out. The sum of the two endpoint differences cannot
+	# decrease: there are tight paths from the column top to the row
+	# right end (across the top, then down), and from the row left
+	# end to the column bottom (down, then across the tight prefix).
+	# The top and any unpaired rows or columns are themselves tight.
+	# Remaining negative cuts therefore exchange at zero slack.
+	mesh_prefix_ranks : U64, List({ from : U64, to : U64 }), List(U64) -> [Some(List(U64)), None]
+	mesh_prefix_ranks = |n, edges, spans| {
+		if edges.len() < n or n < 4 {
+			return None
+		}
+		var $width = 1.U64
+		while $width <= n // 2 and edges.get($width - 1) == Ok({ from: $width - 1, to: $width }) {
+			$width = $width + 1
+		}
+		width = $width
+		height = n // width
+		if width < 2 or height < 2 or width * height != n or edges.len() != (n - height) + (n - width) {
+			return None
+		}
+		# The first row already has the expected endpoints.
+		# Extend its ranks down each column, checking the other
+		# edges have strictly positive slack in this longest path tree.
+		down = n - height
+		# Reject ordinary grids before allocating tables. In every
+		# cell of the first strip the top-right path must be longer
+		# than the left-bottom path.
+		length = |i| (spans.get(i) ?? 1).to_u128()
+		for x in 0..<(width - 1) {
+			if length(x) + length(down + x + 1) <= length(down + x) + length(width - 1 + x) {
+				return None
+			}
+		}
+		limit = I64.highest.to_u64_wrap()
+		var $ranks = List.with_capacity(n).append(0.U64)
+		var $slacks = List.repeat(0.U64, width)
+		for v in 1..<n {
+			x = v % width
+			y = v // width
+			i = if (y == 0) v - 1 else down + v - width
+			parent = if (y == 0) v - 1 else v - width
+			if y > 0 and edges.get(i) != Ok({ from: parent, to: v }) {
+				return None
+			}
+			base = $ranks.get(parent) ?? crash "mesh parent"
+			span = spans.get(i) ?? 1
+			if span > limit - base {
+				return None
+			}
+			rank_v = base + span
+			if y > 0 and x > 0 {
+				j = v - y - 1
+				if edges.get(j) != Ok({ from: v - 1, to: v }) {
+					return None
+				}
+				left = $ranks.last() ?? crash "mesh row"
+				gap = spans.get(j) ?? 1
+				if rank_v <= left or rank_v - left <= gap {
+					return None
+				}
+				slack = rank_v - left - gap
+				if y == 1 {
+					$slacks = $slacks.set(x - 1, slack) ?? []
+				} else if $slacks.get(x - 1) != Ok(slack) {
+					return None
+				}
+			}
+			$ranks = $ranks.append(rank_v)
+		}
+		# The lift of column x is the sum of prefix lifts that
+		# include x. It never exceeds the rest of the row's length.
+		var $lift = 0.U64
+		for offset in 0..<width {
+			x = width - 1 - offset
+			if x < height - 2 {
+				$lift = $lift + ($slacks.get(x) ?? 0)
+			}
+			$slacks = $slacks.set(x, $lift) ?? []
+		}
+		lifts = $slacks
+		for v in width..<n {
+			$ranks = $ranks.set(v, ($ranks.get(v) ?? 0) + (lifts.get(v % width) ?? 0)) ?? []
+		}
+		Some($ranks)
+	}
+
 	## Assign layers on an acyclic graph. Respect each minimum span
 	## and reduce the sum of weight times span. If the exchange limit
 	## stops refinement early, the result can cost more than the minimum.
@@ -2289,6 +2393,12 @@ LayeredRank :: {}.{
 		if node_count == 0 {
 			[]
 		} else {
+			if !spans.is_empty() and weights.all(|w| w == 1) {
+				match LayeredRank.mesh_prefix_ranks(node_count, edges, spans) {
+					Some(ranks) => return ranks
+					None => {}
+				}
+			}
 			outgoing = LayeredRank.adjacency(node_count, edges, True)
 			init = LayeredRank.longest_paths(node_count, edges, spans, outgoing)
 			# With every edge tight, all forest exchanges have zero slack.
@@ -2794,4 +2904,46 @@ expect {
 		and LayeredRank.short_ancestor(parents, 7, 0) == 11
 		and LayeredRank.short_ancestor(parents, 10, 9) == 11
 		and LayeredRank.short_ancestor(parents, 9, 10) == 11
+}
+
+# The first width-1 edges of a rectangular mesh need not have
+# uniform spans. Verify the same optimum, including the simplex tie
+# at height-1 columns, on both sides of a square.
+expect {
+	[(3.U64, 7.U64), (4, 4), (8, 3), (2, 9), (7, 2), (10, 9)].all(
+		|(width, height)| {
+			n = width * height
+			ids = List.repeat({}, n).map_with_index(|_, i| i)
+			right = ids.keep_if(|i| i % width + 1 < width).map(|i| { from: i, to: i + 1 })
+			down = ids.take_first(n - width).map(|i| { from: i, to: i + width })
+			edges = right.concat(down)
+			spans = edges.map_with_index(
+				|e, i| if i < width - 1 {
+					4 + i % 3
+				} else if i < right.len() {
+					2
+				} else {
+					1 + e.from // width % 3
+				},
+			)
+			initial = LayeredRank.initial_ranks(n, edges, spans)
+			forest = LayeredRank.tight_forest(n, edges, spans, initial.map(|r| r.to_i64_wrap()))
+			expected = LayeredRank.normalize(n, edges, LayeredRank.improve(n, edges, [], spans, forest.ranks, forest.tree))
+			LayeredRank.mesh_prefix_ranks(n, edges, spans) == Some(expected) and LayeredRank.rank(n, edges, [], spans) == expected
+		},
+	)
+}
+
+# A different edge order, an extra tight edge or unequal slack can
+# change the pivot sequence. A nonunit weight changes the first cut.
+expect {
+	right = [0.U64, 1, 3, 4, 6, 7].map(|i| { from: i, to: i + 1 })
+	down = [0.U64, 1, 2, 3, 4, 5].map(|i| { from: i, to: i + 3 })
+	edges = right.concat(down)
+	spans = [3.U64, 3]
+	weights = List.repeat(1.F64, 6).append(5)
+	LayeredRank.mesh_prefix_ranks(9, right.concat(down.rev()), spans) == None
+		and LayeredRank.mesh_prefix_ranks(9, edges, [3, 3, 1, 1, 2]) == None
+		and LayeredRank.mesh_prefix_ranks(9, edges, [3, 3, 3]) == None
+		and LayeredRank.rank(9, edges, weights, spans) != LayeredRank.rank(9, edges, [], spans)
 }
