@@ -66,6 +66,7 @@ stress iterations, so projection has to do the work. The
 | What does one more group cost? | `route-depth-roots` and `route-depth-sparse` use independent or nested groups in a small part of the grid. `route-depth-deep` removes the distant node. `route-depth-empty` removes the edge too. In `route-depth-members`, each group contains all but one node. Size counts groups. |
 | How many groups must a route check? | In `route-groups-plain`, each edge occupies a separate row. Compare `-shared` and `-deep` for nested groups, `-siblings` for one group per row, and `-outside` for groups far from the routes. |
 | What if only some groups contain both ends? | Start with `route-groups-deep`. Add one unrelated node with `-extra`, a separate group with `-distant`, or split the rows between two chains with `-split`. |
+| Can the router skip unrelated group outlines? | In `route-groups-banks`, tall boxes alternate between the two sides of each route. In `-concentric`, every other box surrounds all routes. The `-offset` case shifts the boxes along the rows. All three require zero boundary crossings. |
 | Do waypoints inside groups stay clear? | `route-validate-waypoints-deep` places one waypoint per edge inside a chain of groups. The `-split` case separates two chains so neither blocks the other’s waypoints. |
 | Does each edge cross the expected boundary? | `route-groups-crossed` puts just the source inside a group. The `-wide` case rotates the drawing. The `-shuffled` case reorders groups. All three check the group and crossing point for every edge. |
 | Does checking routing rules repeat work? | Compare `route-validate-plain` with `waypoints` and `blocked` for obstacle checks, `groups` and `nested` for ancestry, or `fan`, `pairs` and `attachments` for shared ends. All use the same fan. Only `blocked` expects a problem for each edge. |
@@ -248,6 +249,13 @@ reorder the pairs at one end. The two `bands` cases use up to three
 ports per end. The `nested` case reverses the far end. In
 `same direction` both neighbors travel together. The three `unequal`
 cases vary the number of ports at one end to break ties.
+
+Use `lane dependencies sparse both` for neighbors whose ports
+overlap by one unit at both ends. Compare `lower` and `upper` for
+overlap at just one end, `shuffle` and `reverse` for changes to the
+far order and `separated` for a control without overlap. The `wide`
+case puts 21 ports close to the next group, so a penalty can outweigh
+one crossing. Each check fails if the solver scores all pairs.
 
 In `lane dependencies tied cycle`, each third of the lanes ends in
 reverse order. The middle third has two ports at each end. Compare

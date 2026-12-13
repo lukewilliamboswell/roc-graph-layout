@@ -58,6 +58,10 @@ cut through a box or collapse a loop. They also check the port order and
 waypoints. Add a drawing with a feasible alternative when a route looks
 wrong. Test both orientations and reverse the edge order.
 
+When two edges enter the same box, measure the straight segment from
+the last turn to each port. Moving a turn too close to the box can hide
+it under an arrowhead without changing the bend or crossing count.
+
 For two to four alternating walls, the test computes the least travel
 distance plus the penalty for each bend. It tries the clear rows at the
 wall boundaries independently of the router. The test accepts any clear

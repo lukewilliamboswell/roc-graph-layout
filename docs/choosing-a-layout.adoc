@@ -15,6 +15,13 @@ when a graph contains cycles. Change `direction` to rotate the flow. Use
 stages. The default router draws right angles. Choose `Straight` to connect
 the points along each edge yourself or to skip the cost of obstacle routing.
 
+If an arrowhead hides the last turn, give the edge a longer straight
+approach. For a left-to-right pipeline, use `On(Right)` at the source
+and `On(Left)` at the target in `attachments`. With 74 units between
+layers, try `Orthogonal({ ..Route.default_settings, obstacle_gap: 37 })`.
+This puts the turns halfway across an open gap between facing nodes.
+The gap applies to every box, so check that other edges still have room.
+
 Use `Layered.layout_grouped` if a child flow has its own direction or a group
 needs padding and a minimum size. See the
 https://github.com/lukewilliamboswell/roc-graph-layout/blob/main/examples/grouped_flow/main.roc[grouped example].
