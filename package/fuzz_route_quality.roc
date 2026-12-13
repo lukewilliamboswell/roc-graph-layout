@@ -13,6 +13,8 @@ import RouteChannel
 target = Fuzz.target_with({
 	examples: [
 		Fuzz.example({ name: "mixed turns across one channel", revision: "1", make: || [12, 6, 5, 2, 1, 7, 4, 3, 0] }),
+		Fuzz.example({ name: "six turning edges with two aligned rows", revision: "1", make: || [13, 2, 9, 3, 1, 10, 4, 1, 7, 6, 5, 8, 10] }),
+		Fuzz.example({ name: "six turns in a dependency cycle", revision: "1", make: || [13, 0, 1, 3, 5, 7, 9, 2, 4, 6, 8, 9, 0] }),
 		Fuzz.example({ name: "nested turns with aligned ports", revision: "1", make: || [13, 0, 1, 2, 3, 2, 0] }),
 		Fuzz.example({ name: "short and long connections along a row", revision: "1", make: || [16, 0, 0] }),
 		Fuzz.example({ name: "three branches joining a shared trunk", revision: "1", make: || [4, 0, 32] }),
@@ -106,15 +108,20 @@ test = |bytes| {
 	}
 	# Arbitrary edge order and unequal spaces between port rows.
 	if (bytes.first() ?? 0) % 16 == 13 and bytes.len() >= 7 {
-		rows = bytes.drop_first(1).take_first(6).map(|v| v.to_f64() / 3)
-		near = rows.take_first(3)
-		far = rows.drop_first(3)
-		distinct = |face| match face {
-			[x, y, z] => x != y and x != z and y != z
-			_ => False
+		n = ((bytes.len() - 1) // 2).min(12)
+		rows = bytes.drop_first(1).take_first(2 * n).map(|v| v.to_f64() / 3)
+		near = rows.take_first(n)
+		far = rows.drop_first(n)
+		var $distinct = True
+		for i in 0..<n {
+			a_row = near.get(i) ?? crash "missing start"
+			b_row = far.get(i) ?? crash "missing finish"
+			if a_row == b_row or near.take_first(i).contains(a_row) or far.take_first(i).contains(b_row) {
+				$distinct = False
+			}
 		}
-		if distinct(near) and distinct(far) and [0.U64, 1, 2].all(|i| near.get(i) != far.get(i)) {
-			_ = check_triple(near, far)
+		if $distinct {
+			_ = check_turns(near, far)
 		}
 	}
 	Fuzz.keep
@@ -770,18 +777,43 @@ pair_fits = |p, q| {
 	if (inverted) (cross_first != cross_second) else (!cross_first and !cross_second)
 }
 
-triple_fits : List(ChannelPath) -> Bool
-triple_fits = |paths| match paths {
-	[a, b, c] => pair_fits(a, b) and pair_fits(b, c) and pair_fits(a, c)
-	_ => crash "expected three turns"
+has_valid_pairs : List(ChannelPath) -> Bool
+has_valid_pairs = |paths| {
+	for i in 0..<paths.len() {
+		path = paths.get(i) ?? crash "missing path"
+		if !paths.take_first(i).all(|prev| pair_fits(prev, path)) {
+			return False
+		}
+	}
+	True
 }
 
-# Check all six track orders independently of the router. Disjoint
-# turns that share a track can be ordered either way without crossing.
-check_triple : List(F64), List(F64) -> [Impossible, Missed, Solved]
-check_triple = |near, far| {
+# Try all six track orders for triples. For larger fuzz inputs, test
+# every pair directly. A path that fits before every other remaining
+# path can go first in any solution without disturbing the others.
+# Disjoint turns sharing a track can be separated in either order.
+has_order : List(ChannelPath) -> Bool
+has_order = |paths| {
+	if paths.len() == 3 {
+		return permutations.any(|order| has_valid_pairs(paths.map_with_index(|p, i| { ..p, x: (order.get(i) ?? crash "missing track").to_f64() })))
+	}
+	var $remaining = paths
+	while !$remaining.is_empty() {
+		left = $remaining
+		match left.find_first(|p| left.all(|q| p.a == q.a or pair_fits({ ..p, x: 0 }, { ..q, x: 1 }))) {
+			Err(_) => return False
+			Ok(first) => {
+				$remaining = left.keep_if(|p| p.a != first.a)
+			}
+		}
+	}
+	True
+}
+
+check_turns : List(F64), List(F64) -> [Impossible, Solved]
+check_turns = |near, far| {
 	paths = near.map_with_index(|a, edge| { a, b: far.get(edge) ?? crash "missing far port", x: 40.F64 })
-	possible = permutations.any(|order| triple_fits(paths.map_with_index(|p, i| { ..p, x: (order.get(i) ?? crash "missing track").to_f64() })))
+	possible = has_order(paths)
 	before = match RouteChannel.predecessors(near, far) {
 		Ordered(indices) => indices
 		General => crash "ports on each face are distinct"
@@ -789,7 +821,12 @@ check_triple = |near, far| {
 	turns = paths.map_with_index(|p, edge| { edge, low: p.a.min(p.b), high: p.a.max(p.b), increasing: p.a < p.b })
 	routes = paths.map(|p| Polyline([Geom.point(0, p.a), Geom.point(p.x, p.a), Geom.point(p.x, p.b), Geom.point(80, p.b)]))
 	match RouteChannel.place(turns, before, routes, True, { low: 8, high: 72 }, 6) {
-		General => if (possible) Missed else Impossible
+		General => {
+			if possible {
+				crash "missed a feasible order of two-bend paths"
+			}
+			Impossible
+		}
 		Placed(result) => {
 			actual = result.map_with_index(
 				|route, edge| {
@@ -800,7 +837,7 @@ check_triple = |near, far| {
 					}
 				},
 			)
-			if !possible or !triple_fits(actual) {
+			if !possible or !has_valid_pairs(actual) {
 				crash "invalid two-bend channel assignment"
 			}
 			Solved
@@ -810,6 +847,10 @@ check_triple = |near, far| {
 
 permutations : List(List(U64))
 permutations = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]]
+
+## Keep the six turns of the sparse two-layer example in source order.
+## The second input forces a cycle through all six turns.
+expect check_turns([2, 9, 3, 1, 10, 4], [1, 7, 6, 5, 8, 10]) == Solved and check_turns([0, 1, 3, 5, 7, 9], [2, 4, 6, 8, 9, 0]) == Impossible
 
 ## Three turns have at most six distinct rows. Rank the used rows
 ## consecutively, label edges by near port and exclude straight routes.
@@ -822,7 +863,6 @@ expect {
 			}
 		}
 	}
-	var $missed = 0
 	var $impossible = 0
 	var $total = 0
 	for near in $faces {
@@ -833,11 +873,8 @@ expect {
 					far = order.map(|i| opposite.get(i) ?? crash "missing row")
 					if order.all(|i| near.get(i) != far.get(i)) {
 						$total = $total + 1
-						match check_triple(near, far) {
+						match check_turns(near, far) {
 							Solved => {}
-							Missed => {
-								$missed = $missed + 1
-							}
 							Impossible => {
 								$impossible = $impossible + 1
 							}
@@ -847,7 +884,7 @@ expect {
 			}
 		}
 	}
-	$total == 278 and $impossible == 16 and $missed <= 4
+	$total == 278 and $impossible == 16
 }
 
 # Place one port per node on two parallel faces. Stagger opposite

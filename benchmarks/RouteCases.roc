@@ -467,6 +467,13 @@ RouteCases := [].{
 					"nested" | "nested_rotated" => last * 2 - x
 					"shifted" | "shifted_rotated" => last + x
 					"separate" | "separate_rotated" => x + 20
+					# In each triple the first turn encloses the other two.
+					# The middle path has to follow both other turns.
+					"aligned" | "aligned_rotated" => match i % 3 {
+						0 => x + 100
+						1 => x + 40
+						_ => x - 80
+					}
 					_ => crash "unknown elbow fixture"
 				}
 				if rotated {
@@ -509,7 +516,13 @@ RouteCases := [].{
 		# Nested spans reverse every pair of ports. Shifted and separate
 		# spans preserve every pair. A shared track can hide a crossing.
 		n = routes.len()
-		expected = if (kind.starts_with("nested") and n > 1) n * (n - 1) // 2 else 0
+		expected = if kind.starts_with("aligned") {
+			# All pairs within a triple are inverted. The last group
+			# contributes one crossing if it contains two turns.
+			3 * (n // 3) + (if (n % 3 == 2) 1 else 0)
+		} else if kind.starts_with("nested") and n > 1 {
+			n * (n - 1) // 2
+		} else 0
 		if Metrics.crossings(routes) != expected {
 			crash "elbow crossings disagree with the fixed port order"
 		}

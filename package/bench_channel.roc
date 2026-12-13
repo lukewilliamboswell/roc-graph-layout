@@ -1,0 +1,72 @@
+app [target] { star: platform "https://github.com/lukewilliamboswell/roc-star/releases/download/0.10.0/HvZo5etN2kJru2755g1baLos2sRtLGWk4YAsX8k6Lokp.tar.zst" }
+
+import star.Bench
+import star.Star
+import star.Target
+import RouteChannel
+import Geom
+
+## Measure track assignment with fixed ports, independently of path finding.
+target = Star.suite([channel(Separate), channel(Connected), channel(Dense), channel(Exchanged), channel(Chain), channel(Interleaved), channel(Cycle)])
+
+Shape : [Separate, Connected, Dense, Exchanged, Chain, Interleaved, Cycle]
+
+channel : Shape -> Target
+channel = |shape| Bench.workload({
+	name: match shape {
+		Separate => "channel separate"
+		Connected => "channel connected"
+		Dense => "channel dense"
+		Exchanged => "channel exchanged"
+		Chain => "channel chain"
+		Interleaved => "channel interleaved"
+		Cycle => "channel cycle"
+	},
+	max_growth: Linear,
+	cases: [384.U64, 768, 1536, 3072, 6144, 12288],
+	setup: |n| {
+		count = if (shape == Connected) n + 1 else n
+		pairs = List.repeat({}, count).map_with_index(
+			|_, i| {
+				base = (i // 3).to_f64() * 4
+				s = i.to_f64()
+				match shape {
+					# Each triple needs its enclosing span first. A long
+					# additional turn joins otherwise disjoint triples.
+					Separate | Connected => if (i == n) (-1.F64, 2 * n.to_f64()) else match i % 3 {
+						0 => (base, base + 3)
+						1 => (base + 1, base + 2)
+						_ => (base + 2, base)
+					}
+					Exchanged => (s, if (i % 2 == 0) s + 1 else s - 1)
+					Dense => (s, s + n.to_f64())
+					Chain => (s, s + 1)
+					# Later interior turns block all earlier interior turns.
+					Interleaved => if (i == 0) (0.F64, 2 * n.to_f64()) else if (i == n - 1) (2 * n.to_f64() - 2, 0.F64) else (s, s + n.to_f64())
+					# Follow a chain of blockers back to its first row.
+					Cycle => if (i == n - 1) (2 * s - 1, 0.F64) else ((2 * s - 1).max(0), (2 * s + 2).min(2 * n.to_f64() - 3))
+				}
+			},
+		)
+		near = pairs.map(|(a, _)| a)
+		far = pairs.map(|(_, b)| b)
+		turns = pairs.map_with_index(|(a, b), edge| { edge, low: a.min(b), high: a.max(b), increasing: a < b })
+		routes = pairs.map(|(a, b)| Polyline([Geom.point(0, a), Geom.point(40, a), Geom.point(40, b), Geom.point(80, b)]))
+		{ near, far, turns, routes }
+	},
+	run: |{ near, far, turns, routes }| {
+		before = match RouteChannel.predecessors(near, far) {
+			Ordered(order) => order
+			General => crash "distinct ports"
+		}
+		match RouteChannel.place(turns, before, routes, True, { low: 8, high: 72 }, 6) {
+			Placed(paths) => {
+				if shape == Cycle or shape == Exchanged or paths.len() != turns.len() {
+					crash "unexpected channel assignment"
+				}
+				paths.len()
+			}
+			General => if (shape == Cycle or shape == Exchanged) 0 else crash "missed channel assignment"
+		}
+	},
+})

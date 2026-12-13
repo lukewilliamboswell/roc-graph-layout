@@ -476,9 +476,10 @@ must turn before the path to the right. This is the
 [vertical constraint in channel routing](https://publications.csail.mit.edu/lcs/pubs/pdf/MIT-LCS-TR-291.pdf#page=92)
 with the axes exchanged. Merge the two orders by taking a ready turn
 from the head of either list. Two cursors visit each turn once after
-the coordinate sorts. If both heads are blocked, the constraints form
-a cycle. Discard the entire proposal and use the general router. Do the
-same if rounding merges tracks or moves one outside the opening.
+the coordinate sorts. If both heads are blocked, keep the turns already
+placed and check which of the remaining dependencies are necessary.
+Use the general router if those form a cycle or rounding merges tracks
+or moves one outside the opening.
 
 A successful assignment gives exactly one crossing per inverted port
 pair and no shared segments. The proof fixes the ports and confines the
@@ -511,8 +512,32 @@ with the other's entrance row. Equality gives a shared segment. Each
 of those rows strictly inside the other path's vertical span contributes
 one crossing. Require one crossing for reversed ports and zero otherwise.
 Disjoint spans on one track can always be separated without affecting
-this test. This enumeration stays in the test suite. Production merges
-the two lists in linear time after sorting.
+this test. Only the tests enumerate orders.
+
+#### Finding the required order
+
+Suppose a path goes from row `a` to row `b`, with `a < b`. Before
+placing it, look for any unplaced path from `c` to `d` with either
+`c = b` or `a < c < b < d`. The first would share the exit row.
+The second would cross twice. Reverse the inequalities for `a > b`.
+These are the only ways a pair can share a segment or cross twice on
+distinct tracks. Otherwise the order of the ports determines whether
+the pair crosses once or never.
+
+Either head chosen by the merge satisfies these conditions. A path
+that would cross it twice would have come earlier in the same list.
+This explains why the merge can keep its prefix. At a blocked pair of
+heads, follow the required predecessors in depth-first order. A turn
+with no predecessor left can go next. Finding an ancestor proves a
+cycle of necessary constraints. With two bends per turning path and
+fixed ports, no track order can then meet both requirements.
+
+The number of pairs can be quadratic. Index starts by row in a segment
+tree and store the minimum and maximum destination ranks in each range.
+Check the exit row directly, then query the open span for a destination
+beyond the exit. Keep a turn in the index until it takes a track. Each
+query discovers a turn, finishes one or proves a cycle. For `k` turns
+left after the linear merge, this takes O(k log k) time and O(k) space.
 
 #### Facing ports that extend past each other
 
@@ -649,7 +674,7 @@ P unordered pairs of nodes that can reach each other.
 | Stress iteration | O(nk) with k pivots, O(n + P) with exact distances |
 | Overlap removal | O((n + C) log n) |
 | Component packing | O(c log c) |
-| Orthogonal routing | One interval sweep per directed bundle and axis, plus visibility searches and bounded refinement for other paths |
+| Orthogonal routing | One interval sweep per directed bundle and axis, O(k log k) for k unresolved channel turns, plus visibility searches and bounded refinement for other paths |
 
 Target O(n + m) working memory for sparse phases, including O(n) for the
 quadtree. Account separately for intermediate layer points, generated

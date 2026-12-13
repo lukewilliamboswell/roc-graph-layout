@@ -1430,15 +1430,43 @@ The test ranks port rows on both faces together and checks all 278
 arrangements of three two-bend paths with distinct ports on each face.
 Sixteen have no order that avoids shared segments and crosses exactly
 once per reversed pair. The merge solves 258 of the 262 feasible cases.
-The test allows that gap to shrink and checks every proposed drawing.
+Following the required predecessors solves the other four. The test
+rejects any missed order. An optimized native enumeration of 4,952,503
+arrangements with two through six turns agreed with independent pairwise
+checks on all 4,483,874 solutions and 468,629 impossible orders.
 
-In a separate replay of 2,048 sparse two-layer drawings, 1,980 reached
-the crossing bound with no shared segment. Of the other 68, 67 contained
-a pair exchanging rows. To reproduce the remaining case, use start rows
+In a separate replay of 2,048 sparse two-layer drawings, 1,981 reached
+the crossing bound with no shared segment. The other 67 each contain a
+pair exchanging rows. To reproduce the one changed drawing, use start rows
 `[2, 9, 0, 3, 1, 10, 4, 11]` and end rows `[1, 7, 0, 6, 5, 8, 10, 11]`.
 The six turning edges can take tracks in input-index order 1, 5, 6, 3,
 4, 0 (edges 2 and 7 go straight). That order gives three crossings.
-The drawing reported one crossing because paths overlapped.
+The old drawing reported one because paths overlapped. Two shared
+segments disappeared. The 12-unit opening leaves a gap of 2.4 units
+between tracks. Five more pairs came within three units over a span
+of at least two units. All 4,096 Routing v1 drawings were unchanged.
+
+The [channel workloads](package/bench_channel.roc) measure ordering and
+placement after fixing the ports. The old merge stopped at the first
+blocked pair in the separate and connected triples. On Apple Silicon
+with Roc nightly `2026-12-13-baadc6a`, all seven series passed the
+linear instruction check from 384 to 12,288 turns. This includes a
+deep cycle and a dense set of interleaved spans. The remaining turns
+can still take O(k log k) work in the worst case.
+
+| Largest input | Time | Instructions (M) | Allocations | Requested (MiB) | Peak (MiB) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Separate triples | 2.00 ms | 37.55 | 61,500 | 5.5 | 1.5 |
+| Triples joined by one enclosing span | 1.63 ms | 23.60 | 12,300 | 4.8 | 2.2 |
+| Interleaved spans | 2.37 ms | 29.63 | 12,300 | 4.8 | 2.2 |
+| Cycle through all turns | 760 µs | 11.95 | 21 | 3.5 | 2.2 |
+| Dense control with no blocked pair | 539 µs | 8.54 | 12,300 | 2.6 | 1.5 |
+
+The dense control took 535 µs and 8.44 million instructions on
+`7295d8d` with the same allocation totals. The public `route-elbow-aligned`
+and rotated cases check the ports and crossings after timing. Across
+five sizes from 500 to 8,000 edges, four native runs agreed on geometry
+and allocation counters at each size in both orientations.
 
 ### Obstacle and lane indices
 
