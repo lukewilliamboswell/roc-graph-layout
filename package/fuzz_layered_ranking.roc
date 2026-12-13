@@ -81,6 +81,8 @@ check_mesh = |bytes| {
 	)
 	weights = if byte(6) % 2 == 0 {
 		[]
+	} else if byte(6) % 4 == 3 {
+		edges.map_with_index(|_, i| (1 + byte(7 + i) % 5).to_f64())
 	} else {
 		edges.map_with_index(|_, i| (1 + byte(7 + i) % 10).to_f64() / 10)
 	}
@@ -90,6 +92,13 @@ check_mesh = |bytes| {
 	expected = NetworkSimplex.refine(n, edges, weights, spans, forest.ranks, forest.tree, { effort_cap: cap, cut_tolerance: 0, order: ByIndex })
 	if LayeredRank.improve(n, edges, weights, spans, forest.ranks, forest.tree) != expected {
 		crash "mesh rank refinement disagrees with full cut recomputation"
+	}
+	# The same tie must win even if refinement stops before
+	# a compressed run is split again.
+	limit = 1 + byte(7) % n
+	partial = NetworkSimplex.refine(n, edges, weights, spans, forest.ranks, forest.tree, { effort_cap: limit, cut_tolerance: 0, order: ByIndex })
+	if LayeredRank.incremental(n, edges, weights, spans, forest.ranks, forest.tree, limit, 1) != partial {
+		crash "partial mesh refinement changed an intermediate rank"
 	}
 	{}
 }
@@ -165,6 +174,7 @@ test = |bytes| {
 target = Fuzz.target_with({
 	examples: [
 		Fuzz.example({ name: "every seventh grid edge spans two layers", revision: "1", make: || [16, 2, 2] }),
+		Fuzz.example({ name: "weighted grid with an early stop", revision: "1", make: || [48, 2, 1, 1, 0, 1, 3, 17, 2, 1, 4, 5, 9] }),
 		Fuzz.example({ name: "reversed mesh with missing edges", revision: "1", make: || [32, 1, 2, 1, 1, 1, 1, 1, 5, 3, 2, 8, 4, 3, 5, 1] }),
 		Fuzz.example({ name: "branch weights one bit apart", revision: "1", make: || [7, 3, 1, 1, 3, 2, 5, 4, 6, 7] }),
 		Fuzz.example({ name: "fractional weights on parallel edges", revision: "1", make: || [6, 8, 0, 5, 0, 10, 1, 2, 2, 1, 4, 3] }),

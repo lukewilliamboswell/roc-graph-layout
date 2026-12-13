@@ -583,7 +583,7 @@ LayeredRank :: {}.{
 	# Start from each endpoint of the entering edge. Walk up alternating
 	# branches until they meet. A short cycle costs just its path length,
 	# even deep in a tree.
-	ancestor : List(Link), U64, U64, List(U64), U64 -> { meet : U64, seen : List(U64) }
+	ancestor : List(Link), U64, U64, List(U64), U64 -> { meet : U64, resume : U64, seen : List(U64) }
 	ancestor = |parent, left, right, seen, stamp| {
 		var $seen = seen
 		var $a = left
@@ -596,14 +596,19 @@ LayeredRank :: {}.{
 				if ($seen.get(v) ?? 0) == stamp {
 					$meet = v
 				} else {
-					$seen = $seen.set(v, stamp) ?? []
 					$b = (parent.get(v) ?? crash "ancestor link").up
+					# Ask the caller to split a compressed run here.
+					if $b > parent.len() {
+						$meet = parent.len() + 1 + v
+					} else {
+						$seen = $seen.set(v, stamp) ?? []
+					}
 				}
 			} else {
 				$b = parent.len()
 			}
 		}
-		{ meet: $meet, seen: $seen }
+		{ meet: $meet, resume: $a, seen: $seen }
 	}
 
 	Side : { seen : List(U64), queue : List(U64), start : U64, end : U64, small_head : Bool, inside : U64 }
@@ -790,7 +795,7 @@ LayeredRank :: {}.{
 			e = edges.get(j) ?? crash "crossing edge"
 			if !(init_tree.get(j) ?? False) {
 				$slack = $slack.set(j, (init_ranks.get(e.to) ?? 0) - (init_ranks.get(e.from) ?? 0) - (spans.get(j) ?? 1).to_i64_wrap()) ?? []
-				{ meet, seen } = LayeredRank.ancestor(parent, e.from, e.to, $seen, j + 1)
+				{ meet, seen, resume: _ } = LayeredRank.ancestor(parent, e.from, e.to, $seen, j + 1)
 				$seen = seen
 				for dir in 0..<2 {
 					var $at = if dir == 0 {
@@ -1230,6 +1235,56 @@ LayeredRank :: {}.{
 		{ best, dual: { edges: parts.edges, nodes: $nodes } }
 	}
 
+	# Compact straight runs of tree edges with identical cut values.
+	# A path update changes every cut in a run by the same amount.
+	# The minimum source index represents all its pending edges.
+	# At a hidden midpoint, up = count + 1 + low. Its link and
+	# Piece hold the minimum edge in each half. Resolve any later
+	# folds at the endpoints first. The combined link can now face
+	# either way, but still carries the cut shared by both halves.
+	Piece : { high : U64, edge : U64 }
+
+	expand : List(Link), List(Piece), List(U64), U64, List(U64), U64, List(U64) -> { parent : List(Link), pending : List(U64), trail : List(U64), seen : List(U64) }
+	expand = |parent, parts, pending, first, trail, start, seen| {
+		var $seen = seen
+		n = parent.len()
+		var $parent = parent
+		var $pending = pending
+		var $trail = trail.append(start)
+		while !$trail.is_empty() {
+			v = $trail.last() ?? crash "expanding vertex"
+			fold = $parent.get(v) ?? crash "folded link"
+			low = fold.up - n - 1
+			piece = parts.get(v) ?? crash "folded midpoint"
+			high = piece.high
+			a = $parent.get(low) ?? crash "lower endpoint"
+			b = $parent.get(high) ?? crash "upper endpoint"
+			if a.up > n {
+				$trail = $trail.append(low)
+			} else if b.up > n {
+				$trail = $trail.append(high)
+			} else {
+				(child, link, first_edge, next_edge) = if a.up == high {
+					(low, a, fold.edge, piece.edge)
+				} else {
+					(high, b, piece.edge, fold.edge)
+				}
+				# If a climb already traversed this link, it also
+				# visited the midpoint. Carry that mark to the split.
+				$seen = $seen.set(v, $seen.get(child) ?? 0) ?? []
+				$parent = $parent.set(child, { ..link, up: v, edge: first_edge }) ?? []
+				$parent = $parent.set(v, { ..link, edge: next_edge }) ?? []
+				# The smaller edge already represents this run in
+				# the pending set. Restore the other half if needed.
+				if link.cut < 0 {
+					$pending = SlotSet.insert($pending, first, first_edge.max(next_edge))
+				}
+				$trail = $trail.drop_last(1)
+			}
+		}
+		{ parent: $parent, pending: $pending, trail: $trail, seen: $seen }
+	}
+
 	## Only the cycle closed by the entering edge changes. Keep
 	## potentially negative cuts in a set keyed by edge index.
 	## Discard stale entries when they reach the top.
@@ -1264,6 +1319,18 @@ LayeredRank :: {}.{
 			{ edges: [], nodes: [] }
 		}
 		mesh = !$dual.edges.is_empty()
+		# Only exact mesh cuts can share an update. Approximate
+		# signs may need a separate check of each edge.
+		compact = mesh and margin == 0
+		var $parts = List.repeat(
+			{ high: 0.U64, edge: 0.U64 },
+			if compact {
+				count
+			} else {
+				0
+			},
+		)
+		var $trail = []
 		# Else try a bounded index. If it overflows, finish with
 		# two-sided scans. With either index we only update root
 		# ranks and reconstruct the rest after the last exchange.
@@ -1278,15 +1345,32 @@ LayeredRank :: {}.{
 		var $slack = slack
 		var $marks = List.repeat(0.U64, if ($indexed) m else 0)
 		var $stamp = 1.U64
-		var $queue = List.repeat(0.U64, if (mesh and margin == 0) 0 else count)
+		var $queue = List.repeat(0.U64, if (compact) 0 else count)
 		var $offset = List.repeat(0.I64, if (mesh) 0 else count)
 		var $steps = 0
 		while ($pending.get(0) ?? 0) != 0 and $steps < cap {
 			out = SlotSet.first_slot($pending, first)
-			$pending = SlotSet.toggle($pending, { base: first, slot: out })
+
 			# A pending sign can be stale. The edge itself is still
 			# in the tree because removing it drains its slot first.
 			leaving = edges.get(out) ?? crash "leaving edge"
+			if compact {
+				for dir in 0..<2 {
+					v = if dir == 0 {
+						leaving.from
+					} else {
+						leaving.to
+					}
+					if ($parent.get(v) ?? crash "vertex").up > count {
+						split = LayeredRank.expand($parent, $parts, $pending, first, $trail, v, $seen)
+						$parent = split.parent
+						$pending = split.pending
+						$trail = split.trail
+						$seen = split.seen
+					}
+				}
+			}
+			$pending = SlotSet.toggle($pending, { base: first, slot: out })
 			head = $parent.get(leaving.to) ?? crash "head link"
 			detached_head = head.edge == out
 			delta = if detached_head {
@@ -1357,8 +1441,24 @@ LayeredRank :: {}.{
 					$steps = cap
 				} else {
 					hit = edges.get(enter) ?? crash "entering edge"
-					{ meet, seen } = LayeredRank.ancestor($parent, hit.from, hit.to, $seen, stamp + 2)
-					$seen = seen
+					path = LayeredRank.ancestor($parent, hit.from, hit.to, $seen, stamp + 2)
+					$seen = path.seen
+					var $ancestor = path.meet
+					var $resume = path.resume
+					# Resume both climbs where they stopped, even
+					# when the other climb crossed this run already.
+					while $ancestor > count {
+						v = $ancestor - count - 1
+						split = LayeredRank.expand($parent, $parts, $pending, first, $trail, v, $seen)
+						$parent = split.parent
+						$pending = split.pending
+						$trail = split.trail
+						retry = LayeredRank.ancestor($parent, v, $resume, split.seen, stamp + 2)
+						$seen = retry.seen
+						$ancestor = retry.meet
+						$resume = retry.resume
+					}
+					meet = $ancestor
 					if ($indexed or mesh) and !detached_head {
 						$ranks = $ranks.set(root, ($ranks.get(root) ?? 0) + $best.key) ?? []
 					}
@@ -1384,7 +1484,23 @@ LayeredRank :: {}.{
 						}
 						while $v != meet {
 							link = $parent.get($v) ?? crash "path to ancestor"
-							i = link.edge
+							var $next = link.up
+							var $edge = link.edge
+							# Stop before the leaving edge. The two new
+							# paths will no longer share that link.
+							if compact and $edge != out {
+								while $next != meet {
+									following = $parent.get($next) ?? crash "next link"
+									if following.outgoing != link.outgoing or following.cut != link.cut or following.edge == out {
+										break
+									}
+									$parts = $parts.set($next, { high: following.up, edge: following.edge }) ?? []
+									$parent = $parent.set($next, { ..link, up: count + 1 + $v, edge: $edge }) ?? []
+									$edge = $edge.min(following.edge)
+									$next = following.up
+								}
+							}
+							i = $edge
 							forward = link.outgoing == (dir == 0)
 							before = link.cut
 							after = if forward {
@@ -1412,9 +1528,9 @@ LayeredRank :: {}.{
 								$previous = { up: $v, edge: i, outgoing: !link.outgoing, cut: after }
 								$reverse = i != out
 							} else {
-								$parent = $parent.set($v, { ..link, cut: after }) ?? []
+								$parent = $parent.set($v, { ..link, up: $next, edge: i, cut: after }) ?? []
 							}
-							$v = link.up
+							$v = $next
 						}
 					}
 					if $indexed {
@@ -1450,6 +1566,17 @@ LayeredRank :: {}.{
 						}
 					}
 					$tree = ($tree.set(out, False) ?? []).set(enter, True) ?? []
+				}
+			}
+		}
+		if compact {
+			for v in 0..<count {
+				if ($parent.get(v) ?? crash "vertex").up > count {
+					split = LayeredRank.expand($parent, $parts, $pending, first, $trail, v, $seen)
+					$parent = split.parent
+					$pending = split.pending
+					$trail = split.trail
+					$seen = split.seen
 				}
 			}
 		}
