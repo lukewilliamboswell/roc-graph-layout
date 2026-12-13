@@ -485,6 +485,37 @@ pair and no shared segments. The proof fixes the ports and confines the
 paths to this strip. It leaves the choice of node order, detours and
 routing through multiple layers to other phases.
 
+#### What a blocked order tells us
+
+Consider two paths exchanging rows, one going from 0 to 2 and the
+other from 2 to 0. Whichever turns first must exit on the row the
+other still occupies. Equal tracks share the vertical segment.
+Widening the strip cannot help. This is the two-terminal conflict
+in [Rivest and Fiduccia](https://people.csail.mit.edu/rivest/pubs/RF88.pdf#page=2).
+With room for an intermediate row, [Deutsch’s dogleg](https://my.ece.utah.edu/~kalla/phy_des/doglegcr-1.pdf)
+suggests a way to meet the crossing bound. Move the first path from
+0 to 1, the second from 2 to 0, then the first from 1 to 2 on three
+successive tracks. The paths cross once. The first path gains two
+bends, the minimum possible increase for horizontal approaches at
+both ends. This construction assumes the intermediate row is clear.
+
+The two sorted lists can also introduce a cycle. Take A from 0 to 3,
+B from 1 to 2 and C from 2 to 0. The shared rows require A before C
+and C before B. The increasing list puts B before A even though their
+spans nest. In track order A, C, B, all three pairs cross exactly once
+with no overlap. A blocked merge alone cannot prove a detour necessary.
+
+The [channel test](package/fuzz_route_quality.roc) checks all six orders
+for three turns. If a path turns before another, compare its exit row
+with the other's entrance row. Equality gives a shared segment. Each
+of those rows strictly inside the other path's vertical span contributes
+one crossing. Require one crossing for reversed ports and zero otherwise.
+Disjoint spans on one track can always be separated without affecting
+this test. This enumeration stays in the test suite. Production merges
+the two lists in linear time after sorting.
+
+#### Facing ports that extend past each other
+
 For facing ports the interval sweep assumes approaches through the face
 centers. If the ports extend past each other, the path must turn back.
 Use the perpendicular opening between the clearance boxes when there

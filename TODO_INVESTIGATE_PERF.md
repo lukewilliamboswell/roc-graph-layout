@@ -1424,6 +1424,22 @@ and the largest control took 0.09 ms longer. Check crossings against
 port order and test shared segments separately. Route coordinates can
 change even when the bend count and total length stay fixed.
 
+Run `roc test package/fuzz_route_quality.roc --opt=dev` to distinguish
+[a blocked order from an impossible assignment](design.md#what-a-blocked-order-tells-us).
+The test ranks port rows on both faces together and checks all 278
+arrangements of three two-bend paths with distinct ports on each face.
+Sixteen have no order that avoids shared segments and crosses exactly
+once per reversed pair. The merge solves 258 of the 262 feasible cases.
+The test allows that gap to shrink and checks every proposed drawing.
+
+In a separate replay of 2,048 sparse two-layer drawings, 1,980 reached
+the crossing bound with no shared segment. Of the other 68, 67 contained
+a pair exchanging rows. To reproduce the remaining case, use start rows
+`[2, 9, 0, 3, 1, 10, 4, 11]` and end rows `[1, 7, 0, 6, 5, 8, 10, 11]`.
+The six turning edges can take tracks in input-index order 1, 5, 6, 3,
+4, 0 (edges 2 and 7 go straight). That order gives three crossings.
+The drawing reported one crossing because paths overlapped.
+
 ### Obstacle and lane indices
 
 Compare the six `route elbow` workloads through 8,000 edges. They
