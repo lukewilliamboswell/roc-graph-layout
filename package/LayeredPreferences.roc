@@ -7,6 +7,74 @@ import PrefixCounts
 LayeredPreferences :: {}.{
 	Rule : { before : U64, after : U64 }
 
+	# Each child has a single parent, so it can also hold the link
+	# to its next sibling. Prepending children gives the same order
+	# as the stack traversal. Parent links let the walk climb back up.
+	directed_forest = |node_count, hard| {
+		var $children = List.repeat(node_count, node_count)
+		var $links = List.repeat({ parent: node_count, next: node_count }, node_count)
+		for { before, after } in hard {
+			if ($links.get(after) ?? crash "missing child").parent != node_count {
+				return None
+			}
+			next = $children.get(before) ?? crash "missing parent"
+			$children = $children.set(before, after) ?? []
+			$links = $links.set(after, { parent: before, next }) ?? []
+		}
+		var $first = List.repeat(node_count, node_count)
+		var $end = List.repeat(node_count, node_count)
+		var $count = 0.U64
+		var $leaves = 0.U64
+		for root in 0..<node_count {
+			if ($links.get(root) ?? crash "missing vertex").parent == node_count {
+				var $v = root
+				while $v < node_count {
+					$first = $first.set($v, $count) ?? []
+					$count = $count + 1
+					child = $children.get($v) ?? crash "missing child"
+					if child < node_count {
+						$v = child
+					} else {
+						if $v != root {
+							$leaves = $leaves + 1
+						}
+						while $v < node_count {
+							$end = $end.set($v, $count) ?? []
+							link = $links.get($v) ?? crash "missing parent"
+							if link.next < node_count {
+								$v = link.next
+								break
+							}
+							$v = link.parent
+						}
+					}
+				}
+			}
+		}
+		# In-degree is at most one, so any cycle is unreachable
+		# from the roots. Leave such inputs to the general search.
+		if ($count == node_count) Some((Directed($leaves), { first: $first, end: $end })) else None
+	}
+
+	# A single preference path can activate directed trees lazily.
+	# Otherwise keep the topological order for positioning. Cross-layer
+	# attachments may contain cycles, so retain the unordered fallback.
+	search_order = |node_count, hard, path| {
+		if path and hard.len() < node_count {
+			match LayeredPreferences.directed_forest(node_count, hard) {
+				Some(result) => return result
+				None => {}
+			}
+		}
+		edges = hard.map(|rule| { from: rule.before, to: rule.after })
+		outgoing = EdgeIndex.build(node_count, edges, True)
+		(mode, order) = match EdgeIndex.topological_order(node_count, edges, outgoing) {
+			Ok(nodes) => (Ordered(nodes), nodes)
+			Err(Cyclic) => (Cyclic, Paths.indices_up_to(node_count))
+		}
+		(mode, LayeredPreferences.precedence_forest(node_count, order, outgoing, edges))
+	}
+
 	## A depth-first forest certifies reachability through hard rules.
 	## Each subtree occupies a half-open interval of discovery indices.
 	## Reaching a node in the forest also reaches its entire subtree.
@@ -15,10 +83,8 @@ LayeredPreferences :: {}.{
 		var $end = List.repeat(node_count, node_count)
 		var $stack = List.with_capacity(node_count)
 		var $count = 0.U64
-		var $roots = 0.U64
 		for root in order {
 			if ($first.get(root) ?? 0) == node_count {
-				$roots = $roots + 1
 				$stack = $stack.append(Visit(root))
 				while !$stack.is_empty() {
 					frame = $stack.last() ?? crash "precedence forest"
@@ -41,7 +107,7 @@ LayeredPreferences :: {}.{
 				}
 			}
 		}
-		{ first: $first, end: $end, roots: $roots }
+		{ first: $first, end: $end }
 	}
 
 	## Nodes with the same DFS subtree end form a chain. With at
@@ -454,64 +520,53 @@ LayeredPreferences :: {}.{
 			MixedPath => True
 			None => False
 		}
-		# Start with a topological order of the hard rules. A path
-		# back to a candidate's start cannot run past its interval.
-		# Cross-layer attachment rules can form a cycle globally, in
-		# which case all nodes share one position and we search freely.
-		edges = hard.map(|rule| { from: rule.before, to: rule.after })
-		outgoing = EdgeIndex.build(node_count, edges, True)
-		sorted = EdgeIndex.topological_order(node_count, edges, outgoing)
-		forest = LayeredPreferences.precedence_forest(
-			node_count,
-			match sorted {
-				Ok(nodes) => nodes
-				Err(Cyclic) => Paths.indices_up_to(node_count)
-			},
-			outgoing,
-			edges,
-		)
-		rules = hard.concat(preferred)
+		(mode, forest) = LayeredPreferences.search_order(node_count, hard, path)
+		# Each non-isolated leaf occurs in a rule and has its own
+		# subtree end. Skip the 64-bit chain index when those leaves
+		# alone would exhaust it.
+		total = hard.len() + preferred.len()
+		skip_chains = match mode {
+			Directed(leaves) => leaves > 64
+			_ => False
+		}
+		rules = if (skip_chains) preferred else hard.concat(preferred)
+		if !skip_chains and mode != Cyclic {
+			match LayeredPreferences.chain_precedences(node_count, forest, rules, hard.len()) {
+				Some(accepted) => return accepted
+				None => {}
+			}
+		}
 		# Spread labels across the available range. A move can then
 		# pass its target without immediately tying the next vertex.
 		# Reserve one step per remaining preference at each end,
 		# including when a cycle forces all initial positions to tie.
 		stride = (U64.highest - 2 * preferred.len()) // node_count.max(1)
-		var $defer_children = False
-		var $positions = match sorted {
-			Ok(order) => match LayeredPreferences.chain_precedences(node_count, forest, rules, hard.len()) {
-				Some(accepted) => {
-					return accepted
+		defer_children = match mode {
+			Directed(_) => True
+			_ => False
+		}
+		var $positions = match mode {
+			Directed(_) => List.repeat({ pos: preferred.len() + 1, seen: 0.U64 }, node_count)
+			Ordered(order) => if !path and hard.any(
+				|e| {
+					start = forest.first.get(e.before) ?? crash "missing subtree"
+					end = forest.end.get(e.before) ?? crash "missing subtree"
+					end - start == hard.len() + 1
+				},
+			) {
+				# One subtree uses every hard rule. Keep its branches together.
+				forest.first.map(|i| { pos: i * stride + preferred.len(), seen: 0.U64 })
+			} else {
+				# Keep independent trees in topological queue order
+				# to avoid repeatedly moving entire runs of pairs.
+				var $initial = List.repeat({ pos: 0.U64, seen: 0.U64 }, node_count)
+				for i in 0..<order.len() {
+					v = order.get(i) ?? crash "missing vertex"
+					$initial = $initial.set(v, { pos: i * stride + preferred.len(), seen: 0.U64 }) ?? []
 				}
-				None => {
-					# Each DFS root accounts for one vertex and every
-					# other vertex has one discovery edge. When these
-					# account for all hard rules, every component is a
-					# directed tree and we can defer untouched branches.
-					if path and forest.roots + hard.len() == node_count {
-						$defer_children = True
-						List.repeat({ pos: preferred.len() + 1, seen: 0.U64 }, node_count)
-					} else if !path and hard.any(
-						|e| {
-							start = forest.first.get(e.before) ?? crash "missing subtree"
-							end = forest.end.get(e.before) ?? crash "missing subtree"
-							end - start == hard.len() + 1
-						},
-					) {
-						# One subtree uses every hard rule. Keep its branches together.
-						forest.first.map(|i| { pos: i * stride + preferred.len(), seen: 0.U64 })
-					} else {
-						# Keep independent trees in topological queue order
-						# to avoid repeatedly moving entire runs of pairs.
-						var $initial = List.repeat({ pos: 0.U64, seen: 0.U64 }, node_count)
-						for i in 0..<order.len() {
-							v = order.get(i) ?? crash "missing vertex"
-							$initial = $initial.set(v, { pos: i * stride + preferred.len(), seen: 0.U64 }) ?? []
-						}
-						$initial
-					}
-				}
+				$initial
 			}
-			Err(Cyclic) => List.repeat({ pos: preferred.len(), seen: 0.U64 }, node_count)
+			Cyclic => List.repeat({ pos: preferred.len(), seen: 0.U64 }, node_count)
 		}
 		# Every accepted rule points to an equal or larger position.
 		# A conflict needs a return path within the two positions.
@@ -520,8 +575,8 @@ LayeredPreferences :: {}.{
 		# that side alone beyond the opposite endpoint.
 		var $outgoing_heads = List.repeat(0.U64, node_count)
 		var $incoming_heads = List.repeat(0.U64, node_count)
-		var $links = List.with_capacity(rules.len())
-		var $accepted = List.with_capacity(rules.len())
+		var $links = List.with_capacity(total)
+		var $accepted = List.with_capacity(total)
 
 		# One bit per sampled meeting point. For each vertex, upstream
 		# records samples that reach it and downstream records samples
@@ -538,9 +593,9 @@ LayeredPreferences :: {}.{
 		# has one parent. Store that parent in the unused visit mark.
 		# Zero denotes an inactive position. Active positions start
 		# above the number of possible decrements.
-		var $pending = List.repeat(0.U64, if ($defer_children) node_count else 0)
+		var $pending = List.repeat(0.U64, if (defer_children) node_count else 0)
 		var $index = 0.U64
-		if $defer_children {
+		if defer_children {
 			for rule in hard {
 				$accepted = $accepted.append(rule)
 				$positions = $positions.set(rule.after, { pos: 0, seen: rule.before }) ?? []
@@ -551,17 +606,17 @@ LayeredPreferences :: {}.{
 		# Propagating a new bit can touch the entire active tree.
 		# Increase the sampling threshold gradually as trees grow.
 		# Earlier samples can stop a reverse pass partway through.
-		sample_step = if $defer_children {
+		sample_step = if defer_children {
 			16 + node_count // 16384
 		} else 32
-		for rule in (if ($defer_children) preferred else rules) {
+		for rule in (if (defer_children) preferred else rules) {
 			# Look for a path in the opposite direction to this candidate.
 			source = rule.after
 			target = rule.before
 			$index = $index + 1
 			var $meeting = node_count
 			var $blocked = False
-			if $defer_children {
+			if defer_children {
 				# After the first rule, the start is already active.
 				# Walk up to the closest active ancestor, then add the
 				# branches parent first. Each link enters the queue once
@@ -624,7 +679,7 @@ LayeredPreferences :: {}.{
 					var $reverse_count = 0.U64
 					# Track the nearest successors and predecessors outside
 					# the search. Leave one step for each later preference.
-					remaining = rules.len() - $index
+					remaining = total - $index
 					var $ceiling = U64.highest - remaining
 					var $floor = remaining
 					# A hub can have thousands of neighbors. Give the
@@ -774,7 +829,7 @@ LayeredPreferences :: {}.{
 				# leaves a sink with no pending children, no later rule
 				# can use it. Unlink it where the parent's first link
 				# leads to it. Never scan the parent's other children.
-				if $defer_children and ($outgoing_heads.get(target) ?? 0) == 0 and ($pending.get(target) ?? 0) == 0 {
+				if defer_children and ($outgoing_heads.get(target) ?? 0) == 0 and ($pending.get(target) ?? 0) == 0 {
 					var $next = $incoming_heads.get(target) ?? 0
 					while $next != 0 {
 						link = $links.get($next - 1) ?? crash "missing predecessor"
@@ -1108,4 +1163,21 @@ expect {
 	second = { before: 1, after: 3 }
 	hints = [first, second, { before: 3, after: 0 }]
 	LayeredPreferences.accept(132, hard, hints) == hard.concat([first, second])
+}
+
+## Visit roots by index and siblings in reverse insertion order. The
+## three non-isolated leaves have distinct ends. Isolated roots at
+## either end do not count against the chain limit.
+expect {
+	edges = [{ before: 4, after: 1 }, { before: 4, after: 2 }, { before: 2, after: 3 }, { before: 5, after: 6 }]
+	LayeredPreferences.directed_forest(8, edges) == Some((Directed(3), { first: [0, 4, 2, 3, 1, 5, 6, 7], end: [1, 5, 4, 4, 5, 7, 7, 8] }))
+}
+
+## Each vertex can have at most one parent. A detached cycle can
+## satisfy that restriction but still fail the root walk.
+expect {
+	edge = |before, after| { before, after }
+	LayeredPreferences.directed_forest(6, [edge(0, 1), edge(2, 1)]) == None
+		and LayeredPreferences.directed_forest(6, [edge(0, 1), edge(2, 3), edge(3, 2)]) == None
+		and LayeredPreferences.directed_forest(6, [edge(0, 1), edge(2, 2)]) == None
 }
