@@ -2012,6 +2012,61 @@ RouteInternals :: {}.{
 		)
 	}
 
+	# Reuse the heap of subtree bounds already built for visibility.
+	# If the query covers too many boxes, a scan in the required order
+	# is cheaper than collecting and sorting every candidate.
+	sparse_matches : List(Bounds), List(Bounds), (Bounds -> Bool) -> [Found(List(U64)), Dense]
+	sparse_matches = |boxes, ranges, accepts| {
+		n = boxes.len()
+		limit = (n // 8).max(16)
+		var $at = 1.U64
+		var $matches = []
+		while $at != 0 {
+			matched = accepts(RouteIndex.bound_at(boxes, ranges, $at))
+			if matched and $at < n {
+				$at = $at * 2
+			} else {
+				if matched {
+					if $matches.len() >= limit {
+						return Dense
+					}
+					$matches = $matches.append($at - n)
+				}
+				$at = RouteInternals.after_subtree($at)
+			}
+		}
+		Found($matches)
+	}
+
+	# A portal leg stays inside each rectangle containing both ends.
+	# Keep the source order for the inset calculations, even on ties.
+	enclosing_groups : Outlines, List(Route.Group), Geom.Point, Geom.Point -> List(Geom.Rect)
+	enclosing_groups = |index, groups, p, q| {
+		holds = |box| p.x >= box.min_x and p.x <= box.max_x and p.y >= box.min_y and p.y <= box.max_y and q.x >= box.min_x and q.x <= box.max_x and q.y >= box.min_y and q.y <= box.max_y
+		if !index.ids.is_empty() {
+			match RouteInternals.sparse_matches(index.boxes, index.outer, holds) {
+				Found(candidates) => {
+					ids = candidates.map(|slot| index.ids.get(slot) ?? crash "missing group id")
+					rect = |id| (groups.get(id) ?? crash "missing group").rect
+					if ids.len() < 2 {
+						return ids.map(rect)
+					}
+					id_at = |i| ids.get(i) ?? crash "missing group index"
+					return RouteSort.by(ids.len(), |a, b| id_at(a) < id_at(b)).map(|i| rect(id_at(i)))
+				}
+				Dense => {}
+			}
+		}
+		var $found = []
+		for g in groups {
+			r = g.rect
+			if holds({ min_x: r.x, min_y: r.y, max_x: r.x + r.width, max_y: r.y + r.height }) {
+				$found = $found.append(r)
+			}
+		}
+		$found
+	}
+
 	# Search coordinates break ties by first appearance. Refining
 	# a crowded grid must preserve the original cell and box order.
 	search_boxes : RouteIndex.Boxes, Bounds -> List(U64)
@@ -2021,6 +2076,12 @@ RouteInternals :: {}.{
 		if found.len() < 2 or (grid.columns == index.lookup.columns and grid.rows == index.lookup.rows) {
 			return found
 		}
+		RouteInternals.search_order(index, window, found)
+	}
+
+	search_order : RouteIndex.Boxes, Bounds, List(U64) -> List(U64)
+	search_order = |index, window, found| {
+		grid = index.grid
 		x = RouteIndex.column_of(grid, window.min_x)
 		y = RouteIndex.row_of(grid, window.min_y)
 		cells = found.map(
@@ -2032,6 +2093,33 @@ RouteInternals :: {}.{
 		cell = |i| cells.get(i) ?? crash "missing obstacle cell"
 		id = |i| found.get(i) ?? crash "missing obstacle index"
 		RouteSort.by(found.len(), |a, b| cell(a) < cell(b) or (cell(a) == cell(b) and id(a) < id(b))).map(id)
+	}
+
+	# If long groups crowd the grid, use the node index and the
+	# spatial order of group outlines. A traversal in input order
+	# could still visit every box for shuffled rows. Restore the
+	# original grid's order before choosing the search coordinates.
+	window_boxes : Context, Bounds -> List(U64)
+	window_boxes = |ctx, window| {
+		index = ctx.obstacles
+		outlines = ctx.outlines
+		if !index.offsets.is_empty() or outlines.ids.is_empty() or !(window.min_x <= window.max_x and window.min_y <= window.max_y) {
+			return RouteInternals.search_boxes(index, window)
+		}
+		gap = ctx.settings.obstacle_gap
+		meets = |b| b.min_x - gap <= window.max_x and window.min_x <= b.max_x + gap and b.min_y - gap <= window.max_y and window.min_y <= b.max_y + gap
+		match RouteInternals.sparse_matches(outlines.boxes, outlines.outer, meets) {
+			Dense => RouteIndex.boxes_meeting(index, window)
+			Found(slots) => {
+				nodes = RouteIndex.boxes_meeting(ctx.visibility, window)
+				offset = ctx.node_boxes.len()
+				if slots.len() + nodes.len() > (index.boxes.len() // 8).max(16) {
+					return RouteIndex.boxes_meeting(index, window)
+				}
+				ids = slots.map(|slot| offset + (outlines.ids.get(slot) ?? crash "missing group id"))
+				RouteInternals.search_order(index, window, nodes.concat(ids))
+			}
+		}
 	}
 
 	## Find a clear orthogonal path near the two ends, or return an empty
@@ -2049,10 +2137,7 @@ RouteInternals :: {}.{
 		# Between group portals, a leg whose ends both lie in a group stays in it.
 		enclosing = match view.leg {
 			Whole => []
-			Between(p, q) => {
-				holds = |rect, point| point.x >= rect.x and point.x <= rect.x + rect.width and point.y >= rect.y and point.y <= rect.y + rect.height
-				ctx.input.groups.keep_if(|group| holds(group.rect, p) and holds(group.rect, q)).map(|group| group.rect)
-			}
+			Between(p, q) => RouteInternals.enclosing_groups(ctx.outlines, ctx.input.groups, p, q)
 		}
 		attempt = |margin, budget| {
 			open = { min_x: start.x.min(finish.x) - margin, min_y: start.y.min(finish.y) - margin, max_x: start.x.max(finish.x) + margin, max_y: start.y.max(finish.y) + margin }
@@ -2068,7 +2153,7 @@ RouteInternals :: {}.{
 				},
 			)
 			nothing = { min_x: 0, min_y: 0, max_x: 0, max_y: 0 }
-			boxes = RouteInternals.search_boxes(ctx.obstacles, window).keep_if(|id| !skip(id)).map(|id| ctx.obstacles.boxes.get(id) ?? nothing)
+			boxes = RouteInternals.window_boxes(ctx, window).keep_if(|id| !skip(id)).map(|id| ctx.obstacles.boxes.get(id) ?? nothing)
 			shared = RouteIndex.segments_meeting(prior.segments, window, prior.excluded).map(|id| prior.segments.touch.get(id) ?? nothing)
 			{ points: RouteGrid.shortest_touching(start, finish, boxes, ctx.settings.bend_penalty, ctx.settings.shared_path_penalty, shared, window, budget), window }
 		}
@@ -4148,6 +4233,49 @@ expect {
 		and RouteIndex.boxes_meeting(index, first) == [2047, 2046, 2045, 2044]
 		and RouteInternals.search_boxes(index, first) == [2046, 2047, 2044, 2045]
 		and RouteInternals.search_boxes(index, clipped) == [2046, 2044, 2045]
+}
+
+## Long, unrelated groups can crowd the grid. Preserve the original
+## order of nodes and groups, including exact contact and dense windows.
+expect {
+	rows = List.repeat({}, 128).map_with_index(
+		|_, i| {
+			y = ((i * 37) % 128).to_f64() * 128 - 24
+			{ rect: { x: -32.F64, y, width: 64.F64, height: 48.F64 }, parent: Root }
+		},
+	)
+	input = {
+		..Route.default_input,
+		graph: { nodes: List.repeat({ width: 12, height: 8 }, 4), edges: [{ from: 0, to: 1 }, { from: 2, to: 3 }] },
+		positions: [Geom.point(0, 0), Geom.point(64, 0), Geom.point(0, 128), Geom.point(64, 128)],
+		groups: rows.concat(rows.map(|g| { ..g, rect: { ..g.rect, x: 1_000_000, width: 1_000_000 } })),
+	}
+	ctx = RouteInternals.context(input, Route.default_settings, RouteInternals.index_groups(input))
+	first = { min_x: -42.F64, max_x: 100.F64, min_y: -32.F64, max_y: 32.F64 }
+	windows = [
+		first,
+		{ ..first, max_y: 160 },
+		{ ..first, min_y: 96, max_y: 96, min_x: 40, max_x: 40 },
+		{ ..first, max_x: 999_992 },
+		{ ..first, max_x: 2_000_100, max_y: 17_000 },
+	]
+	ctx.obstacles.offsets.is_empty()
+		and RouteInternals.window_boxes(ctx, first) == [0, 1, 4]
+		and windows.all(|w| RouteInternals.window_boxes(ctx, w) == RouteIndex.boxes_meeting(ctx.obstacles, w))
+}
+
+## A portal leg includes groups touching both ends. Both narrow
+## and broad searches return enclosing rectangles in input order.
+expect {
+	widths = [40.F64, 60, 90, 40, 20, 120, 100, 20, 50, 20, 40, 50, 100, 10, 20, 60, 40, 20, 30, 80]
+	groups = widths.map(|w| { rect: { x: 0 - w, y: -15.F64, width: w * 2, height: 30.F64 }, parent: Root })
+	index = RouteInternals.outline_index(groups, 2)
+	[100.F64, 10, 121].all(
+		|x| {
+			found = RouteInternals.enclosing_groups(index, groups, Geom.point(0 - x, -15), Geom.point(x, 15))
+			found == groups.keep_if(|g| g.rect.width >= x * 2).map(|g| g.rect)
+		},
+	)
 }
 
 ## An indexed search keeps crossings in group order, with a repeated
