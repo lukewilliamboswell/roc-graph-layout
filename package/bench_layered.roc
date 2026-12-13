@@ -268,7 +268,7 @@ stage = |g| {
 
 ## The one-call public layout: every phase, orthogonal routing.
 layout : Str, List(U64) -> Target
-layout = |shape, cases| Bench.workload({ name: "layout ${shape}", max_growth: if (shape == "dag" or shape == "dense") NLogN else Linear, cases, setup: |n| input(graph(shape, n)), run: |i| summary(Layered.layout(i, Layered.default_settings, Layered.default_run)) })
+layout = |shape, cases| Bench.workload({ name: "layout ${shape}", max_growth: if (shape == "dense") NLogN else Linear, cases, setup: |n| input(graph(shape, n)), run: |i| summary(Layered.layout(i, Layered.default_settings, Layered.default_run)) })
 
 ## Validation, cycle breaking, ranking, virtual chains and layer ordering.
 prepare : Str, List(U64) -> Target
@@ -292,7 +292,7 @@ place = |shape, cases| Bench.workload({ name: "place ${shape}", max_growth: Line
 route : Str, List(U64) -> Target
 route = |shape, cases| Bench.workload({
 	name: "route ${shape}",
-	max_growth: if (shape == "dag") NLogN else Linear,
+	max_growth: Linear,
 	cases,
 	setup: |n| {
 		g = graph(

@@ -815,10 +815,36 @@ Generators := [].{
 					1
 				},
 			}
+		} else if name.starts_with("bands_") {
+			# Keep each group far from the next. Fractional spacing
+			# forces the solver to account for rounding at the cuts.
+			count = match name {
+				"bands_four" => 4.U64
+				"bands_sixteen" => 16
+				_ => 8
+			}
+			ids = Generators.indices(n).map(
+				|i| match name {
+					"bands_shuffled" => i * 157 % n
+					"bands_reversed" => n - 1 - i
+					_ => i
+				},
+			)
+			centers = ids.map(|i| Geom.point((i % 3).to_f64() * 15, (i // count).to_f64() * 512 + (i % count).to_f64() * 10.1))
+			sizes = ids.map(
+				|i| {
+					width: 24.F64,
+					height: if name == "bands_mixed" {
+						14.F64 + (i % 3).to_f64() * 2
+					} else {
+						16
+					},
+				},
+			)
+			{ positions: centers, sizes, gap: 1.F64 }
 		} else if name.starts_with("columns_") {
 			# Each row moves into separate columns before the vertical pass.
-			# Powers of two leave a partial row at the end for
-			# every column count except two, four and eight.
+			# The wider case holds four full rows and one half row.
 			cols = match name {
 				"columns_three" => 3.U64
 				"columns_four" => 4
@@ -828,6 +854,10 @@ Generators := [].{
 				"columns_shuffled_wide" => 8
 				"columns_nine" => 9
 				"columns_ten" => 10
+				"columns_sixteen" => 16
+				"columns_seventeen" => 17
+				"columns_thirty_two" => 32
+				"columns_wider" => (n * 2 // 9).max(1)
 				_ => 2
 			}
 			dx = if name == "columns_apart" or name == "columns_shuffled_apart" {

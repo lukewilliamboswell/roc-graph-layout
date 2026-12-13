@@ -259,6 +259,16 @@ target = Star.suite([
 	mixed_overlap("columns_seven"),
 	mixed_overlap("columns_nine"),
 	mixed_overlap("columns_ten"),
+	mixed_overlap("columns_sixteen"),
+	mixed_overlap("columns_seventeen"),
+	mixed_overlap("columns_thirty_two"),
+	mixed_overlap("columns_wider"),
+	mixed_overlap("bands_four"),
+	mixed_overlap("bands_eight"),
+	mixed_overlap("bands_mixed"),
+	mixed_overlap("bands_shuffled"),
+	mixed_overlap("bands_reversed"),
+	mixed_overlap("bands_sixteen"),
 	mixed_overlap("mixed_row"),
 	mixed_overlap("mixed_column"),
 	mixed_overlap("row_outlier"),
@@ -562,7 +572,15 @@ mixed_overlap : Str -> Target
 mixed_overlap = |shape| Bench.workload({
 	name: "overlap ${shape}",
 	max_growth: Linear,
-	cases: if shape.starts_with("columns_") or shape == "pile_saw" or shape == "pile_irregular" or shape.starts_with("pile_outlier") {
+	cases: if shape == "columns_sixteen" or shape == "columns_seventeen" {
+		[264, 520, 1032, 2056, 4104, 8200, 16392]
+	} else if shape == "columns_thirty_two" {
+		[272, 528, 1040, 2064, 4112, 8208, 16400]
+	} else if shape == "columns_wider" {
+		[288, 576, 1152, 2304, 4608, 9216, 18432]
+	} else if shape.starts_with("bands_") {
+		[128, 256, 512, 1024, 2048, 4096, 8192, 16384]
+	} else if shape.starts_with("columns_") or shape == "pile_saw" or shape == "pile_irregular" or shape.starts_with("pile_outlier") {
 		[512, 1024, 2048, 4096, 8192, 16384]
 	} else if shape.ends_with("_outlier") or shape.ends_with("_moved") or shape == "grid_fraction" or shape.starts_with("pairs") {
 		[125, 250, 500, 1000, 2000, 4000, 8000]
