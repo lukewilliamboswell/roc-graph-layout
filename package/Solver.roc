@@ -78,10 +78,35 @@ Solver :: {}.{
 		}
 		var $rows = gaps.map_with_index(|gap, i| { bits: gap.to_bits(), at: i + 1 })
 		width = 4503599627370496.U64
+		# Finish the longest tail whose sums are exact. Trailing
+		# zero bits give the power of two dividing each gap. A
+		# subnormal has the spacing of the first normal range.
+		# Positive partial sums never exceed the total, so if
+		# the spacing at the total divides every gap, any order is exact.
+		var $count = n
+		var $unit = U64.highest
+		var $sum = 0.F64
+		while $count > 0 {
+			i = $count - 1
+			gap = gaps.get(i) ?? crash "missing gap"
+			bits = gap.to_bits()
+			$unit = $unit.min(bits.shr_zf_wrap(52).max(1) + bits.count_trailing_zero_bits().to_u64().min(52))
+			$sum = $sum + gap
+			total = $sum.to_bits()
+			if total.shr_zf_wrap(52) > $unit or !F64.is_finite($sum) {
+				break
+			}
+			# Every i belongs to the original gap list and its row.
+			$rows = $rows.set(i, { bits: total, at: n }) ?? []
+			$count = i
+		}
+		# Scan only the unfinished prefix by index. Earlier rows
+		# still consume all n gaps in their original order.
 		# The least unfinished exponent increases on every pass.
 		for _ in 0..<2047.U64 {
 			var $low = F64.infinity.to_bits()
-			for row in $rows {
+			for i in 0..<$count {
+				row = $rows.get(i) ?? crash "missing prefix"
 				if row.at < n {
 					$low = $low.min(row.bits)
 				}
@@ -96,8 +121,8 @@ Solver :: {}.{
 			var $tied = 0.U64
 			var $shift = 0.U64
 			var $j = 0.U64
-			while $head < n {
-				while $head == $end and $head < n {
+			while $head < $count {
+				while $head == $end and $head < $count {
 					row = $rows.get($head) ?? crash "missing suffix"
 					if row.bits >= stop or row.at == n {
 						$head = $head + 1
@@ -109,7 +134,7 @@ Solver :: {}.{
 					}
 				}
 				# Store queue entries relative to the current translation.
-				while $end < n {
+				while $end < $count {
 					row = $rows.get($end) ?? crash "missing incoming suffix"
 					if $j == n or row.at != $j or row.bits >= stop {
 						break
@@ -1050,6 +1075,9 @@ expect {
 	mixed = ids.map(|i| (i * 37 % 239 + 1).to_f64() / 100)
 	cases = [
 		[tiny, F64.from_bits(4503599627370495), tiny, tiny],
+		[tiny, 1, half, half].concat(ids.map(|i| (i + 1).to_f64() / 1024)),
+		ids.map(|i| (i + 1).to_f64() / 10 - i.to_f64() / 10),
+		[1, half, half, half, half],
 		[half, half, 1, half, half, 0.5, 0.5, 2, half, half],
 		[F64.highest, F64.highest, 1, 1],
 		mixed,
