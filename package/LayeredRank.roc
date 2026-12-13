@@ -1376,18 +1376,35 @@ LayeredRank :: {}.{
 		var $prev = 0.U64
 		var $at = i
 		while True {
-			{ nodes, root: x } = LayeredRank.splay($path, $at)
-			if x.parent == 0 {
-				return { nodes, meet: $at, head: x, branch: $prev }
+			# Only branches below the root receive lazy updates.
+			# A path root can keep its children untouched when its
+			# preferred child is already correct. Replacing that child
+			# requires pushing any updates to the old children first.
+			current = $path.get($at) ?? crash "current face"
+			if current.parent == 0 {
+				return { nodes: $path, meet: $at, head: current, branch: $prev }
 			}
-			y = if x.right == $prev {
-				x
+			above = $path.get(current.parent) ?? crash "adjacent face"
+			if above.left != $at and above.right != $at and (current.right == $prev or (!current.reverse and current.delta == 0)) {
+				if current.right != $prev {
+					$path = $path.set($at, LayeredRank.pull($path, { ..current, right: $prev })) ?? []
+				}
+				$prev = $at
+				$at = current.parent
 			} else {
-				LayeredRank.pull(nodes, { ..x, right: $prev })
+				{ nodes, root: x } = LayeredRank.splay($path, $at)
+				if x.parent == 0 {
+					return { nodes, meet: $at, head: x, branch: $prev }
+				}
+				y = if x.right == $prev {
+					x
+				} else {
+					LayeredRank.pull(nodes, { ..x, right: $prev })
+				}
+				$path = nodes.set($at, y) ?? []
+				$prev = $at
+				$at = x.parent
 			}
-			$path = nodes.set($at, y) ?? []
-			$prev = $at
-			$at = x.parent
 		}
 	}
 
@@ -1398,11 +1415,11 @@ LayeredRank :: {}.{
 		m = dual.edges.len()
 		leaving = dual.edges.get(out) ?? crash "dual edge"
 		first = LayeredRank.expose(dual.nodes, leaving.from)
-		top = if first.head.right == first.branch {
-			first.head
-		} else {
-			LayeredRank.pull(first.nodes, { ..first.head, right: first.branch })
-		}
+		# We only query the two branches, never their combined
+		# minimum. Leave the top node's minima unused. A rotation
+		# that moves it below the top recomputes both before
+		# they can contribute to a branch.
+		top = { ..first.head, right: first.branch }
 		first_nodes = first.nodes.set(first.meet, top) ?? []
 		{ nodes, meet, head, branch } = LayeredRank.expose(first_nodes, leaving.to)
 		# Each branch's gap is its edge to the common ancestor.
@@ -1438,11 +1455,7 @@ LayeredRank :: {}.{
 		keep = if from_left {
 			branch
 		} else head.right
-		y = if head.right == keep and change == 0 {
-			head
-		} else {
-			LayeredRank.pull($nodes, { ..head, right: keep })
-		}
+		y = { ..head, right: keep }
 		$nodes = $nodes.set(meet, y) ?? []
 		# Promote the child of the entering edge. Its left
 		# subtree, if present, keeps the old path link. Reverse
@@ -1454,12 +1467,12 @@ LayeredRank :: {}.{
 		} else cross.to
 		parts = LayeredRank.splay($nodes, at)
 		x = parts.root
-		tail = if x.right == 0 {
+		suffix = if x.right == 0 {
 			{ ..x, left: 0, along: missing, against: missing }
 		} else {
-			LayeredRank.pull(parts.nodes, { ..x, left: 0 })
+			tail = LayeredRank.pull(parts.nodes, { ..x, left: 0 })
+			LayeredRank.adjust(tail, True, 0)
 		}
-		suffix = LayeredRank.adjust(tail, True, 0)
 		replacement = { ..suffix, parent: if (from_left) leaving.to else leaving.from, gap: change + out.to_i64_wrap(), forward: !from_left }
 		$nodes = parts.nodes
 		if x.left != 0 {
@@ -2843,6 +2856,19 @@ expect {
 	back = LayeredRank.dual_exchange(first.dual, 0)
 	again = LayeredRank.dual_exchange(back.dual, 4)
 	first.best == { item: 0, key: 1 } and back.best == { item: 4, key: 1 } and again.best == first.best
+}
+
+## A rotation below the new top recomputes the former top's
+## minima even when its old summaries no longer describe the path.
+expect {
+	nil : LayeredRank.Branch
+	nil = { left: 0, right: 0, parent: 0, forward: False, reverse: False, delta: 0, along: I64.highest, against: I64.highest, gap: I64.highest }
+	top = { ..nil, right: 2, along: 0, against: 0 }
+	middle = { ..nil, right: 3, parent: 1, forward: True, gap: 7, against: 13 }
+	last = { ..nil, parent: 2, gap: 13 }
+	path = LayeredRank.expose([nil, top, middle, last], 3)
+	child = path.nodes.get(path.head.left) ?? crash "remaining path"
+	path.meet == 3 and child.along == 7 and child.against == I64.highest and child.gap == 13 and !child.forward
 }
 
 ## Keep the source index when a slack shift is near the packed
