@@ -779,24 +779,27 @@ boxes already have enough space between them. In Routing v1 seed 22,
 the first route can extend its final segment from 8 to 14 units.
 Keeping every line in order would prevent this move.
 
-After separating touching corners, rebuild the line order if a row
-could have split. Apply [separation constraints](https://arxiv.org/pdf/2309.01671#page=8)
-to the turns that still need room. Allow a line to move farther only
-when each path through it enters and leaves on opposite sides.
-One leg then gains the length the other loses. Keep reversals, walls,
-ports and competing requests on the same line fixed.
+After separating touching corners, apply
+[separation constraints](https://arxiv.org/pdf/2309.01671#page=8)
+to the turns that still need room. Use the larger of `edge_gap`
+and `obstacle_gap` to decide which spans are near enough to
+interact on the other axis. Farther apart, even coincident lines
+already have the requested clearance. Sort spans by start, then
+stably by coordinate. On each coordinate, merge connected spans into
+one track. A distant box no longer pins the whole coordinate.
 
-Each turn keeps the sum of the two gaps to its own incident ports.
-Between nearby lines keep at least `edge_gap`, and against a wall
-also keep `obstacle_gap`. This can reserve extra room at a wall when
-the requested lane spacing is larger. In each case, a smaller existing
-distance becomes the lower bound.
+Keep ports, walls and reversals fixed. Every path through a movable
+track enters and leaves on opposite sides, so one leg gains the
+length the other loses. Each turn keeps the sum of the two gaps to
+its own incident ports. Between nearby tracks keep `edge_gap` and
+against a wall also keep `obstacle_gap`. In each case, a smaller
+existing distance becomes the lower bound. A track with conflicting
+requests has no preference of its own.
 
-If every adjacent gap that could shrink has two spans within the
-approach distance on the other axis, those constraints suffice.
-All other adjacent gaps can only grow. A linear scan looks for one
-such pair per shrinking gap. If the scan misses a pair in source
-order, use the full sweep.
+Try each goal up to the nearest adjacent wall that overlaps the
+expanded span. If every adjacent gap keeps the larger of the two
+clearances or its original size, all the constraints hold. Otherwise
+build only the constraints needed to preserve nearby gaps.
 
 [RouteNeighbors](package/RouteNeighbors.roc) sweeps perpendicular to
 the movement. Represent each parallel segment and box side by its full
@@ -815,25 +818,44 @@ since `min(g, a) + min(g, b) >= min(g, a + b)`.
 The same argument would fail if just the final link to a wall
 carried a larger bound. For example, a segment at 13 can hide a wall
 at 14 from a turn at 2. With an edge gap of 2 and a wall gap of 8,
-the turn must stop at 6. For each increasing link from a moving line,
-also limit the move by the first wall at or beyond its neighbor.
-On a path to any relevant wall, this first wall can only be closer.
-A wall outside the span can therefore make this bound conservative.
-Store the preceding and following walls once per line. Apply the
-same rule in reverse for decreasing moves.
+the turn must stop at 6. In reverse order, pass the closest reachable
+wall to each predecessor. This includes every wall with a nearby
+span. A chain of spans can also reach a more distant wall and
+conservatively limit movement.
 
-Compute each pair's limits from the same positions and take the
-tightest limit toward each goal. An omitted pair can change how spare
-space is divided, but its separation still holds. At every perpendicular
-segment, both ends keep their order relative to every parallel segment
-they could meet. This preserves crossings and contacts. Use the resulting
-geometry for the other axis.
+#### Moving a chain of tracks
+
+[RouteSeparation](package/RouteSeparation.roc) buckets the links
+by their lower endpoint. A reverse scan computes each track's
+farthest feasible position to the right. Each successor limits it
+by the successor's own bound less their required gap. A forward
+scan propagates requests up to those limits. For example, if tracks
+at 8 and 14 need six units between them, a request to move the first
+to 14 also moves the second to 20. A port limiting the second to
+16 stops the first at 10. Reflect the axis to compute the requests
+to the left using the same links.
+
+Together the requests give a lower and upper position at every
+track. Keep the original position if it lies between them, otherwise
+take the nearer bound. When the requests conflict, take their
+midpoint. Each of the two bounds and the original position respect
+the gaps along every link. The combining rule is nondecreasing in
+all three arguments and shifts by the same amount when all three
+shift together. It therefore preserves each link's lower bound in
+real arithmetic. Check the result after rounding before applying
+the move. This allocation makes no claim to minimize the total
+number of short approaches.
+
+At each perpendicular segment, both ends keep their order relative
+to every parallel segment they could meet. This preserves crossings
+and contacts. Use the resulting geometry for the other axis.
 
 Coordinate sorting uses a bounded number of passes over fixed-width
 keys. [SlotSet](package/SlotSet.roc) finds the next active line in at
 most eleven levels for U64 indices. The sweep uses linear time and
 space under those assumptions. The quality fuzzer enumerates every
-nearby pair on small inputs and checks for an increasing path.
+nearby pair on small inputs. It checks for an increasing path and
+compares the positions from the two sets of constraints.
 
 #### Separating corners that meet at a point
 

@@ -7,12 +7,14 @@ import Route
 import RouteApproach
 import RouteChannel
 import RouteNeighbors
+import RouteSeparation
 
 ## Measure the finished drawing, including port assignment, lane separation
 ## and refinement. These small scenes have known solutions. Different paths
 ## can meet the same length, bend and clearance requirements.
 target = Fuzz.target_with({
 	examples: [
+		Fuzz.example({ name: "approaches pushing in opposite directions", revision: "1", make: || [15, 24, 0, 1, 2, 3, 4, 5, 6, 7] }),
 		Fuzz.example({ name: "mixed turns across one channel", revision: "1", make: || [12, 6, 5, 2, 1, 7, 4, 3, 0] }),
 		Fuzz.example({ name: "six turning edges with two aligned rows", revision: "1", make: || [13, 2, 9, 3, 1, 10, 4, 1, 7, 6, 5, 8, 10] }),
 		Fuzz.example({ name: "six turns in a dependency cycle", revision: "1", make: || [13, 0, 1, 3, 5, 7, 9, 2, 4, 6, 8, 9, 0] }),
@@ -140,9 +142,53 @@ test = |bytes| {
 				{ line: (v % 8).to_u64(), low, high: low + (v // 64).to_f64() }
 			},
 		)
-		check_neighbors(spans, { count: 8, gap: (a % 7).to_f64() / 2 })
+		settings = { count: 8, gap: (a % 7).to_f64() / 2 }
+		check_neighbors(spans, settings)
+		check_push(spans, settings, a, bytes.drop_first(2))
 	}
 	Fuzz.keep
+}
+
+# Compare the sparse constraints against every nearby pair in
+# reverse order. Use exactly representable distances so the two
+# scans must agree on every coordinate, even behind a hidden wall.
+check_push : List(RouteNeighbors.Span), { count : U64, gap : F64 }, U8, List(U8) -> {}
+check_push = |spans, settings, flags, choices| {
+	tracks = List.repeat({}, settings.count).map_with_index(
+		|_, i| {
+			value = i.to_f64() * 5
+			v = choices.get(i) ?? 0
+			wall = v % 8 == 7
+			move = if (wall) 0.F64 else (1 + v % 12).to_f64()
+			goal = if (v % 3 == 0) value else if (v % 3 == 1) value + move else value - move
+			{ value, low: value - move, high: value + move, goal, wall }
+		},
+	)
+	spacing = { obstacle_gap: (flags // 8).to_f64(), edge_gap: (1 + flags % 7).to_f64() }
+	var $all = []
+	for x in spans {
+		for y in spans {
+			if x.line < y.line and x.low.max(y.low) - x.high.min(y.high) <= settings.gap {
+				$all = $all.append({ a: x.line, b: y.line })
+			}
+		}
+	}
+	sparse = RouteNeighbors.pairs(spans, settings)
+	out = RouteSeparation.solve(tracks, sparse, spacing)
+	if out.len() != tracks.len() or out != RouteSeparation.solve(tracks, $all.rev(), spacing) {
+		crash "sparse constraints changed the solution"
+	}
+	for pair in $all {
+		a = tracks.get(pair.a) ?? crash "missing track"
+		b = tracks.get(pair.b) ?? crash "missing track"
+		x = out.get(pair.a) ?? crash "missing position"
+		y = out.get(pair.b) ?? crash "missing position"
+		gap = if (a.wall or b.wall) spacing.obstacle_gap else spacing.edge_gap
+		if x >= y or y - x < (b.value - a.value).min(gap) {
+			crash "propagation lost a required gap"
+		}
+	}
+	{}
 }
 
 # Enumerate every nearby pair directly. The sparse result may omit a
@@ -443,7 +489,10 @@ check_span_clearance = |flags, offset| {
 		spacing: { obstacle_gap: gap / 2, edge_gap: gap / 2 },
 		ties: { x: False, y: False },
 	}
-	expected = if (start > 64 + gap or start + 2 < 0 - gap) gap else near.max(wall - input.spacing.obstacle_gap)
+	# A wall farther away on the other axis already has its full
+	# clearance even if the two coordinates become equal.
+	margin = input.spacing.obstacle_gap
+	expected = if (start > 64 + margin or start + 2 < 0 - margin) gap else near.max(wall - input.spacing.obstacle_gap)
 	after = RouteApproach.space(before, input)
 	if after != [path(expected)] or after != RouteApproach.space(before, input) {
 		crash "wall proximity disagrees with approach spacing"
@@ -453,7 +502,7 @@ check_span_clearance = |flags, offset| {
 
 expect {
 	for flags in 0.U8..<4 {
-		for offset in [0.U8, 48, 120, 204, 205] {
+		for offset in [0.U8, 48, 53, 54, 120, 198, 199, 204, 205] {
 			check_span_clearance(flags, offset)
 		}
 	}
@@ -483,6 +532,42 @@ expect {
 	}
 	True
 }
+
+# The first approach needs six more units. Reflect the opening,
+# transpose the axes and reverse each path to test either terminal.
+check_track_push : [RemoteWall, Open, Limited] -> Bool
+check_track_push = |scene| {
+	for flags in 0.U8..<8 {
+		sign = if (flags % 2 == 0) 1.F64 else -1.F64
+		p = |u, v| if (flags % 4 < 2) Geom.point(sign * u, v) else Geom.point(v, sign * u)
+		path = |ps| Polyline(if (flags < 4) ps else ps.rev())
+		first = |x| path([p(0, 0), p(x, 0), p(x, 64), p(80, 64)])
+		pair = |x, stop| [first(x), path([p(-20, -16), p(x + 6, -16), p(x + 6, 48), p(stop, 48)])]
+		input = { positions: [], nodes: [], spacing: { obstacle_gap: 8.F64, edge_gap: 6.F64 }, ties: { x: False, y: False } }
+		ok = match scene {
+			RemoteWall => {
+				box = { ..input, positions: [p(7, 96)], nodes: [{ width: 2, height: 2 }] }
+				RouteApproach.space([first(8)], box) == [first(14)]
+			}
+			Open => RouteApproach.space(pair(8, 80), input) == pair(14, 80)
+			Limited => RouteApproach.space(pair(8, 30), input) == pair(10, 30)
+		}
+		if !ok {
+			return False
+		}
+	}
+	True
+}
+
+## The wall shares the turn coordinate but ends outside its span.
+expect check_track_push(RemoteWall)
+
+## A free neighboring track at the minimum gap moves with the turn.
+expect check_track_push(Open)
+
+## The second track must stop at 16 to leave 14 units before its port
+## at 30. The first track can therefore move only as far as 10.
+expect check_track_push(Limited)
 
 # A four-bend route shares a turn coordinate with a two-bend route.
 # Compare nearby spans directly. Each terminal leg must keep its
@@ -547,7 +632,7 @@ check_approaches = |flags, offsets, spacing, wall| {
 			lo = across(start).min(across(finish))
 			hi = across(start).max(across(finish))
 			for other in $spans {
-				if lo.max(other.lo) - hi.min(other.hi) <= gap and !kept(x, other.x, u, other.u, edge_gap) {
+				if lo.max(other.lo) - hi.min(other.hi) <= edge_gap.max(obstacle_gap) and !kept(x, other.x, u, other.u, edge_gap) {
 					crash "approach spacing changed order or narrowed a short edge gap"
 				}
 			}

@@ -1,6 +1,7 @@
 import Geom
 import RouteSort
 import RouteNeighbors
+import RouteSeparation
 
 ## Keep nearby segments in order. On a free line, separate
 ## touching runs when their incident legs determine a consistent order.
@@ -62,7 +63,7 @@ RouteApproach :: {}.{
 			# A parallel edge, a wall and a port need different
 			# clearances. A request limited by the full approach
 			# distance can still have room to move.
-			if start > 0 and (to > goal or left < $previous_goal) {
+			if (goal == value and ($low < value or $high > value)) or (start > 0 and (to > goal or left < $previous_goal)) {
 				$blocked = True
 			}
 			$previous_start = start
@@ -74,7 +75,7 @@ RouteApproach :: {}.{
 		} else separate($out, { marks, order, rows: $rows, walls, spacing })
 		# Splitting a chain can change the order within its row.
 		result = if $blocked {
-			relax(placed, { marks, order: if ($rows.is_empty()) order else RouteSort.by_value(placed), walls, spacing })
+			relax(placed, { marks, walls, spacing })
 		} else placed
 		if ($changed or ((!$rows.is_empty() or $blocked) and result != values)) result else []
 	}
@@ -175,62 +176,58 @@ RouteApproach :: {}.{
 	}
 }
 
-# Limit a turn approaching a fixed port or wall. If it already has
-# less than the requested room, keep the whole existing clearance.
-limit : F64, F64, { stop : F64, gap : F64 } -> F64
-limit = |value, goal, { stop, gap }| {
-	if goal > value and stop > value {
-		divide({ a: value, b: stop, left: goal, right: stop, gap }).low
-	} else if goal < value and stop < value {
-		divide({ a: stop, b: value, left: stop, right: goal, gap }).high
-	} else goal
-}
-
-# Allow only moves that transfer length from one incident leg to
-# the other. Walls and ports remain anchored. A perpendicular segment
-# is represented by its two ends, so the same constraints preserve
-# intersections as well as clearance to parallel segments.
-relax : List(F64), { marks : List(Mark), order : List(U64), walls : U64, spacing : Spacing } -> List(F64)
-relax = |values, { marks, order, walls, spacing }| {
+# Adjacent intervals on a common coordinate belong to one track
+# only while their spans are connected on the transverse axis.
+relax : List(F64), { marks : List(Mark), walls : U64, spacing : Spacing } -> List(F64)
+relax = |values, { marks, walls, spacing }| {
 	gap = spacing.obstacle_gap + spacing.edge_gap
-	id = |i| order.get(i) ?? crash "missing sorted point"
+	margin = spacing.obstacle_gap.max(spacing.edge_gap)
 	at = |i| values.get(i) ?? crash "missing coordinate"
 	mark = |i| marks.get(i) ?? crash "missing mark"
-	var $lines = []
-	var $previous_wall = marks.len()
+	starts = RouteSort.by_value(marks.map(|m| m.along.min(m.end)))
+	indices = RouteSort.by_value(starts.map(at))
+	id = |i| starts.get(indices.get(i) ?? crash "missing order") ?? crash "missing mark index"
+	var $tracks = List.with_capacity(marks.len())
+	var $spans = List.with_capacity(marks.len())
+	var $ends = List.with_capacity(marks.len())
 	var $needed = False
 	var $i = 0.U64
-	while $i < order.len() {
-		first = $i
-		value = at(id(first))
-		line = $lines.len()
+	while $i < indices.len() {
+		start = id($i)
+		value = at(start)
+		first = mark(start)
+		along = first.along.min(first.end)
+		var $end = along
 		var $fixed = False
+		var $wall = False
 		var $lo = value
-		var $left = F64.lowest
-		var $right = F64.highest
 		var $hi = value
-		while $i < order.len() {
+		var $low = (value - gap).max(F64.lowest)
+		var $high = (value + gap).min(F64.highest)
+		while $i < indices.len() {
 			k = id($i)
-			if at(k) != value {
+			m = mark(k)
+			if at(k) != value or m.along.min(m.end) - $end > margin {
 				break
 			}
-			m = mark(k)
+			$end = $end.max(m.along.max(m.end))
 			$fixed = $fixed or m.fixed
+			$wall = $wall or k < walls
 			if m.goal < m.value {
 				$lo = $lo.min(m.goal)
 			} else if m.goal > m.value {
 				$hi = $hi.max(m.goal)
 			}
-			# Every interior point has both neighbors. Keep the
-			# approach bound only for its own incident ports.
+			# A monotone run transfers length between incident legs.
+			# A port keeps its full approach or the space it has.
 			if !m.fixed {
 				a = at(k - 1)
 				b = at(k + 1)
 				if mark(k - 1).fixed {
 					if a < value {
-						$left = $left.max(a)
+						$low = $low.max(-RouteSeparation.before(-value, -a, gap))
 					} else if a > value {
-						$right = $right.min(a)
+						$high = $high.min(RouteSeparation.before(value, a, gap))
 					}
 				} else if a == value {
 					incoming = at(k - 2)
@@ -238,123 +235,84 @@ relax = |values, { marks, order, walls, spacing }| {
 				}
 				if mark(k + 1).fixed {
 					if b < value {
-						$left = $left.max(b)
+						$low = $low.max(-RouteSeparation.before(-value, -b, gap))
 					} else if b > value {
-						$right = $right.min(b)
+						$high = $high.min(RouteSeparation.before(value, b, gap))
 					}
 				}
 			}
 			$i = $i + 1
 		}
-		request = if ($fixed or ($lo < value and $hi > value)) value else if ($hi > value) $hi else $lo
-		goal = limit(value, request, { stop: if (request < value) $left else $right, gap })
-		$needed = $needed or goal != value
-		# Walls precede route points in stable coordinate order.
-		if id(first) < walls {
-			$previous_wall = line
+		if $fixed {
+			$low = value
+			$high = value
 		}
-		$lines = $lines.append({ value, goal, first, end: $i, prior: $previous_wall })
+		request = if ($lo < value and $hi > value) value else if ($hi > value) $hi else $lo
+		goal = request.max($low).min($high)
+		$needed = $needed or goal != value
+		$spans = $spans.append({ line: $tracks.len(), low: along, high: $end })
+		$tracks = $tracks.append({ value, low: $low, high: $high, goal, wall: $wall })
+		$ends = $ends.append($i)
 	}
 	if !$needed {
 		return values
 	}
-	lines = $lines
-	at_line = |i| lines.get(i) ?? crash "missing line"
-	var $next = List.repeat(lines.len(), lines.len())
-	var $wall = lines.len()
-	for j in 0..<lines.len() {
-		i = lines.len() - j - 1
-		if at_line(i).prior == i {
-			$wall = i
-		}
-		$next = $next.set(i, $wall) ?? []
-	}
-	pairs = constraints(lines, { marks, order, gap })
-	var $limits = lines.map(|l| l.goal)
-	for pair in pairs {
-		a = at_line(pair.a)
-		b = at_line(pair.b)
-		bound = divide({ a: a.value, b: b.value, left: a.goal, right: b.goal, gap: spacing.edge_gap })
-		# On an increasing path to a wall, the first neighbor
-		# can be closer than the wall. Bound the turn directly
-		# by the first wall at or beyond that neighbor as well.
-		if a.goal > a.value {
-			prior = $limits.get(pair.a) ?? crash "missing upper limit"
-			wall = $next.get(pair.b) ?? crash "missing next wall"
-			to = if wall < lines.len() {
-				limit(a.value, bound.low, { stop: at_line(wall).value, gap: spacing.obstacle_gap })
-			} else bound.low
-			$limits = $limits.set(pair.a, prior.min(to)) ?? []
-		}
-		if b.goal < b.value {
-			prior = $limits.get(pair.b) ?? crash "missing lower limit"
-			to = if a.prior < lines.len() {
-				limit(b.value, bound.high, { stop: at_line(a.prior).value, gap: spacing.obstacle_gap })
-			} else bound.high
-			$limits = $limits.set(pair.b, prior.max(to)) ?? []
-		}
+	tracks = $tracks
+	spans = $spans
+	simple = direct(tracks, spans, margin)
+	result = if simple.is_empty() {
+		pairs = RouteNeighbors.pairs(spans, { count: tracks.len(), gap: margin })
+		RouteSeparation.solve(tracks, pairs, spacing)
+	} else simple
+	if result.is_empty() {
+		return values
 	}
 	var $out = values
-	for i in 0..<lines.len() {
-		line = lines.get(i) ?? crash "missing line"
-		to = $limits.get(i) ?? crash "missing limit"
-		if to != line.value {
-			for k in line.first..<line.end {
+	var $from = 0.U64
+	for i in 0..<result.len() {
+		end = $ends.get(i) ?? crash "missing track end"
+		to = result.get(i) ?? crash "missing position"
+		if to != at(id($from)) {
+			for k in $from..<end {
 				$out = $out.set(id(k), to) ?? []
 			}
 		}
+		$from = end
 	}
 	$out
 }
 
-Line : { first : U64, end : U64, value : F64, goal : F64, prior : U64 }
-
-# If every adjacent gap that could shrink has a nearby pair,
-# its constraint is necessary. Together these pairs protect the
-# entire order. Otherwise use the span sweep to skip distant lines.
-constraints : List(Line), { marks : List(Mark), order : List(U64), gap : F64 } -> List(RouteNeighbors.Pair)
-constraints = |lines, { marks, order, gap }| {
-	at = |i| lines.get(i) ?? crash "missing line"
-	var $pairs = []
-	for i in 1..<lines.len() {
-		a = at(i - 1)
-		b = at(i)
-		if a.goal > a.value or b.goal < b.value {
-			if !nearby(marks, { order, first: a.first, middle: b.first, end: b.end, gap }) {
-				var $spans = List.with_capacity(marks.len())
-				for j in 0..<lines.len() {
-					l = at(j)
-					for k in l.first..<l.end {
-						m = marks.get(order.get(k) ?? crash "missing order") ?? crash "missing mark"
-						$spans = $spans.append({ line: j, low: m.along.min(m.end), high: m.along.max(m.end) })
-					}
-				}
-				return RouteNeighbors.pairs($spans, { count: lines.len(), gap })
+# If every goal fits, no neighbor needs to move on its behalf.
+# A nearby adjacent wall gives a necessary limit. Check the full
+# order with the larger gap, which implies every pairwise bound.
+direct : List(RouteSeparation.Track), List(RouteNeighbors.Span), F64 -> List(F64)
+direct = |tracks, spans, margin| {
+	at = |i| tracks.get(i) ?? crash "missing track"
+	span = |i| spans.get(i) ?? crash "missing span"
+	var $out = List.with_capacity(tracks.len())
+	var $last = 0.F64
+	for i in 0..<tracks.len() {
+		t = at(i)
+		var $to = t.goal
+		if (t.goal > t.value and i + 1 < tracks.len()) or (t.goal < t.value and i > 0) {
+			up = t.goal > t.value
+			j = if (up) i + 1 else i - 1
+			w = at(j)
+			if w.wall and span(i).low.max(span(j).low) - span(i).high.min(span(j).high) <= margin {
+				$to = if (up) RouteSeparation.before(t.value, w.value, margin) else -RouteSeparation.before(-t.value, -w.value, margin)
 			}
-			$pairs = $pairs.append({ a: i - 1, b: i })
+			$to = if (up) $to.min(t.goal) else $to.max(t.goal)
 		}
-	}
-	$pairs
-}
-
-# Spans are in source order. A missed overlap only causes a sweep.
-nearby : List(Mark), { order : List(U64), first : U64, middle : U64, end : U64, gap : F64 } -> Bool
-nearby = |marks, { order, first, middle, end, gap }| {
-	at = |k| marks.get(order.get(k) ?? crash "missing order") ?? crash "missing span"
-	var $i = first
-	var $j = middle
-	while $i < middle and $j < end {
-		a = at($i)
-		b = at($j)
-		if a.along.min(a.end) - b.along.max(b.end) > gap {
-			$j = $j + 1
-		} else if b.along.min(b.end) - a.along.max(a.end) > gap {
-			$i = $i + 1
-		} else {
-			return True
+		if i > 0 {
+			d = t.value - at(i - 1).value
+			if $to - $last < d.min(margin) or (d > 0 and $to <= $last) {
+				return []
+			}
 		}
+		$last = $to
+		$out = $out.append($to)
 	}
-	False
+	$out
 }
 
 # Use the room between adjacent lines once. Keep the requested

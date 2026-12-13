@@ -1514,6 +1514,56 @@ sizes. At 2,048, 4,096 and 8,192 separate pairs the medians were
 and 15.8 MiB. Elapsed time grew faster at 0.97, 2.22 and 4.58 ms.
 The instruction bound does not guarantee linear wall time.
 
+### Moving nearby tracks together
+
+Compare [track propagation](design.md#moving-a-chain-of-tracks)
+against `bf05dbd` using Roc 0.1.0 with speed optimization and
+roc-star 0.10.0 on Apple Silicon. In 4,096 Routing v1 drawings, short
+approaches fell from 1,888 to 1,728. Of the 528 drawings that changed,
+151 improved on this measure and none regressed. The 2,326 layered
+orthogonal drawings went from 1,262 to 1,115. No route changed its
+endpoints or length beyond 0.0000001 units. Crossing and bend counts
+held steady. All 2,048 sparse drawings matched byte for byte.
+
+The playground now uses the first orthogonal layout. With the extra
+attempt removed from both builds, even the intersecting segment pairs
+stayed the same. Against the previous playground, crossings moved to
+different segments on seeds 83 and 1494. Seeds 83, 226, 561, 820,
+1077, 1752, 2099 and 4013 gained parallel pairs less than six units
+apart over at least two units of overlap. The total fell by two.
+Chromium found 259 short approaches across 115 of the first 512
+drawings in both builds of the playground. No routes shared a track,
+formed a false junction or entered an unrelated node.
+
+Pinning every nearby tie left two drawings with additional short
+approaches. Connecting the spans that can move together removed both
+regressions. Using the sum of the gaps to decide which spans interact
+also left two regressions. The larger individual clearance suffices
+when spans are already separated on the transverse axis.
+
+All 24 workloads passed their linear instruction limits across six
+sizes. Compare five samples per size on the isolated solver and on
+the full spacing pass. The control pins the last track, making the
+first request infeasible. Both chains arrive in reverse link order.
+
+| Workload | Instructions (M) | Time (ms) | Allocations | Requested (MiB) | Peak (MiB) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Open, 8,192 tracks | 7.03 | 0.90 | 8 | 0.69 | 0.38 |
+| Open, 16,384 tracks | 14.05 | 1.62 | 8 | 1.4 | 0.75 |
+| Open, 32,768 tracks | 28.09 | 3.17 | 8 | 2.8 | 1.5 |
+| Pinned, 32,768 tracks | 31.21 | 4.28 | 8 | 2.8 | 1.5 |
+| Separate, 8,192 pairs on `bf05dbd` | 68.06 | 5.83 | 16.4k | 15.8 | 7.4 |
+| Separate, check goals first | 97.37 | 6.91 | 16.4k | 20.3 | 11.1 |
+| Remote, 8,192 pairs on `bf05dbd` | 115.32 | 9.30 | 16.4k | 23.0 | 11.9 |
+| Remote, propagate | 188.27 | 17.17 | 16.4k | 29.3 | 13.3 |
+| Touching, 8,192 pairs on `bf05dbd` | 82.23 | 6.14 | 16.4k | 21.6 | 11.0 |
+| Touching, propagate | 209.73 | 19.24 | 16.4k | 31.1 | 14.3 |
+
+The full pass pays for sorting spans within a row and propagating
+limits in both directions. Checking whether goals already fit avoids
+the sweep on separate pairs. It cannot skip the sweep when a request
+might need to move another track.
+
 ### Separating corners that touch
 
 Measure the [ordered chains](design.md#separating-corners-that-meet-at-a-point)

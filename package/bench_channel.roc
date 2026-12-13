@@ -6,10 +6,11 @@ import star.Target
 import RouteApproach
 import RouteChannel
 import RouteNeighbors
+import RouteSeparation
 import Geom
 
 ## Measure track assignment with fixed ports, independently of path finding.
-target = Star.suite([channel(Separate), channel(Connected), channel(Dense), channel(Exchanged), channel(Chain), channel(Interleaved), channel(Cycle), channel(Joined), channel(Mirrored), channel(Enclosed), channel(Mixed), channel(Blocked), channel(Offset), approach(Contact), approach(Apart), approach(Remote), approach(Aligned), approach(Clear), approach(Reverse), neighbors(Dense), neighbors(Staggered), neighbors(Apart)])
+target = Star.suite([channel(Separate), channel(Connected), channel(Dense), channel(Exchanged), channel(Chain), channel(Interleaved), channel(Cycle), channel(Joined), channel(Mirrored), channel(Enclosed), channel(Mixed), channel(Blocked), channel(Offset), approach(Contact), approach(Apart), approach(Remote), approach(Aligned), approach(Clear), approach(Reverse), neighbors(Dense), neighbors(Staggered), neighbors(Apart), push(False), push(True)])
 
 Shape : [Separate, Connected, Dense, Exchanged, Chain, Interleaved, Cycle, Joined, Mirrored, Enclosed, Mixed, Blocked, Offset]
 
@@ -190,4 +191,28 @@ neighbors = |shape| Bench.workload({
 		{ spans, count }
 	},
 	run: |{ spans, count }| RouteNeighbors.pairs(spans, { count, gap: 1 }).len(),
+})
+
+# A single request must reach every track. Anchor the far end
+# in the control so the reverse pass must stop the entire chain.
+push : Bool -> Target
+push = |pinned| Bench.workload({
+	name: if (pinned) "push pinned" else "push open",
+	max_growth: Linear,
+	cases: [1024.U64, 2048, 4096, 8192, 16384, 32768],
+	setup: |n| {
+		tracks = List.repeat({}, n).map_with_index(
+			|_, i| {
+				value = i.to_f64() * 6
+				wall = pinned and i + 1 == n
+				{ value, low: value, high: if (wall) value else value + 6, goal: if (i == 0) value + 6 else value, wall }
+			},
+		)
+		links = List.repeat({}, n - 1).map_with_index(|_, i| { a: n - 2 - i, b: n - 1 - i })
+		{ tracks, links }
+	},
+	run: |{ tracks, links }| {
+		result = RouteSeparation.solve(tracks, links, { edge_gap: 6, obstacle_gap: 8 })
+		result.last() ?? crash "missing final track"
+	},
 })

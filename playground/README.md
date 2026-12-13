@@ -98,3 +98,8 @@ Use [seed 416](https://lukewilliamboswell.github.io/roc-graph-layout/playground/
 to inspect two corners on edges 0 and 5 with only 2.5 units of room
 between them. Individual cases also check arrowhead clearance and gaps
 between parallel segments. Seeds 83 and 107 run with both layer orders.
+
+Use [seed 1180](https://lukewilliamboswell.github.io/roc-graph-layout/playground/#case/v1/1180)
+to see a neighboring track move to make room for an arrow. The test
+also checks seeds 534, 1302, 1494, 2373 and 3570. Every arrow in these
+six drawings has more than 12 units after the last bend.

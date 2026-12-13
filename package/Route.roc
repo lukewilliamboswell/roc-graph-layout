@@ -5021,6 +5021,8 @@ expect {
 
 ## A wider node beside the destination blocks the first centered track.
 ## All three leftward routes must move together to preserve their spacing.
+## The wall ends at 388. With eight units of clearance and two six-unit
+## gaps the last turn can reach 408, leaving 12 units to the port at 420.
 expect {
 	input = {
 		..Route.default_input,
@@ -5029,7 +5031,7 @@ expect {
 	}
 	match Route.layout(input, Route.default_settings) {
 		Ok(result) => match result.layout.routes {
-			[Polyline([_, a, _, _]), Polyline([_, b, _, _]), Polyline([_, c, _, _])] => a.x > 396 and b.x - a.x == Route.default_settings.edge_gap and c.x - b.x == Route.default_settings.edge_gap
+			[Polyline([_, a, _, _]), Polyline([_, b, _, _]), Polyline([_, c, _, _])] => [a.x, b.x, c.x] == [396, 402, 408]
 			_ => False
 		}
 		Err(_) => False
