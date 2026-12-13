@@ -120,8 +120,8 @@ Quadtree :: {}.{
 	## Descend to a leaf, folding the point into each ancestor on
 	## the way down. Above the depth cap, all residents of an unsplit
 	## leaf coincide exactly with its center of mass.
-	insert : List(Cell), { x : F64, y : F64, depth_limit : U64 } -> List(Cell)
-	insert = |store, { x, y, depth_limit }| {
+	insert : List(Cell), { x : F64, y : F64, depth_limit : U64, count : U64, flat : Bool } -> List(Cell)
+	insert = |store, { x, y, depth_limit, count, flat }| {
 		var $cells = store
 		var $idx = 0.U64
 		var $depth = 0.U64
@@ -144,6 +144,19 @@ Quadtree :: {}.{
 					return $cells.set($idx, updated) ?? []
 				}
 				index = $cells.len()
+				# Estimate storage once after the first n/16 splits. A
+				# row usually splits once per distinct point, with four
+				# slots per split. Uniform scatter fills more children.
+				# When few points split, retain the usual list growth.
+				if count >= 1024 and index == 1 + (count // 16) * 4 {
+					seen = ($cells.first() ?? crash "missing root").mass
+					if seen <= count.to_f64() / 8 {
+						per_point = if flat {
+							if (seen <= (count // 16).to_f64() * 1.5) 4.U64 else 2
+						} else 3
+						$cells = $cells.reserve(per_point * count - index)
+					}
+				}
 				resident = Quadtree.quadrant_of(cell, { x: cell.com_x, y: cell.com_y })
 				for q in 0..<4 {
 					child = Quadtree.child_cell(cell, q)
@@ -205,7 +218,9 @@ Quadtree :: {}.{
 			} else {
 				Quadtree.depth_cap
 			}
-			cells = points.fold([root], |acc, p| Quadtree.insert(acc, { x: p.x, y: p.y, depth_limit }))
+			flat = bounds.min_y == bounds.max_y or bounds.min_x == bounds.max_x
+			count = points.len()
+			cells = points.fold([root], |acc, p| Quadtree.insert(acc, { x: p.x, y: p.y, depth_limit, count, flat }))
 			# Even when all input points share a coordinate, a running
 			# mean can round away from it. In that case the other force
 			# component can be nonzero and we need the full traversal.
@@ -517,6 +532,16 @@ expect {
 				|p| Quadtree.repulsion_at(early, p, theta) == Quadtree.repulsion_at(late, p, theta),
 			),
 		)
+}
+
+## The storage estimate preserves insertion order even when a run of
+## ties fills the first few cells or every subsequent point splits.
+expect {
+	points = List.repeat({}, 2049).map_with_index(|_, i| { x: (i // 2).to_f64(), y: 2.F64 })
+	tree = Quadtree.build(points)
+	root = tree.cells.first() ?? crash "missing root"
+	same = points.fold([Quadtree.empty_cell({ x: root.center_x, y: root.center_y }, root.half)], |acc, p| Quadtree.insert(acc, { x: p.x, y: p.y, depth_limit: Quadtree.depth_cap, count: 0, flat: True }))
+	tree.cells == same
 }
 
 ## Distinct positions too close to separate still reach the depth bound.

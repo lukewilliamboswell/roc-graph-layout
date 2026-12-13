@@ -490,12 +490,33 @@ ForceInternals :: {}.{
 		var $have_previous = False
 		var $force = zero
 		var $forces = List.repeat(zero, positions.len())
+		var $variants = []
+		signs = |point| point.x.to_bits().shr_zf_wrap(63) + 2 * point.y.to_bits().shr_zf_wrap(63)
 		# The permutation indexes both positions and the output.
 		for i in order {
 			if !ForceInternals.is_pinned(pins, i) {
 				p = positions.get(i) ?? crash "position index"
 				if !$have_previous or !ForceInternals.same_position(p, $previous) {
-					$force = Quadtree.repulsion_at(tree, p, theta)
+					# Numeric sorting keeps opposite signs of zero interleaved.
+					# Cache each of the four bit patterns separately, only
+					# when such a tie occurs. A later tie can reuse the slots
+					# after checking that both coordinates still match.
+					if $have_previous and p == $previous {
+						prior = { point: $previous, force: $force }
+						if $variants.is_empty() {
+							$variants = List.repeat(prior, 4)
+						} else {
+							$variants = $variants.set(signs($previous), prior) ?? []
+						}
+						variant = $variants.get(signs(p)) ?? prior
+						$force = if ForceInternals.same_position(p, variant.point) {
+							variant.force
+						} else {
+							Quadtree.repulsion_at(tree, p, theta)
+						}
+					} else {
+						$force = Quadtree.repulsion_at(tree, p, theta)
+					}
 					$previous = p
 					$have_previous = True
 				}
@@ -1833,6 +1854,22 @@ expect {
 					actual.map(bits) == expected.map(bits)
 				},
 			)
+		},
+	)
+}
+
+## All four sign combinations of zero compare equal. A large opening
+## angle accepts the root and keeps the sign of the orthogonal force.
+expect {
+	minus = F64.from_bits(9223372036854775808)
+	ties = [{ x: 0.F64, y: 0.F64 }, { x: minus, y: 0 }, { x: 0, y: minus }, { x: minus, y: minus }]
+	points = List.repeat(ties, 3).join().concat([{ x: 1, y: 0 }, { x: 2, y: 0 }, { x: 1, y: minus }, { x: 1, y: 0 }])
+	tree = Quadtree.build(points)
+	bits = |p| (p.x.to_bits(), p.y.to_bits())
+	[0.F64, 0.9, 32].all(
+		|theta| {
+			actual = ForceInternals.grouped_repulsions(tree, points, List.repeat(Free, points.len()), theta)
+			actual.map(bits) == points.map(|p| bits(Quadtree.repulsion_at(tree, p, theta)))
 		},
 	)
 }
