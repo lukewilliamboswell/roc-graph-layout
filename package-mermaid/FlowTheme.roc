@@ -89,7 +89,8 @@ FlowTheme :: {}.{
 	draw_diagram : Flowchart.Diagram, Theme.Options -> Drawing.Picture
 	draw_diagram = |diagram, theme| {
 		measured = FlowTheme.sizes(diagram, theme)
-		geometry = FlowTheme.clip_routes(diagram, FlowLayout.layout(diagram, measured), FlowTheme.radius(theme))
+		clipped = FlowTheme.clip_routes(diagram, FlowLayout.layout(diagram, measured), FlowTheme.radius(theme))
+		geometry = FlowThemeRoute.outside_returns(diagram, measured, clipped)
 		paint = {
 			..FlowDraw.mermaid,
 			font_size: theme.font_size,
@@ -348,5 +349,37 @@ expect {
 				},
 			),
 		),
+	)
+}
+
+## The retry has a separate approach to the diamond. The labelled
+## branch keeps its anchor. An obstacle on the return keeps the old path.
+expect {
+	["LR", "RL", "TD", "BT"].all(
+		|direction| {
+			text = "flowchart ${direction}\nA{Checks pass?} -->|yes| B[Review]\nA -->|no| C[Fix and push]\nC --> A\n"
+			match Flowchart.parse(text) {
+				Err(_) => False
+				Ok(diagram) => {
+					sizes = FlowTheme.sizes(diagram, Theme.Options.{})
+					before = FlowLayout.layout(diagram, sizes)
+					after = FlowThemeRoute.outside_returns(diagram, sizes, before)
+					match (after.nodes.first(), after.edges.get(2)) {
+						(Ok(d), Ok({ points: [start, a, b, tip], label: None })) => {
+							vertical = direction == "TD" or direction == "BT"
+							obstacle = { x: (a.x + b.x) / 2 - 4, y: (a.y + b.y) / 2 - 4, width: 8, height: 8 }
+							blocked = { ..before, nodes: before.nodes.append(obstacle) }
+							lands = if vertical {
+								start.y == a.y and a.x == b.x and b.y == tip.y and (tip.x == d.x or tip.x == d.x + d.width) and tip.y == d.y + d.height / 2 and (tip.x - b.x).abs() >= 32
+							} else {
+								start.x == a.x and a.y == b.y and b.x == tip.x and (tip.y == d.y or tip.y == d.y + d.height) and tip.x == d.x + d.width / 2 and (tip.y - b.y).abs() >= 32
+							}
+							lands and before.edges.take_first(2) == after.edges.take_first(2) and FlowThemeRoute.outside_returns(diagram, sizes, blocked) == blocked
+						}
+						_ => False
+					}
+				}
+			}
+		},
 	)
 }
