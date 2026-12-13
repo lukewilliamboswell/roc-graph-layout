@@ -707,6 +707,22 @@ Generators := [].{
 				Geom.point(i.to_f64() * 32, 0)
 			} else if name == "pileup" {
 				Geom.point(0, 0)
+			} else if name == "decimal_clusters" or name == "decimal_touch" {
+				# Two crowded groups. At a spacing of 17.1 the width
+				# of each box decides which cross-group pairs overlap.
+				dx = if name == "decimal_clusters" {
+					24.1.F64
+				} else {
+					17.1
+				}
+				Geom.point((i % 2).to_f64() * dx, 0)
+			} else if name == "decimal_bands" {
+				# Interleave four overlapping clouds. Every center
+				# is distinct and adjacent clouds overlap only in x.
+				u = i.to_f64() / n.to_f64()
+				Geom.point((i % 2).to_f64() * 14 + u, (i % 4 // 2).to_f64() * 22 + u)
+			} else if name == "decimal_grid" {
+				Geom.point((i % 32).to_f64() * 10.1, (i // 32).to_f64() * 8.1)
 			} else if name == "mixed_dense" {
 				Geom.point((i % 5).to_f64(), (i % 7).to_f64())
 			} else if name == "mixed_grid" or name == "mixed_shuffled" {
@@ -725,6 +741,8 @@ Generators := [].{
 		)
 		sizes = if name == "spread" or name == "pileup" {
 			List.repeat({ width: 24.F64, height: 16.F64 }, n)
+		} else if name.starts_with("decimal_") {
+			ids.map(|i| { width: 16.1 + (i % 3).to_f64(), height: 12.1 + (i % 5).to_f64() })
 		} else {
 			ids.map(|i| { width: 16 + (i % 3).to_f64(), height: 12 + (i % 5).to_f64() })
 		}

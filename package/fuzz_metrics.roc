@@ -152,7 +152,13 @@ check_diagonals = |bytes| {
 # equal endpoints, empty spans, and contacts exactly at the required gap.
 check_boxes : List(U8) -> Bool
 check_boxes = |bytes| {
-	n = 16 + (byte_at(bytes, 0) % 15).to_u64()
+	n = if byte_at(bytes, 0) % 8 == 7 {
+		# The 64th neighbor can still be in range. Compare the
+		# grouped count against every pair, including rounded ties.
+		96.U64
+	} else {
+		16 + (byte_at(bytes, 0) % 15).to_u64()
+	}
 	b = |i| (byte_at(bytes, i % 44) % 11).to_f64()
 	step = if byte_at(bytes, 1) % 2 == 0 {
 		0.25.F64
@@ -279,6 +285,7 @@ target = Fuzz.target_with({
 		Fuzz.example({ name: "shared chord endpoints", revision: "1", make: || [0, 15, 1, 14, 1, 14, 14, 2, 4, 8, 0, 0, 4, 15, 22, 6, 7, 26, 3, 19, 15, 7, 14, 10] }),
 		Fuzz.example({ name: "spaced ports", revision: "1", make: || [0, 41, 31, 4, 4, 1, 2, 3, 1, 2, 0, 3, 0, 0, 1, 0, 0, 0, 0, 0, 3, 6, 2, 5, 3, 2, 2, 1, 1, 5, 2] }),
 		Fuzz.example({ name: "descending tied fan", revision: "1", make: || [10, 193, 0, 5, 141, 2, 9, 71, 128] }),
+		Fuzz.example({ name: "crowded fractional boxes", revision: "1", make: || [7, 1, 4, 1, 5, 3, 9, 10, 4, 1, 8, 3, 3, 5, 7, 0, 4, 2, 1, 2, 3, 0, 1, 4, 6, 9, 5, 10, 6, 9, 9, 5, 1, 8, 10, 4, 9, 3, 9, 4, 5, 1, 7, 6] }),
 		Fuzz.example({ name: "tied box boundaries", revision: "1", make: || [4, 0, 0, 0, 1, 2, 3, 4, 1, 1, 2, 2, 3, 4, 5, 0, 0, 0, 0, 2, 2, 3, 1, 1, 2, 1, 2, 0, 2, 3, 1, 0, 1, 4, 2, 0, 4, 5, 5, 4, 0] }),
 		Fuzz.example({ name: "diagonal cells", revision: "1", make: || [22, 1, 0, 1, 8, 9, 9, 0, 7, 15, 8, 6, 14, 5, 8] }),
 		Fuzz.example({ name: "crossing fan", revision: "1", make: || [0, 0, 0, 10, 1, 10, 2, 10, 3, 10, 4, 10, 5, 10, 6, 10, 7, 10, 8, 10] }),

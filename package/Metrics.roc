@@ -982,8 +982,8 @@ BoxCount :: {}.{
 		k < 562949953421312 and (k.floor_to_u64_try() ?? 0).to_f64() == k
 	}
 
-	# For mixed sizes with rounded coordinates, only compare nearby
-	# centers on the axis with the largest spread in box widths.
+	# For sparse rounded inputs, only compare nearby centers on
+	# the axis with the largest spread in box widths.
 	# An empty order requests all pairs in source order for short
 	# inputs and coordinates that cannot be sorted.
 	pairs : List(Point), List(Size), F64, U64, List(U64), Bool, F64 -> U64
@@ -1014,19 +1014,25 @@ BoxCount :: {}.{
 		$count
 	}
 
-	# On the exact grid, a pair closer than the required gap must be
-	# in the same cell or adjacent cells. Bound both table size and
-	# comparisons so sparse or crowded inputs can use the sweep.
-	# The caller has proved mx and my are strictly positive.
-	cells : { positions : List(Point), sizes : List(Size), gap : F64, n : U64, low : Point, high : Point, mx : F64, my : F64 } -> [Count(U64), General]
-	cells = |{ positions, sizes, gap, n, low, high, mx, my }| {
-		# Work in units of 1/256. All differences and the largest
-		# required distances are exact integers at this scale.
-		width = (mx * 256).to_u64_wrap()
-		height = (my * 256).to_u64_wrap()
-		columns = ((high.x - low.x) * 256).to_u64_wrap() // width + 1
-		rows = ((high.y - low.y) * 256).to_u64_wrap() // height + 1
-		if rows > 4 * n // columns {
+	# The caller has proved mx and my are strictly positive. On the
+	# exact grid, use integer units of 1/256. Otherwise widen cells
+	# by 1/16. A violating pair is then less than 16/17 of a cell
+	# apart before rounding. Below 2^40 cells, rounding the span,
+	# subtraction and division together perturb each index by less
+	# than 1/1024 before flooring. Thus adjacent cells still suffice.
+	cells : { positions : List(Point), sizes : List(Size), gap : F64, n : U64, low : Point, high : Point, mx : F64, my : F64, on_grid : Bool } -> [Count(U64), General]
+	cells = |{ positions, sizes, gap, n, low, high, mx, my, on_grid }| {
+		if !on_grid and (mx < 1e-100 or my < 1e-100 or mx > 1e100 or my > 1e100 or (high.x - low.x) / mx >= 1_099_511_627_776 or (high.y - low.y) / my >= 1_099_511_627_776) {
+			return General
+		}
+		cell_index = |delta, limit| if on_grid {
+			(delta * 256).to_u64_wrap() // (limit * 256).to_u64_wrap()
+		} else {
+			(delta / (limit * 1.0625)).to_u64_wrap()
+		}
+		columns = cell_index(high.x - low.x, mx) + 1
+		rows = cell_index(high.y - low.y, my) + 1
+		if rows > 4 * n // columns or (!on_grid and rows * columns < n // 24) {
 			return General
 		}
 		# A head points to the newest box in its cell. Earlier boxes
@@ -1038,8 +1044,8 @@ BoxCount :: {}.{
 		for i in 0..<n {
 			p = positions.get(i) ?? crash "aligned prefix"
 			s = sizes.get(i) ?? crash "aligned prefix"
-			x = ((p.x - low.x) * 256).to_u64_wrap() // width
-			y = ((p.y - low.y) * 256).to_u64_wrap() // height
+			x = cell_index(p.x - low.x, mx)
+			y = cell_index(p.y - low.y, my)
 			for row in (y.max(1) - 1)..<(y + 2).min(rows) {
 				for col in (x.max(1) - 1)..<(x + 2).min(columns) {
 					var $j = $heads.get(row * columns + col) ?? n
@@ -1063,6 +1069,171 @@ BoxCount :: {}.{
 			$heads = $heads.set(cell, i) ?? []
 		}
 		Count($count)
+	}
+
+	# For rounded coordinates the original test can disagree with
+	# comparing precomputed box edges. Bound each operand separately.
+	# All distances and thresholds then round as in the pair test.
+	Group : { start : U64, end : U64, low : Point, high : Point, small : Size, large : Size, child : U64 }
+
+	group : List(Point), List(Size), List(U64), U64, U64 -> Group
+	group = |positions, sizes, order, start, end| {
+		first = order.get(start) ?? crash "empty box group"
+		var $low = positions.get(first) ?? crash "missing center"
+		var $high = $low
+		var $small = sizes.get(first) ?? crash "missing size"
+		var $large = $small
+		for k in (start + 1)..<end {
+			i = order.get(k) ?? crash "missing box"
+			p = positions.get(i) ?? crash "missing center"
+			s = sizes.get(i) ?? crash "missing size"
+			$low = { x: $low.x.min(p.x), y: $low.y.min(p.y) }
+			$high = { x: $high.x.max(p.x), y: $high.y.max(p.y) }
+			$small = { width: $small.width.min(s.width), height: $small.height.min(s.height) }
+			$large = { width: $large.width.max(s.width), height: $large.height.max(s.height) }
+		}
+		{ start, end, low: $low, high: $high, small: $small, large: $large, child: 0 }
+	}
+
+	partition : List(Point), List(Size), List(U64), Group, Bool, Bool -> { order : List(U64), cut : U64 }
+	partition = |positions, sizes, ids, a, all_x, all_y| {
+		var $order = ids
+		# Split on the coordinate or size contributing most to
+		# the uncertainty. The split affects cost alone.
+		w = (a.large.width - a.small.width) / 2
+		h = (a.large.height - a.small.height) / 2
+		x = a.high.x - a.low.x
+		y = a.high.y - a.low.y
+		horizontal = all_y or (!all_x and x.max(w) >= y.max(h))
+		by_size = if horizontal {
+			w > x
+		} else {
+			h > y
+		}
+		mid = if horizontal {
+			if by_size {
+				a.small.width / 2 + a.large.width / 2
+			} else {
+				a.low.x / 2 + a.high.x / 2
+			}
+		} else if by_size {
+			a.small.height / 2 + a.large.height / 2
+		} else {
+			a.low.y / 2 + a.high.y / 2
+		}
+		var $at = a.start
+		for k in a.start..<a.end {
+			idx = $order.get(k) ?? crash "missing box"
+			value = if by_size {
+				s = sizes.get(idx) ?? crash "missing size"
+				if horizontal {
+					s.width
+				} else {
+					s.height
+				}
+			} else {
+				p = positions.get(idx) ?? crash "missing center"
+				if horizontal {
+					p.x
+				} else {
+					p.y
+				}
+			}
+			if value <= mid {
+				if k != $at {
+					other = $order.get($at) ?? crash "missing box"
+					$order = $order.set(k, other) ?? []
+					$order = $order.set($at, idx) ?? []
+				}
+				$at = $at + 1
+			}
+		}
+		# Even coincident centers or a midpoint rounding to
+		# the high end must produce two nonempty ranges.
+		cut = if $at == a.start or $at == a.end {
+			a.start + (a.end - a.start) // 2
+		} else {
+			$at
+		}
+		{ order: $order, cut }
+	}
+
+	# Only split an ambiguous group. Cache both children for all
+	# subsequent comparisons. A split partitions one contiguous range,
+	# so the tree needs at most two records per box.
+	grouped : List(Point), List(Size), F64, List(U64), Group -> U64
+	grouped = |positions, sizes, gap, ids, root| {
+		var $order = ids
+		var $groups = List.with_capacity(8).append(root)
+		var $stack = List.with_capacity(16).append((0.U64, 0.U64))
+		var $count = 0.U64
+		while !$stack.is_empty() {
+			(u, v) = $stack.last() ?? crash "missing box comparison"
+			$stack = $stack.drop_last(1)
+			left = $groups.get(u) ?? crash "missing group"
+			right = $groups.get(v) ?? crash "missing group"
+			swap = left.end - left.start < right.end - right.start
+			(a, b, i, j) = if swap {
+				(right, left, v, u)
+			} else {
+				(left, right, u, v)
+			}
+			near_x = (a.low.x - b.high.x).max(b.low.x - a.high.x).max(0)
+			near_y = (a.low.y - b.high.y).max(b.low.y - a.high.y).max(0)
+			if near_x < (a.large.width + b.large.width) / 2 + gap and near_y < (a.large.height + b.large.height) / 2 + gap {
+				far_x = (a.high.x - b.low.x).max(b.high.x - a.low.x)
+				far_y = (a.high.y - b.low.y).max(b.high.y - a.low.y)
+				all_x = far_x < (a.small.width + b.small.width) / 2 + gap
+				all_y = far_y < (a.small.height + b.small.height) / 2 + gap
+				len = a.end - a.start
+				if all_x and all_y {
+					$count = $count + (
+						if i == j {
+							(len // 2) * (len - 1 + len % 2)
+						} else {
+							len * (b.end - b.start)
+						}
+					)
+				} else if len <= 12 {
+					for k in a.start..<a.end {
+						m = $order.get(k) ?? crash "missing box"
+						p = positions.get(m) ?? crash "missing center"
+						s = sizes.get(m) ?? crash "missing size"
+						start = if i == j {
+							k + 1
+						} else {
+							b.start
+						}
+						for l in start..<b.end {
+							t = $order.get(l) ?? crash "missing box"
+							q = positions.get(t) ?? crash "missing center"
+							h = sizes.get(t) ?? crash "missing size"
+							if (p.x - q.x).abs() < (s.width + h.width) / 2 + gap and (p.y - q.y).abs() < (s.height + h.height) / 2 + gap {
+								$count = $count + 1
+							}
+						}
+					}
+				} else {
+					var $child = a.child
+					if $child == 0 {
+						split = BoxCount.partition(positions, sizes, $order, a, all_x, all_y)
+						$order = split.order
+						cut = split.cut
+						$child = $groups.len()
+						$groups = $groups.set(i, { ..a, child: $child }) ?? []
+						$groups = $groups.append(BoxCount.group(positions, sizes, $order, a.start, cut))
+						$groups = $groups.append(BoxCount.group(positions, sizes, $order, cut, a.end))
+					}
+					c = $child
+					if i == j {
+						$stack = $stack.append((c, c)).append((c + 1, c + 1)).append((c, c + 1))
+					} else {
+						$stack = $stack.append((c, j)).append((c + 1, j))
+					}
+				}
+			}
+		}
+		$count
 	}
 
 	sweep : List(Point), List(Size), F64, U64 -> [Count(U64), General]
@@ -1108,8 +1279,8 @@ BoxCount :: {}.{
 		if $high.x - $low.x < dx and $high.y - $low.y < dy {
 			return Count((n // 2) * (n - 1 + n % 2))
 		}
-		if $grid {
-			match BoxCount.cells({ positions, sizes, gap, n, low: $low, high: $high, mx, my }) {
+		if $grid or !$same {
+			match BoxCount.cells({ positions, sizes, gap, n, low: $low, high: $high, mx, my, on_grid: $grid }) {
 				Count(total) => return Count(total)
 				General => {}
 			}
@@ -1125,13 +1296,34 @@ BoxCount :: {}.{
 					p.y
 				}
 			}
-			order = RouteSort.by(n, |i, j| key(i) < key(j))
 			limit = if horizontal {
 				mx
 			} else {
 				my
 			}
-			return Count(BoxCount.pairs(positions, sizes, gap, n, order, horizontal, limit))
+			ids = MetricsInternals.indices_up_to(n)
+			range = if horizontal {
+				$high.x - $low.x
+			} else {
+				$high.y - $low.y
+			}
+			if range >= 2 * limit or n <= 64 {
+				order = RouteSort.by_value(ids.map(key))
+				# If the 64th neighbor is already too far away, the
+				# direct scan has a fixed bound on candidates per box.
+				var $sparse = True
+				for k in 64..<n.max(64) {
+					if key(order.get(k) ?? crash "missing neighbor") - key(order.get(k - 64) ?? crash "missing box") < limit {
+						$sparse = False
+						break
+					}
+				}
+				if $sparse {
+					return Count(BoxCount.pairs(positions, sizes, gap, n, order, horizontal, limit))
+				}
+			}
+			root = { start: 0.U64, end: n, low: $low, high: $high, small: $min, large: $max, child: 0.U64 }
+			return Count(BoxCount.grouped(positions, sizes, gap, ids, root))
 		}
 		spans = |horizontal| {
 			var $out = List.with_capacity(n)
@@ -1276,9 +1468,10 @@ Metrics :: {}.{
 	## For finite inputs, counting takes O(n log n) time for equal sizes.
 	## This bound also holds for varying sizes when all coordinates, sizes
 	## and the gap are multiples of 1/256 with magnitudes below 2^41 and
-	## sizes and gap are nonnegative. On this grid, nearby boxes are
-	## checked first when the drawing fits a small table of cells.
-	## Other inputs can take O(n²) time.
+	## sizes and gap are nonnegative. For other mixed sizes, nearby
+	## boxes are checked in small cells when possible. Crowded groups
+	## are counted together when their bounds decide every pair. In the
+	## worst case, ambiguous groups can still take O(n²) time.
 	separation_violations : List({ x : F64, y : F64 }), List({ width : F64, height : F64 }), F64 -> U64
 	separation_violations = |positions, sizes, gap| {
 		n = positions.len().min(sizes.len())

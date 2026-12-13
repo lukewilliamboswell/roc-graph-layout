@@ -315,6 +315,10 @@ target = Star.suite([
 	separation("mixed_dense"),
 	separation("mixed_grid"),
 	separation("mixed_shuffled"),
+	separation("decimal_clusters"),
+	separation("decimal_touch"),
+	separation("decimal_bands"),
+	separation("decimal_grid"),
 	score_dense("clique_edges"),
 	score_dense("bipartite_edges"),
 	score_dense("parallel_cycle_edges"),
@@ -555,7 +559,7 @@ separation : Str -> Target
 separation = |shape| Bench.workload({
 	name: "metrics separation ${shape}",
 	max_growth: Linear,
-	cases: if shape == "mixed_grid" or shape == "mixed_shuffled" {
+	cases: if shape == "mixed_grid" or shape == "mixed_shuffled" or shape.starts_with("decimal_") {
 		[125, 250, 500, 1000, 2000, 4000, 8000, 16000]
 	} else {
 		small
@@ -573,6 +577,12 @@ expect {
 	# 32 vertical contacts and 31 diagonal contacts in each direction.
 	count("mixed_grid") == 3 * 31 + 2 * (32 + 2 * 31)
 		and count("mixed_shuffled") == count("mixed_grid")
+		and count("decimal_grid") == count("mixed_grid")
+		and count("decimal_clusters") == 2 * (48 * 47 // 2)
+		and count("decimal_bands") == count("decimal_clusters")
+		# Widths repeat in thirds in each group. Three of the
+		# nine combinations require strictly more than 17.1.
+		and count("decimal_touch") == count("decimal_clusters") + 3 * 16 * 16
 		and count("mixed_dense") == 96 * 95 // 2
 		and count("pileup") == 96 * 95 // 2
 		and count("spread") == 0
