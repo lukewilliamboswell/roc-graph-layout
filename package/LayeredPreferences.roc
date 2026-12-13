@@ -379,6 +379,23 @@ LayeredPreferences :: {}.{
 			$at = $at.set(rule.after, $step) ?? []
 			$last = rule.after
 		}
+		# With a single hard predecessor, only the preference entering
+		# that node can close a cycle. The entire earlier path reaches
+		# it on acceptance. Check whether it reaches back to that path.
+		parent = (hard.first() ?? crash "missing hard rule").before
+		if hard.all(|rule| rule.before == parent) {
+			position = $at.get(parent) ?? 0
+			if position > 1 and hard.any(
+				|rule| {
+					child = $at.get(rule.after) ?? 0
+					child > 0 and child < position
+				},
+			) {
+				# Positions start at one. The link into position p has index p - 2.
+				return Some(hard.concat(preferred.take_first(position - 2)).concat(preferred.drop_first(position - 1)))
+			}
+			return Some(hard.concat(preferred))
+		}
 		var $forward = False
 		var $backward = False
 		for rule in hard {
@@ -728,7 +745,22 @@ LayeredPreferences :: {}.{
 					$sample = $sample + 1
 				}
 			}
-			if !$blocked {
+			if $blocked {
+				# A deferred tree follows a simple path. Once the path
+				# leaves a sink with no pending children, no later rule
+				# can use it. Unlink it where the parent's first link
+				# leads to it. Never scan the parent's other children.
+				if $defer_children and ($outgoing_heads.get(target) ?? 0) == 0 and ($pending.get(target) ?? 0) == 0 {
+					var $next = $incoming_heads.get(target) ?? 0
+					while $next != 0 {
+						link = $links.get($next - 1) ?? crash "missing predecessor"
+						if ($outgoing_heads.get(link.before) ?? 0) == $next {
+							$outgoing_heads = $outgoing_heads.set(link.before, link.outgoing) ?? []
+						}
+						$next = link.incoming
+					}
+				}
+			} else {
 				$accepted = $accepted.append(rule)
 				incoming = $incoming_heads.get(source) ?? 0
 				out_head = $outgoing_heads.get(target) ?? 0
@@ -774,7 +806,7 @@ LayeredPreferences :: {}.{
 				var $cursor = first
 				if $bypass {
 					var $count = 0.U64
-					while $cursor != 0 and $count < 4.U64 {
+					while $cursor != 0 and $count < 8.U64 {
 						$cursor = ($links.get($cursor - 1) ?? crash "missing incoming rule").incoming
 						$count = $count + 1
 					}
@@ -997,4 +1029,34 @@ expect {
 	joins = [{ before: 39, after: 0 }, { before: 59, after: 1 }]
 	returns = [{ before: 20, after: 21 }, { before: 20, after: 58 }]
 	LayeredPreferences.accept(190, hard, joins.concat(returns)) == hard.concat(joins)
+}
+
+## After 4 → 3 fails, 4 still has an unseen child. When 5 joins,
+## the accepted 1 → 4 must keep 6 → 1 → 4 → 5 → 2 reachable.
+## The last link starts a fresh run after rejecting 2 → 6.
+expect {
+	hard = Paths.indices_up_to(65).map(|i| { before: 0, after: i + 7 }).concat([
+		{ before: 0, after: 6 },
+		{ before: 6, after: 1 },
+		{ before: 0, after: 3 },
+		{ before: 3, after: 4 },
+		{ before: 4, after: 5 },
+		{ before: 0, after: 2 },
+	])
+	first = { before: 1, after: 4 }
+	next = [{ before: 3, after: 5 }, { before: 5, after: 2 }]
+	last = { before: 6, after: 7 }
+	preferred = [first, { before: 4, after: 3 }].concat(next).concat([{ before: 2, after: 6 }, last])
+	LayeredPreferences.accept(72, hard, preferred) == hard.append(first).concat(next).append(last)
+}
+
+## The hard parent can only conflict when the path enters it. An
+## earlier child blocks that link even with unrelated nodes between.
+## Children omitted from the path cannot block anything.
+expect {
+	hard = [{ before: 2, after: 0 }, { before: 2, after: 3 }, { before: 2, after: 4 }]
+	path = [{ before: 0, after: 1 }, { before: 1, after: 2 }, { before: 2, after: 3 }]
+	LayeredPreferences.accept(5, hard, path) == hard.concat([{ before: 0, after: 1 }, { before: 2, after: 3 }])
+		and LayeredPreferences.accept(5, hard, path.drop_first(1)) == hard.concat(path.drop_first(1))
+		and LayeredPreferences.accept(5, hard, path.take_first(1)) == hard.concat(path.take_first(1))
 }
