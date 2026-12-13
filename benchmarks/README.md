@@ -58,12 +58,15 @@ stress iterations, so projection has to do the work. The
 | Do repeated starting positions add unnecessary tree levels? | Compare `force-hints-distinct`, `force-hints-pairs` and `force-hints-neighbors`. The two paired cases change insertion order. In `force-hints-outlier` all but one starting position coincide. |
 | Do coincident nodes repeat the same force calculation? | In `force-hints-repeated`, *n* nodes share ⌊√*n*⌋ positions. Compare `force-hints-repeated-exact`, which sets the opening angle to zero and visits every occupied leaf. |
 | How does a repeating minimum span affect ranking? | Compare `prepare-grid-first` with `prepare-grid-mixed`. One doubles the span of the first edge and the other doubles every seventh span starting at the first. Grid widths have remainder three modulo seven so the pattern stays aligned. |
+| How much does exact search add? | Compare `exact-gap-parallel`, `exact-gap-deep` and `exact-gap-wide` with their `-control` cases. The control spends no effort on permutations. The search gets eight choices beyond the node count. Size counts edges for parallel and nodes for deep and wide. |
 | Does layer rule order change preparation time? | Compare `layer-rules-forward` and `layer-rules-reverse` on the same edgeless graph. Use `layer-rules-plain` for no rules, `layer-rules-same` for one shared layer and `layer-rules-extremes` for repeated first and last rules. |
 | Do fractional edge weights slow down ranking? | Compare `layered-dag-tenths` with `layered-dag-mixed-tenths`. The first uses 0.1 everywhere. The second cycles from 0.1 to 1 by tenths. |
 | Can removing a bend send an edge through a node? | `route-jog-blocked` checks every segment against the nearby node. Compare with `route-jog-clear`, which moves that node, and `route-jog-unguided`, which removes the guide. |
 | Does a loop turn before its neighbor? | `route-loop-blocked` places another node across the approach to a lane. `route-loop-clear` moves it farther away. The scale check verifies both ports and the clearance after it stops timing. |
 | What does one more group cost? | `route-depth-roots` and `route-depth-sparse` use independent or nested groups in a small part of the grid. `route-depth-deep` removes the distant node. `route-depth-empty` removes the edge too. In `route-depth-members`, each group contains all but one node. Size counts groups. |
 | How many groups must a route check? | In `route-groups-plain`, each edge occupies a separate row. Compare `-shared` and `-deep` for nested groups, `-siblings` for one group per row, and `-outside` for groups far from the routes. |
+| What if only some groups contain both ends? | Start with `route-groups-deep`. Add one unrelated node with `-extra`, a separate group with `-distant`, or split the rows between two chains with `-split`. |
+| Do waypoints inside groups stay clear? | `route-validate-waypoints-deep` places one waypoint per edge inside a chain of groups. The `-split` case separates two chains so neither blocks the other’s waypoints. |
 | Does each edge cross the expected boundary? | `route-groups-crossed` puts just the source inside a group. The `-wide` case rotates the drawing. The `-shuffled` case reorders groups. All three check the group and crossing point for every edge. |
 | Does checking routing rules repeat work? | Compare `route-validate-plain` with `waypoints` and `blocked` for obstacle checks, `groups` and `nested` for ancestry, or `fan`, `pairs` and `attachments` for shared ends. All use the same fan. Only `blocked` expects a problem for each edge. |
 | How expensive is sharing a port? | Compare `route-shared-port` with its `-no-refinement`, `-no-penalty` and `-no-gap` variants. Each changes one setting on the same set of edges. |
@@ -207,6 +210,11 @@ Use `lane dependencies irregular` for flow edges that reach the opposite
 layer in a different order. The `interleaved` case reverses every other
 edge. Compare `clusters` with `islands` to split the drawing into two
 independent groups or many groups of 32.
+
+Use `lane dependencies advancing mixed` for overlapping branches at
+both ends of a lane. Compare `balanced` for two ports per end and
+`partial` for lanes without a shared span. The `reverse` and
+`partial reverse` cases exchange the incoming and outgoing ports.
 
 Use `lane dependencies mixed opposing` to vary port counts while
 alternating direction. Compare `mixed separate` to group the directions
