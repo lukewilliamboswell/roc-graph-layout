@@ -764,22 +764,35 @@ RouteInternals :: {}.{
 		end = if (horizontal) bp.x else bp.y
 		center = start / 2 + end / 2
 		direction = if (along > 0) 1.F64 else -1.F64
-		path = |turn| if horizontal {
-			[a.point, ap, { x: turn, y: ap.y }, { x: turn, y: bp.y }, bp, b.point]
-		} else {
-			[a.point, ap, { x: ap.x, y: turn }, { x: bp.x, y: turn }, bp, b.point]
-		}
 		# Use a common probe through the centers of the two faces so a
 		# neighbor that blocks one lane shifts the whole bundle together.
 		from = ctx.input.positions.get(body.from) ?? crash "missing source position"
 		to = ctx.input.positions.get(body.to) ?? crash "missing destination position"
-		clear = |turn| {
-			probe = if horizontal {
-				[{ x: start, y: from.y }, { x: turn, y: from.y }, { x: turn, y: to.y }, { x: end, y: to.y }]
-			} else {
-				[{ x: from.x, y: start }, { x: from.x, y: turn }, { x: to.x, y: turn }, { x: to.x, y: end }]
-			}
-			RouteInternals.view_visible(ctx, body, probe)
+		skip = RouteInternals.skips(ctx, body)
+		first = if (horizontal) from.y else from.x
+		last = if (horizontal) to.y else to.x
+		point = |u, v| if (horizontal) { x: u, y: v } else { x: v, y: u }
+		open = |p, q| (p.x == q.x or p.y == q.y) and !RouteInternals.segment_blocked(ctx, body, p, q, skip)
+		# A bundle that fits through the centers of the faces can
+		# still have one port blocked. Check its actual path too.
+		path = |turn| {
+			x = point(turn, if (horizontal) ap.y else ap.x)
+			y = point(turn, if (horizontal) bp.y else bp.x)
+			if open(ap, x) and open(x, y) and open(y, bp) {
+				[a.point, ap, x, y, bp, b.point]
+			} else []
+		}
+		clear = |mid, radius| {
+			low = mid - radius
+			high = mid + radius
+			# The two outer paths start together and finish together.
+			# Test the union of each pair of collinear legs once, then
+			# the two turns. Include both extremes even for a turn at
+			# the escape, where rounding can put it just outside.
+			open(point(start.min(low), first), point(start.max(high), first))
+				and open(point(end.min(low), last), point(end.max(high), last))
+				and open(point(low, first), point(low, last))
+				and open(point(high, first), point(high, last))
 		}
 		offset = parallel.rank.to_f64() * gap - span / 2
 		shift = if (along > 0) == (across > 0) {
@@ -787,12 +800,14 @@ RouteInternals :: {}.{
 		} else offset
 		# Keep room for the final approach. Try full spacing first,
 		# allowing a turn at the source escape before halving the gap.
-		# The caller checks the actual ports even when the probe fits.
 		for scale in [1.F64, 0.5] {
 			radius = span / 2 * scale
+			if clear(center, radius) {
+				return path(center + shift * scale)
+			}
 			inset = (radius + gap * scale).min(F64.abs(along) / 2)
-			for mid in [center, start + direction * inset, end - direction * inset, start + direction * radius] {
-				if clear(mid - radius) and clear(mid + radius) {
+			for mid in [start + direction * inset, end - direction * inset, start + direction * radius] {
+				if clear(mid, radius) {
 					return path(mid + shift * scale)
 				}
 			}
@@ -2677,7 +2692,7 @@ RouteInternals :: {}.{
 			bf = RouteInternals.fan_point(bp, b, endpoint_fan.to, settings.edge_gap)
 			if parallel.count > 1 and endpoint_fan.from.count == 1 and endpoint_fan.to.count == 1 {
 				track = RouteInternals.parallel_path(ctx, body, a, b, ap, bp, parallel, settings.edge_gap)
-				if !track.is_empty() and RouteInternals.view_visible(ctx, body, track.drop_first(1).drop_last(1)) {
+				if !track.is_empty() {
 					return RouteInternals.untracked(Polyline(RouteInternals.simplify(track)))
 				}
 			}
@@ -4604,6 +4619,29 @@ expect {
 				(local_x * local_x) / 100 + (local_y * local_y) / 25 > 0.999999 and (local_x * local_x) / 100 + (local_y * local_y) / 25 < 1.000001 and ends.from.side == Right
 			}
 			Err(_) => False
+		}
+		Err(_) => False
+	}
+}
+
+## The center of the bottom face has a clear path to both turns.
+## A fixed port nearer the right corner needs a different escape.
+expect {
+	ports = |edge, offset| [
+		{ edge, endpoint: From, attachment: Fixed({ side: Bottom, offset }) },
+		{ edge, endpoint: To, attachment: Fixed({ side: Top, offset }) },
+	]
+	input = {
+		..Route.default_input,
+		graph: { nodes: [{ width: 40, height: 40 }, { width: 40, height: 40 }, { width: 6, height: 8 }], edges: List.repeat({ from: 0, to: 1 }, 2) },
+		positions: [Geom.point(0, 0), Geom.point(80, 160), Geom.point(15, 50)],
+		attachments: ports(0, 0.875).concat(ports(1, 0.125)),
+	}
+	settings = { ..Route.default_settings, max_sweeps: 0 }
+	match Route.layout(input, settings) {
+		Ok(result) => {
+			ctx = RouteInternals.context(input, settings, RouteInternals.index_groups(input))
+			result.layout.routes.all(|r| RouteInternals.clear_path(ctx, RouteInternals.route_points(r), 0, 1))
 		}
 		Err(_) => False
 	}
