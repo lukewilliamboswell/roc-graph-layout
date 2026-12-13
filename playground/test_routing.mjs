@@ -5,6 +5,56 @@ import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+// A small, independent check of the rendered polylines. Exhaustive segment
+// pairs belong in this test only. A corner shared by two bends can produce
+// four segment contacts but represents one ambiguous junction.
+function inspectRoutes(seed, paths, minGap = 0) {
+  assert.ok(paths.length, seed + ' has no edges');
+  const segments = [];
+  const junctions = new Map();
+  let crossings = 0;
+  let bends = 0;
+  let short = 0;
+  for (const [edge, points] of paths.entries()) {
+    const name = seed + ' edge ' + edge;
+    assert.ok(points.length >= 2, name + ' has no segments');
+    for (const { x, y } of points)
+      assert.ok(Number.isFinite(x) && Number.isFinite(y), name + ' has a nonfinite point');
+    for (let i = 1; i < points.length; i++) {
+      const a = points[i - 1], b = points[i];
+      assert.notEqual(a.x === b.x, a.y === b.y, name + ' has a zero or diagonal segment');
+      const box = {
+        edge,
+        x1: Math.min(a.x, b.x),
+        x2: Math.max(a.x, b.x),
+        y1: Math.min(a.y, b.y),
+        y2: Math.max(a.y, b.y),
+      };
+      if (i > 1 && (points[i - 2].x === a.x) !== (a.x === b.x)) {
+        bends++;
+        if (i === points.length - 1 && Math.hypot(b.x - a.x, b.y - a.y) <= 12) short++;
+      }
+      for (const s of segments) {
+        if (s.edge === edge) continue;
+        const x = Math.max(s.x1, box.x1), y = Math.max(s.y1, box.y1);
+        const dx = Math.min(s.x2, box.x2) - x, dy = Math.min(s.y2, box.y2) - y;
+        const pair = seed + ' edges ' + s.edge + ' and ' + edge;
+        if (dx < 0 || dy < 0) {
+          if (dx > 0 || dy > 0)
+            assert.ok(-Math.min(dx, dy) >= minGap - 1e-6, pair + ' too close');
+          continue;
+        }
+        assert.ok(dx === 0 && dy === 0, pair + ' share a track');
+        const [h, v] = s.y1 === s.y2 ? [s, box] : [box, s];
+        if (h.x1 < x && x < h.x2 && v.y1 < y && y < v.y2) crossings++;
+        else junctions.set([s.edge, edge, x, y].join('/'), { seed, first: s.edge, second: edge, x, y });
+      }
+      segments.push(box);
+    }
+  }
+  return { crossings, bends, short, junctions: [...junctions.values()] };
+}
+
 const { chromium } = process.env.PLAYWRIGHT_MODULE
   ? await import(process.env.PLAYWRIGHT_MODULE)
   : createRequire(new URL('../examples/node_editor/package.json', import.meta.url))('playwright-core');
@@ -97,9 +147,33 @@ try {
         crossings: Number(tile.dataset.crossings),
         shared: Number(tile.dataset.shared),
         bends: Number(tile.dataset.bends),
+        paths: [...tile.querySelectorAll('svg path[marker-end]')].map((path) =>
+          path.getAttribute('d').split(/[ML]/).slice(1).map((point) => {
+            const [x, y] = point.split(',').map(Number);
+            return { x, y };
+          }),
+        ),
       })),
     );
     for (const [i, card] of batch.entries()) assert.equal(card.seed, '#case/v1/' + (i + 1));
+    const junctions = [];
+    let short = 0;
+    for (const card of batch) {
+      const actual = inspectRoutes(card.seed, card.paths);
+      assert.equal(actual.crossings, card.crossings, card.seed + ' crossing count');
+      assert.equal(actual.bends, card.bends, card.seed + ' bend count');
+      junctions.push(...actual.junctions);
+      short += actual.short;
+    }
+    console.log('Routing v1 seeds 1–512 short approaches', short, 'junctions', junctions);
+    assert.ok(short <= 332, 'more short approaches across seeds 1–512');
+    // This pair meets at a bend. Let it separate without allowing a
+    // different pair to take its place under the same aggregate count.
+    assert.ok(
+      junctions.length <= 1 &&
+        junctions.every((j) => j.seed === '#case/v1/416' && j.first === 0 && j.second === 5),
+      'unexpected junctions ' + JSON.stringify(junctions),
+    );
     // Allow improvements without updating a screenshot or blessing new totals.
     for (const [key, limit] of Object.entries({ crossings: 46, shared: 0, bends: 6721 })) {
       const total = batch.reduce((sum, card) => sum + card[key], 0);
@@ -185,9 +259,10 @@ try {
         }),
       );
       assert.equal(markers.length, routes.length);
-      const segments = [];
+      const actual = inspectRoutes('#case/v1/' + seed, routes.map((r) => r.Polyline || r.Line), minGap);
+      assert.deepEqual(actual.junctions, []);
+      assert.equal(actual.crossings, +stats[0], 'crossing count on seed ' + seed);
       const tips = [];
-      let crossings = 0;
       for (const [edge, route] of routes.entries()) {
         const points = route.Polyline || route.Line;
         const tip = points.at(-1),
@@ -198,58 +273,18 @@ try {
             Math.hypot(other.x - tip.x, other.y - tip.y) > (other.span + markers[edge].span) / 2,
           );
         tips.push({ ...tip, span: markers[edge].span });
-        for (let j = 1; j < points.length; j++) {
-          const a = points[j - 1],
-            b = points[j];
-          assert.notEqual(a.x === b.x, a.y === b.y);
-          const box = {
-            edge,
-            x1: Math.min(a.x, b.x),
-            x2: Math.max(a.x, b.x),
-            y1: Math.min(a.y, b.y),
-            y2: Math.max(a.y, b.y),
-          };
-          for (const s of segments) {
-            if (s.edge === edge) continue;
-            const dx = Math.min(s.x2, box.x2) - Math.max(s.x1, box.x1);
-            const dy = Math.min(s.y2, box.y2) - Math.max(s.y1, box.y1);
-            const message = 'seed ' + seed + ' routes ' + s.edge + ' and ' + edge;
-            if (dx < 0 || dy < 0) {
-              // Parallel legs need a visible gap along their common span.
-              if (dx > 0 || dy > 0)
-                assert.ok(-Math.min(dx, dy) >= minGap - 1e-6, message + ' too close');
-              continue;
-            }
-            // Allow a crossing strictly inside both segments. A contact
-            // at either end could look like a junction or a shared track.
-            const [h, v] = s.y1 === s.y2 ? [s, box] : [box, s];
-            assert.ok(
-              h.y1 === h.y2 &&
-                v.x1 === v.x2 &&
-                h.x1 < v.x1 &&
-                v.x1 < h.x2 &&
-                v.y1 < h.y1 &&
-                h.y1 < v.y2,
-              message + ' touch',
-            );
-            crossings++;
-          }
-          segments.push(box);
-        }
       }
-      assert.ok(crossings <= maxCrossings, 'too many intersections on seed ' + seed);
-      if (seed === 83) {
-        for (const { Polyline: points } of routes) {
-          const [a, b] = points.slice(-2);
-          assert.ok(Math.hypot(b.x - a.x, b.y - a.y) > 12, 'seed 83 has a short approach');
-        }
-      }
+      if (seed === 83) assert.equal(actual.short, 0, 'seed 83 has a short approach');
       if (seed === 83 || seed === 107) {
         await page.selectOption('#search', { label: 'Crossing search' });
         await page.waitForFunction(() => document.querySelector('#orderProof')?.textContent.startsWith('Minimum proved'));
         const searched = await page.locator('#stats b').allTextContents();
         assert.equal(+searched[0], seed === 83 ? 3 : 1);
         assert.equal(+searched[2], 0);
+        const ordered = JSON.parse(await drawing()).routes.map((r) => r.Polyline || r.Line);
+        const checked = inspectRoutes('#case/v1/' + seed, ordered);
+        assert.deepEqual(checked.junctions, []);
+        assert.equal(checked.crossings, +searched[0]);
         assert.equal(await page.locator('#sweeps').count(), 0);
         await page.selectOption('#search', { label: 'Sweeps' });
         await page.waitForFunction(

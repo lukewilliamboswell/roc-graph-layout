@@ -81,7 +81,15 @@ unfinished seed and the engine error. Open the seed in the playground
 to replay it with the same graph, direction and spacing.
 
 Every route in the batch must clear the interior of unrelated nodes.
-Individual cases also check for arrowhead clearance, shared segments,
-ambiguous junctions and nearly coincident turns. Seeds 83 and 107 allow
-crossings inside both segments. A route that ends or turns on another
-line still fails.
+The test reads each card's SVG paths and compares the crossing and bend
+counts with the engine's results. It counts short approaches per arrow
+as well as per drawing. A crossing lies strictly inside both segments.
+A point where a route ends or turns on another line looks like a junction.
+The test reports the seed, both zero-based edge indices and the coordinates
+of each such contact. Two corners meeting at one point count once.
+
+Use [seed 416](https://lukewilliamboswell.github.io/roc-graph-layout/playground/#case/v1/416)
+to inspect a contact between edges 0 and 5. The check allows that pair to
+separate and rejects new junctions. Individual cases also check arrowhead
+clearance and gaps between parallel segments. Seeds 83 and 107 run with
+both layer orders.

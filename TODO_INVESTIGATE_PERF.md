@@ -1320,15 +1320,6 @@ shared segments from 25 to 21, with 54,847 bends in both runs. Total
 length rose by 97 units across the corpus. Two drawings gained parallel
 runs less than six units apart, and one gained a short approach.
 
-Two controls show why the choice of path still matters. Removing
-the playground's second routing attempt on open layered drawings
-added two crossings on seed 1494. Applying the larger clearance to
-every such drawing added four crossings across seeds 3011 and 3174
-and 30 bends overall. The spacing pass preserves path order and cannot
-resolve a crossing. The playground still tries a wider route on
-crossed drawings with room for extra lanes. It accepts the result
-only if neither the crossing count nor the bend count rises.
-
 Against `fbdbca2`, all 65 routing workloads stayed within their linear
 instruction limits across 428 cases. The extra pass costs most on
 `loop_blocked`. Across 125 to 1,000 edges the instruction exponent was
@@ -1402,6 +1393,36 @@ approaches previously ended with just eight units. The pipeline
 still has 16 bends and zero crossings. The two incoming edges use
 separate ports. The route quality target varies clearance, spread
 and direction and checks both default and explicit settings.
+
+### Separating path choice from approach spacing
+
+Compare the playground's second attempt at wider clearance with the
+first layout alone. On `80f779e`, 2,326 of the first 4,096 Routing v1
+drawings use layered flow with default orthogonal routing. The retry
+changed 27 of them. Every change tied on crossings and bends. The
+number of final approaches of 12 units or less fell from 1,731 to
+1,707. On seed 83 the last short approach disappeared. On seed 1494
+two parallel legs came within three units of each other. The retry
+accepts an equal score without testing either of these effects.
+
+A small reference experiment used the separation constraints in
+[Hegemann and Wolff, Fig. 4](https://arxiv.org/pdf/2309.01671#page=7).
+Start with the first layout alone. In each axis, group equal coordinates
+and pin ports and box sides as in [RouteApproach](package/RouteApproach.roc).
+Compare two lines only when their spans on the other axis overlap or
+lie within one requested approach length (14 units here). Include
+points at segment ends. Split spare space between competing requests
+as in `divide` and limit each move by all its pairs. Update the horizontal
+coordinates before computing the vertical constraints.
+
+This left 1,524 short approaches. Against the retry, 190 drawings
+improved and 12 regressed. Total length grew by 1,001 units. A separate
+check compared every pair of segments on different edges before and
+after the moves. Intersections, their endpoint contacts and segment
+directions stayed the same. No route entered an unrelated box. The
+experiment used quadratic pair enumeration outside the package. A
+sweep over neighboring spans would need to reproduce these constraints
+and account for the regressions before replacing the current pass.
 
 ### Ordering a single open channel
 
