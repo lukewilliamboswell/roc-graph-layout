@@ -2539,9 +2539,9 @@ LayeredRank :: {}.{
 					None => {}
 				}
 			}
-			match LayeredGrid.rank(node_count, edges, weights, spans) {
-				Some(ranks) => return ranks
-				None => {}
+			match LayeredGrid.rank({ n: node_count, edges, weights, spans }) {
+				Ranked(ranks) => return ranks
+				Unproven => {}
 			}
 			outgoing = LayeredRank.adjacency(node_count, edges, True)
 			init = LayeredRank.longest_paths(node_count, edges, spans, outgoing)
@@ -2867,7 +2867,7 @@ expect {
 	swapped = down.concat(right)
 	solve(1) == initial
 		and solve(2) == optimum(4).map(|r| r.to_i64_wrap())
-		and LayeredGrid.rank(16, edges, [], spans) == Some(optimum(3))
+		and LayeredGrid.rank({ n: 16, edges, weights: [], spans }) == Ranked(optimum(3))
 		and LayeredRank.rank(16, edges, [], spans) == optimum(3)
 		and LayeredRank.rank(16, swapped, [], minimums(swapped)) == optimum(3)
 }
@@ -3138,7 +3138,7 @@ expect {
 			initial = LayeredRank.initial_ranks(n, edges, spans)
 			forest = LayeredRank.tight_forest(n, edges, spans, initial.map(|r| r.to_i64_wrap()))
 			expected = LayeredRank.normalize(n, edges, LayeredRank.improve(n, edges, [], spans, forest.ranks, forest.tree))
-			LayeredRank.mesh_prefix_ranks(n, edges, spans) == Some(expected) and LayeredGrid.rank(n, edges, [], spans) == Some(expected) and LayeredRank.rank(n, edges, [], spans) == expected
+			LayeredRank.mesh_prefix_ranks(n, edges, spans) == Some(expected) and LayeredGrid.rank({ n, edges, weights: [], spans }) == Ranked(expected) and LayeredRank.rank(n, edges, [], spans) == expected
 		},
 	)
 }

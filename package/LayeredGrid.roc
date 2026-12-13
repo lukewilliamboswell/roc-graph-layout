@@ -1,34 +1,52 @@
 ## Exact minimum-span ranking on directed rectangular grids with a
-## common positive edge weight. Assign the least rank at every tie.
+## common positive edge weight. Return the least optimal ranks if
+## the boundary paths also certify the cost of any shortcuts.
 LayeredGrid :: {}.{
 	Edge : { from : U64, to : U64 }
 	Grid : { width : U64, order : List(U64), spans : List(U64) }
 
-	rank : U64, List(Edge), List(F64), List(U64) -> [Some(List(U64)), None]
-	rank = |n, edges, weights, spans| {
+	rank : { n : U64, edges : List(Edge), weights : List(F64), spans : List(U64) } -> [Ranked(List(U64)), Unproven]
+	rank = |{ n, edges, weights, spans }| {
 		m = edges.len()
-		# Each rectangle has m = 2n - width - height. Summing
-		# perimeters over components preserves the lower bound.
-		if n < 4 or m < n or m >= 2 * n or spans.is_empty() {
-			return None
+		# Limit the reduction to three incoming and three outgoing
+		# edges at each vertex. Every w by h rectangle needs positive
+		# supply at w+h-3 boundary vertices and at least two units at
+		# its source. Even summed across components, 3n-m missing
+		# incoming slots must cover at least 2 sqrt(n)-2 units.
+		if n < 4 or m < n or m >= 3 * n or spans.is_empty() {
+			return Unproven
 		}
-		perimeter = (2 * n - m).to_u128()
-		if perimeter * perimeter < 4 * n.to_u128() {
-			return None
+		capacity = (3 * n - m + 2).to_u128()
+		if capacity * capacity < 4 * n.to_u128() {
+			return Unproven
 		}
 		unit = weights.first() ?? 1
 		if unit <= 0 or (weights.len() < m and unit != 1) or !weights.all(|w| w == unit) {
-			return None
+			return Unproven
 		}
-		grids = LayeredGrid.rectangles(n, edges, spans)
-		if grids.is_empty() {
-			return None
+		{ nodes, augmented } = match LayeredGrid.neighbours({ n, edges, levels: [] }) {
+			Indexed(table) => { nodes: table, augmented: False }
+			Shortcuts(table, other) => {
+				levels = LayeredGrid.depths({ table, other, edges })
+				if levels.is_empty() {
+					return Unproven
+				}
+				match LayeredGrid.neighbours({ n, edges, levels }) {
+					Indexed(core) => { nodes: core, augmented: True }
+					_ => return Unproven
+				}
+			}
+			Invalid => return Unproven
+		}
+		grids = LayeredGrid.rectangles({ nodes, edges, spans })
+		if grids.is_empty() or (augmented and !LayeredGrid.is_certified({ n, grids, edges })) {
+			return Unproven
 		}
 		var $ranks = List.repeat(0.U64, n)
 		for grid in grids {
-			match LayeredGrid.minimum(grid.width, grid.order.len() // grid.width, grid.spans) {
-				None => return None
-				Some(levels) => {
+			match LayeredGrid.minimum(grid) {
+				Unproven => return Unproven
+				Ranked(levels) => {
 					for v in 0..<grid.order.len() {
 						index = grid.order.get(v) ?? crash "missing grid index"
 						$ranks = $ranks.set(index, levels.get(v) ?? crash "missing grid rank") ?? []
@@ -36,32 +54,123 @@ LayeredGrid :: {}.{
 				}
 			}
 		}
-		Some($ranks)
+		# The lower bound ignores extra constraints. It certifies the
+		# original graph only when every one of them holds.
+		if augmented {
+			for i in 0..<m {
+				e = edges.get(i) ?? crash "missing grid edge"
+				a = $ranks.get(e.from) ?? crash "missing source rank"
+				b = $ranks.get(e.to) ?? crash "missing target rank"
+				if b < a or b - a < (spans.get(i) ?? 1) {
+					return Unproven
+				}
+			}
+		}
+		Ranked($ranks)
+	}
+
+	# With unit edge lengths, the longest-path depth increases by
+	# one per row or column step. Skipping more than one level
+	# identifies a shortcut without depending on the input order.
+	depths : { table : List(Node), other : List(U64), edges : List(Edge) } -> List(U64)
+	depths = |{ table, other, edges }| {
+		n = table.len()
+		end = edges.len()
+		target = |i| (edges.get(i) ?? { from: n, to: n }).to
+		first = |i| if i < end and (table.get(target(i)) ?? { a: end, b: end, parents: 0 }).parents == 1 {
+			1.U64
+		} else 0
+		var $queue = List.with_capacity(n)
+		for i in 0..<n {
+			node = table.get(i) ?? crash "missing grid vertex"
+			if node.parents == 0 {
+				# Each source must have exactly two neighbours at
+				# depth one. Both must have a single incoming edge.
+				if first(node.a) + first(node.b) + first(other.get(i) ?? end) != 2 {
+					return []
+				}
+				$queue = $queue.append(i)
+			}
+		}
+		# (w-2)(h-2) >= 0 gives at least (3wh-4)/2 core edges
+		# per rectangle. At least one shortcut makes this strict.
+		if 2 * end + 4 * $queue.len() <= 3 * n {
+			return []
+		}
+		var $depth = List.repeat(0.U64, n)
+		var $pending = table.map(|v| v.parents)
+		var $at = 0.U64
+		while $at < $queue.len() {
+			v = $queue.get($at) ?? crash "missing queued vertex"
+			$at = $at + 1
+			next = ($depth.get(v) ?? 0) + 1
+			node = table.get(v) ?? crash "missing grid vertex"
+			for slot in 0..<3.U64 {
+				edge = if (slot == 0) node.a else if (slot == 1) node.b else other.get(v) ?? end
+				if edge == end {
+					break
+				}
+				to = target(edge)
+				$depth = $depth.set(to, next.max($depth.get(to) ?? 0)) ?? []
+				parents = ($pending.get(to) ?? 0) - 1
+				$pending = $pending.set(to, parents) ?? []
+				if parents == 0 {
+					$queue = $queue.append(to)
+				}
+			}
+		}
+		if ($queue.len() == n) $depth else []
+	}
+
+	Node : { parents : U64, a : U64, b : U64 }
+
+	# First index the whole graph. A third outgoing slot costs
+	# nothing on an ordinary grid. If a degree exceeds two, use
+	# the levels from that index to keep only single-step edges
+	# on the next pass. Those must form complete rectangles.
+	neighbours : { n : U64, edges : List(Edge), levels : List(U64) } -> [Indexed(List(Node)), Shortcuts(List(Node), List(U64)), Invalid]
+	neighbours = |{ n, edges, levels }| {
+		end = edges.len()
+		var $nodes = List.repeat({ parents: 0.U64, a: end, b: end }, n)
+		var $other = []
+		for i in 0..<end {
+			edge = edges.get(i) ?? crash "missing grid edge"
+			if edge.from >= n or edge.to >= n or edge.from == edge.to {
+				return Invalid
+			}
+			if levels.is_empty() or levels.get(edge.to) == Ok((levels.get(edge.from) ?? 0) + 1) {
+				src = $nodes.get(edge.from) ?? crash "missing grid source"
+				dst = $nodes.get(edge.to) ?? crash "missing grid target"
+				if src.b != end or dst.parents >= 2 {
+					if !levels.is_empty() or end == n or dst.parents == 3 {
+						return Invalid
+					}
+					if $other.is_empty() {
+						$other = List.repeat(end, n)
+					}
+					if src.b != end {
+						if $other.get(edge.from) != Ok(end) {
+							return Invalid
+						}
+						$other = $other.set(edge.from, src.b) ?? []
+					}
+				}
+				$nodes = $nodes.set(edge.from, { parents: src.parents, a: i, b: src.a }) ?? []
+				$nodes = $nodes.set(edge.to, { ..dst, parents: dst.parents + 1 }) ?? []
+			}
+		}
+		if ($other.is_empty()) Indexed($nodes) else Shortcuts($nodes, $other)
 	}
 
 	# Recover each rectangle regardless of vertex or edge order.
 	# The two sides leaving its source have one incoming edge per
 	# vertex. Follow one side, then each vertex's non-row successor
 	# must give the corresponding vertex of the next row. Check
-	# that every edge is accounted for and every vertex occurs once.
-	rectangles : U64, List(Edge), List(U64) -> List(Grid)
-	rectangles = |n, edges, spans| {
+	# that every unit step is accounted for and every vertex occurs once.
+	rectangles : { nodes : List(Node), edges : List(Edge), spans : List(U64) } -> List(Grid)
+	rectangles = |{ nodes, edges, spans }| {
+		n = nodes.len()
 		end = edges.len()
-		var $nodes = List.repeat({ parents: 0.U64, a: end, b: end }, n)
-		for i in 0..<end {
-			edge = edges.get(i) ?? crash "missing grid edge"
-			if edge.from >= n or edge.to >= n or edge.from == edge.to {
-				return []
-			}
-			src = $nodes.get(edge.from) ?? crash "missing grid source"
-			dst = $nodes.get(edge.to) ?? crash "missing grid target"
-			if src.b != end or dst.parents == 2 {
-				return []
-			}
-			$nodes = $nodes.set(edge.from, { parents: src.parents, a: i, b: src.a }) ?? []
-			$nodes = $nodes.set(edge.to, { ..dst, parents: dst.parents + 1 }) ?? []
-		}
-		nodes = $nodes
 		target = |i| (edges.get(i) ?? { from: n, to: n }).to
 		parents = |v| (nodes.get(v) ?? { parents: 0, a: end, b: end }).parents
 		# A vertex with one parent can belong to just one side,
@@ -146,6 +255,57 @@ LayeredGrid :: {}.{
 		if ($remaining == 0) $grids else []
 	}
 
+	# A vertex contributes (outdegree - indegree) units of supply.
+	# Decompose that supply into positive multiples of the same
+	# tight boundary paths used by the plain grid. Summing path
+	# lengths with those multiplicities gives exactly the objective
+	# including every shortcut. Each optimum must still make every
+	# paired path tight, so the least optimum stays the same.
+	is_certified : { n : U64, grids : List(Grid), edges : List(Edge) } -> Bool
+	is_certified = |{ n, grids, edges }| {
+		var $supply = List.repeat(0.I64, n)
+		for e in edges {
+			$supply = $supply.set(e.from, ($supply.get(e.from) ?? 0) + 1) ?? []
+			$supply = $supply.set(e.to, ($supply.get(e.to) ?? 0) - 1) ?? []
+		}
+		for grid in grids {
+			width = grid.width
+			size = grid.order.len()
+			height = size // width
+			node = |i| grid.order.get(i) ?? crash "missing boundary vertex"
+			root = node(0)
+			sink = node(size - 1)
+			# The outermost pairs each join a vertex to itself.
+			# Other pairs have a unique start or end, except paths
+			# from the first corner to the last. These take the
+			# residual supply once all other amounts are known.
+			var $corners = False
+			for i in 1..<(width + height - 1) {
+				a = node(if (i < width) width - 1 - i else (i - width) * width)
+				b = node(if (i < height) (i + 1) * width - 1 else size - 1 - (i - height))
+				if a == root and b == sink {
+					$corners = True
+				} else {
+					count = if (a == root) 0 - ($supply.get(b) ?? 0) else $supply.get(a) ?? 0
+					if count <= 0 {
+						return False
+					}
+					$supply = $supply.set(a, ($supply.get(a) ?? 0) - count) ?? []
+					$supply = $supply.set(b, ($supply.get(b) ?? 0) + count) ?? []
+				}
+			}
+			if $corners {
+				rest = $supply.get(root) ?? 0
+				if rest <= 0 or ($supply.get(sink) ?? 0) + rest != 0 {
+					return False
+				}
+				$supply = $supply.set(root, 0) ?? []
+				$supply = $supply.set(sink, 0) ?? []
+			}
+		}
+		$supply.all(|v| v == 0)
+	}
+
 	# In a complete grid with one weight, interior coefficients cancel.
 	# Pair the starts on the upper and left sides with the ends on the
 	# right and lower sides, walking both from top right to bottom left.
@@ -165,8 +325,9 @@ LayeredGrid :: {}.{
 	# toward A's side. At B the two starts tie by construction, so
 	# no other start gives a larger rank there. Check every pair
 	# for equality before accepting the result.
-	minimum : U64, U64, List(U64) -> [Some(List(U64)), None]
-	minimum = |width, height, spans| {
+	minimum : Grid -> [Ranked(List(U64)), Unproven]
+	minimum = |{ width, order, spans }| {
+		height = order.len() // width
 		n = width * height
 		down = n - height
 		# A paired path moves at most twice the shorter dimension.
@@ -174,9 +335,9 @@ LayeredGrid :: {}.{
 		# uses at most 4n spans, even for a very narrow rectangle.
 		limit = U64.highest // (4 * n)
 		if spans.any(|span| span > limit) {
-			return None
+			return Unproven
 		}
-		lengths = LayeredGrid.distances(width, height, spans)
+		lengths = LayeredGrid.distances({ width, height, spans })
 		length = |i| lengths.get(i) ?? crash "missing boundary distance"
 		var $levels = List.with_capacity(n).append(0.U64)
 		for x in 1..<width {
@@ -198,10 +359,10 @@ LayeredGrid :: {}.{
 			source = if (i < width) width - 1 - i else (i - width) * width
 			target = if (i < height) (i + 1) * width - 1 else n - 1 - (i - height)
 			if levels.get(target) != Ok((levels.get(source) ?? 0) + length(2 * i)) {
-				return None
+				return Unproven
 			}
 		}
-		Some(levels)
+		Ranked(levels)
 	}
 
 	# Even slots hold distances for paired endpoints. Odd slots start
@@ -216,8 +377,8 @@ LayeredGrid :: {}.{
 	# Adjacent queries add at most one step per path. Thus even
 	# counting shared boundaries gives O(n log(width+height)) work,
 	# and the retained paths and all scratch tables use O(n) space.
-	distances : U64, U64, List(U64) -> List(U64)
-	distances = |width, height, spans| {
+	distances : { width : U64, height : U64, spans : List(U64) } -> List(U64)
+	distances = |{ width, height, spans }| {
 		n = width * height
 		down = n - height
 		count = 2 * (width + height) - 1
@@ -293,9 +454,9 @@ expect {
 			starts = ids.take_first(width).rev().concat(ids.keep_if(|i| i % width == 0))
 			ends = ids.keep_if(|i| i % width + 1 == width).concat(ids.rev().take_first(width))
 			spans = edges.map_with_index(|e, i| 1 + (e.to * 53 + i * i) % 37)
-			levels = match LayeredGrid.rank(n, edges, [], spans) {
-				None => return False
-				Some(ranks) => ranks
+			levels = match LayeredGrid.rank({ n, edges, weights: [], spans }) {
+				Unproven => return False
+				Ranked(ranks) => ranks
 			}
 			if levels.len() != n or levels.first() != Ok(0) {
 				return False
@@ -330,7 +491,7 @@ expect {
 			}
 			# Reversing indices also reverses the chosen axes.
 			flipped = edges.map(|e| { from: n - 1 - e.from, to: n - 1 - e.to })
-			LayeredGrid.rank(n, flipped.rev(), List.repeat(0.1, edges.len()), spans.rev()) == Some(levels.rev())
+			LayeredGrid.rank({ n, edges: flipped.rev(), weights: List.repeat(0.1, edges.len()), spans: spans.rev() }) == Ranked(levels.rev())
 		},
 	)
 }
@@ -340,7 +501,7 @@ expect {
 expect {
 	edges = [{ from: 0.U64, to: 2.U64 }, { from: 0, to: 4 }, { from: 2, to: 6 }, { from: 4, to: 6 }]
 	both = edges.concat(edges.map(|e| { from: e.from + 1, to: e.to + 1 }))
-	LayeredGrid.rank(8, both, [1], [5, 2, 4, 3, 1, 9]) == Some([0, 0, 5, 1, 2, 9, 9, 10])
+	LayeredGrid.rank({ n: 8, edges: both, weights: [1], spans: [5, 2, 4, 3, 1, 9] }) == Ranked([0, 0, 5, 1, 2, 9, 9, 10])
 }
 
 # A degree check alone cannot rule out a missing cell, a duplicated
@@ -360,8 +521,29 @@ expect {
 		replace({ from: 6, to: 5 }),
 		replace({ from: 5, to: 16 }),
 		replace({ from: 5, to: 10 }).set(7, { from: 9, to: 6 }) ?? crash "missing lower cell",
-	].all(|edges| LayeredGrid.rank(16, edges, [], [2]) == None)
-		and LayeredGrid.rank(16, grid, [0.5], [2]) == None
-		and LayeredGrid.rank(16, grid, List.repeat(0, grid.len()), [2]) == None
-		and LayeredGrid.rank(16, grid, [], [U64.highest]) == None
+	].all(|edges| LayeredGrid.rank({ n: 16, edges, weights: [], spans: [2] }) == Unproven)
+		and LayeredGrid.rank({ n: 16, edges: grid, weights: [0.5], spans: [2] }) == Unproven
+		and LayeredGrid.rank({ n: 16, edges: grid, weights: List.repeat(0, grid.len()), spans: [2] }) == Unproven
+		and LayeredGrid.rank({ n: 16, edges: grid, weights: [], spans: [U64.highest] }) == Unproven
+}
+
+# Two long edges through the middle change the cost by exactly
+# the corner-to-corner span. A single one leaves an unmatched
+# demand at the middle vertex. An extra constraint can also make
+# a certified minimum infeasible.
+expect {
+	ids = List.repeat({}, 9).map_with_index(|_, i| i)
+	across = ids.keep_if(|v| v % 3 < 2).map(|v| { from: v, to: v + 1 })
+	down = ids.take_first(6).map(|v| { from: v, to: v + 3 })
+	core = across.concat(down)
+	first = { from: 0, to: 4 }
+	last = { from: 4, to: 8 }
+	extra = [first, last].concat(core)
+	bare = LayeredGrid.rank({ n: 9, edges: core, weights: [], spans: [2] })
+	bare != Unproven and LayeredGrid.rank({ n: 9, edges: extra, weights: [], spans: [1, 1, 2] }) == bare
+		and LayeredGrid.rank({ n: 9, edges: extra.rev(), weights: [], spans: List.repeat(1, 11).append(2) }) == bare
+		and LayeredGrid.rank({ n: 9, edges: core.append(first), weights: [], spans: [2] }) == Unproven
+		and LayeredGrid.rank({ n: 9, edges: extra, weights: [], spans: [12, 1, 2] }) == Unproven
+		and LayeredGrid.rank({ n: 9, edges: extra, weights: [], spans: [U64.highest, 1, 2] }) == Unproven
+		and LayeredGrid.rank({ n: 9, edges: core.append({ from: 8, to: 0 }), weights: [], spans: [2] }) == Unproven
 }

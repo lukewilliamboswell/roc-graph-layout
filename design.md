@@ -159,6 +159,19 @@ an acyclic graph. Paths connecting out-of-order pairs must intersect
 and can exchange tails. Find the middle path first and search only
 the strip on each side for the remaining pairs. For a grid of width
 `w` and height `h`, this takes O(wh log(w + h)) time and O(wh) space.
+
+Extra edges change both the constraints and the cost. For a graph
+with at most three incoming and three outgoing edges per vertex,
+compute longest-path depths with unit spans. Keep the edges that
+advance one level and check that they form complete rectangles.
+For every original edge, add one unit of supply at its start and
+subtract one at its end. Try to reproduce this supply by assigning
+a positive count to each nontrivial boundary pair. When the counts
+match, the original cost is exactly the sum of the paired rank
+differences times their counts. Tightness of every pair still proves
+the minimum, provided the ranks satisfy every omitted edge as well.
+Checking only the omitted constraints can accept a suboptimal result.
+
 Use the general ranker if recognition, integer bounds or the final
 certificate fails. This result concerns ranks before layer rules.
 It gives no crossing guarantee.

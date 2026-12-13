@@ -381,10 +381,12 @@ of all ranks in node order. It runs outside the timed benchmark.
 
 Doubling every seventh minimum span gives seven different patterns
 as the grid width changes. To see whether the linear limit holds for
-each one, use the layered benchmark built above. The first-span control
-changes just one edge. The loop runs all seven comparisons and returns
-a failure if any command fails. Check for unjudged limits on machines
-without instruction counters.
+each one, use the layered benchmark built above. Compare a plain grid,
+the same grid with an edge joining opposite corners and a grid with a
+diagonal in each cell. The first-span control changes just one edge.
+The loop runs all seven comparisons and returns a failure if any
+command fails. Check for unjudged limits on machines without
+instruction counters.
 
 ```sh
 failed=0
@@ -395,6 +397,8 @@ for remainder in 0 1 2 3 4 5 6; do
     sizes="${sizes:+$sizes,}$((width * width))"
   done
   ./layered-bench bench 'rank grid mixed span' 'rank grid first span' \
+    'rank grid corner mixed span' 'rank grid corner first span' \
+    'rank grid diagonals mixed span' 'rank grid diagonals first span' \
     --sizes="$sizes" --min-runs=3 --max-runs=3 --no-cpu --no-allocs \
     --output=".roc-star/grid-$remainder" || failed=1
 done

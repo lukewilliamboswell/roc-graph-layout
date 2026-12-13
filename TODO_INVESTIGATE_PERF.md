@@ -744,25 +744,31 @@ memory stayed the same. Check both successors of the source before
 following either side. Traversing the full chain first took 48.6
 million instructions.
 
-For a corner shortcut or a diagonal in each grid cell, include the
-extra directions in the cyclic order around each node. Use the index
-only after checking that the face walks close and form the expected
-number of faces. At 4,096 nodes with every seventh span doubled, the
-following compares with `6c39a3a`. All 10,000 comparison graphs gave
-the same ranks on each compiler, with partial and full searches.
+The same bound covers some extra edges. Compute the balance at each
+vertex from **all** edges and check the [boundary pairs](design.md#the-layered-class)
+again. A redundant constraint can change the cost. In the 2 by 4
+[fuzz regression](package/fuzz_layered_ranking.roc), the plain ranks
+would cost 23 with the added edges. The general ranker finds 22.
 
-| Grid | Million instructions | Time (ms) | Calls | Requested (MiB) | Peak (MiB) |
+At width 353 with every seventh span doubled, compare the same nightly
+against `b357634`. Figures are medians of three runs. Memory uses
+decimal MB. Seven of the 14 mixed ladders with extra edges exceeded
+the linear instruction limit before the change. All 42 ladders across
+the three shapes and both span patterns now pass.
+
+| Grid | Million instructions | Time (ms) | Calls | Requested | Peak |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Corner shortcut | 1,340 → 19.57 | 72.70 → 1.20 | 32 → 37 | 3.0 → 2.2 | 2.2 → 0.93 |
-| Diagonal in each cell | 1,400 → 16.59 | 77.76 → 1.11 | 27 → 34 | 3.6 → 2.5 | 3.2 → 1.4 |
-| Plain | 12.33 → 12.37 | 0.84 → 0.81 | 32 | 1.7 | 0.93 |
+| Plain | 165 → 147 | 8.85 → 7.28 | 16 | 14.22 | 10.10 |
+| Corner shortcut | 4,237 → 180 | 343.29 → 9.17 | 42 → 22 | 69.09 → 22.19 | 30.10 → 10.10 |
+| Diagonal in each cell | 4,442 → 199 | 356.89 → 10.43 | 38 → 22 | 78.13 → 22.19 | 45.14 → 10.10 |
 
-The shortcut and diagonal workloads met the linear limit through 4,096
-nodes. On the larger grids with widths 129, 178, 248 and 353, doubling
-every seventh span still exceeded that limit. At width 353 the shortcut
-took 4.07 billion instructions and the diagonals took 4.29 billion.
-These extra edges invalidate the rectangular grid certificate. The
-general solver also handles unequal weights and incomplete grids.
+Measure preparation separately. At the same size the corner case fell
+from 396 to 58 ms. Diagonals fell from 2,319 to 1,107 ms, with 432,636
+allocation calls, 139.47 MB requested and 70.33 MB peak. Setting
+`max_sweeps` to zero took 23 ms, 38 calls, 84.76 MB requested and
+39.52 MB peak. The remaining expense is in layer ordering. The
+first-span diagonal control also fell from 987 to 20 ms without sweeps.
+
 For partial refinement, check the exchange order against recomputing
 the cuts in full. Even a run of exchanges that leaves every rank
 unchanged can alter the next cut.

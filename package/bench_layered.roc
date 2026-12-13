@@ -74,13 +74,13 @@ target = Star.suite([
 	rank("grid corner", large),
 	rank("grid diagonals", large),
 	span_grid("grid", "tail", large),
-	span_grid("grid", "first", [256, 512, 1024, 2048, 4096]),
+	span_grid("grid", "first", grid_sizes),
 	span_grid("grid", "row", [256, 512, 1024, 2048, 4096]),
-	span_grid("grid", "mixed", [256, 512, 1024, 2048, 4096]),
-	span_grid("grid corner", "first", [256, 512, 1024, 2048, 4096]),
-	span_grid("grid corner", "mixed", [256, 512, 1024, 2048, 4096]),
-	span_grid("grid diagonals", "first", [256, 512, 1024, 2048, 4096]),
-	span_grid("grid diagonals", "mixed", [256, 512, 1024, 2048, 4096]),
+	span_grid("grid", "mixed", grid_sizes),
+	span_grid("grid corner", "first", grid_sizes),
+	span_grid("grid corner", "mixed", grid_sizes),
+	span_grid("grid diagonals", "first", grid_sizes),
+	span_grid("grid diagonals", "mixed", grid_sizes),
 	paired_grid("contiguous", "first"),
 	paired_grid("interleaved", "first"),
 	paired_grid("contiguous", "mixed"),
@@ -150,6 +150,9 @@ target = Star.suite([
 
 orientation_sizes : List(U64)
 orientation_sizes = [125, 250, 500, 1000, 2000, 4000, 8000]
+
+grid_sizes : List(U64)
+grid_sizes = [256, 512, 1024, 2048, 4096, 7569, 16641, 31684, 61504, 124609]
 
 doubling : List(U64)
 doubling = [125, 250, 500, 1000, 2000]
@@ -430,6 +433,28 @@ grid_input = |shape, kind, n| {
 		},
 	)
 	{ g, spans }
+}
+
+# In these squares the added edges preserve the boundary certificate.
+# Check every rank, including translations that leave the cost unchanged.
+expect {
+	[3.U64, 4, 7, 10, 17, 24, 38, 59, 87].all(
+		|width| {
+			n = width * width
+			["first", "mixed"].all(
+				|kind| {
+					base = grid_input("grid", kind, n)
+					ranks = LayeredRank.rank(n, base.g.edges, [], base.spans)
+					["grid corner", "grid diagonals"].all(
+						|shape| {
+							other = grid_input(shape, kind, n)
+							LayeredRank.rank(n, other.g.edges, [], other.spans) == ranks
+						},
+					)
+				},
+			)
+		},
+	)
 }
 
 # Keep the edge order and spans of two disconnected grids fixed.
