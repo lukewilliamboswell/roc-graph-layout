@@ -816,22 +816,22 @@ Generators := [].{
 			}
 		} else if name.starts_with("columns_") {
 			# Each row moves into separate columns before the vertical pass.
-			cols = if name == "columns_four" {
-				4.U64
-			} else {
-				2
+			cols = match name {
+				"columns_four" => 4.U64
+				"columns_shuffled_wide" => 8
+				_ => 2
 			}
-			dx = if name == "columns_apart" {
+			dx = if name == "columns_apart" or name == "columns_shuffled_apart" {
 				32.F64
 			} else {
 				18
 			}
 			dy = match name {
-				"columns_mixed" => 14.F64
-				"columns_decimal" => 12.1
+				"columns_mixed" | "columns_shuffled_mixed" | "columns_shuffled_wide" | "columns_shuffled_variable" | "columns_shuffled_apart" => 14.F64
+				"columns_decimal" | "columns_shuffled_decimal" => 12.1
 				_ => 12
 			}
-			ids = if name == "columns_shuffled" {
+			ids = if name.starts_with("columns_shuffled") {
 				Generators.indices(n).map(|i| i * 157 % n)
 			} else {
 				Generators.indices(n)
@@ -855,10 +855,11 @@ Generators := [].{
 			sizes = ids.map(
 				|i| {
 					width: 24.F64,
-					height: if name == "columns_mixed" {
-						14.F64 + ((i // cols) % 3).to_f64() * 2
-					} else {
-						16
+					height: match name {
+						"columns_mixed" | "columns_shuffled_mixed" | "columns_shuffled_wide" | "columns_shuffled_apart" => 14.F64 + ((i // cols) % 3).to_f64() * 2
+						"columns_shuffled_decimal" => 14.1.F64 + ((i // cols) % 3).to_f64() * 2
+						"columns_shuffled_variable" => 14.F64 + (i // cols).to_f64() / n.to_f64()
+						_ => 16
 					},
 				},
 			)

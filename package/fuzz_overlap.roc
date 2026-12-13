@@ -107,11 +107,24 @@ check_columns = |bytes| {
 			{ x: (j % 2).to_f64() * 18, y: (j // 2).to_f64() * height }
 		},
 	)
-	box = { width: 24.F64, height: 16.F64 }
-	moved = Overlap.remove(points, List.repeat(box, 16), 1)
+	# At most 6.9 units of vertical overlap between rows keeps
+	# the horizontal move of seven units confined to each row.
+	mixed = byte_at(bytes, 0) % 2 == 0
+	size_at = |p| {
+		row = (p.y / height + 0.5).to_u64_wrap()
+		{
+			width: 24.F64,
+			height: if mixed {
+				14.F64 + (byte_at(bytes, 3 + row) % 40).to_f64() / 10
+			} else {
+				16
+			},
+		}
+	}
+	moved = Overlap.remove(points, points.map(size_at), 1)
 	for x in [0.F64, 18] {
 		column = points.keep_if(|p| p.x == x)
-		expected = Overlap.remove(column, List.repeat(box, 8), 1)
+		expected = Overlap.remove(column, column.map(size_at), 1)
 		dx = if x == 0 {
 			-3.5.F64
 		} else {
@@ -302,6 +315,7 @@ test = |bytes| {
 
 target = Fuzz.target_with({
 	examples: [
+		Fuzz.example({ name: "shuffled rows of unequal heights", revision: "1", make: || [4, 3, 19, 0, 39, 20, 17, 31, 2, 3, 38] }),
 		Fuzz.example({ name: "shuffled rows with decimal spacing", revision: "1", make: || [3, 6, 1] }),
 		Fuzz.example({ name: "rounded heights and gap", revision: "1", make: || [15, 3, 7, 61, 4, 66, 100, 3] }),
 		Fuzz.example({ name: "mixed axes at one center", revision: "1", make: || [11, 1] }),
