@@ -205,7 +205,8 @@ OrthogonalSweep :: {}.{
 	# A strictly alternating path that never reverses on one axis
 	# cannot cross itself. Its perpendicular legs have distinct
 	# coordinates and each parallel leg joins consecutive ones.
-	monotone = |points| {
+	monotone_axes : List(Geom.Point) -> { x : Bool, y : Bool }
+	monotone_axes = |points| {
 		var $increasing_x = True
 		var $decreasing_x = True
 		var $increasing_y = True
@@ -215,8 +216,8 @@ OrthogonalSweep :: {}.{
 			a = points.get(i - 1) ?? crash "missing segment start"
 			b = points.get(i) ?? crash "missing segment end"
 			vertical = a.x == b.x
-			if (i > 1 and vertical == $previous) or a == b {
-				return False
+			if (i > 1 and vertical == $previous) or vertical == (a.y == b.y) {
+				return { x: False, y: False }
 			}
 			$previous = vertical
 			$increasing_x = $increasing_x and a.x <= b.x
@@ -224,7 +225,7 @@ OrthogonalSweep :: {}.{
 			$increasing_y = $increasing_y and a.y <= b.y
 			$decreasing_y = $decreasing_y and a.y >= b.y
 		}
-		$increasing_x or $decreasing_x or $increasing_y or $decreasing_y
+		{ x: $increasing_x or $decreasing_x, y: $increasing_y or $decreasing_y }
 	}
 
 	# Sort the nonempty intervals on each line by start. At a start,
@@ -286,7 +287,11 @@ OrthogonalSweep :: {}.{
 
 	simple : List(Geom.Point) -> Bool
 	simple = |points| {
-		if points.len() < 4 or OrthogonalSweep.monotone(points) {
+		if points.len() < 4 {
+			return True
+		}
+		axes = OrthogonalSweep.monotone_axes(points)
+		if axes.x or axes.y {
 			return True
 		}
 		segments = points.drop_last(1).map_with_index(|a, i| { route: 0.U64, a, b: points.get(i + 1) ?? crash "missing end" })

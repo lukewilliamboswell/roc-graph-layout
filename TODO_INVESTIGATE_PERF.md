@@ -1486,8 +1486,33 @@ Adding a disjoint second edge exposed the index cost again. Each
 grid cell now stores one extra word per link to skip a whole run of
 segments from the excluded edge. All five guided staircase workloads
 met the linear instruction budget from 16 to 512 steps. A dense cell
-can still contain many other edges. Paths that reverse direction still
-use the general scan.
+can still contain many other edges.
+
+### Straightening a zigzag
+
+Alternate rises of four with drops of two along a single guided edge.
+This changes one coordinate's direction without adding obstacles.
+With Roc 0.1.0 and speed optimization on Apple silicon, the native
+instruction count on `4521b94` grew as n^1.95. Both the long-step and
+zero-gap controls grew linearly. The full scan after each edit was
+still the problem on these paths.
+
+| Steps | Scan | Instructions | Time | Allocations | Requested | Peak live |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 128 | Restart | 53.06 M | 3.45 ms | 5,668 | 4.8 MiB | 73.6 KiB |
+| 256 | Restart | 206.55 M | 13.59 ms | 12.3 k | 19.4 MiB | 134.8 KiB |
+| 512 | Restart | 825.07 M | 54.98 ms | 26.5 k | 80.6 MiB | 283.0 KiB |
+| 128 | Local | 1.92 M | 0.106 ms | 264 | 198.1 KiB | 70.8 KiB |
+| 256 | Local | 3.71 M | 0.204 ms | 388 | 384.7 KiB | 125.1 KiB |
+| 512 | Local | 7.50 M | 0.424 ms | 631 | 851.8 KiB | 271.4 KiB |
+
+With equal and opposite steps the same change reduced the 512-step
+case from 464.79 to 7.42 million instructions and from 30.97 to
+0.427 ms. Checking for a short interior leg before validating the
+path kept the long-step control at 5.53 million instructions.
+The [local scan](design.md#straightening-a-monotone-path) needs
+forward runs that cannot themselves trigger a shortcut on a zigzag.
+Other paths can still require repeated full checks.
 
 ### Exchanging turns in tight openings
 

@@ -1074,17 +1074,28 @@ are linear after coordinate sorting.
 When a path alternates horizontal and vertical legs and never reverses
 either coordinate, a shortcut can only extend the two surviving legs.
 It preserves the port directions and cannot introduce a self-crossing.
-First check that the path clears the boxes and meets its ports. Then
-check only the two replacement segments for obstacles and, if the
-original path had enough clearance, for nearby edges.
+A zigzag can also use local checks. Take a path that advances to
+the right and steps up and down. Require a horizontal leg at each
+port and an interior horizontal run at least as long as the jog
+limit between every two vertical steps. Only vertical steps can
+then trigger an edit. Joining horizontal runs increases their length,
+so the same condition holds after each edit. Each remaining column
+contains at most one vertical step. A shortcut cannot cross a
+distant leg. The argument also holds after reflection or rotation.
+
+If a path has a short interior leg, check that it clears the boxes
+and meets its ports. Then check only the two replacement segments
+for obstacles and, if the original path had enough clearance, for
+nearby edges. Opposite steps of equal height cancel. In that case
+three horizontal runs join into one and four bends disappear.
 
 [RouteStaircase](package/RouteStaircase.roc) keeps the same first
 acceptable shortcut as a scan from the start. Each decision reads at
-most five consecutive points. After removing two bends, back up at
-most four positions to reconsider the windows touching the edit.
+most five consecutive points. After removing two or four bends,
+back up at most four positions to reconsider windows touching the edit.
 This takes a linear number of local queries. Their cost depends on
-the spatial index and on nearby geometry. Paths that reverse direction
-still need a full check because a distant leg can cross a shortcut.
+the spatial index and on nearby geometry. Keep the full check when
+a shortcut can double back along a leg or cross a distant segment.
 
 ## Determinism and numerics
 

@@ -672,21 +672,35 @@ RouteCases := [].{
 		}
 	}
 
+	# Count complete pairs plus a possible unpaired rise. The
+	# cancellation case changes its last step to keep the ports
+	# on different rows even when every earlier pair cancels.
+	staircase_row : Str, U64, U64 -> F64
+	staircase_row = |fixture, n, i| match fixture {
+		"guided_staircase_short" | "guided_staircase_neighbor" => 4 * i.to_f64()
+		"guided_staircase_long" | "guided_staircase_long_neighbor" => 20 * i.to_f64()
+		"guided_staircase_zigzag" | "guided_staircase_zigzag_long" => {
+			pair = if (fixture == "guided_staircase_zigzag") 2.F64 else 20
+			pair * ((i // 2).to_f64() + 2 * (i % 2).to_f64())
+		}
+		"guided_staircase_cancel" => {
+			if i == n and i > 0 {
+				if (i % 2 == 0) -4.F64 else 8
+			} else 4 * (i % 2).to_f64()
+		}
+		_ => crash "unknown guided staircase"
+	}
+
 	## Size counts steps on one path. The optional second edge stays
 	## clear so adding it changes only which segments must be checked.
 	staircase : Str, U64 -> Route.Input
 	staircase = |fixture, n| {
-		rise = match fixture {
-			"guided_staircase_short" | "guided_staircase_neighbor" => 4.F64
-			"guided_staircase_long" | "guided_staircase_long_neighbor" => 20.F64
-			_ => crash "unknown guided staircase"
-		}
-		end = Geom.point(40 * (n + 1).to_f64(), rise * n.to_f64())
+		row = |i| RouteCases.staircase_row(fixture, n, i)
+		end = Geom.point(40 * (n + 1).to_f64(), row(n))
 		var $points = List.with_capacity(2 * n)
 		for i in 0..<n {
 			x = 40 * (i + 1).to_f64()
-			y = rise * i.to_f64()
-			$points = $points.append(Geom.point(x, y)).append(Geom.point(x, y + rise))
+			$points = $points.append(Geom.point(x, row(i))).append(Geom.point(x, row(i + 1)))
 		}
 		neighbor = fixture.ends_with("_neighbor")
 		positions = if (neighbor) [Geom.point(0, 0), end, Geom.point(0, -50), Geom.point(120, -50)] else [Geom.point(0, 0), end]
@@ -717,15 +731,23 @@ RouteCases := [].{
 			Ok(Polyline(ps)) => ps
 			_ => crash "missing guided staircase"
 		}
-		rise = if (fixture.starts_with("guided_staircase_long")) 20.F64 else 4.F64
-		end = Geom.point(40 * (n + 1).to_f64() - 5, rise * n.to_f64())
+		row = |i| RouteCases.staircase_row(fixture, n, i)
+		end = Geom.point(40 * (n + 1).to_f64() - 5, row(n))
 		if points.first() != Ok(Geom.point(5, 0)) or points.last() != Ok(end) {
 			crash "guided staircase moved a port"
 		}
-		merge = rise < settings.edge_gap * 3 and n > 1
+		limit = settings.edge_gap * 3
+		merge = n > 1 and row(1).min((row(2) - row(1)).abs()) < limit
 		original = 2 * n + 2
-		if (merge and points.len() >= original) or (!merge and points.len() != original) {
+		if (merge and points.len() >= original) or (!merge and points.len() != original) or points.len() % 2 != 0 {
 			crash "unexpected guided staircase bend count"
+		}
+		if merge and fixture == "guided_staircase_cancel" {
+			x = 40 * n.to_f64()
+			if points != [Geom.point(5, 0), Geom.point(x, 0), Geom.point(x, end.y), end] {
+				crash "opposite steps should cancel up to the final column"
+			}
+			return {}
 		}
 		for i in 1..<points.len() {
 			a = points.get(i - 1) ?? crash "missing step"
@@ -735,12 +757,15 @@ RouteCases := [].{
 					crash "expected a forward staircase run"
 				}
 			} else {
-				if a.y >= b.y or a.x != b.x {
-					crash "expected a forward staircase rise"
+				if a.x != b.x or a.y == b.y {
+					crash "expected a vertical staircase step"
 				}
-				step = (i // 2).to_f64()
-				if !merge and b != Geom.point(40 * step, rise * step) {
+				step = i // 2
+				if !merge and b != Geom.point(40 * step.to_f64(), row(step)) {
 					crash "moved a staircase guide"
+				}
+				if merge and (b.y < a.y or (points.len() > 4 and b.y - a.y < limit)) {
+					crash "left a removable staircase step"
 				}
 			}
 		}
@@ -1073,8 +1098,15 @@ expect {
 }
 
 expect {
-	for n in [0.U64, 1, 2, 5, 6, 16] {
-		for fixture in ["guided_staircase_short", "guided_staircase_long", "guided_staircase_neighbor", "guided_staircase_long_neighbor"] {
+	rows = |fixture| [0.U64, 1, 2, 3, 4].map(|i| RouteCases.staircase_row(fixture, 4, i))
+	rows("guided_staircase_zigzag") == [0, 4, 2, 6, 4]
+		and rows("guided_staircase_zigzag_long") == [0, 40, 20, 60, 40]
+		and rows("guided_staircase_cancel") == [0, 4, 0, 4, -4]
+}
+
+expect {
+	for n in [0.U64, 1, 2, 3, 5, 6, 15, 16, 17, 32, 64] {
+		for fixture in ["guided_staircase_short", "guided_staircase_long", "guided_staircase_neighbor", "guided_staircase_long_neighbor", "guided_staircase_zigzag", "guided_staircase_zigzag_long", "guided_staircase_cancel"] {
 			input = RouteCases.make(fixture, n)
 			for settings in [Route.default_settings, { ..Route.default_settings, edge_gap: 0 }] {
 				match Route.layout(input, settings) {

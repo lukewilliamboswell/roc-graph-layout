@@ -17,6 +17,7 @@ import RouteUncross
 target = Fuzz.target_with({
 	examples: [
 		Fuzz.example({ name: "reconsider a short jog after a blocked turn", revision: "1", make: || [5, 13, 19, 4, 2, 28, 16, 11, 6] }),
+		Fuzz.example({ name: "zigzag with cancelling steps", revision: "1", make: || [5, 32, 6, 1, 3, 2, 35, 4, 7, 5, 39, 6] }),
 		Fuzz.example({ name: "two turns with only their existing gap available", revision: "1", make: || [6, 2, 2, 0] }),
 		Fuzz.example({ name: "two crossings between staggered turns", revision: "1", make: || [6, 0, 80, 0] }),
 		Fuzz.example({ name: "three tight gaps sharing the room after an arrow request", revision: "1", make: || [7, 0, 0, 0, 2] }),
@@ -389,15 +390,41 @@ expect {
 	True
 }
 
+simplify_steps : List(Geom.Point) -> List(Geom.Point)
+simplify_steps = |raw| {
+	var $out = []
+	for p in raw {
+		if $out.last() != Ok(p) {
+			if $out.len() >= 2 {
+				q = $out.last() ?? crash "missing last point"
+				r = $out.get($out.len() - 2) ?? crash "missing previous point"
+				if (p.x == q.x and q.x == r.x) or (p.y == q.y and q.y == r.y) {
+					$out = $out.drop_last(1)
+				}
+			}
+			$out = $out.append(p)
+		}
+	}
+	$out
+}
+
 # Rebuild the entire path after each accepted move and start
 # again at the first bend. Vary which corners are unavailable
 # so the local scan must reconsider previously blocked windows.
 check_staircase : U8, U8, List(U8) -> {}
 check_staircase = |flags, size, lengths| {
 	var $points = [Geom.point(0, 0)]
-	for i in 0..<(4 + (size % 24).to_u64()) {
+	zigzag = flags % 64 >= 32
+	count = if (zigzag) 5 + 2 * (size % 12).to_u64() else 4 + (size % 24).to_u64()
+	for i in 0..<count {
 		last = $points.last() ?? crash "missing starting point"
-		step = 1 + (lengths.get(i) ?? flags).to_f64() % 32
+		code = lengths.get(i) ?? flags
+		magnitude = 1 + code.to_f64() % 32
+		step = if zigzag and i % 2 == 0 {
+			17 + magnitude
+		} else if zigzag and code % 64 >= 32 {
+			-magnitude
+		} else magnitude
 		horizontal = i % 2 == (flags % 2).to_u64()
 		dx = if (flags % 4 < 2) step else -step
 		dy = if (flags % 8 < 4) step else -step
@@ -418,7 +445,9 @@ check_staircase = |flags, size, lengths| {
 						b = at(start + 4)
 						turn = if (at(start + 1).x == a.x) Geom.point(a.x, b.y) else Geom.point(b.x, a.y)
 						if clear(a, turn, b) {
-							$expected = ps.take_first(start + 1).append(turn).concat(ps.drop_first(start + 4))
+							# Rebuild and simplify independently of the scan.
+							raw = ps.take_first(start + 1).append(turn).concat(ps.drop_first(start + 4))
+							$expected = simplify_steps(raw)
 							$changed = True
 							break
 						}
@@ -433,7 +462,7 @@ check_staircase = |flags, size, lengths| {
 			break
 		}
 	}
-	if !RouteStaircase.eligible(points) or RouteStaircase.reduce(points, 18, clear) != $expected {
+	if !RouteStaircase.eligible(points, 18) or RouteStaircase.reduce(points, 18, clear) != $expected {
 		crash "local jog scan differs from restarting the scan"
 	}
 	{}
@@ -442,6 +471,7 @@ check_staircase = |flags, size, lengths| {
 expect {
 	for flags in 0.U8..<32 {
 		check_staircase(flags, 19, [4, 2, 28, 16, 11, 6])
+		check_staircase(flags + 32, 6, [1, 3, 2, 35, 4, 7, 5, 39, 6])
 	}
 	True
 }

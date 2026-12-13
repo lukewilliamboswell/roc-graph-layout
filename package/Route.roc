@@ -3467,11 +3467,11 @@ RouteInternals :: {}.{
 		b = ctx.to_terminals.get(edge_index) ?? nowhere
 		body = { from: edge.from, to: edge.to, endpoints: True, leg: Whole }
 		limit = ctx.settings.edge_gap * 3
-		if limit == 0 {
+		if limit == 0 or !RouteInternals.has_jog(points, limit) {
 			return route
 		}
-		if RouteStaircase.eligible(points) and RouteInternals.view_visible(ctx, body, points.drop_first(1).drop_last(1)) and RouteInternals.terminal_path_valid(ctx, points, edge, a, b) {
-			# Both ends of a shortcut can only extend. Check the
+		if RouteStaircase.eligible(points, limit) and RouteInternals.view_visible(ctx, body, points.drop_first(1).drop_last(1)) and RouteInternals.terminal_path_valid(ctx, points, edge, a, b) {
+			# The two terminal runs can only extend. Check the
 			# replacement segments beyond the required port escapes.
 			skip = RouteInternals.skips(ctx, body)
 			from_escape = RouteInternals.escape_point(a, edge.from, ctx.input, ctx.settings.obstacle_gap)
@@ -3489,8 +3489,22 @@ RouteInternals :: {}.{
 		RouteInternals.straighten_general(ctx, points, edge_index, edge, others, a, b)
 	}
 
-	# A path that changes direction can cross itself after a local
-	# edit. Check the full candidate before accepting such a move.
+	# Only interior legs can be removed. Avoid checking visibility
+	# and earlier routes when no candidate is short enough.
+	has_jog = |points, limit| {
+		for i in 1..<(points.len() - 2) {
+			p = points.get(i) ?? crash "missing jog start"
+			q = points.get(i + 1) ?? crash "missing jog end"
+			length = (q.x - p.x).abs() + (q.y - p.y).abs()
+			if length > 0 and length < limit {
+				return True
+			}
+		}
+		False
+	}
+
+	# A local edit on a general path can cross a distant segment
+	# or double back. Check the whole candidate before accepting it.
 	straighten_general = |ctx, points, edge_index, edge, others, a, b| {
 		body = { from: edge.from, to: edge.to, endpoints: True, leg: Whole }
 		limit = ctx.settings.edge_gap * 3
@@ -5848,11 +5862,11 @@ expect {
 	RouteInternals.nudge_routes(paths(0), input, Route.default_settings) == paths(Route.default_settings.edge_gap / 2)
 }
 
-## A monotone staircase may be reflected, transposed, blocked by
-## another box or crowded by another edge. Compare every accepted
-## corner against restarting the general scan at the first bend.
+## Reflect and transpose staircases, zigzags and cancelling steps.
+## Compare the complete route against restarting at the first bend,
+## both with and without a nearby box and a neighboring edge.
 expect {
-	check = |flags, bits| {
+	check = |flags, bits, shape| {
 		swap = flags % 2 == 1
 		sx = if (flags % 4 < 2) 1.F64 else -1.F64
 		sy = if (flags % 8 < 4) 1.F64 else -1.F64
@@ -5868,9 +5882,14 @@ expect {
 		var $y = 0.F64
 		var $bits = bits
 		for i in 0..<6 {
-			$x = $x + (if (i < 2 or $bits % 4 < 2) 32 else 8)
+			$x = $x + (if (shape != Staircase or i < 2 or $bits % 4 < 2) 32 else 8)
 			$ps = $ps.append(p($x, $y))
-			$y = $y + (if (i == 0) 12 else if ($bits % 2 == 0) 4 else 24)
+			step = if (i == 0) 12.F64 else if ($bits % 2 == 0) 4 else 24
+			$y = $y + match shape {
+				Staircase => step
+				Zigzag => if (i % 2 == 0) step else -step / 2
+				Cancel => if (i % 2 == 0) 12 else -12
+			}
 			$ps = $ps.append(p($x, $y))
 			$bits = $bits // 2
 		}
@@ -5890,12 +5909,14 @@ expect {
 		others = RouteIndex.set_route(RouteIndex.segments(2), 1, [p(42, row), p(52, row)])
 		expected = RouteInternals.straighten_general(ctx, ps, 0, edge, others, a, b)
 		actual = RouteInternals.straighten(ctx, Polyline(ps), 0, edge, others)
-		RouteStaircase.eligible(ps) and expected == actual and actual != Polyline(ps)
+		RouteStaircase.eligible(ps, Route.default_settings.edge_gap * 3) and expected == actual and actual != Polyline(ps)
 	}
 	for flags in 0.U64..<32 {
 		for bits in [0.U64, 1, 5, 11, 20, 26, 31] {
-			if !check(flags, bits) {
-				crash "different shortcut at ${flags.to_str()}, ${bits.to_str()}"
+			for shape in [Staircase, Zigzag, Cancel] {
+				if !check(flags, bits, shape) {
+					crash "different shortcut at ${Str.inspect({ flags, bits, shape })}"
+				}
 			}
 		}
 	}
