@@ -1230,6 +1230,14 @@ control fell from 30.7 to 29.6 million instructions. At 4,096 nodes
 the binary case rose from 6.42 to 6.62 million. Both compilers matched
 115,356 native comparisons each.
 
+At 524,288 nodes, visiting a directed forest through parent and sibling
+links reduced the shuffled binary search from 990–993 to 838–840 million
+instructions. The five-way tree fell from 642–644 to 510–513 million.
+Both searches still fit n log n. Calls fell from 21 to 14, requests from
+148 to 104 MiB and peak space from 96 to 88 MiB. Five-way timings
+overlapped in repeat runs. The forward control stayed at 29.6 million
+instructions. Each compiler reproduced 80,000 sets of accepted rules.
+
 Store prefix maxima in a Fenwick tree for each indexed chain pair.
 Give each node a level. Every accepted rule leads to an equal or
 higher level, so a path back to the proposed predecessor cannot
@@ -2149,6 +2157,17 @@ the stateful ordering matched on 20,000 inputs. Port ordering still uses
 the relation table.
 
 ## Force layout
+
+The [force index workloads](package/bench_force.roc) isolate construction
+from force queries. At 64,000 evenly spaced points in a row, building
+the tree by splitting contiguous runs took 8.38 million instructions
+and 0.47 ms, down from 47.12 million and 4.50 ms with insertion.
+Calls fell from 20 to 2, requested space from 8.4 to 6.8 MiB and peak
+space from 7.5 to 6.8 MiB. Reversed rows and columns also passed the
+linear limit at six sizes from 2,000 to 64,000. Irregular spacing and
+inexact prefix sums still require insertion. The full step still has
+to visit the tree for each query. The [force comparison](package/fuzz_quadtree.roc)
+checks the result bits against uncompressed insertion.
 
 Compare the following single steps on 64,000-node stars with `6c39a3a`.
 A fixed component needs no simulation. A point far outside a cloud can

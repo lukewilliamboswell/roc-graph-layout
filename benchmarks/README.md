@@ -232,6 +232,7 @@ roc build --opt=speed --debug package/bench_layered.roc --output=layered-bench
 
 | Target | Cases |
 | --- | --- |
+| [Force index](../package/bench_force.roc) | Build a quadtree for an evenly spaced row, a reversed row or a column. Compare with `force-hints-distinct` to include the cost of querying the tree. |
 | [Graph paths](../package/bench_paths.roc) | Building the adjacency index and finding components in a prepared index, including parallel edges, self-loops and a graph with no edges. The `edge routes` cases measure routing with fixed node positions. Compare `path` and `reverse` with `last duplicate`, which repeats the first link in reverse at the end. |
 | [Layered](../package/bench_layered.roc) | One-call layouts and separate ranking, ordering, placement and routing phases by node count. Lane ranks count segments. |
 | [Coordinated flows](../package/bench_flow.roc) | Chains, wide flows and port ordering by edge count, collection of distinct port coordinates by port count and lane dependencies by segment count |

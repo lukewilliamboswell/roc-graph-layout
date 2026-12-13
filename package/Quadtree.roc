@@ -287,6 +287,88 @@ Quadtree :: {}.{
 		True
 	}
 
+	# A cell in a regularly spaced row or column receives a contiguous
+	# run, even in reverse order. Its prefix means equal the midpoints
+	# of the prefixes when all intermediate sums are exact.
+	grid_step : List({ x : F64, y : F64 }), Cell, [Row, Column, Plane] -> [Regular(F64), UseInsertion]
+	grid_step = |points, root, line| {
+		count = points.len()
+		project = |p| if (line == Row) p.x else p.y
+		first = project(points.first() ?? crash "missing first point")
+		last = project(points.last() ?? crash "missing last point")
+		size = count.to_f64()
+		stride = (last - first) / (size - 1)
+		step = stride.abs()
+		if !(step > 0 and step.is_finite()) {
+			return UseInsertion
+		}
+		# On a common binary grid, require every possible prefix sum
+		# to fit within 52 bits. This leaves a bit for half-grid means.
+		# Sequential updates then recover the exact sum and midpoint.
+		bound = first.abs().max(last.abs()) * size
+		integer : F64 -> Bool
+		integer = |x| x.to_i64_wrap().to_f64() == x
+		limit = 4503599627370496.F64
+		if !(bound < limit) {
+			return UseInsertion
+		}
+		var $scale = 1.F64
+		while !(integer(first * $scale) and integer(step * $scale)) {
+			$scale = $scale * 2
+			if $scale > limit or bound * $scale >= limit {
+				return UseInsertion
+			}
+		}
+		for i in 0..<count {
+			point = points.get(i) ?? crash "missing line point"
+			fixed = if (line == Row) point.y else point.x
+			if fixed.to_bits() != root.center_y.to_bits() or project(point).to_bits() != (first + stride * i.to_f64()).to_bits() {
+				return UseInsertion
+			}
+		}
+		Regular(step)
+	}
+
+	# Split once per cell instead of walking from the root for every
+	# insertion. On the scaled grid n*(n-1)/2 < 2^52, so the balanced
+	# splits reach single points well before the depth limit of 48.
+	regular_line : List({ x : F64, y : F64 }), Cell, [Row, Column, Plane] -> List(Cell)
+	regular_line = |points, root, line| {
+		step = match Quadtree.grid_step(points, root, line) {
+			UseInsertion => return []
+			Regular(value) => value
+		}
+		count = points.len()
+		size = count.to_f64()
+		# Both children of every split are occupied. Each of the
+		# count - 1 internal cells contributes exactly two slots.
+		var $cells = List.with_capacity(2 * count - 1).append({ ..root, mass: size, com_x: root.center_x, com_y: root.center_y })
+		var $index = 0.U64
+		while $index < $cells.len() {
+			cell = $cells.get($index) ?? crash "missing line cell"
+			if cell.mass > 1 {
+				leftmost = cell.com_x - (cell.mass - 1) * step / 2
+				middle = (cell.mass / 2).to_u64_wrap().to_f64()
+				# Use the actual rounded split, including ties going
+				# right. Fall back if it does not bracket the boundary.
+				left_count = if (leftmost + middle * step < cell.center_x) middle + 1 else middle
+				right_count = cell.mass - left_count
+				right_start = leftmost + left_count * step
+				if left_count < 1 or right_count < 1 or left_count > right_count + 1 or right_start - step >= cell.center_x or right_start < cell.center_x {
+					return []
+				}
+				side = if (root.center_y >= cell.center_y) 2.U64 else 0
+				left = Quadtree.child_cell(cell, side)
+				right = Quadtree.child_cell(cell, side + 1)
+				$cells = $cells.set($index, { ..cell, first_child: $cells.len() }) ?? []
+				$cells = $cells.append({ ..left, mass: left_count, com_x: cell.com_x - right_count * step / 2, com_y: root.center_y })
+				$cells = $cells.append({ ..right, mass: right_count, com_x: cell.com_x + left_count * step / 2, com_y: root.center_y })
+			}
+			$index = $index + 1
+		}
+		$cells
+	}
+
 	build_tree : List({ x : F64, y : F64 }), Bool -> Tree
 	build_tree = |points, compress| {
 		if points.is_empty() {
@@ -327,7 +409,15 @@ Quadtree :: {}.{
 			} else if compress and extent > 0 and bounds.min_x == bounds.max_x and Quadtree.stable_mean(first.x, count) {
 				Column
 			} else Plane
-			ordered = if line != Plane and count >= 64 and extent.is_finite() {
+			line_root = if (line == Column) { ..root, center_x: root.center_y, center_y: root.center_x } else root
+			check_line = line != Plane and count >= 64 and extent.is_finite()
+			if check_line and depth_limit == Quadtree.depth_cap {
+				regular = Quadtree.regular_line(points, line_root, line)
+				if !regular.is_empty() {
+					return { cells: regular, line }
+				}
+			}
+			ordered = if check_line {
 				var $prev = -F64.infinity
 				var $ok = True
 				for p in points {
@@ -341,7 +431,7 @@ Quadtree :: {}.{
 				$ok
 			} else False
 			cells = points.fold_with_index(
-				[if (line == Column) { ..root, center_x: root.center_y, center_y: root.center_x } else root],
+				[line_root],
 				|acc, p, i| {
 					point = if (line == Column) { x: p.y, y: p.x } else p
 					next_x = if ordered {
@@ -789,6 +879,45 @@ expect {
 			full = Quadtree.build_tree(points, False)
 			tree.cells.len() < 3 * points.len() and [0.F64, 0.9, 1, 4].all(|theta|
 				[{ x: 0.F64, y: 8.F64 }, { x: 26.000000003, y: 8 }, { x: 8, y: 26.000000002 }, { x: 8, y: 63 }].all(|p| bits(Quadtree.repulsion_at(tree, p, theta)) == bits(Quadtree.repulsion_at(full, p, theta))))
+		},
+	)
+}
+
+## A line split can put a point exactly on a cell boundary. Retain
+## the same force bits as sequential insertion on both axes, with
+## uneven halves and reversed input. Check off-axis queries as well.
+expect {
+	bits = |p| (p.x.to_bits(), p.y.to_bits())
+	[64.U64, 65, 127, 130].all(
+		|count| {
+			row = List.repeat(0.U64, count).map_with_index(|_, i| { x: i.to_f64() * 0.375 - 24, y: 7.F64 })
+			column = row.rev().map(|p| { x: p.y, y: p.x })
+			[row, column].all(
+				|points| {
+					tree = Quadtree.build(points)
+					full = Quadtree.build_tree(points, False)
+					root = tree.cells.first() ?? crash "missing root"
+					tree.cells.len() == 2 * count - 1 and Quadtree.regular_line(points, root, tree.line) == tree.cells and
+						[0.F64, 0.3, 0.9, 4].all(
+							|theta| {
+								[{ x: -24.F64, y: 7.F64 }, { x: 7, y: 0 }, { x: -0.875, y: 0.125 }].all(|query|
+									bits(Quadtree.repulsion_at(tree, query, theta)) == bits(Quadtree.repulsion_at(full, query, theta)))
+							},
+						)
+				},
+			)
+		},
+	)
+}
+
+## Near misses and unsafe running sums stay on the insertion path.
+expect {
+	row = |start, stride| List.repeat(0.U64, 128).map_with_index(|_, i| { x: start + i.to_f64() * stride, y: 0.F64 })
+	perturbed = row(0, 1).set(64, { x: 64.001, y: 0 }) ?? []
+	[perturbed, row(1e15, 1), row(0, 0.1), row(0, 0)].all(
+		|points| {
+			root = Quadtree.build(points).cells.first() ?? crash "missing root"
+			Quadtree.regular_line(points, root, Row).is_empty()
 		},
 	)
 }
