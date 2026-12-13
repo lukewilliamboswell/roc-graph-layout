@@ -324,7 +324,9 @@ run_case! = |family, operation, source, fixture, n, seed| {
 		match Route.layout(input, settings) {
 			Ok(value) => {
 				measured = GeometryHash.layout(Measure.finish!(value.layout.routes.len() + value.layout.positions.len()), value.layout)
-				if fixture == "loop_blocked" or fixture == "loop_clear" {
+				if fixture.starts_with("groups_") {
+					RouteCases.check_groups(fixture, input, value)
+				} else if fixture == "loop_blocked" or fixture == "loop_clear" {
 					RouteCases.check_loops(input, value.layout.routes)
 				} else if fixture.starts_with("jog_") {
 					RouteCases.check_jogs(input, value.layout.routes)

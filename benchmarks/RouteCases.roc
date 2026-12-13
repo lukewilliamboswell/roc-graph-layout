@@ -131,8 +131,130 @@ RouteCases := [].{
 		{ ..Route.default_input, graph: { nodes, edges }, positions, groups, memberships }
 	}
 
+	# Every edge has its own row. Compare no groups, shared
+	# ancestors and a different group on each row. The rotated
+	# and shuffled cases keep the same one crossing per edge.
+	group_rows : Str, U64 -> Route.Input
+	group_rows = |kind, n| {
+		ids = List.repeat({}, n).map_with_index(|_, i| i)
+		rotate = kind == "groups_wide"
+		crossed = rotate or kind == "groups_crossed" or kind == "groups_shuffled"
+		separate = crossed or kind == "groups_siblings" or kind == "groups_outside"
+		nodes = List.repeat({ width: 12.F64, height: 8.F64 }, 2 * n)
+		positions = nodes.map_with_index(
+			|_, i| {
+				x = (i % 2).to_f64() * 64
+				y = (i // 2).to_f64() * 128
+				if rotate {
+					Geom.point(y, x)
+				} else {
+					Geom.point(x, y)
+				}
+			},
+		)
+		graph = { nodes, edges: ids.map(|i| { from: 2 * i, to: 2 * i + 1 }) }
+		if kind == "groups_plain" {
+			return { ..Route.default_input, graph, positions }
+		}
+		row = |i| if kind == "groups_shuffled" {
+			i * 37 % n
+		} else {
+			i
+		}
+		groups = ids.map(
+			|i| {
+				inset = if kind == "groups_deep" {
+					(n - i).to_f64()
+				} else {
+					0
+				}
+				x = if kind == "groups_outside" {
+					160.F64
+				} else {
+					0 - 32 - inset
+				}
+				y = if separate {
+					row(i).to_f64() * 128 - 24
+				} else {
+					0 - 24 - inset
+				}
+				width = if crossed {
+					64.F64
+				} else {
+					128 + 2 * inset
+				}
+				height = if separate {
+					48.F64
+				} else {
+					128 * n.to_f64() + 2 * inset
+				}
+				rect = if rotate {
+					{ x: y, y: x, width: height, height: width }
+				} else {
+					{ x, y, width, height }
+				}
+				parent = if separate or i == 0 {
+					Root
+				} else {
+					Parent(i - 1)
+				}
+				{ rect, parent }
+			},
+		)
+		memberships = if kind == "groups_outside" {
+			[]
+		} else if crossed {
+			ids.map(|i| { node: 2 * row(i), group: i })
+		} else {
+			nodes.map_with_index(
+				|_, node| {
+					node,
+					group: if separate {
+						node // 2
+					} else {
+						n - 1
+					},
+				},
+			)
+		}
+		{ ..Route.default_input, graph, positions, groups, memberships }
+	}
+
+	check_groups : Str, Route.Input, Route.Result -> {}
+	check_groups = |kind, input, result| {
+		crossed = kind == "groups_crossed" or kind == "groups_wide" or kind == "groups_shuffled"
+		if result.group_crossings.len() != input.graph.edges.len() {
+			crash "missing group crossing results"
+		}
+		for i in 0..<result.group_crossings.len() {
+			found = result.group_crossings.get(i) ?? crash "missing group crossings"
+			if crossed {
+				c = found.first() ?? crash "missing boundary crossing"
+				row = if kind == "groups_shuffled" {
+					c.group * 37 % input.groups.len()
+				} else {
+					c.group
+				}
+				at = i.to_f64() * 128
+				point = if kind == "groups_wide" {
+					Geom.point(at, 32)
+				} else {
+					Geom.point(32, at)
+				}
+				if found.len() != 1 or row != i or c.point != point {
+					crash "incorrect group crossing"
+				}
+			} else if !found.is_empty() {
+				crash "unexpected group crossing"
+			}
+		}
+	}
+
 	make : Str, U64 -> Route.Input
 	make = |fixture, n| {
+		if fixture.starts_with("groups_") {
+			return RouteCases.group_rows(fixture, n)
+		}
 		if fixture.starts_with("depth_") {
 			return RouteCases.depth(fixture, n)
 		}
