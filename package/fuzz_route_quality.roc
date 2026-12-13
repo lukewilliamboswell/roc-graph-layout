@@ -15,6 +15,7 @@ target = Fuzz.target_with({
 		Fuzz.example({ name: "mixed turns across one channel", revision: "1", make: || [12, 6, 5, 2, 1, 7, 4, 3, 0] }),
 		Fuzz.example({ name: "six turning edges with two aligned rows", revision: "1", make: || [13, 2, 9, 3, 1, 10, 4, 1, 7, 6, 5, 8, 10] }),
 		Fuzz.example({ name: "six turns in a dependency cycle", revision: "1", make: || [13, 0, 1, 3, 5, 7, 9, 2, 4, 6, 8, 9, 0] }),
+		Fuzz.example({ name: "disjoint exchanges under an enclosing turn", revision: "1", make: || [13, 0, 1, 5, 7, 11, 12, 5, 1, 11, 7] }),
 		Fuzz.example({ name: "nested turns with aligned ports", revision: "1", make: || [13, 0, 1, 2, 3, 2, 0] }),
 		Fuzz.example({ name: "short and long connections along a row", revision: "1", make: || [16, 0, 0] }),
 		Fuzz.example({ name: "three branches joining a shared trunk", revision: "1", make: || [4, 0, 32] }),
@@ -810,6 +811,72 @@ has_order = |paths| {
 	True
 }
 
+Span : { x : F64, low : F64, high : F64, split : Bool }
+
+# Build the full set of ordering constraints from the finished drawing.
+# Every overlapping pair must stay in left-to-right order. A chain of
+# h spans needs h - 1 gaps, even when some neighbors only touch at a row.
+check_spacing : List(Geom.Route), F64 -> {}
+check_spacing = |routes, requested| {
+	var $spans = []
+	for route in routes {
+		pts = points_of(route)
+		for (a, b) in segments(pts) {
+			if a.x == b.x {
+				$spans = $spans.append({ x: a.x, low: a.y.min(b.y), high: a.y.max(b.y), split: pts.len() == 6 })
+			}
+		}
+	}
+	spans : List(Span)
+	spans = $spans
+	compare = |a, b| if (a < b) Before else if (a > b) After else Same
+	by_row = spans.sort_with(|a, b| compare(a.low, b.low))
+	var $start = 0.U64
+	while $start < by_row.len() {
+		var $end = $start
+		var $high = (by_row.get($start) ?? crash "missing first span").high
+		var $split = False
+		while $end < by_row.len() {
+			span = by_row.get($end) ?? crash "missing span"
+			if span.low > $high {
+				break
+			}
+			$high = $high.max(span.high)
+			$split = $split or span.split
+			$end = $end + 1
+		}
+		if $end > $start + 1 {
+			group = by_row.drop_first($start).take_first($end - $start).sort_with(|a, b| compare(a.x, b.x))
+			var $prior = []
+			var $longest = 0.U64
+			var $gap = F64.highest
+			var $low_tie = False
+			var $high_tie = False
+			for span in group {
+				var $length = 1.U64
+				for (other, length) in $prior {
+					$low_tie = $low_tie or span.low == other.low
+					$high_tie = $high_tie or span.high == other.high
+					if span.low <= other.high and other.low <= span.high {
+						$length = $length.max(length + 1)
+						$gap = $gap.min(span.x - other.x)
+					}
+				}
+				$prior = $prior.append((span, $length))
+				$longest = $longest.max($length)
+			}
+			# With ties at both ends, some two-bend solutions must
+			# interleave directions. The sweep only covers two runs.
+			if $split or !$low_tie or !$high_tie {
+				if $longest < 2 or $gap + 1e-10 < requested.min(64 / ($longest - 1).to_f64()) {
+					crash "turns missed their spacing bound"
+				}
+			}
+		}
+		$start = $end
+	}
+}
+
 # Count every contact in the final polylines. Only intersections
 # strictly inside perpendicular segments can represent a crossing.
 check_doglegs : List(ChannelPath), List(Geom.Route) -> {}
@@ -868,12 +935,15 @@ check_turns = |near, far| {
 	}
 	turns = paths.map_with_index(|p, edge| { edge, low: p.a.min(p.b), high: p.a.max(p.b), increasing: p.a < p.b })
 	routes = paths.map(|p| Polyline([Geom.point(0, p.a), Geom.point(p.x, p.a), Geom.point(p.x, p.b), Geom.point(80, p.b)]))
-	match RouteChannel.place(turns, before, routes, True, { low: 8, high: 72 }, 6) {
+	# Request the full opening so even small components need to share tracks.
+	requested = 64.F64
+	match RouteChannel.place(turns, before, routes, True, { low: 8, high: 72 }, requested) {
 		General => crash "distinct small port rows have room for doglegs"
 		Placed(result) => {
 			if result.len() != paths.len() {
 				crash "lost channel turn"
 			}
+			check_spacing(result, requested)
 			if !possible {
 				check_doglegs(paths, result)
 				return Doglegs
@@ -904,6 +974,27 @@ expect check_turns([2, 9, 3, 1, 10, 4], [1, 7, 6, 5, 8, 10]) == Solved and check
 
 ## A cycle can require a split even when no two paths exchange rows.
 expect check_turns([0, 1, 2, 4], [3, 4, 5, 0]) == Doglegs
+
+## Separated inner spans can reuse a track even though they meet one
+## outer span. Test each direction and a tie that forces reflection.
+expect {
+	check_turns([0, 1, 3], [5, 2, 4]) == Solved
+		and check_turns([5, 2, 4], [0, 1, 3]) == Solved
+		and check_turns([0, 1, 4, 6], [8, 2, 1, 7]) == Solved
+}
+
+## An enclosing turn joins disjoint exchanges in a narrow opening.
+## Reversing the gaps between rows changes which direction splits.
+expect {
+	for step in [1.F64, 3.F64] {
+		near = [0, 1, 5, 1 + step, 7, 11, 7 + step, 13, 17, 13 + step, 19, 23, 19 + step]
+		far = [24, 5, 1, 1.25 + step, 11, 7, 7.25 + step, 17, 13, 13.25 + step, 23, 19, 19.25 + step]
+		if check_turns(near, far) != Doglegs {
+			crash "mutual predecessors require doglegs"
+		}
+	}
+	True
+}
 
 ## Three turns have at most six distinct rows. Rank the used rows
 ## consecutively, label edges by near port and exclude straight routes.

@@ -7,9 +7,9 @@ import RouteChannel
 import Geom
 
 ## Measure track assignment with fixed ports, independently of path finding.
-target = Star.suite([channel(Separate), channel(Connected), channel(Dense), channel(Exchanged), channel(Chain), channel(Interleaved), channel(Cycle)])
+target = Star.suite([channel(Separate), channel(Connected), channel(Dense), channel(Exchanged), channel(Chain), channel(Interleaved), channel(Cycle), channel(Joined), channel(Mirrored), channel(Enclosed)])
 
-Shape : [Separate, Connected, Dense, Exchanged, Chain, Interleaved, Cycle]
+Shape : [Separate, Connected, Dense, Exchanged, Chain, Interleaved, Cycle, Joined, Mirrored, Enclosed]
 
 channel : Shape -> Target
 channel = |shape| Bench.workload({
@@ -21,11 +21,14 @@ channel = |shape| Bench.workload({
 		Chain => "channel chain"
 		Interleaved => "channel interleaved"
 		Cycle => "channel cycle"
+		Joined => "channel joined"
+		Mirrored => "channel mirrored"
+		Enclosed => "channel enclosed"
 	},
 	max_growth: Linear,
 	cases: [384.U64, 768, 1536, 3072, 6144, 12288],
 	setup: |n| {
-		count = if (shape == Connected) n + 1 else n
+		count = if (shape == Enclosed or shape == Connected or shape == Joined or shape == Mirrored) n + 1 else n
 		pairs = List.repeat({}, count).map_with_index(
 			|_, i| {
 				base = (i // 3).to_f64() * 4
@@ -38,6 +41,19 @@ channel = |shape| Bench.workload({
 						1 => (base + 1, base + 2)
 						_ => (base + 2, base)
 					}
+					# One long span joins exchanges. Unequal gaps force
+					# opposite directions for the initial moves.
+					Joined | Mirrored => {
+						x = (i // 3).to_f64() * 8
+						step = if (shape == Joined) 3.F64 else 1.F64
+						if (i == n) (-1.F64, 3 * n.to_f64()) else match i % 3 {
+							0 => (x, x + 4)
+							1 => (x + 4, x)
+							_ => (x + step, x + step + 0.25)
+						}
+					}
+					# All inner spans fit on one track, with no shifts.
+					Enclosed => if (i == n) (-1.F64, 2 * n.to_f64()) else (2 * s, 2 * s + 1)
 					Exchanged => (s, if (i % 2 == 0) s + 1 else s - 1)
 					Dense => (s, s + n.to_f64())
 					Chain => (s, s + 1)

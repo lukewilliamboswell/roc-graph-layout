@@ -464,8 +464,8 @@ A straight path already crosses exactly the turns that span its row.
 
 Project each vertical segment onto the vertical axis. Group the closed
 intervals that overlap, including through a chain of neighbors. Separate
-groups can reuse the same tracks. Within each group, assign a distinct
-track to each turn. This can use more tracks than the maximum number of
+groups can reuse the same tracks. Within each group, start with a distinct
+track for each turn. This can use more tracks than the maximum number of
 intervals across any cut, the
 [channel density](https://people.csail.mit.edu/rivest/pubs/RF88.pdf#page=2).
 In a crowded group the actual spacing can fall below the requested gap.
@@ -549,8 +549,9 @@ left after the linear merge, this takes O(k log k) time and O(k) space.
 #### Breaking a cycle with one extra track
 
 Reconsider the whole group, including the prefix, so the extra track
-fits inside the opening. Try the order with all decreasing turns first,
-then its mirror. Within each direction keep the sorted order above.
+fits inside the opening. Consider two orders, one with all decreasing
+turns first and its mirror. Read the rows in reverse for the mirror,
+then apply the same ordering rules within each direction.
 Only a shared row where an increasing path starts and a decreasing
 path finishes can block the first order.
 
@@ -567,6 +568,43 @@ minimum clearance to the adjacent rows. Break a tie by moving increasing
 starts. This takes linear time and space after sorting the ports. It
 achieves the crossing bound but need not minimize bends across all
 possible ways to split turns.
+
+#### Spacing ordered turns
+
+An enclosing turn can meet many disjoint turns. The inner turns can
+share one track. To find the widest uniform gap, use the
+[separation constraints of Hegemann and Wolff](https://arxiv.org/pdf/2309.01671#page=8).
+Wherever two closed spans meet, keep the left turn at least one gap
+before the right one. A chain of `h` turns needs at least `h - 1` gaps.
+
+When all decreasing turns precede all increasing turns, two stacks
+give the longest chain without listing the pairs. Sweep toward larger
+rows. Count tracks from the left for decreasing turns and from the
+right for increasing turns. Pop completed spans from each stack until
+its top still covers the current row. A new turn goes one track deeper
+than its own stack's top. Every active turn on that side meets the new
+one, so the newest active turn has the greatest depth.
+
+An initial move reserves the first track only for decreasing turns
+that meet it. These are exactly the turns covering its starting row,
+since the move stops before the next port. One cursor over those rows
+suffices. Each move lies inside the span of the decreasing turn ending
+there. That turn already separates the move from any increasing turn
+that meets it.
+
+Every chain can switch from decreasing to increasing at most once.
+At the switch the two depths add. Their maximum sum over the sweep
+is both necessary and sufficient. Placing each turn at its depth from
+its own side preserves every required gap. Each span enters and leaves
+a stack at most once, so the sweep takes linear time and space after
+sorting.
+
+Use the sweep for groups with split turns and for crowded two-bend
+groups that allow either direction to go entirely first. A row common
+to every turn already forces distinct tracks. When a two-bend order
+must interleave the directions, the router keeps separate tracks.
+The spacing bound fixes the chosen order of overlapping spans. A
+different order can change both the bound and the number of close pairs.
 
 #### Facing ports that extend past each other
 

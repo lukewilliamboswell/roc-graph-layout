@@ -251,7 +251,7 @@ roc build --opt=speed --debug package/bench_layered.roc --output=layered-bench
 | Target | Cases |
 | --- | --- |
 | [Case reader](bench_cases.roc) | Parse 512 to 8,192 cases with short IDs or a long common prefix. Setup generates the JSON lines before measurement. Both workloads check for linear instruction growth. |
-| [Channel ordering](../package/bench_channel.roc) | Assign tracks between fixed ports. Compare disjoint triples, one connected group, interleaved spans, aligned chains and cycles. Every case requires a placement, including cycles that force extra bends. |
+| [Channel ordering](../package/bench_channel.roc) | Assign tracks between fixed ports. Compare isolated exchanges with `joined` and `mirrored`, where one long turn spans all exchanges. The two cases require initial moves in opposite directions. In `enclosed` the inner turns can use a single track without extra bends. Use `dense` when no two turns can share a track. |
 | [Force index](../package/bench_force.roc) | Build a quadtree for an evenly spaced row, a reversed row or a column. Compare with `force-hints-distinct` to include the cost of querying the tree. |
 | [Graph paths](../package/bench_paths.roc) | Building the adjacency index and finding components in a prepared index, including parallel edges, self-loops and a graph with no edges. The `edge routes` cases measure routing with fixed node positions. Compare `path` and `reverse` with `last duplicate`, which repeats the first link in reverse at the end. |
 | [Layered](../package/bench_layered.roc) | One-call layouts and separate ranking, ordering, placement and routing phases by node count. Lane ranks count segments. |
