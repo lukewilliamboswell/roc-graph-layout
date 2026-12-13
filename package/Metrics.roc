@@ -791,9 +791,9 @@ MetricsInternals :: {}.{
 
 	# Rows can still determine the crossing count when different node
 	# widths stagger the ports. Trim each line to the common strip.
-	# Adjacent lines must stay on opposite sides of their midpoint
-	# height throughout the trimmed part. Checking the inner edge is
-	# enough by linearity. This also keeps nonadjacent lines apart.
+	# Lines from adjacent ports must stay on opposite sides of
+	# the midpoint between their port heights throughout the
+	# trimmed part. Checking the inner edge suffices by linearity.
 	staggered_crossings : List(Segment), F64, F64 -> [General, Count(U64)]
 	staggered_crossings = |segments, left, right| {
 		if left >= right {
@@ -814,29 +814,68 @@ MetricsInternals :: {}.{
 			}
 		}
 		at = |i| forward(segments.get(i) ?? crash "missing strip segment")
-		separated = |order, x, height| {
+		separated = |order, x, endpoint| {
 			var $prior = at(order.first() ?? crash "nonempty strip")
+			var $shared = False
+			var $start = 0.U64
+			var $k = 1.U64
+			var $below = { x, y: 0.F64 }
 			for i in order.drop_first(1) {
 				s = at(i)
-				a = height($prior)
-				b = height(s)
-				# Midpoints add at most one significant bit to the
-				# differences, so the products still fit in 53 bits.
-				p = { x, y: (a + b) * 0.5 }
-				if a >= b or MetricsInternals.orient($prior.a, $prior.b, p) <= 0 or MetricsInternals.orient(s.a, s.b, p) >= 0 {
-					return False
+				a = endpoint($prior)
+				b = endpoint(s)
+				if a.y == b.y {
+					# A shared port adds a line to this group. Check
+					# its lower boundary now and its upper one when
+					# we reach a line from the next port.
+					if a.x != b.x or ($start > 0 and MetricsInternals.orient(s.a, s.b, $below) >= 0) {
+						return General
+					}
+					$shared = True
+				} else {
+					# Midpoints add at most one significant bit to the
+					# differences, so the products still fit in 53 bits.
+					p = { x, y: (a.y + b.y) * 0.5 }
+					if MetricsInternals.orient($prior.a, $prior.b, p) <= 0 or MetricsInternals.orient(s.a, s.b, p) >= 0 {
+						return General
+					}
+					# Check all earlier lines in the group against
+					# the same midpoint. Each is visited only once.
+					for j in $start..<$k - 1 {
+						other = at(order.get(j) ?? crash "missing line at port")
+						if MetricsInternals.orient(other.a, other.b, p) <= 0 {
+							return General
+						}
+					}
+					$start = $k
+					$below = p
 				}
 				$prior = s
+				$k = $k + 1
 			}
-			True
+			if $shared {
+				Shared
+			} else {
+				Distinct
+			}
 		}
-		starts = RouteSort.by_value(segments.map(|s| forward(s).a.y))
-		if !separated(starts, left, |s| s.a.y) {
+		by_start = RouteSort.by_value(segments.map(|s| forward(s).a.y))
+		ports = separated(by_start, left, |s| s.a)
+		if ports == General {
 			return General
 		}
 		finishes = RouteSort.by_value(segments.map(|s| forward(s).b.y))
-		if !separated(finishes, right, |s| s.b.y) {
+		if separated(finishes, right, |s| s.b) == General {
 			return General
+		}
+		# Lines sharing the same port cannot cross each other.
+		# Keep equal starts in finish order. Equal finishes
+		# already share a rank in the inversion count.
+		starts = if ports == Shared {
+			order = RouteSort.by_value(finishes.map(|i| at(i).a.y))
+			order.map(|j| finishes.get(j) ?? crash "missing ordered port")
+		} else {
+			by_start
 		}
 		Count(MetricsInternals.inversions(starts, finishes, |i| at(i).b.y))
 	}
@@ -848,9 +887,20 @@ MetricsInternals :: {}.{
 			General => {}
 		}
 		match MetricsInternals.staggered_crossings(segments, shared.min_x, shared.max_x) {
-			Count(total) => Count(total)
-			General => MetricsInternals.convex_crossings(segments, span)
+			Count(total) => return Count(total)
+			General => {}
 		}
+		# Ports on rows instead of columns obey the same test.
+		# Swapping axes reverses both orientation signs exactly.
+		if shared.min_y < shared.max_y {
+			swap = |p| { x: p.y, y: p.x }
+			across = segments.map(|s| { route: s.route, a: swap(s.a), b: swap(s.b) })
+			match MetricsInternals.staggered_crossings(across, shared.min_y, shared.max_y) {
+				Count(total) => return Count(total)
+				General => {}
+			}
+		}
+		MetricsInternals.convex_crossings(segments, span)
 	}
 
 	diagonal_crossings : List(Segment) -> [General, Count(U64)]
@@ -1966,6 +2016,48 @@ expect {
 		}
 	}
 	True
+}
+
+## Several lines can share a staggered port at either end. Exclude
+## those contacts from inversions, including repeated lines, both
+## orientations and interleaved input order.
+expect {
+	lines = List.repeat({}, 64).map_with_index(
+		|_, i| {
+			j = (i * 37) % 64
+			u = j // 4
+			v = ((j * 17) % 64) // 4
+			a = Geom.point((u % 3).to_f64(), u.to_f64() * 4)
+			b = Geom.point(384 - (v % 3).to_f64(), v.to_f64() * 4)
+			if i % 2 == 0 {
+				Line(a, b)
+			} else {
+				Line(b, a)
+			}
+		},
+	)
+	routes = lines.concat(lines)
+	vertical = routes.map(
+		|r| match r {
+			Line(a, b) => Line(Geom.point(a.y, a.x), Geom.point(b.y, b.x))
+			_ => r
+		},
+	)
+	segments = MetricsInternals.flatten(routes)
+	expected = MetricsInternals.pair_crossings(segments)
+	MetricsInternals.staggered_crossings(segments, 2, 382) == Count(expected)
+		and Metrics.crossings(routes.rev()) == expected and Metrics.crossings(vertical) == expected
+}
+
+## Every line at a shared port must stay inside its row until
+## the common strip. Equal heights alone do not identify a port.
+expect {
+	check = |lines| MetricsInternals.staggered_crossings(MetricsInternals.flatten(lines), 2, 10) == General
+	low = Line(Geom.point(0, 0), Geom.point(10, 0))
+	high = Line(Geom.point(2, 4), Geom.point(10, 4))
+	check([Line(Geom.point(0, 0), Geom.point(10, 30)), low, high])
+		and check([high, Line(Geom.point(0, 8), Geom.point(10, 8)), Line(Geom.point(0, 8), Geom.point(10, -30))])
+		and check([low, Line(Geom.point(1, 0), Geom.point(10, 1)), high])
 }
 
 ## No routes means no crossings.
