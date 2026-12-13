@@ -1069,11 +1069,60 @@ LayeredRank :: {}.{
 		$slots
 	}
 
+	# A step into the next row can reach the same column or either
+	# adjacent column. The three index gaps therefore differ by at
+	# most two. Allow one longer step size for edges around the outside.
+	# Reject other patterns before allocating the larger slot table.
+	diagonal_slots : U64, List({ from : U64, to : U64 }) -> List(U64)
+	diagonal_slots = |count, edges| {
+		var $shortest = count
+		var $longest = 0.U64
+		var $second = 0.U64
+		for e in edges {
+			gap = e.from.max(e.to) - e.from.min(e.to)
+			if gap > 1 {
+				$shortest = $shortest.min(gap)
+				if gap > $longest {
+					$second = $longest
+					$longest = gap
+				} else if gap < $longest {
+					$second = $second.max(gap)
+				}
+				if $second > $shortest + 2 {
+					return []
+				}
+			}
+		}
+		# Walk right, down-right, down, down-left, then around
+		# the other side. If the stride is ambiguous, try the
+		# smaller one. The face check still has to certify the order.
+		stride = if ($longest == $shortest + 2 or $second == $shortest + 2) $shortest + 1 else $shortest
+		end = 2 * edges.len()
+		var $slots = List.repeat(end, 8 * count)
+		for i in 0..<edges.len() {
+			e = edges.get(i) ?? crash "mesh edge"
+			low = e.from.min(e.to)
+			high = e.from.max(e.to)
+			gap = high - low
+			dir = if (gap == 1) 0.U64 else if (gap == stride + 1) 1 else if (gap == stride) 2 else 3
+			from = 8 * low + dir
+			to = 8 * high + dir + 4
+			if $slots.get(from) != Ok(end) or $slots.get(to) != Ok(end) {
+				return []
+			}
+			half = 2 * i + (if (e.from == low) 0 else 1)
+			$slots = ($slots.set(from, half) ?? []).set(to, half.bitwise_xor(1)) ?? []
+		}
+		$slots
+	}
+
 	dual_tree : U64, List({ from : U64, to : U64 }), List(U64), List(I64), List(Bool), Adjacency, Adjacency -> Dual
 	dual_tree = |count, edges, spans, ranks, tree, outgoing, incoming| {
 		empty = { edges: [], nodes: [] }
 		m = edges.len()
-		if m == 0 or m > 2 * count {
+		# A planar mesh without parallel edges has fewer than three
+		# edges per vertex on average, counting each edge once.
+		if m == 0 or m > 3 * count {
 			return empty
 		}
 		# A tight tree bounds each slack by the sum of all spans.
@@ -1089,19 +1138,26 @@ LayeredRank :: {}.{
 			}
 			$limit = $limit - span
 		}
-		indexed = LayeredRank.check_faces(count, edges, spans, ranks, tree, ByIndex)
-		if !indexed.edges.is_empty() {
-			return indexed
+		if m <= 2 * count {
+			indexed = LayeredRank.check_faces(count, edges, spans, ranks, tree, ByIndex)
+			if !indexed.edges.is_empty() {
+				return indexed
+			}
+			corners = LayeredRank.check_faces(count, edges, spans, ranks, tree, ByCorners({ outgoing, incoming }))
+			if !corners.edges.is_empty() {
+				return corners
+			}
 		}
-		LayeredRank.check_faces(count, edges, spans, ranks, tree, ByCorners({ outgoing, incoming }))
+		LayeredRank.check_faces(count, edges, spans, ranks, tree, WithDiagonals)
 	}
 
-	check_faces : U64, List({ from : U64, to : U64 }), List(U64), List(I64), List(Bool), [ByIndex, ByCorners({ outgoing : Adjacency, incoming : Adjacency })] -> Dual
+	check_faces : U64, List({ from : U64, to : U64 }), List(U64), List(I64), List(Bool), [ByIndex, ByCorners({ outgoing : Adjacency, incoming : Adjacency }), WithDiagonals] -> Dual
 	check_faces = |count, edges, spans, ranks, tree, order| {
 		empty = { edges: [], nodes: [] }
-		slots = match order {
-			ByIndex => LayeredRank.index_slots(count, edges)
-			ByCorners(rows) => LayeredRank.corner_slots(count, edges, rows.outgoing, rows.incoming)
+		(slots, width) = match order {
+			ByIndex => (LayeredRank.index_slots(count, edges), 4.U64)
+			ByCorners(rows) => (LayeredRank.corner_slots(count, edges, rows.outgoing, rows.incoming), 4)
+			WithDiagonals => (LayeredRank.diagonal_slots(count, edges), 8)
 		}
 		if slots.is_empty() {
 			return empty
@@ -1112,8 +1168,8 @@ LayeredRank :: {}.{
 		for v in 0..<count {
 			var $first = end
 			var $prev = end
-			for j in 0..<4 {
-				half = slots.get(4 * v + j) ?? end
+			for j in 0..<width {
+				half = slots.get(width * v + j) ?? end
 				if half < end {
 					if $prev == end {
 						$first = half
@@ -2760,6 +2816,34 @@ expect {
 							solve(4 * edges.len()) == solve(0)
 						},
 					)
+				},
+			)
+		},
+	)
+}
+
+## A diagonal can fill each cell, or one long edge can pass
+## around the outside. Preserve choices even when refinement
+## stops after a few exchanges. A repeated edge needs the fallback.
+expect {
+	ids = List.repeat({}, 80).map_with_index(|_, i| i)
+	right = ids.keep_if(|i| i % 10 < 9).map(|i| { from: i, to: i + 1 })
+	down = ids.take_first(70).map(|i| { from: i, to: i + 10 })
+	grid = right.concat(down)
+	cells = ids.take_first(70).keep_if(|i| i % 10 < 9)
+	across = cells.map(|i| { from: i, to: i + 11 })
+	zigzag = cells.map(|i| if (i % 2 == 0) { from: i + 1, to: i + 10 } else { from: i, to: i + 11 })
+	shortcut = grid.append({ from: 0, to: 79 })
+	LayeredRank.diagonal_slots(80, shortcut.append({ from: 0, to: 79 })).is_empty() and [shortcut, grid.concat(across), grid.concat(zigzag).rev()].all(
+		|edges| {
+			spans = edges.map_with_index(|_, i| if (i % 7 == 0) 2.U64 else 1)
+			init = LayeredRank.initial_ranks(80, edges, spans)
+			forest = LayeredRank.tight_forest(80, edges, spans, init.map(|r| r.to_i64_wrap()))
+			dual = test_dual(80, edges, spans, forest.ranks, forest.tree)
+			dual.edges.len() == edges.len() and [3.U64, 1200].all(
+				|cap| {
+					expected = NetworkSimplex.refine(80, edges, [], spans, forest.ranks, forest.tree, { effort_cap: cap, cut_tolerance: 0, order: ByIndex })
+					LayeredRank.incremental(80, edges, [], spans, forest.ranks, forest.tree, cap, 4 * edges.len()) == expected
 				},
 			)
 		},
