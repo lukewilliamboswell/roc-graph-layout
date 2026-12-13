@@ -247,6 +247,8 @@ target = Star.suite([
 	mixed_overlap("pile_fixed"),
 	mixed_overlap("pile_width"),
 	mixed_overlap("pile_height"),
+	mixed_overlap("pile_mixed"),
+	mixed_overlap("pile_alternating"),
 	mixed_overlap("pile_ordered"),
 	mixed_overlap("pile_unordered"),
 	mixed_overlap("pile_ascending"),

@@ -151,7 +151,35 @@ check_piles = |bytes| {
 	{}
 }
 
+# Adding a distant box leaves a pile unchanged and takes the
+# mixed-size input through the ordinary pairwise solver. Compare
+# exact bits, including the final correction on the vertical axis.
+check_mixed_pile : List(U8) -> {}
+check_mixed_pile = |bytes| {
+	n = 16 + (byte_at(bytes, 0) % 16).to_u64()
+	points = List.repeat({ x: -3.73.F64, y: 1.6.F64 }, n)
+	gap = if byte_at(bytes, 1) % 2 == 0 {
+		1.F64
+	} else {
+		0.1
+	}
+	sizes = points.map_with_index(
+		|_, i| {
+			code = byte_at(bytes, 2 + i)
+			v = ((i + code.to_u64()) % 7).to_f64()
+			{ width: 12 + v, height: 18 - v }
+		},
+	)
+	isolated = Overlap.remove(points.append({ x: 4096, y: 4096 }), sizes.append({ width: 1, height: 1 }), gap)
+	bits = |ps| ps.map(|p| (p.x.to_bits(), p.y.to_bits()))
+	if bits(Overlap.remove(points, sizes, gap)) != bits(isolated.take_first(n)) {
+		crash "a distant box changed the projection of a mixed pile"
+	}
+	{}
+}
+
 test = |bytes| {
+	check_mixed_pile(bytes)
 	check_piles(bytes)
 	check_packed(bytes)
 	check_pairs(bytes)
@@ -238,6 +266,7 @@ test = |bytes| {
 
 target = Fuzz.target_with({
 	examples: [
+		Fuzz.example({ name: "mixed axes at one center", revision: "1", make: || [11, 1] }),
 		Fuzz.example({ name: "alternating horizontal and vertical piles", revision: "1", make: || [15, 1, 9, 2, 8] }),
 		Fuzz.example({ name: "packed groups", revision: "1", make: || [0, 10, 25, 15, 65, 8, 130, 81] }),
 		Fuzz.example({ name: "shuffled column groups", revision: "1", make: || [2, 3, 2, 0, 1, 5, 1, 4, 2] }),

@@ -740,6 +740,12 @@ Generators := [].{
 			sizes = ids.map(
 				|i| match name {
 					"pile_width" => { width: 24 + (i % 7).to_f64(), height: 12.F64 }
+					"pile_mixed" => { width: 12 + (i % 7).to_f64(), height: 18 - (i % 7).to_f64() }
+					"pile_alternating" => if i % 2 == 0 {
+						{ width: 12, height: 18 }
+					} else {
+						{ width: 24, height: 12 }
+					}
 					"pile_height" => { width: 12, height: 24 + (i % 7).to_f64() }
 					"pile_unordered" | "pile_unordered_two" => { width: 24, height: 12 + (i % 7).to_f64() }
 					"pile_square" => { width: 12 + (i % 7).to_f64(), height: 12 + (i % 7).to_f64() }

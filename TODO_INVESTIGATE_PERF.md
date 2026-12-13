@@ -1083,8 +1083,19 @@ remaining box. Discard offsets that cannot affect the next merge. For 512
 boxes with seven repeating heights, this cut 74 million instructions to
 640 thousand and 4.61 ms to 69 µs. Calls fell from 84 to four, requests
 from 17.7 MiB to 20 KiB and peak memory from 8.8 MiB to 12 KiB. The
-uniform control still requested 8 KiB in one allocation. A pile that
-splits into several blocks or uses both axes may still need all pairs.
+uniform control still requested 8 KiB in one allocation.
+
+For piles that move on both axes, compare `pile_mixed` and
+`pile_alternating`. The first cycles through seven sizes. The second
+alternates tall and wide boxes. With few distinct sizes, queues can
+identify which box merges next without storing every pair. At 512
+boxes against `d5d7d42`, seven sizes fell from 58.89 to 1.46 million
+instructions and 4.38 ms to 91 µs. Calls fell from 129 to 67, requests
+from 9.9 MiB to 344 KiB and peak memory from 4.7 MiB to 113 KiB.
+Alternating boxes fell from 46.8 million instructions to 343 thousand.
+Both passed the instruction limit through 16,384 boxes. Several merged
+blocks, more than eight distinct groups or a large outlier can still
+require pairwise work.
 
 For disconnected paths of four nodes, compare the full stress layout
 with the placement control. The full layout clears overlaps after packing.
