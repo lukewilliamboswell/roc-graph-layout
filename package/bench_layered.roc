@@ -6,6 +6,7 @@ import star.Target
 import Layered
 import LayeredOrder
 import LayeredPlace
+import LayeredPreferences
 import LayeredRank
 import Route
 import RouteGrid
@@ -97,6 +98,9 @@ target = Star.suite([
 	one_round("dag"),
 	one_round("dense"),
 	order("wide", doubling),
+	preferences(BinaryForward),
+	preferences(BinaryShuffled),
+	preferences(FiveShuffled),
 	pair_order("one"),
 	pair_order("two"),
 	pair_order("parallel"),
@@ -494,6 +498,68 @@ one_round = |shape| Bench.workload({
 
 order : Str, List(U64) -> Target
 order = |shape, cases| Bench.workload({ name: "order ${shape}", max_growth: Linear, cases, setup: |n| stage(graph(shape, n)), run: |s| LayeredOrder.order(s.layers, s.unit_edges, 4, Median).len() })
+
+## Isolate the preference search from layout. As in a wide flow,
+## the first and last nodes lie outside the ordered layer.
+PreferenceCase : [BinaryForward, BinaryShuffled, FiveShuffled]
+
+preference_input : PreferenceCase, U64 -> { hard : List(LayeredPreferences.Rule), preferred : List(LayeredPreferences.Rule) }
+preference_input = |kind, n| {
+	arity = if kind == FiveShuffled {
+		5.U64
+	} else 2
+	nodes = indices(n).drop_first(1).drop_last(1)
+	hard = nodes.drop_first(1).map(|child| { before: (child - 2) // arity + 1, after: child })
+	key = |i| i.times_wrap(11400714819323198485)
+	path = if kind == BinaryForward {
+		nodes
+	} else {
+		LayeredOrder.sort_by(nodes, |a, b| key(a) < key(b))
+	}
+	preferred = path.drop_first(1).map_with_index(|after, i| { before: path.get(i) ?? crash "previous hint", after })
+	{ hard, preferred }
+}
+
+preferences : PreferenceCase -> Target
+preferences = |kind| Bench.workload({
+	name: match kind {
+		BinaryForward => "order preferences binary forward"
+		BinaryShuffled => "order preferences binary shuffled"
+		FiveShuffled => "order preferences five shuffled"
+	},
+	max_growth: if kind == BinaryForward {
+		Linear
+	} else NLogN,
+	cases: [256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536],
+	setup: |n| { n, rules: preference_input(kind, n) },
+	run: |s| LayeredPreferences.accept(s.n, s.rules.hard, s.rules.preferred).len(),
+})
+
+# The forward case accepts all rules. A count alone would miss a
+# shuffled search rejecting the wrong rule, so check both endpoints
+# of every accepted rule in order outside the timed measurement.
+expect {
+	n = 65536.U64
+	control = preference_input(BinaryForward, n)
+	LayeredPreferences.accept(n, control.hard, control.preferred) == control.hard.concat(control.preferred)
+		and [
+			(BinaryShuffled, 119961, 0x452733ACD6C70D5F),
+			(FiveShuffled, 125409, 0x3CD33FCF7C7E032B),
+		].all(
+			|(kind, count, fingerprint)| {
+				{ hard, preferred } = preference_input(kind, n)
+				accepted = LayeredPreferences.accept(n, hard, preferred)
+				observed = accepted.fold(
+					0.U64,
+					|hash, rule| {
+						x = hash.bitwise_xor(rule.before).times_wrap(0x9E3779B185EBCA87)
+						x.bitwise_xor(rule.after).times_wrap(0x9E3779B185EBCA87)
+					},
+				)
+				accepted.len() == count and observed == fingerprint
+			},
+		)
+}
 
 # Reverse the layer, then add a second neighbor or repeat the
 # first. Size counts nodes per layer, including positions above 63.
