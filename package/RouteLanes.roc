@@ -270,7 +270,8 @@ RouteLanes :: {}.{
 					return coords
 				}
 				$parallel = $parallel and b.other == first.other
-				$step = $step.min(room / k.to_f64())
+				# Reserve half a step at each end of a narrow channel.
+				$step = $step.min(room / (k.to_f64() + 1))
 				here = coords.get(b.middle) ?? crash "missing lane"
 				before = coords.get($prev.middle) ?? crash "missing lane"
 				if sign * (here - before) <= 0 {
@@ -339,6 +340,7 @@ RouteLanes :: {}.{
 				var $slot = $rest
 				$rest = stop
 				var $branches = []
+				var $shared = False
 				var $side = (False, False, False)
 				while $slot < stop {
 					next = $links.get($slot) ?? crash "missing link"
@@ -353,6 +355,9 @@ RouteLanes :: {}.{
 						$side = group
 					}
 					if group == $side {
+						if $coords.get(middle) != Ok(m.coord) {
+							$shared = True
+						}
 						edge = graph.edges.get(m.edge) ?? crash "missing edge"
 						outside = if (a.coord > b.coord) 1.F64 else -1.F64
 						$branches = $branches.append({
@@ -369,7 +374,9 @@ RouteLanes :: {}.{
 					}
 					$slot = next
 				}
-				if $branches.len() >= 2 {
+				# Preserve an earlier separation. A blocked move could
+				# otherwise return just one branch to the shared track.
+				if !$shared and $branches.len() >= 2 {
 					(_, forward, _) = $side
 					sign = if (forward) 1.F64 else -1.F64
 					$coords = RouteLanes.fan($branches, sign, gap, clearance, $coords)

@@ -1182,6 +1182,13 @@ LayeredInternals :: {}.{
 			to_old = old_positions.get(edge.to) ?? from_old
 			from_new = new_positions.get(edge.from) ?? from_old
 			to_new = new_positions.get(edge.to) ?? to_old
+			# Placement reserved an opening at each intermediate point.
+			# Moving a layer along the flow preserves those openings.
+			# Clip only if an endpoint moved across the flow, otherwise
+			# a bypass can land inside the node it should go around.
+			from_cross = LayeredInternals.cross_coordinate(from_new, direction)
+			to_cross = LayeredInternals.cross_coordinate(to_new, direction)
+			moved = from_cross != LayeredInternals.cross_coordinate(from_old, direction) or to_cross != LayeredInternals.cross_coordinate(to_old, direction)
 			count = old.len() + 1
 			old.map_with_index(
 				|point, i| {
@@ -1190,10 +1197,8 @@ LayeredInternals :: {}.{
 					to_delta = LayeredInternals.flow_coordinate(to_new, direction) - LayeredInternals.flow_coordinate(to_old, direction)
 					delta = from_delta * (1 - fraction) + to_delta * fraction
 					flowed = LayeredInternals.with_flow(point, LayeredInternals.flow_coordinate(point, direction) + delta, direction)
-					from_cross = LayeredInternals.cross_coordinate(from_new, direction)
-					to_cross = LayeredInternals.cross_coordinate(to_new, direction)
 					cross = LayeredInternals.cross_coordinate(flowed, direction)
-					bounded_cross = if from_cross == to_cross {
+					bounded_cross = if !moved or from_cross == to_cross {
 						cross
 					} else {
 						cross.max(from_cross.min(to_cross)).min(from_cross.max(to_cross))
@@ -3939,4 +3944,22 @@ expect {
 			}
 		},
 	)
+}
+
+## A bypass has its own gap beside the intermediate layer. Clamping the
+## guide between the two end centers puts it inside node 2 in this graph.
+expect {
+	graph = {
+		nodes: [{ width: 54, height: 40 }, { width: 48, height: 28 }, { width: 80, height: 34 }, { width: 36, height: 28 }],
+		edges: [{ from: 0, to: 1 }, { from: 0, to: 2 }, { from: 1, to: 3 }, { from: 2, to: 3 }, { from: 0, to: 3 }, { from: 1, to: 3 }],
+	}
+	input = { ..Layered.default_input, graph }
+	settings = { ..Layered.default_settings, direction: Down, node_gap: 20, layer_gap: 72 }
+	match Layered.layout(input, settings, Layered.default_run) {
+		Ok(value) => match (value.layer_points.get(4), value.layout.positions.get(2)) {
+			(Ok([guide]), Ok(center)) => (guide.x - center.x).abs() >= 40 + settings.node_gap
+			_ => False
+		}
+		Err(_) => False
+	}
 }

@@ -97,7 +97,7 @@ LayoutDemo := [].{
 		sides = if config.flow and config.orth {
 			doc.graph.edges.map_with_index(|_, i| [{ edge: i, endpoint: From, attachment: On(from_side) }, { edge: i, endpoint: To, attachment: On(to_side) }]).join()
 		} else []
-		input_ = { ..Layered.default_input, graph: doc.graph, attachments: sides }
+		input_ = { ..Layered.default_input, graph: doc.graph }
 		settings = {
 			..Layered.default_settings,
 			node_gap: config.node_gap,
@@ -116,9 +116,27 @@ LayoutDemo := [].{
 			direction: config.direction,
 			max_sweeps: config.sweeps,
 		}
-		match Layered.layout(input_, settings, Layered.default_run) {
+		# Centered elbows choose the side of each node without imposing
+		# the order of the input edges on the next layer. Place the
+		# nodes first so the crossing sweep can reorder siblings.
+		placement = if (sides.is_empty()) settings else { ..settings, routing: Straight }
+		match Layered.layout(input_, placement, Layered.default_run) {
 			Err(errors) => Err(errors.map(Layered.problem_to_str))
-			Ok(result) => Ok(make_drawing(doc, result.layout, []))
+			Ok(result) => match settings.routing {
+				Orthogonal(options) if !sides.is_empty() => {
+					guides = result.layer_points.map_with_index(|points, edge| { edge, points })
+					base = { ..Route.default_input, graph: doc.graph, positions: result.layout.positions, attachments: sides }
+					routed = match Route.layout({ ..base, guides }, options) {
+						Ok(value) => Ok(value)
+						Err(_) => Route.layout(base, options)
+					}
+					match routed {
+						Err(errors) => layout_error(errors)
+						Ok(value) => Ok(make_drawing(doc, value.layout, []))
+					}
+				}
+				_ => Ok(make_drawing(doc, result.layout, []))
+			}
 		}
 	}
 
