@@ -627,12 +627,17 @@ RouteCases := [].{
 			)
 			return { ..Route.default_input, graph: { nodes, edges }, positions, attachments: ends }
 		}
-		if fixture == "parallel_bundle" or fixture == "parallel_reflected" {
-			# All turns fit at the requested spacing through 300 edges.
+		if fixture == "parallel_bundle" or fixture == "parallel_reflected" or fixture == "parallel_narrow" {
+			# Only the narrow opening requires reduced spacing at every size.
+			end = match fixture {
+				"parallel_reflected" => Geom.point(1000, -2000)
+				"parallel_narrow" => Geom.point(44, 30)
+				_ => Geom.point(2000, 1000)
+			}
 			return {
 				..Route.default_input,
 				graph: { nodes: List.repeat({ width: 20, height: 20 }, 2), edges: List.repeat({ from: 0, to: 1 }, n) },
-				positions: [Geom.point(0, 0), if (fixture == "parallel_reflected") Geom.point(1000, -2000) else Geom.point(2000, 1000)],
+				positions: [Geom.point(0, 0), end],
 			}
 		}
 		if fixture == "parallel_walls" {

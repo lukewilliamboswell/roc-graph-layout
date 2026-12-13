@@ -1177,6 +1177,13 @@ of other nodes. Clipping the margins before search restored zero
 routes through unrelated nodes. The change optimizes one path in
 its search window. Lane separation can still change the final drawing.
 
+Using the largest feasible uniform gap in every positive opening cut
+shared tracks from 32 to 25 and crossings from 437 to 433 on the same
+4,096 drawings. No drawing gained either. Bends and total length stayed
+the same. Short final approaches rose from 2,336 to 2,342 across the
+same 1,186 affected drawings. Check seed 354 for the tradeoff. The
+shared track disappears but one more approach is 12 units or shorter.
+
 Two controls show why the choice of path still matters. Removing
 the playground's second routing attempt on open layered drawings
 added two crossings on seed 1494. Applying the larger clearance to

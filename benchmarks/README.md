@@ -217,7 +217,9 @@ Compare `route parallel_tracks` with `route parallel_walls` to measure
 the cost of routing three edges through an opening. Both grow by adding
 independent groups. In `route parallel_bundle` all edges use the same
 two nodes. The channel has room for the requested spacing at every
-declared size. Check this case when changing conflict detection.
+declared size. In `route parallel_narrow`, the same edges share an
+eight-unit opening. Check both when changing conflict detection or
+the spacing between turns.
 
 For dense routing, compare `route dense` with `route dense guided`.
 Both start from the same node positions. Only the second supplies the

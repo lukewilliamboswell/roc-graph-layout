@@ -779,9 +779,9 @@ RouteInternals :: {}.{
 		RouteChannel.widest(range, $blocked)
 	}
 
-	# Only facing ports with enough separation for the requested
-	# bundle can share this construction. Keep the general path
-	# search for mandatory stops, group crossings and shared ports.
+	# Facing ports need a positive opening. parallel_path reduces
+	# the track spacing to fit. Keep the general path search for
+	# mandatory stops, group crossings and shared ports.
 	channel_ends = |ctx, i, rank, edge, fan| {
 		input = ctx.input
 		if rank.count < 2 or edge.from == edge.to or fan.from.count > 1 or fan.to.count > 1 or !(ctx.portals.get(i) ?? []).is_empty() or !(ctx.waypoints.get(i) ?? []).is_empty() {
@@ -796,7 +796,7 @@ RouteInternals :: {}.{
 		ap = RouteInternals.escape_point(a, edge.from, input, ctx.settings.obstacle_gap)
 		bp = RouteInternals.escape_point(b, edge.to, input, ctx.settings.obstacle_gap)
 		along = (bp.x - ap.x) * a.outward.x + (bp.y - ap.y) * a.outward.y
-		if !along.is_finite() or along <= (rank.count - 1).to_f64() * ctx.settings.edge_gap {
+		if !along.is_finite() or along <= 0 {
 			return Separate
 		}
 		Facing({ horizontal, a, b, ap, bp })
@@ -4321,6 +4321,31 @@ expect {
 		}
 		Err(_) => False
 	}
+}
+
+## Facing ports have eight units of clearance on each side. Fit
+## three turns into a narrow or exact opening in either direction.
+## When the clearance boxes touch, leave the bundle to path search.
+expect {
+	check = |distance, sign| {
+		input = {
+			..Route.default_input,
+			graph: { nodes: List.repeat({ width: 20, height: 20 }, 2), edges: List.repeat({ from: 0, to: 1 }, 3) },
+			positions: [Geom.point(0, 0), Geom.point(distance * sign, 30)],
+		}
+		ctx = RouteInternals.prepare(input, Route.default_settings)
+		ranks = RouteInternals.track_ranks(ctx, input.attachments)
+		fans = RouteInternals.endpoint_fan_table(ctx.input, { from: ctx.from_terminals, to: ctx.to_terminals })
+		tracks = RouteInternals.with_channels(ctx, ranks, fans).tracks
+		match tracks {
+			[SearchPath, SearchPath, SearchPath] => distance == 36
+			[Track(Polyline([_, a, _, _])), Track(Polyline([_, b, _, _])), Track(Polyline([_, c, _, _]))] => {
+				distance > 36 and a.x == sign * (distance - 18) and b.x == sign * distance / 2 and c.x == sign * 18
+			}
+			_ => False
+		}
+	}
+	[1.F64, -1].all(|sign| check(36, sign) and check(44, sign) and check(48, sign))
 }
 
 ## Coincident interior channel segments receive stable lanes while route ends

@@ -342,9 +342,18 @@ drawing without finding a global minimum.
   [A Simple Pipeline for Orthogonal Graph Drawing](https://arxiv.org/pdf/2309.01671#page=8).
   For equally spaced turns in a single opening of width `w`, the
   inequalities reduce to `(k - 1) * gap <= w` for `k` tracks.
+  For two or more tracks, use the smaller of the requested gap and
+  `w / (k - 1)`. Summing the inequalities proves the upper bound,
+  and equal spacing attains it. For example, three turns in eight
+  units of space can use a gap of four even if the request was six.
+  With no positive opening, use the general path search.
   [RouteChannel](package/RouteChannel.roc) projects the clearance boxes
   onto the turn axis and finds the widest uninterrupted interval. Centering
   the bundle there maximizes the smaller side margin at the chosen gap.
+
+The bound applies to a single opening with a fixed order. It says
+nothing about the shortest approach to a port or a different path
+around a node. Keep those measurements separate.
 
 That spacing calculation assumes approaches through the face centers.
 Check each actual port against the obstacles. Fall back to path search

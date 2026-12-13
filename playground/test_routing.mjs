@@ -84,14 +84,14 @@ try {
     );
     for (const [i, card] of batch.entries()) assert.equal(card.seed, '#case/v1/' + (i + 1));
     // Allow improvements without updating a screenshot or blessing new totals.
-    for (const [key, limit] of Object.entries({ crossings: 48, shared: 1, bends: 6723 })) {
+    for (const [key, limit] of Object.entries({ crossings: 48, shared: 0, bends: 6721 })) {
       const total = batch.reduce((sum, card) => sum + card[key], 0);
       console.log('Routing v1 seeds 1–512', key, total);
       assert.ok(total <= limit, key + ' exceeded ' + limit + ' across seeds 1–512');
     }
     // The same totals can spread across more drawings. Check what a reviewer sees.
     const matches = {};
-    const limits = { blocked: 0, cross: 25, shared: 1, tight: 156, risk: 167 };
+    const limits = { blocked: 0, cross: 25, shared: 0, tight: 156, risk: 167 };
     for (const [filter, limit] of Object.entries(limits)) {
       await page.selectOption('#filter', filter);
       matches[filter] = await page
