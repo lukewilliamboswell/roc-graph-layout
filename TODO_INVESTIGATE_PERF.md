@@ -1041,10 +1041,17 @@ Check for overlapping runs as well as crossings. Only interior vertices
 have two segments to compare when checking for repeated axes. Including
 the final point prevented lane separation on vertical approaches.
 Skip the visibility check when every lane coordinate stays put. At 120
-edges, `route parallel_tracks` fell from 3.18 to 2.31 million instructions,
-230 to 171 µs, 1,210 to 610 allocations and 400 to 367 KiB requested.
-Peak memory held at 115 KiB. At 30, 60 and 120 edges the parallel,
+edges, `route parallel_tracks` fell from 3.18 to 2.18 million instructions,
+230 to 169 µs, 1,210 to 603 allocations and 400 to 365 KiB requested.
+Peak memory rose from 115 to 135 KiB. At 30, 60 and 120 edges the parallel,
 disjoint and loop controls passed the linear instruction check.
+
+Moving a two-bend route in source order can increase crossings. At
+125 nodes, separating lanes unconditionally produced 6,821 crossings,
+above the dense fixture's limit of 6,767. Check the proposed track
+against the current segment index. If occupied or worse, try the same
+offset on the other side. Update the index after each accepted move.
+All seven dense sizes through 2,000 nodes meet their original limits.
 
 When the unordered endpoint pairs are strictly increasing or decreasing,
 every pair is unique. On the 64,000-node path, skipping the parallel
@@ -2346,6 +2353,13 @@ crossings fell from 44,727 to 42,619. 550 improved and 357 worsened.
 The comparison used 5 to 44 nodes, varied dimensions, both windings
 and automatic or explicit roots. All component assignments, hop counts
 and radii were preserved. Use the incident example to check both roots.
+
+At 12,000 nodes, roc-star measured 66.55 to 21.93 million instructions
+and 3.98 to 1.60 ms for a binary tree. Allocation calls fell from
+108,800 to 12,300 and requests from 12.6 to 5 MiB. Repeated copies
+of the incident graph fell from 69.06 to 33.78 million instructions
+and 4.35 to 2.55 ms. Both graphs and the path and star controls passed
+the linear instruction limit from 1,200 to 12,000 nodes.
 
 For circular placement, two adjacent hubs expose the cost of comparing
 every neighbor of one hub with every neighbor of the other. Indexing the

@@ -3265,44 +3265,114 @@ RouteInternals :: {}.{
 		Polyline($points)
 	}
 
-	## Spread coincident route bodies into lanes, keeping every route whose
-	## moved form would lose clearance or a clean terminal.
-	nudge_all : Context, List(Geom.Route) -> List(Geom.Route)
-	nudge_all = |ctx, routes| {
-		segments = RouteInternals.segment_records(routes)
-		coords = RouteLanes.lanes(segments, ctx.settings.edge_gap)
-		starts = routes.fold(
-			[0],
-			|acc, route| {
-				count = RouteInternals.route_points(route).len().max(1) - 1
-				acc.append((acc.last() ?? 0) + count)
+	# A previous edge may already have taken this lane after reflecting
+	# its own offset. Test just the proposed interior segment.
+	lane_occupied : Geom.Route, RouteIndex.Segments, U64 -> Bool
+	lane_occupied = |route, others, excluded| match RouteInternals.route_points(route) {
+		[_, a, b, _] => RouteIndex.any_meeting(
+			others,
+			{ query: RouteIndex.segment_extent(a, b), excluded, crossings_only: False },
+			|id| {
+				c = others.starts.get(id) ?? a
+				d = others.ends.get(id) ?? a
+				RouteInternals.shared_length(a, b, c, d) > 0
 			},
 		)
-		routes.map_with_index(
-			|route, edge_index| {
-				edge = ctx.input.graph.edges.get(edge_index) ?? { from: 0, to: 0 }
-				crosses_group_boundary = ctx.crosses_boundary.get(edge_index) ?? False
-				if (ctx.waypoints.get(edge_index) ?? []).is_empty() and !crosses_group_boundary {
-					start = starts.get(edge_index) ?? 0
-					count = (starts.get(edge_index + 1) ?? start) - start
-					RouteInternals.nudge_one(ctx, route, edge_index, edge, segments.sublist({ start, len: count }), coords.sublist({ start, len: count }))
-				} else {
-					route
-				}
-			},
-		)
+		_ => False
 	}
 
-	nudge_routes = |routes, input, settings| RouteInternals.nudge_all(RouteInternals.context(input, settings, RouteInternals.index_groups(input)), routes)
+	# Check only the moved edge. Stop once its crossing budget is exceeded.
+	crossings_up_to : Geom.Route, RouteIndex.Segments, U64, U64 -> U64
+	crossings_up_to = |route, others, excluded, budget| {
+		points = RouteInternals.route_points(route)
+		var $total = 0.U64
+		for i in 1..<points.len().max(1) {
+			a = points.get(i - 1) ?? crash "missing start"
+			b = points.get(i) ?? crash "missing end"
+			$total = RouteIndex.fold_meeting(
+				others,
+				{ query: RouteIndex.segment_extent(a, b), excluded, crossings_only: True },
+				$total,
+				|count, id| {
+					c = others.starts.get(id) ?? a
+					d = others.ends.get(id) ?? a
+					if RouteInternals.proper_crossing(a, b, c, d) {
+						count + 1
+					} else count
+				},
+				|count| count > budget,
+			)
+			if $total > budget {
+				break
+			}
+		}
+		$total
+	}
+
+	## Spread overlapping tracks. For a single movable segment, try both
+	## directions and reject any move that increases the crossing count.
+	## Later moves see the accepted geometry of earlier edges.
+	nudge_all : Context, List(Geom.Route), RouteIndex.Segments -> { routes : List(Geom.Route), others : RouteIndex.Segments }
+	nudge_all = |ctx, routes, index| {
+		segments = RouteInternals.segment_records(routes)
+		coords = RouteLanes.lanes(segments, ctx.settings.edge_gap)
+		var $others = index
+		var $out = List.with_capacity(routes.len())
+		var $start = 0.U64
+		for edge_index in 0..<routes.len() {
+			route = routes.get(edge_index) ?? crash "missing route"
+			count = RouteInternals.route_points(route).len().max(1) - 1
+			edge = ctx.input.graph.edges.get(edge_index) ?? { from: 0, to: 0 }
+			crosses_group_boundary = ctx.crosses_boundary.get(edge_index) ?? False
+			part = { start: $start, len: count }
+			$start = $start + count
+			var $chosen = route
+			if (ctx.waypoints.get(edge_index) ?? []).is_empty() and !crosses_group_boundary {
+				owned = segments.sublist(part)
+				lanes = coords.sublist(part)
+				candidate = RouteInternals.nudge_one(ctx, route, edge_index, edge, owned, lanes)
+				# A two-bend route moves just its middle segment. An order
+				# that is safe at one end can cross a neighbor at the other.
+				if count == 3 and candidate != route {
+					budget = RouteInternals.crossings_up_to(route, $others, edge_index, U64.highest)
+					if RouteInternals.crossings_up_to(candidate, $others, edge_index, budget) <= budget and !RouteInternals.lane_occupied(candidate, $others, edge_index) {
+						$chosen = candidate
+					} else {
+						middle = owned.get(1) ?? crash "missing middle segment"
+						at = lanes.get(1) ?? middle.coord
+						opposite = middle.coord - (at - middle.coord)
+						if F64.is_finite(opposite) {
+							alternate = RouteInternals.nudge_one(ctx, route, edge_index, edge, owned, lanes.set(1, opposite) ?? [])
+							if RouteInternals.crossings_up_to(alternate, $others, edge_index, budget) <= budget and !RouteInternals.lane_occupied(alternate, $others, edge_index) {
+								$chosen = alternate
+							}
+						}
+					}
+				} else {
+					$chosen = candidate
+				}
+			}
+			if $chosen != route {
+				$others = RouteIndex.set_route($others, edge_index, RouteInternals.route_points($chosen))
+			}
+			$out = $out.append($chosen)
+		}
+		{ routes: $out, others: $others }
+	}
+
+	nudge_routes = |routes, input, settings| {
+		ctx = RouteInternals.context(input, settings, RouteInternals.index_groups(input))
+		others = routes.fold_with_index(RouteIndex.empty(ctx.mode, routes.len()), |acc, route, edge| RouteIndex.set_route(acc, edge, RouteInternals.route_points(route)))
+		RouteInternals.nudge_all(ctx, routes, others).routes
+	}
 
 	## Lane separation followed by jog removal.
-	tidy : Context, List(Geom.Route) -> List(Geom.Route)
-	tidy = |ctx, routes| {
-		nudged = RouteInternals.nudge_all(ctx, routes)
+	tidy : Context, List(Geom.Route), RouteIndex.Segments -> List(Geom.Route)
+	tidy = |ctx, routes, index| {
+		{ routes: nudged, others } = RouteInternals.nudge_all(ctx, routes, index)
 		if nudged.all(|route| RouteInternals.route_points(route).len() < 5) {
 			return nudged
 		}
-		others = nudged.fold_with_index(RouteIndex.empty(ctx.mode, nudged.len()), |acc, route, edge| RouteIndex.set_route(acc, edge, RouteInternals.route_points(route)))
 		nudged.map_with_index(
 			|route, edge_index| {
 				edge = ctx.input.graph.edges.get(edge_index) ?? { from: 0, to: 0 }
@@ -3444,7 +3514,8 @@ RouteInternals :: {}.{
 				rule.edges.fold_with_index(routes, |updated, edge, branch_index| updated.set(edge, geometry.branches.get(branch_index) ?? Polyline([])) ?? [])
 			},
 		)
-		raw_routes = RouteInternals.tidy(ctx, shared_branches)
+		branch_indexed = input.shared_ends.fold(refined.segments, |index, rule| rule.edges.fold(index, |acc, edge| RouteIndex.set_route(acc, edge, RouteInternals.route_points(shared_branches.get(edge) ?? Polyline([])))))
+		raw_routes = RouteInternals.tidy(ctx, shared_branches, branch_indexed)
 		label_routes = input.shared_ends.fold_with_index(
 			raw_routes,
 			|routes, rule, shared_index| {
@@ -3836,6 +3907,20 @@ expect {
 		and first.last() == Ok({ x: 50, y: 100 })
 		and second.first() == Ok({ x: 0, y: 10 })
 		and second.last() == Ok({ x: 50, y: 90 })
+}
+
+## Source order would move the first track left across the second
+## route. Reflecting the lane offsets separates both without a crossing.
+expect {
+	p = Geom.point
+	input = {
+		..Route.default_input,
+		graph: { nodes: List.repeat({ width: 0, height: 0 }, 4), edges: [{ from: 0, to: 1 }, { from: 2, to: 3 }] },
+		positions: [p(0, 0), p(100, 50), p(0, 10), p(100, 60)],
+		attachments: [0.U64, 1].map(|edge| [{ edge, endpoint: From, attachment: On(Right) }, { edge, endpoint: To, attachment: On(Left) }]).join(),
+	}
+	routes = [Polyline([p(0, 0), p(50, 0), p(50, 50), p(100, 50)]), Polyline([p(0, 10), p(50, 10), p(50, 60), p(100, 60)])]
+	RouteInternals.nudge_routes(routes, input, Route.default_settings) == [Polyline([p(0, 0), p(53, 0), p(53, 50), p(100, 50)]), Polyline([p(0, 10), p(47, 10), p(47, 60), p(100, 60)])]
 }
 
 ## Every containment boundary receives an implicit Automatic portal. The
