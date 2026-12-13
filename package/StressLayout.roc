@@ -520,21 +520,39 @@ StressPrepared := {
 		}
 }
 
-## Place nodes so their distances reflect how many edges separate them.
-## The default `Exact` mode accounts for every pair within each connected
-## component. For large components, use `Pivots(k)` to measure from at most
-## `k` representative nodes. A component without a representative receives
-## no distance-based pull. A zero iteration limit skips the distance table.
+## Use `layout_stress` when distances between node centers should reflect
+## shortest paths through the graph. Edges count equally in both directions.
+## Supply a `Graph.Spec`, `stress_defaults` and `stress_default_run`.
+##
+## To try different seeds or starting positions on the same graph, call
+## `prepare_stress` once and reuse the result with `place_stress` or `run_stress`.
 StressLayout := [].{
+
+	## The default `Exact` mode considers every pair within each connected
+	## component. For large graphs, `Pivots(k)` measures from at most `k`
+	## representatives across the graph. A component without a representative
+	## receives no distance-based pull.
+	##
+	## Increase `node_gap` to lengthen the target distance per edge. Use
+	## `pins` to fix node centers. The default run allows 200 iterations
+	## and stops early when the distance error settles within `tolerance`.
+	## Setting `max_iterations` to zero skips the distance table.
 	stress_defaults : StressPrepared.Settings
 	stress_defaults = StressPrepared.defaults
 
+	## Start with seed 0 and no hints. To start from a previous layout,
+	## set `hints` to one finite center per node in input order. A partial
+	## or nonfinite list falls back to the seed. Pins override hints.
 	stress_default_run : StressPrepared.RunArgs
 	stress_default_run = StressPrepared.default_run
 
+	## Check the graph and settings, then prepare distances for repeated
+	## runs. Prepare again after any graph or settings change.
 	prepare_stress : StressPrepared.Spec, StressPrepared.Settings -> [Ok(StressPrepared), Err(List(StressPrepared.Problem))]
 	prepare_stress = |spec, settings| StressPrepared.build(spec, settings)
 
+	## Return node centers, component labels and convergence before overlap
+	## removal, edge routing or translation to the origin.
 	place_stress : StressPrepared,
 	StressPrepared.RunArgs -> {
 		positions : List({ x : F64, y : F64 }),
@@ -543,6 +561,9 @@ StressLayout := [].{
 	}
 	place_stress = |prepared, args| prepared.place(args)
 
+	## Return the layout, component labels and convergence. With no pins,
+	## the layout adjusts overlapping boxes and moves the bounds to the
+	## origin. Any pin skips both steps and preserves absolute coordinates.
 	run_stress : StressPrepared,
 	StressPrepared.RunArgs -> {
 		layout : {
@@ -555,6 +576,9 @@ StressLayout := [].{
 	}
 	run_stress = |prepared, args| prepared.run(args)
 
+	## Check and lay out the graph in one call, equivalent to `prepare_stress`
+	## followed by `run_stress`. Positions follow node order and routes follow
+	## edge order.
 	layout_stress : StressPrepared.Spec,
 	StressPrepared.Settings,
 	StressPrepared.RunArgs -> [

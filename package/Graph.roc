@@ -633,27 +633,22 @@ CircularPrepared := { result : Graph.Result }.{
 		}
 }
 
-## General-graph layouts for data whose meaning comes from connectivity: any
-## sized graph, no structure claimed beyond nodes and edges. Four readings of
-## the same input:
+## Lay out sized nodes and edges when connectivity determines the placement.
+## Each operation takes the same `Graph.Spec`.
 ##
-## - `layout_circular` — all nodes on one ring, neighbors seated together.
-## - `layout_force` — organic clusters from a seeded physical simulation
-##   (one-call form here; the `ForceLayout` module has the reusable
-##   prepare/place/run surface, position hints, and pins).
-## - `layout_stress` — drawn distances tracking graph distances (one-call
-##   form here; the reusable surface is in `StressLayout`).
-## - `layout_radial` — concentric rings by depth from a root (one-call
-##   form here; the reusable surface is in `RadialLayout`).
+## - `layout_circular` puts all nodes on one ring.
+## - `layout_radial` puts each component on rings around its own root.
+## - `layout_force` brings connected nodes together into clusters.
+## - `layout_stress` aims for distances proportional to shortest path lengths.
 ##
-## For repeated circular layouts of unchanged input, call `prepare_circular`
-## once and pass the result to `layout_circular_prepared`.
+## Pass `default_circular_settings` or `default_radial_settings` to start.
+## Force and stress layouts also take run arguments for the seed and
+## starting positions.
 Graph := [].{
 
-	## The shared input every layout family consumes: sized nodes and the
-	## edges between them. A node is identified by its index in `nodes` and
-	## an edge by its index in `edges`; every output list aligns to those
-	## orders.
+	## Supply node widths and heights in layout units. Each edge's `from` and
+	## `to` are zero-based indices into `nodes`. Positions follow node order
+	## and routes follow edge order, including parallel edges and self-loops.
 	Spec : {
 		nodes : List({ width : F64, height : F64 }),
 		edges : List({ from : U64, to : U64 }),
@@ -700,8 +695,8 @@ Graph := [].{
 	default_input : Input
 	default_input = Graph.default_spec
 
-	## Circular settings that produce a readable ring in common cases: the
-	## first node sits at twelve o'clock and seats follow clockwise.
+	## Place the first seat at twelve o'clock and proceed clockwise, with
+	## a gap of 24 layout units between neighbors.
 	default_circular_settings : CircularSettings
 	default_circular_settings = { node_gap: 24, start_angle: 0 - Trig.tau / 4, winding: Clockwise }
 
@@ -714,13 +709,15 @@ Graph := [].{
 	layout_circular_prepared : CircularPrepared -> Result
 	layout_circular_prepared = |prepared| prepared.run()
 
-	## Check and lay out input in one call, read as a ring: every node on
-	## one circle, neighbors seated together, crossings reduced.
+	## Place every node on one circle, ordering the nodes to reduce crossings.
+	## For repeated access to the same layout, call `prepare_circular` once
+	## and pass the result to `layout_circular_prepared`.
 	layout_circular : Input, CircularSettings -> [Ok(Result), Err(List(Problem))]
 	layout_circular = |input, settings| CircularPrepared.layout(input, settings)
 
-	## Force settings that produce a readable organic drawing in common
-	## cases; see the `ForceLayout` module for what each dial changes.
+	## Increase `repulsion` to spread nodes apart or `gravity` to draw them
+	## toward their component's center. See `ForceLayout.force_defaults` for
+	## the other settings.
 	default_force_settings : {
 		node_gap : F64,
 		repulsion : F64,
@@ -732,15 +729,15 @@ Graph := [].{
 	}
 	default_force_settings = ForceLayout.force_defaults
 
-	## The default force run arguments: the fixed seed and no position hints.
+	## Start with seed 0. To reuse a previous placement, set `hints` to its
+	## finite node centers in input order, one per node.
 	default_force_run : { seed : U32, hints : List({ x : F64, y : F64 }) }
 	default_force_run = ForceLayout.force_default_run
 
-	## Check and lay out input in one call, read organically: connected
-	## nodes pull together, everything else pushes apart, and clusters
-	## emerge from the balance. The seed selects among equally valid
-	## drawings. For repeated layouts, position hints, or pinned nodes, use
-	## the `ForceLayout` module's prepare/place/run surface.
+	## Use `default_force_settings` and `default_force_run` to see clusters.
+	## Set `pins` in the settings to hold particular nodes in place. To try
+	## several seeds or sets of hints, reuse `ForceLayout.prepare_force`
+	## with `ForceLayout.run_force`.
 	layout_force : Input,
 	{
 		node_gap : F64,
@@ -799,15 +796,16 @@ Graph := [].{
 	}
 	default_stress_settings = StressLayout.stress_defaults
 
-	## The default stress run arguments: the fixed seed and no position
-	## hints.
+	## Start with seed 0. To reuse a previous placement, set `hints` to its
+	## finite node centers in input order, one per node.
 	default_stress_run : { seed : U32, hints : List({ x : F64, y : F64 }) }
 	default_stress_run = StressLayout.stress_default_run
 
-	## Check and lay out input in one call, read metrically: how far apart
-	## two nodes are drawn tracks how far apart they are in the graph. For
-	## repeated layouts, position hints, or pinned nodes, use the
-	## `StressLayout` module's prepare/place/run surface.
+	## Use `default_stress_settings` and `default_stress_run` to show distance
+	## by the number of edges on a shortest undirected path. Set `pins` in
+	## the settings to hold particular nodes in place. To try several seeds
+	## or sets of hints, reuse `StressLayout.prepare_stress` with
+	## `StressLayout.run_stress`.
 	layout_stress : Input,
 	{
 		node_gap : F64,
@@ -846,8 +844,8 @@ Graph := [].{
 	]
 	layout_stress = |input, settings, run_args| StressLayout.layout_stress(input, settings, run_args)
 
-	## Radial settings that produce a readable ringed drawing in common
-	## cases; see the `RadialLayout` module for what each dial changes.
+	## Choose a root automatically in each component. Set `root` to `Node(i)`
+	## to center one component on node `i`.
 	default_radial_settings : {
 		root : [Auto, Node(U64)],
 		ring_gap : F64,
@@ -857,9 +855,10 @@ Graph := [].{
 	}
 	default_radial_settings = RadialLayout.radial_defaults
 
-	## Check and lay out input in one call, read as centrality: concentric
-	## rings by depth from a root, everything oriented around one thing.
-	## For the reusable prepare/run surface, use the `RadialLayout` module.
+	## Place each node on a ring by its shortest undirected path to the root.
+	## `rings` and `components` give the ring number and component index for
+	## each node. Use `RadialLayout.prepare_radial` and `RadialLayout.run_radial`
+	## to cache and retrieve the layout.
 	layout_radial : Input,
 	{
 		root : [Auto, Node(U64)],

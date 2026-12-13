@@ -8,11 +8,10 @@ Geom :: {}.{
 	## An axis-aligned box: top-left corner plus full extents.
 	Rect : { x : F64, y : F64, width : F64, height : F64 }
 
-	## The one shape every edge route takes, in every family: a straight
-	## line, a chain of straight segments, or a chain of cubic curve
-	## segments. The union is closed by design — these three forms express
-	## every planar curve a renderer can draw, so new algorithms never force
-	## consumers to handle new route forms.
+	## `Line` connects two endpoints. `Polyline` joins each consecutive pair
+	## of points with a straight segment. `Curves` lists cubic Bézier segments
+	## in route order. Each runs from `from` to `to` with control points
+	## `ctl_a` and `ctl_b` in that order.
 	Route : [
 		Line({ x : F64, y : F64 }, { x : F64, y : F64 }),
 		Polyline(List({ x : F64, y : F64 })),
@@ -31,12 +30,8 @@ Geom :: {}.{
 	point : F64, F64 -> Point
 	point = |x, y| { x, y }
 
-	## A finite copy of a derived value: infinities saturate at the largest
-	## finite magnitude of their sign, and NaN — which derived arithmetic on
-	## finite inputs can only reach through an unguarded infinity — falls
-	## back to 0. Layout arithmetic applies this at its output seams so
-	## finite accepted input always produces finite geometry, however
-	## extreme.
+	## Keep finite values unchanged. Replace positive infinity with
+	## `F64.highest`, negative infinity with `F64.lowest` and NaN with zero.
 	saturate : F64 -> F64
 	saturate = |value|
 		if F64.is_finite(value) {
@@ -77,13 +72,10 @@ Geom :: {}.{
 	empty_bounds : Rect
 	empty_bounds = { x: 0, y: 0, width: 0, height: 0 }
 
-	## Where the segment from a node's center toward `toward` crosses the
-	## node's rectangular boundary — the attachment point a route endpoint
-	## should use, so arrowheads land on the box rather than inside it.
-	##
-	## Defined for every input: a zero-size node clips to its own center, as
-	## does a `toward` equal to the center. The result always lies on the
-	## node's boundary (or at its center), whatever the distance to `toward`.
+	## Find where a ray from `center` through `toward` meets the boundary
+	## of the rectangular node. The ray extends beyond `toward` if that
+	## point lies inside the box. Return `center` when both points coincide
+	## or both node dimensions are zero.
 	clip_to_node : { x : F64, y : F64 }, { width : F64, height : F64 }, { x : F64, y : F64 } -> Point
 	clip_to_node = |center, size, toward| {
 		dx = toward.x - center.x

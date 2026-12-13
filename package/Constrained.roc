@@ -963,50 +963,33 @@ ConstrainedPrepared := {
 		}
 }
 
-## Layouts for graphs that must obey domain rules. The drawing optimizes
-## stress — drawn distances tracking graph-theoretic distances — while
-## satisfying the given rules: minimum separations, alignments, and
-## containment bands over node coordinates, each on one axis.
+## Use `layout` when nodes need to line up, stay apart or fit within
+## coordinate ranges. Each rule applies to node centers along one axis.
+## The layout also tries to keep distances proportional to the number
+## of edges on a shortest path through the graph.
 ##
-## Every iteration alternates a stress-descent step with a projection of the
-## drawing onto the rules, so the result satisfies the rules while staying
-## as faithful to graph distances as the rules allow. Each axis's rules are
-## projected together in one minimal-movement solve — alignments merge nodes
-## into a single variable, bands and pins bound it, and separations order
-## the variables — so satisfying one rule never disturbs another; pins are
-## re-asserted exactly afterward.
-##
-## Conflicting rules are not silently resolved: `prepare` rejects every
-## conflict its feasibility analysis can prove — a separation made
-## impossible by alignment or by other separations, containment bands with
-## an empty intersection, a pin outside a band, or disagreeing pins in one
-## aligned group — and the result's `unsatisfied` field lists any rule the
-## finished drawing still violates, which is empty whenever the rules are
-## feasible.
-##
-## `layout` checks input and produces the drawing in one call. For repeated
-## layouts of unchanged input, call `prepare` once and pass the result to
-## `layout_prepared`.
+## `prepare` rejects conflicts it can establish before layout. Check
+## `unsatisfied` on the returned result for remaining violations, even
+## when the layout converged.
 Constrained := [].{
 
-	## A rule the drawing must obey, over node indices, on one axis.
+	## `Separate` requires the second center's coordinate minus the first's
+	## to be at least `gap`. To leave 10 units between two boxes 40 units
+	## wide, use `axis: X` and `gap: 50`. A negative gap allows the centers
+	## to reverse order by up to that distance.
 	##
-	## `Separate` keeps the second node's coordinate at least `gap` beyond
-	## the first's on the axis (`gap` may be negative to allow bounded
-	## reordering). `Align` gives all listed nodes the same coordinate on
-	## the axis. `Inside` keeps every listed node's coordinate within
-	## `[low, high]` — absolute coordinates, which anchor the drawing in
-	## place of origin normalization.
+	## `Align` gives all listed centers the same coordinate. `Inside` limits
+	## the coordinate to the inclusive range from `low` to `high`. These
+	## bounds apply to the center even when a box extends beyond them.
 	Constraint : [
 		Separate({ axis : [X, Y], first : U64, second : U64, gap : F64 }),
 		Align({ axis : [X, Y], nodes : List(U64) }),
 		Inside({ axis : [X, Y], nodes : List(U64), low : F64, high : F64 }),
 	]
 
-	## Sized nodes, the edges between them, and the rules the drawing must
-	## obey. A node is identified by its index in `nodes`, an edge by its
-	## index in `edges`, and a constraint by its index in `constraints`;
-	## every output list and every reported problem aligns to those orders.
+	## Supply sized nodes, edges and rules. Edges and rules refer to nodes
+	## by zero-based index in `graph.nodes`. The order of `constraints`
+	## determines the indices in `unsatisfied`.
 	Input : {
 		graph : {
 			nodes : List({ width : F64, height : F64 }),
@@ -1080,27 +1063,20 @@ Constrained := [].{
 		ConflictingPin(U64),
 	]
 
-	## Per-run inputs that select a particular solve: the scatter seed, and
-	## optional starting positions — index-aligned, one per node — such as a
-	## previous result's positions, which makes a re-run cost only its few
-	## iterations.
+	## To start from a previous layout, set `hints` to one finite center per
+	## node in input order. An empty, partial or nonfinite list
+	## falls back to the seed. Pins and rules apply to either starting point.
 	RunArgs : { seed : U32, hints : List({ x : F64, y : F64 }) }
 
-	## Geometry plus the convergence record — how many alternation steps ran
-	## and whether the stress settled before the iteration cap — plus the
-	## honest rule report. `prepare` rejects every rule conflict its
-	## feasibility analysis can prove; `unsatisfied` lists the indices (into
-	## the input's constraints) of any rule the finished drawing still
-	## violates beyond a 1e-9 tolerance, checked directly against the
-	## returned positions — a separation's gap shortfall, an alignment's
-	## coordinate spread, or a coordinate escaping its band. The unified
-	## per-axis projection satisfies every rule kind simultaneously, so it is
-	## empty whenever the rules are feasible; only a genuinely infeasible
-	## conflict the bounded analysis could not prove leaves it populated.
-	## Routes are direct boundary-to-boundary connections. When axis-aligned
-	## routes suit the domain better, pass `layout.positions` and the same graph
-	## to `Route.layout`; routing is a separate geometric operation and does
-	## not change the constrained placement.
+	## `layout.positions` follows node order and `layout.routes` follows edge
+	## order. Pins and `Inside` rules preserve absolute coordinates. Otherwise
+	## the layout moves the bounds to the origin. For horizontal and vertical
+	## segments, pass the same graph and `layout.positions` to `Route.layout`.
+	##
+	## `convergence` reports how many iterations ran and whether the distance
+	## error settled. `unsatisfied` lists the zero-based indices of rules
+	## violated at the returned positions. A gap shortfall, alignment spread
+	## or distance outside a band counts when it exceeds `1e-9`.
 	Result : {
 		layout : {
 			positions : List({ x : F64, y : F64 }),
@@ -1111,32 +1087,32 @@ Constrained := [].{
 		unsatisfied : List(U64),
 	}
 
-	## The empty graph with no constraints. Replace by record update.
+	## An empty graph with no constraints.
 	default_input : Input
 	default_input = { graph: { nodes: [], edges: [] }, constraints: [] }
 
-	## Settings that produce a readable drawing in common cases.
+	## Use `Exact` distances, a node gap of 24 units, at most 200 iterations,
+	## a tolerance of 0.0001 and no pins.
 	default_settings : Settings
 	default_settings = { mode: Exact, node_gap: 24, max_iterations: 200, tolerance: 0.0001, pins: [] }
 
-	## The fixed default seed and no position hints.
+	## Start with seed 0 and no hints.
 	default_run : RunArgs
 	default_run = { seed: 0, hints: [] }
 
-	## Check the input and settings jointly — reporting every independent
-	## problem, and rejecting every rule conflict the feasibility analysis
-	## can prove — and precompute what repeated runs reuse.
+	## Check the graph, settings and rules together. Reuse the result to
+	## try different seeds or starting positions. Prepare again after any
+	## change to the graph, rules or settings.
 	prepare : Input, Settings -> [Ok(ConstrainedPrepared), Err(List(Problem))]
 	prepare = |input, settings| ConstrainedPrepared.build(input, settings)
 
-	## Lay out previously prepared input. This operation cannot fail; the
-	## result's `unsatisfied` field lists any rule the finished drawing
-	## violates, and is empty whenever the rules are feasible.
+	## Lay out a prepared graph without repeating validation. Check
+	## `unsatisfied` to see which rules still need attention.
 	layout_prepared : ConstrainedPrepared, RunArgs -> Result
 	layout_prepared = |prepared, args| prepared.run(args)
 
-	## Check and lay out input in one call: exactly `prepare` followed by
-	## `layout_prepared`.
+	## Check and lay out the graph in one call, equivalent to `prepare`
+	## followed by `layout_prepared`.
 	layout : Input, Settings, RunArgs -> [Ok(Result), Err(List(Problem))]
 	layout = |input, settings, args| ConstrainedPrepared.layout(input, settings, args)
 }

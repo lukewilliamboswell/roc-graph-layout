@@ -1306,32 +1306,49 @@ ForcePrepared := {
 		}
 }
 
-## The seeded, multilevel, Barnes-Hut force-directed placement behind
-## `Graph.Force`. `ForcePrepared` is the algorithm's witness — `build` is
-## the only fallible boundary, and a successfully built value proves that
-## `place` and `run` are total. This face re-exports the witness surface
-## under the module's name for the wiring layer.
+## Use `layout_force` to see clusters of connected nodes. Edges pull their
+## endpoints together and nodes repel one another. Supply a `Graph.Spec`
+## with node sizes and edges, `force_defaults` and `force_default_run`.
+##
+## To try different seeds or starting positions on the same graph, call
+## `prepare_force` once and reuse the result with `place_force` or `run_force`.
 ForceLayout := [].{
 
+	## `node_gap` adds space to each edge's target length, the mean of its
+	## endpoint diagonals. Increase `repulsion` to spread nodes apart or
+	## `gravity` to pull them toward their component's center. Set
+	## `opening_angle` to zero for exact repulsion or keep 0.9 for speed.
+	##
+	## The default run allows 300 iterations and stops early when movement
+	## falls below the relative `tolerance`. Use `pins` to fix node centers.
 	force_defaults : ForcePrepared.Settings
 	force_defaults = ForcePrepared.defaults
 
+	## Start with seed 0 and no hints. To start from a previous layout,
+	## set `hints` to one finite center per node in input order. A partial
+	## or nonfinite list falls back to the seed. Pins override hints.
 	force_default_run : ForcePrepared.RunArgs
 	force_default_run = ForcePrepared.default_run
 
-	## Check the spec and settings jointly and cache the reusable reading.
+	## Check the graph and settings, then cache connected components and
+	## target edge lengths. Prepare again after any graph or settings change.
 	prepare_force : ForcePrepared.Spec, ForcePrepared.Settings -> [Ok(ForcePrepared), Err(List(ForcePrepared.Problem))]
 	prepare_force = |spec, settings| ForcePrepared.build(spec, settings)
 
-	## Placement only — final packed center positions, no routes.
+	## Return node centers, component labels and convergence before overlap
+	## removal, edge routing or translation to the origin.
 	place_force : ForcePrepared, ForcePrepared.RunArgs -> { positions : List({ x : F64, y : F64 }), components : List(U64), convergence : { iterations : U64, converged : Bool } }
 	place_force = |prepared, args| ForcePrepared.place(prepared, args)
 
-	## Placement plus shared routing and normalization.
+	## Return the layout, component labels and convergence. With no pins,
+	## the layout adjusts overlapping boxes and moves the bounds to the
+	## origin. Any pin skips both steps and preserves absolute coordinates.
 	run_force : ForcePrepared, ForcePrepared.RunArgs -> ForcePrepared.Result
 	run_force = |prepared, args| ForcePrepared.run(prepared, args)
 
-	## Check and lay out in one call: exactly `build` followed by `run`.
+	## Check and lay out the graph in one call, equivalent to `prepare_force`
+	## followed by `run_force`. Positions follow node order and routes follow
+	## edge order.
 	layout_force : ForcePrepared.Spec, ForcePrepared.Settings, ForcePrepared.RunArgs -> [Ok(ForcePrepared.Result), Err(List(ForcePrepared.Problem))]
 	layout_force = |spec, settings, args| ForcePrepared.layout(spec, settings, args)
 }

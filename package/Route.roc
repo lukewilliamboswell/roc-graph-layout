@@ -3593,22 +3593,32 @@ Route :: {}.{
 	WaypointRule : { edge : U64, points : List(Geom.Point) }
 	GuideRule : { edge : U64, points : List(Geom.Point) }
 
+	## Supply a `graph` of sized nodes and edges and one center in `positions`
+	## per node, in node order. Start from `default_input` and add rules as
+	## needed. Node, edge and group indices start at zero.
 	Input : { graph : { nodes : List({ width : F64, height : F64 }), edges : List({ from : U64, to : U64 }) }, positions : List({ x : F64, y : F64 }), groups : List(Group), memberships : List(Membership), attachments : List(AttachmentRule), group_attachments : List(GroupAttachmentRule), boundaries : List(BoundaryRule), edge_labels : List(EdgeLabel), shared_ends : List(SharedEndRule), waypoints : List(WaypointRule), guides : List(GuideRule) }
 
-	## `obstacle_gap` is the empty space kept around node and group boxes. `edge_gap`
-	## separates parallel lanes, flexible group portals and large bundles of
-	## routes leaving one exact attachment. `bend_penalty` favors fewer
-	## turns over a shorter candidate, while `shared_path_penalty` favors a
-	## distinct corridor. Zero disables the corresponding preference.
-	## `max_sweeps` bounds deterministic whole-drawing improvement passes; zero
-	## keeps the initial routes and still performs port and lane assignment.
-	## When a connection already clears obstacles, a pass can keep that
-	## detour if it finds no better path nearby.
+	## `obstacle_gap` sets the desired clearance around every node and group
+	## box. For a longer straight approach between facing sides, try half
+	## the open gap between the boxes. Check that other edges still have room.
+	##
+	## `edge_gap` sets the spacing for parallel lanes, flexible group ports
+	## and bundles leaving one fixed point. Increase `bend_penalty` to favor
+	## fewer turns or `shared_path_penalty` to discourage shared paths.
+	## Zero disables the corresponding penalty.
+	##
+	## `max_sweeps` limits passes that improve routes across the graph.
+	## Zero keeps the initial routes and still assigns ports and lanes.
+	## A pass can keep a clear detour if it finds no better path nearby.
 	Settings : { obstacle_gap : F64, bend_penalty : F64, shared_path_penalty : F64, edge_gap : F64, max_sweeps : U64 }
 	SelectedAttachment : { point : Geom.Point, side : Side }
 	EdgeAttachments : { from : SelectedAttachment, to : SelectedAttachment }
 	GroupCrossing : { group : U64, point : Geom.Point, side : Side, offset : F64 }
 	SharedRoute : { edges : List(U64), endpoint : Endpoint, junction : Geom.Point, trunk : Geom.Route, group_crossings : List(GroupCrossing) }
+
+	## `layout.routes`, `attachments` and `group_crossings` follow edge order.
+	## `label_anchors` follows `edge_labels` and `shared_routes` follows
+	## `shared_ends`. Each shared route reports its own group crossings.
 	Result : { layout : { positions : List(Geom.Point), routes : List(Geom.Route), bounds : Geom.Rect }, groups : List(Geom.Rect), label_anchors : List(Geom.Point), attachments : List(EdgeAttachments), group_crossings : List(List(GroupCrossing)), shared_routes : List(SharedRoute) }
 	Problem := [InvalidNodeWidth(U64), InvalidNodeHeight(U64), PositionCountMismatch, InvalidPosition(U64), InvalidEdgeFrom(U64), InvalidEdgeTo(U64), InvalidAttachmentEdge(U64), InvalidAttachmentOffset(U64), DuplicateAttachment(U64), InvalidGroupRect(U64), InvalidGroupParent(U64), InvalidMembershipNode(U64), InvalidMembershipGroup(U64), DuplicateMembership(U64), InvalidBoundaryNode(U64), DuplicateBoundary(U64), InvalidGroupAttachmentEdge(U64), InvalidGroupAttachmentGroup(U64), InvalidGroupAttachmentOffset(U64), DuplicateGroupAttachment(U64), GroupAttachmentNotBoundary(U64), InvalidLabelEdge(U64), InvalidLabelWidth(U64), InvalidLabelHeight(U64), InvalidWaypointEdge(U64), InvalidWaypoint(U64), DuplicateWaypoints(U64), BlockedWaypoint(U64), InvalidGuideEdge(U64), InvalidGuide(U64), DuplicateGuides(U64), SharedEndNeedsEdges(U64), InvalidSharedEndEdge(U64), DuplicateSharedEndEdge(U64), InvalidSharedEndAttachmentOffset(U64), SharedEndMismatch(U64), SharedEndMemberAttachment(U64), SharedEndOverlap(U64), InvalidObstacleGap, InvalidBendPenalty, InvalidSharedPathPenalty, InvalidEdgeGap].{
 		is_eq : _
@@ -3663,10 +3673,13 @@ Route :: {}.{
 		}
 	}
 
+	## An empty graph with no routing rules. Set `graph` and `positions`
+	## to route edges between existing node centers.
 	default_input : Input
 	default_input = { graph: { nodes: [], edges: [] }, positions: [], groups: [], memberships: [], attachments: [], group_attachments: [], boundaries: [], edge_labels: [], shared_ends: [], waypoints: [], guides: [] }
 
-	## Readable clearance and lane separation, with four bounded joint sweeps.
+	## Aim for 8 units of clearance and 6 units between lanes. Allow up to
+	## four passes to improve the initial routes.
 	default_settings : Settings
 	default_settings = { obstacle_gap: 8, bend_penalty: 16, shared_path_penalty: 4, edge_gap: 6, max_sweeps: 4 }
 
@@ -3676,6 +3689,9 @@ Route :: {}.{
 	validate : Input, Settings -> List(Problem)
 	validate = |input, settings| RouteInternals.problems(input, settings)
 
+	## Check the input and route all edges without moving any node.
+	## For left-to-right connections, use `On(Right)` at `From` and
+	## `On(Left)` at `To` in `attachments` to request horizontal approaches.
 	layout : Input, Settings -> [Ok(Result), Err(List(Problem))]
 	layout = |input, settings| {
 		problems = Route.validate(input, settings)

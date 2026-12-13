@@ -930,18 +930,37 @@ expect {
 	}
 }
 
-## Cross-module face: modules only see each other's namesake type, so the
-## public wiring reaches this module through these delegations.
+## Use `layout_radial` with a `Graph.Spec` and `radial_defaults` to show how
+## many edges separate each node from a root. Each connected component
+## has its own root. Ring zero holds the root, ring one its neighbors,
+## and so on by shortest path, ignoring edge direction.
 RadialLayout := [].{
+
+	## `Auto` chooses the node with the most incident edges, excluding
+	## self-loops. Ties favor the lowest node index. Set `root` to `Node(i)`
+	## to choose the center of node `i`'s component.
+	##
+	## `ring_gap` spaces rings apart and `node_gap` spaces neighbors on a ring.
+	## Each ring starts allocating space clockwise from twelve o'clock.
+	## Set `start_angle` in radians to rotate the rings or change `winding`
+	## to reverse the order.
 	radial_defaults : GraphRadialPrepared.Settings
 	radial_defaults = GraphRadialPrepared.defaults
 
+	## Check the graph and settings, then cache the entire layout.
+	## Prepare again after any graph or settings change.
 	prepare_radial : GraphRadialPrepared.Spec, GraphRadialPrepared.Settings -> [Ok(GraphRadialPrepared), Err(List(GraphRadialPrepared.Problem))]
 	prepare_radial = |spec, settings| GraphRadialPrepared.build(spec, settings)
 
+	## Return the cached geometry. In node order, `rings` gives the number
+	## of edges to the root and `components` gives the component index.
+	## Components are numbered from zero by their lowest node index.
 	run_radial : GraphRadialPrepared -> GraphRadialPrepared.Result
 	run_radial = |prepared| prepared.finish()
 
+	## Check and lay out the graph in one call, equivalent to `prepare_radial`
+	## followed by `run_radial`. Positions follow node order and routes follow
+	## edge order.
 	layout_radial : GraphRadialPrepared.Spec, GraphRadialPrepared.Settings -> [Ok(GraphRadialPrepared.Result), Err(List(GraphRadialPrepared.Problem))]
 	layout_radial = |spec, settings| GraphRadialPrepared.complete(spec, settings)
 }

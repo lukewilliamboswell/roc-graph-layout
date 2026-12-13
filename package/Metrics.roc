@@ -1494,8 +1494,7 @@ BoxCount :: {}.{
 ## and stress to compare drawing distances with paths through the graph.
 Metrics :: {}.{
 
-	## Area of the layout bounds — the amount of page the drawing claims.
-	## Smaller is denser. Constant time.
+	## Multiply the width and height of the layout bounds. Constant time.
 	area : { x : F64, y : F64, width : F64, height : F64 } -> F64
 	area = |bounds| bounds.width * bounds.height
 
@@ -1546,23 +1545,16 @@ Metrics :: {}.{
 		MetricsInternals.pair_crossings(segments)
 	}
 
-	## How many corners the reader's eye must follow along the edges.
-	## Lines have none; a polyline bends at each interior vertex where the
-	## incoming and outgoing directions differ; a curve chain bends at each
-	## joint where the incoming tangent (`to - ctl_b`) and outgoing tangent
-	## (`ctl_a - from`) differ — smooth chains with matching tangents add
-	## nothing. Directions differ when the cross-product magnitude exceeds
-	## `1e-9` relative to both segment lengths, or when they reverse
-	## outright. Linear in the total number of route pieces.
+	## Count turns at interior vertices of polylines and at joints between
+	## cubic segments. For cubics, compare the incoming tangent `to - ctl_b`
+	## with the outgoing tangent `ctl_a - from`. A turn counts when the
+	## cross-product magnitude exceeds `1e-9` times the product of both
+	## lengths or the dot product is negative. Linear in route pieces.
 	bends : List(Geom.Route) -> U64
 	bends = |routes| routes.fold(0, |total, route| total + MetricsInternals.route_bends(route))
 
-	## The drawing's shape as width over height — near 1 is roughly square,
-	## large is a wide banner, small is a tall column. Degenerate rule,
-	## chosen to stay finite: a zero-height bounds with zero width (a point
-	## or empty layout) reports 1, and a zero-height bounds with positive
-	## width (a fully flat layout) reports its width, which still grows the
-	## flatter and wider the drawing gets. Constant time.
+	## Divide width by height. A square has ratio 1. If height is zero,
+	## return the width, or 1 when both dimensions are zero. Constant time.
 	aspect_ratio : { x : F64, y : F64, width : F64, height : F64 } -> F64
 	aspect_ratio = |bounds| {
 		if bounds.height > 0 {
@@ -1599,11 +1591,10 @@ Metrics :: {}.{
 		BoxCount.pairs(positions, sizes, gap, n, [], True, F64.infinity)
 	}
 
-	## How far the drawing moved between two layouts of the same nodes —
-	## the stability measure (F7): small numbers mean a reader's mental map
-	## survives a re-layout. Distances are between index-aligned position
-	## pairs; indices present in only one list are ignored, and no pairs at
-	## all reports `{ mean: 0, max: 0 }`. Linear in the number of pairs.
+	## Return the mean and maximum straight-line distance between matching
+	## node centers. Match positions by index, so after reordering nodes,
+	## align the two lists first. Ignore unmatched trailing positions.
+	## An empty set of pairs gives `{ mean: 0, max: 0 }`. Linear in the number of pairs.
 	displacement : List({ x : F64, y : F64 }), List({ x : F64, y : F64 }) -> { mean : F64, max : F64 }
 	displacement = |before, after| {
 		n = before.len().min(after.len())
