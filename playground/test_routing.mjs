@@ -166,7 +166,7 @@ try {
       short += actual.short;
     }
     console.log('Routing v1 seeds 1–512 short approaches', short, 'junctions', junctions);
-    assert.ok(short <= 315, 'more short approaches across seeds 1–512');
+    assert.ok(short <= 282, 'more short approaches across seeds 1–512');
     assert.deepEqual(junctions, []);
     // Allow improvements without updating a screenshot or blessing new totals.
     for (const [key, limit] of Object.entries({ crossings: 46, shared: 0, bends: 6721 })) {
@@ -176,7 +176,7 @@ try {
     }
     // The same totals can spread across more drawings. Check what a reviewer sees.
     const matches = {};
-    const limits = { blocked: 0, cross: 24, shared: 0, tight: 143, risk: 154 };
+    const limits = { blocked: 0, cross: 24, shared: 0, tight: 127, risk: 141 };
     for (const [filter, limit] of Object.entries(limits)) {
       await page.selectOption('#filter', filter);
       matches[filter] = await page
@@ -269,7 +269,7 @@ try {
           );
         tips.push({ ...tip, span: markers[edge].span });
       }
-      if (seed === 22 || seed === 83)
+      if (seed === 7 || seed === 22 || seed === 83)
         assert.equal(actual.short, 0, 'seed ' + seed + ' has a short approach');
       if (seed === 83 || seed === 107) {
         await page.selectOption('#search', { label: 'Crossing search' });

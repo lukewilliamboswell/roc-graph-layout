@@ -779,13 +779,24 @@ boxes already have enough space between them. In Routing v1 seed 22,
 the first route can extend its final segment from 8 to 14 units.
 Keeping every line in order would prevent this move.
 
-Use the same [separation constraints](https://arxiv.org/pdf/2309.01671#page=8)
-on nearby spans. If every limiting pair has spans within the target
-gap on the other axis, the first projection already enforces a required
-constraint for each unmet request. Otherwise, let a line move farther
-only if each path through it enters and leaves on opposite sides.
+After separating touching corners, rebuild the line order if a row
+could have split. Apply [separation constraints](https://arxiv.org/pdf/2309.01671#page=8)
+to the turns that still need room. Allow a line to move farther only
+when each path through it enters and leaves on opposite sides.
 One leg then gains the length the other loses. Keep reversals, walls,
 ports and competing requests on the same line fixed.
+
+Each turn keeps the sum of the two gaps to its own incident ports.
+Between nearby lines keep at least `edge_gap`, and against a wall
+also keep `obstacle_gap`. This can reserve extra room at a wall when
+the requested lane spacing is larger. In each case, a smaller existing
+distance becomes the lower bound.
+
+If every adjacent gap that could shrink has two spans within the
+approach distance on the other axis, those constraints suffice.
+All other adjacent gaps can only grow. A linear scan looks for one
+such pair per shrinking gap. If the scan misses a pair in source
+order, use the full sweep.
 
 [RouteNeighbors](package/RouteNeighbors.roc) sweeps perpendicular to
 the movement. Represent each parallel segment and box side by its full
@@ -801,13 +812,22 @@ two constraints. For a target gap `g` and successive original distances
 `a` and `b`, the two lower bounds sum to at least the direct bound,
 since `min(g, a) + min(g, b) >= min(g, a + b)`.
 
+The same argument would fail if just the final link to a wall
+carried a larger bound. For example, a segment at 13 can hide a wall
+at 14 from a turn at 2. With an edge gap of 2 and a wall gap of 8,
+the turn must stop at 6. For each increasing link from a moving line,
+also limit the move by the first wall at or beyond its neighbor.
+On a path to any relevant wall, this first wall can only be closer.
+A wall outside the span can therefore make this bound conservative.
+Store the preceding and following walls once per line. Apply the
+same rule in reverse for decreasing moves.
+
 Compute each pair's limits from the same positions and take the
 tightest limit toward each goal. An omitted pair can change how spare
 space is divided, but its separation still holds. At every perpendicular
 segment, both ends keep their order relative to every parallel segment
-they could meet. This preserves crossings and contacts. Rebuild the
-row order before separating corners, then use the new geometry for
-the other axis.
+they could meet. This preserves crossings and contacts. Use the resulting
+geometry for the other axis.
 
 Coordinate sorting uses a bounded number of passes over fixed-width
 keys. [SlotSet](package/SlotSet.roc) finds the next active line in at

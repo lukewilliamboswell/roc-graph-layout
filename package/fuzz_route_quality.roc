@@ -443,7 +443,7 @@ check_span_clearance = |flags, offset| {
 		spacing: { obstacle_gap: gap / 2, edge_gap: gap / 2 },
 		ties: { x: False, y: False },
 	}
-	expected = if (start > 64 + gap or start + 2 < 0 - gap) gap else near
+	expected = if (start > 64 + gap or start + 2 < 0 - gap) gap else near.max(wall - input.spacing.obstacle_gap)
 	after = RouteApproach.space(before, input)
 	if after != [path(expected)] or after != RouteApproach.space(before, input) {
 		crash "wall proximity disagrees with approach spacing"
@@ -460,10 +460,33 @@ expect {
 	True
 }
 
+## The fixed segment at 13 hides the wall at 14 throughout its span.
+## With eight units of wall clearance the turn can reach 6. Swapping
+## the two gaps makes the fixed segment stop it at 5 instead.
+expect {
+	for flags in 0.U8..<8 {
+		sign = if (flags % 2 == 0) 1.F64 else -1.F64
+		p = |u, v| if (flags % 4 < 2) Geom.point(sign * u, v) else Geom.point(v, sign * u)
+		path = |ps| Polyline(if (flags < 4) ps else ps.rev())
+		routes = |x| [path([p(0, 0), p(x, 0), p(x, 64), p(80, 64)]), path([p(13, 20), p(13, 50)])]
+		for (obstacle_gap, edge_gap, limit) in [(8.F64, 2.F64, 6.F64), (2, 8, 5)] {
+			input = {
+				positions: [p(15, 32)],
+				nodes: [{ width: 2, height: 2 }],
+				spacing: { obstacle_gap, edge_gap },
+				ties: { x: False, y: False },
+			}
+			if RouteApproach.space(routes(2), input) != routes(limit) {
+				crash "approach missed the tighter clearance behind a nearby line"
+			}
+		}
+	}
+	True
+}
+
 # A four-bend route shares a turn coordinate with a two-bend route.
-# Compare all coordinate pairs directly, including the fixed box sides.
-# Preserving each separation up to the requested gap also protects
-# short approaches, since the port itself is fixed.
+# Compare nearby spans directly. Each terminal leg must keep its
+# combined clearance even if another span lies between its ends.
 check_approaches : U8, U8, U8, U8 -> {}
 check_approaches = |flags, offsets, spacing, wall| {
 	sign = if (flags % 2 == 0) 1.F64 else -1.F64
@@ -477,37 +500,61 @@ check_approaches = |flags, offsets, spacing, wall| {
 		Polyline([p(0, 0), p(a, 0), p(a, 20), p(width, 20)]),
 		Polyline([p(width, 10), p(b, 10), p(b, -20), p(a, -20), p(a, -40), p(0, -40)]),
 	]
-	# Cover the whole span with the wall so every pair of
-	# coordinates in this example really is constrained.
+	# Both sides of the box cover the full extent of both routes.
+	obstacle_gap = match spacing // 64 {
+		1 => gap / 4
+		2 => 3 * gap / 4
+		_ => gap / 2
+	}
+	edge_gap = gap - obstacle_gap
 	box = if (flags % 4 < 2) { width: 4.F64, height: 124.F64 } else { width: 124.F64, height: 4.F64 }
-	space = || RouteApproach.space(before, { positions: [p(side + 2, -10)], nodes: [box], spacing: { obstacle_gap: gap / 2, edge_gap: gap / 2 }, ties: { x: True, y: True } })
+	space = || RouteApproach.space(before, { positions: [p(side + 2, -10)], nodes: [box], spacing: { obstacle_gap, edge_gap }, ties: { x: True, y: True } })
 	after = space()
 	if after != space() or after.len() != before.len() or Metrics.bends(after) != Metrics.bends(before) {
 		crash "approach spacing changed on repetition or lost a bend"
 	}
+	along = |q| sign * (if (flags % 4 < 2) q.x else q.y)
+	across = |q| if (flags % 4 < 2) q.y else q.x
+	length = |ps| segments(ps).fold(0.F64, |sum, (u, v)| sum + (u.x - v.x).abs() + (u.y - v.y).abs())
+	kept = |x, y, u, v, limit| if x < y {
+		v - u >= (y - x).min(limit)
+	} else if x > y {
+		u - v >= (x - y).min(limit)
+	} else u == v
+	var $spans = []
 	for i in 0..<before.len() {
 		old = points_of(before.get(i) ?? crash "missing original route")
 		new = points_of(after.get(i) ?? crash "missing spaced route")
-		if old.len() != new.len() or old.first() != new.first() or old.last() != new.last() {
-			crash "approach spacing moved a port or changed a route's point count"
+		if old.len() != new.len() or old.first() != new.first() or old.last() != new.last() or length(old) != length(new) {
+			crash "approach spacing changed a port, point count or path length"
 		}
-	}
-	walls = [p(side, -72), p(side + 4, 52)]
-	coords = |routes| walls.concat(routes.join_map(points_of))
-	pairs = coords(before).map2(coords(after), |old, new| (old, new))
-	ordered = |x, y, u, v| if x == y {
-		u == v
-	} else if x < y {
-		v - u >= (y - x).min(gap)
-	} else True
-	for (x, u) in pairs {
-		for (y, v) in pairs {
-			if !ordered(x.x, y.x, u.x, v.x) or !ordered(x.y, y.y, u.y, v.y) {
-				crash "approach spacing changed coordinate order or narrowed a short gap"
+		for j in 0..<old.len() {
+			start = old.get(j) ?? crash "missing original point"
+			finish = old.get(j + 1) ?? start
+			moved = new.get(j) ?? crash "missing spaced point"
+			x = along(start)
+			u = along(moved)
+			if across(start) != across(moved) or !kept(x, side, u, side, obstacle_gap) or !kept(x, side + 4, u, side + 4, obstacle_gap) {
+				crash "approach changed rows or lost wall clearance"
 			}
+			if j == 0 or j + 2 == old.len() {
+				v = along(new.get(j + 1) ?? crash "missing terminal leg")
+				if !kept(x, along(finish), u, v, gap) {
+					crash "approach shortened a terminal leg"
+				}
+			}
+			# A perpendicular leg contributes a point at each end.
+			lo = across(start).min(across(finish))
+			hi = across(start).max(across(finish))
+			for other in $spans {
+				if lo.max(other.lo) - hi.min(other.hi) <= gap and !kept(x, other.x, u, other.u, edge_gap) {
+					crash "approach spacing changed order or narrowed a short edge gap"
+				}
+			}
+			$spans = $spans.append({ x, u, lo, hi })
 		}
 	}
-	if side >= width and width >= 3 * gap and a < gap and width - b < gap {
+	if side >= width and width >= 2 * gap + edge_gap and a < gap and width - b < gap {
 		first = points_of(after.first() ?? crash "missing spaced route")
 		last = points_of(after.last() ?? crash "missing spaced route")
 		if first.get(1) != Ok(p(gap, 0)) or last.get(1) != Ok(p(width - gap, 10)) {
@@ -520,6 +567,7 @@ check_approaches = |flags, offsets, spacing, wall| {
 expect {
 	for flags in 0.U64..<4 {
 		check_approaches(flags.to_u8_wrap(), 0, 32, 80)
+		check_approaches(flags.to_u8_wrap(), 0, 40, 80)
 		check_approaches(flags.to_u8_wrap(), 0, 59, 80)
 		check_approaches(flags.to_u8_wrap(), 0, 8, 1)
 	}

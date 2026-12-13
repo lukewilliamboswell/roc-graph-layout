@@ -89,7 +89,9 @@ The test reports the seed, both zero-based edge indices and the coordinates
 of each such contact. Two corners meeting at one point count once.
 
 The first 512 drawings must have no junctions between different edges.
-On [seed 22](https://lukewilliamboswell.github.io/roc-graph-layout/playground/#case/v1/22),
+On [seed 7](https://lukewilliamboswell.github.io/roc-graph-layout/playground/#case/v1/7),
+the first arrow has 13.5 units after its bend. The next box limits
+how far the bend can move. On [seed 22](https://lukewilliamboswell.github.io/roc-graph-layout/playground/#case/v1/22),
 the first arrow has 14 units of space after its last bend. A box on a
 distant row must leave this approach free.
 Use [seed 416](https://lukewilliamboswell.github.io/roc-graph-layout/playground/#case/v1/416)

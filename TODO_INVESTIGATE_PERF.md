@@ -1472,6 +1472,48 @@ the moved polylines. At 2,048, 4,096 and 8,192 pairs this requests
 and neighbor constraints. Even with all spans active, each insertion
 emits at most two pairs.
 
+### Measuring different clearances for lanes, walls and ports
+
+Use the same optimized binaries and inputs as above, rebuilding the
+driver with [different lower bounds](design.md#when-a-distant-line-blocks-an-approach).
+Against `e1a5ca2`, 795 of 4,096 drawings changed. Short approaches
+fell from 2,167 to 1,888. There were 218 improved drawings and no
+regressions on this measure. The same checks on endpoints, directions,
+lengths, contacts, crossings and unrelated nodes passed. All 2,048
+sparse drawings matched byte for byte. On the 2,326 layered orthogonal
+drawings, the sweep left 1,262 short approaches. A quadratic comparison
+using the same three gaps on the previous output left 1,263. The two
+methods differed on 34 seeds. Neither guarantees an optimum across
+all turns.
+
+On seed 7 the first arrow now gets 13.5 units after its last turn,
+up from 8. Removing the playground's second route choice still adds
+one short approach on each of seeds 534, 1180, 1302, 1494, 2373 and
+3570. The same edges cross on different segments on 83 and 1494.
+Keep path selection separate from spacing when comparing results.
+
+An unconditional sweep sorts even when each limiting pair already
+occupies adjacent lines. Checking those lines first gave byte-identical
+output on both sets of drawings. Compare 8,192 pairs on the same
+hardware and nightly as above.
+
+| Workload | Instructions (M) | Time (ms) | Allocations | Requested (MiB) | Peak (MiB) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Separate on `e1a5ca2` | 22.83 | 1.26 | 5 | 8.1 | 5.0 |
+| Separate, always sweep | 107.46 | 7.66 | 16.4k | 23.0 | 11.9 |
+| Separate, check adjacent lines | 59.74 | 4.58 | 16.4k | 15.8 | 7.4 |
+| Touching, always sweep | 126.09 | 8.67 | 16.4k | 29.0 | 14.7 |
+| Touching, check adjacent lines | 73.98 | 5.22 | 16.4k | 21.6 | 11.0 |
+| Remote, check adjacent lines | 109.15 | 7.77 | 16.4k | 23.0 | 11.9 |
+
+The separate case now moves both paths on each line by 2.5 units
+and rebuilds both polylines. Previously it left them in place.
+All 22 series stayed within the linear instruction limit over six
+sizes. At 2,048, 4,096 and 8,192 separate pairs the medians were
+13.94, 29.12 and 59.74 million instructions, requesting 4.1, 7.9
+and 15.8 MiB. Elapsed time grew faster at 0.97, 2.22 and 4.58 ms.
+The instruction bound does not guarantee linear wall time.
+
 ### Separating corners that touch
 
 Measure the [ordered chains](design.md#separating-corners-that-meet-at-a-point)

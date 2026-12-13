@@ -4250,8 +4250,9 @@ Route :: {}.{
 	## ports, parallel tracks can move together into an opening. A narrow
 	## opening can reduce the spacing. Without groups, shared ends or
 	## waypoints, the router also tries to leave one lane beyond the
-	## obstacle gap before the first and last turns. It keeps the order
-	## of coordinate lines, so a nearby bend can limit that space.
+	## obstacle gap before the first and last turns. Nearby segments
+	## keep their order. A box or a parallel lane can limit how far
+	## a turn moves even when the rest of the path is clear.
 	## Increase `bend_penalty` to favor fewer turns. A detour between
 	## ports counts the turns where it joins the port segments.
 	## Increase `shared_path_penalty` to discourage shared paths.
