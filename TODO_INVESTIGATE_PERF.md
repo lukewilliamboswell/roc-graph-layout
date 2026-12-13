@@ -1241,6 +1241,14 @@ took 27 µs against 23 µs for ignoring it. Both made four calls.
 Requested and peak memory each stayed at 375 KiB. Initializing each
 real node once also cut the star control from 156 to 27 µs.
 
+Use all nine sizes for the shuffled pair of chains in the instruction
+check, as for the other chain counts. On `34e6fa2` the six sizes up to
+8,192 nodes fit n log n once and passed the linear budget in isolation.
+Across nine sizes the fit was n^1.04 for instructions and n^1.02 for
+requested bytes. Time still fit n log n. At 65,536 nodes the layout
+took 110.63 ms and 701.44 million instructions, made 308 allocations,
+requested 147.7 MiB and peaked at 19.5 MiB.
+
 At 8,192 nodes the interleaved chain took 53.15 ms against `e044539`.
 Indexing the chain reduced this to 14.08 ms. Calls changed from 213,496
 to 213,490, requests from 40.44 to 40.04 MB and peak memory stayed at

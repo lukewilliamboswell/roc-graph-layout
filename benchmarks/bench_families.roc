@@ -1246,10 +1246,9 @@ layout_hints = |fixture, mode| Bench.workload({
 	max_growth: Linear,
 	cases: if mode == "pairs" {
 		small.concat([4000, 8000])
-	} else if mode == "aligned_tree" or mode == "opposed_tree"
-		or (mode.starts_with("shuffled_") and mode != "shuffled_chains") {
+	} else if mode == "aligned_tree" or mode == "opposed_tree" or mode.starts_with("shuffled_") {
 		[256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536]
-	} else if mode == "zigzag" or mode == "diamond" or mode == "shuffled_chains" {
+	} else if mode == "zigzag" or mode == "diamond" {
 		[256, 512, 1024, 2048, 4096, 8192]
 	} else {
 		small
