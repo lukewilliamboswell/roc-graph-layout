@@ -82,6 +82,8 @@ stress iterations, so projection has to do the work. The
 | Which projection rules cause repeated merges? | `constrained-backward` reverses the direction of every gap. `constrained-fractional` also changes the gap to 0.1. In `constrained-inward` every rule points to the same node. In `constrained-cascade` the last gap forces earlier nodes to move. |
 | Does the solver keep revisiting satisfied rules? | `constrained-cascade-head` and `constrained-cascade-tail` add a satisfied rule at either end of the scan. `constrained-cascade-dual` puts two independent chains in the same solve. |
 | Do piled boxes need a rule for every pair? | Compare `overlap-pile-fixed` with `overlap-pile-width` and `overlap-pile-height`. Compare `overlap-pile-ordered`, `-ascending`, `-unordered` and `-fractional` to vary the dimension along which boxes move. The horizontal and square cases exercise the choice of axis. |
+| Does floating-point rounding change the cost? | Compare `overlap-pile-saw` with `overlap-pile-decimal-height` and `overlap-pile-decimal-gap`. Each repeats 137 heights. Only the height step or the requested gap changes to 0.1. |
+| How many sizes can share a center? | Compare `overlap-pile-mixed`, `overlap-pile-mixed-nine` and `overlap-pile-mixed-fifteen` at the same box count. Wider boxes are shorter, so separating the pile requires both axes. |
 | Which input rules make preparation expensive? | Compare `prepare-chain-plain` with `prepare-chain-pins`, `prepare-chain-boundaries`, `prepare-chain-attachments` and `prepare-chain-nonranking`. |
 | Does preserving a previous drawing cost more? | Compare `hints-chain-none` with `hints-chain-reflow`. Compare `hints-wide-aligned` and `hints-wide-opposed` for a whole chain of required precedences. The join and fan cases share one endpoint. The skip case orders every other node. The zigzag and diamond cases interleave hints for the two halves of the layer. The diamond rules split and rejoin. The shuffled cases use the same hints for two chains and for a binary tree. |
 | Does input order affect a grouped layout? | `grouped-incoming-ports` and `grouped-reversed-ports` feed the same node in opposite orders. `grouped-parallel-ports` also repeats the source. Compare with the `grouped-control` outgoing star. |
@@ -192,6 +194,12 @@ Use `lane dependencies irregular` for flow edges that reach the opposite
 layer in a different order. The `interleaved` case reverses every other
 edge. Compare `clusters` with `islands` to split the drawing into two
 independent groups or many groups of 32.
+
+Use `lane dependencies mixed opposing` to vary port counts while
+alternating direction. Compare `mixed separate` to group the directions
+and `mixed reversed` to nest the spans. The `mixed bands`, `mixed
+asymmetric` and `mixed staggered` cases change which ends have two
+ports. Each check fails if ordering falls back to scoring every pair.
 
 The `search` workloads hold the route fixed. Compare `search staggered`
 with `search nested` to vary how many grid lines cross each box. In
