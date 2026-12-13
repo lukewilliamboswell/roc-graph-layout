@@ -583,9 +583,8 @@ LayeredRank :: {}.{
 		{ parent: $parent, component: $component, pending: $pending, first }
 	}
 
-	# Start from each endpoint of the entering edge. Walk up alternating
-	# branches until they meet. A short cycle costs just its path length,
-	# even deep in a tree.
+	# Walk up alternating branches until they meet. A short cycle
+	# costs just its path length, even deep in a tree.
 	ancestor : List(Link), U64, U64, List(U64), U64 -> { meet : U64, resume : U64, seen : List(U64) }
 	ancestor = |parent, left, right, seen, stamp| {
 		var $seen = seen
@@ -1530,7 +1529,20 @@ LayeredRank :: {}.{
 					$steps = cap
 				} else {
 					hit = edges.get(enter) ?? crash "entering edge"
-					path = LayeredRank.ancestor($parent, hit.from, hit.to, $seen, stamp + 2)
+					# Climbing from the detached end of the new edge must
+					# pass through the old edge before the two paths can
+					# meet. Start that climb on the retained side of the cut.
+					from_start = if detached_head {
+						leaving.from
+					} else {
+						hit.from
+					}
+					to_start = if detached_head {
+						hit.to
+					} else {
+						leaving.to
+					}
+					path = LayeredRank.ancestor($parent, from_start, to_start, $seen, stamp + 2)
 					$seen = path.seen
 					var $ancestor = path.meet
 					var $resume = path.resume
@@ -1573,6 +1585,16 @@ LayeredRank :: {}.{
 							cut: 0 - delta,
 						}
 						while $v != meet {
+							# The skipped climb can enter a folded run from a
+							# side branch. Split it before reading its cut. The
+							# part already reversed lies below that junction.
+							if compact and ($parent.get($v) ?? crash "detached link").up > count {
+								split = LayeredRank.expand($parent, $parts, $pending, first, $trail, $v, $seen)
+								$parent = split.parent
+								$pending = split.pending
+								$trail = split.trail
+								$seen = split.seen
+							}
 							link = $parent.get($v) ?? crash "path to ancestor"
 							var $next = link.up
 							var $edge = link.edge
@@ -1587,7 +1609,8 @@ LayeredRank :: {}.{
 								aligned = if opposite {
 									0 - following.cut
 								} else following.cut
-								if aligned == link.cut and following.edge != out {
+								# A hidden midpoint does not yet have its own cut.
+								if following.up <= count and aligned == link.cut and following.edge != out {
 									$parts = $parts.set($next, { high: following.up, edge: following.edge.to_u32_wrap(), other: following.other }) ?? []
 									$parent = $parent.set($next, { ..link, up: count + 1 + $v, outgoing: opposite }) ?? []
 									first_edge = LayeredRank.negative_edge(link.edge, link.other, link.cut)
@@ -2300,16 +2323,19 @@ expect {
 	right = ids.keep_if(|i| i % 9 != 8).map(|i| { from: i, to: i + 1 })
 	down = ids.take_first(72).map(|i| { from: i, to: i + 9 })
 	grid = right.concat(down)
-	[grid, grid.rev()].all(
-		|edges| {
-			spans = edges.map_with_index(|_, i| if (i % 7 == 0) 2.U64 else 1)
+	# The last pattern reaches a folded midpoint on the detached
+	# path during exchange 12. Its stored cut matches the preceding
+	# link by coincidence and cannot be used to fold another pair.
+	[(grid, 7.U64, 0.U64), (grid.rev(), 7, 0), (grid, 10, 5)].all(
+		|(edges, period, offset)| {
+			spans = edges.map_with_index(|_, i| if (i % period == offset) 2.U64 else 1)
 			init = LayeredRank.initial_ranks(81, edges, spans)
 			forest = LayeredRank.tight_forest(81, edges, spans, init.map(|r| r.to_i64_wrap()))
 			dual = LayeredRank.dual_tree(81, edges, spans, forest.ranks, forest.tree)
 			weights = edges.map_with_index(|_, i| ((i % 5) + 1).to_f64() / 10)
 			dual.edges.len() == edges.len() and [[], weights].all(
 				|costs| {
-					[3.U64, 19, 908].all(
+					[3.U64, 12, 19, 908].all(
 						|cap| {
 							solve = |budget| LayeredRank.incremental(81, edges, costs, spans, forest.ranks, forest.tree, cap, budget)
 							solve(4 * edges.len()) == solve(0)
