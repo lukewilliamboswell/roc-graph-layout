@@ -193,7 +193,10 @@ fresh corpus. Keep the report and any reproducer from
 `.roc-star/routing/42-10000/` before repeating that run.
 
 The targets check detours, ports, lanes, obstacle indexing, search and
-route geometry. A valid path can still be hard to read. For examples
+route geometry. The [search oracle](../package/fuzz_route_search.roc)
+compares A* with a separate Dijkstra search on small grids. It checks
+the cost of joining both port segments as well as the path between
+them. A valid path can still be hard to read. For examples
 of checks on bends, approach lengths and crossings, see the
 [routing quality tests](../TODO_INVESTIGATE_PERF.md#routing-quality-and-cost).
 

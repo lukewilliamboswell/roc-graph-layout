@@ -2312,11 +2312,46 @@ RouteInternals :: {}.{
 		} else path
 	}
 
+	# Account for the last nonzero segment between a port and the
+	# search window. A sideways fan can turn after leaving the node.
+	leg_axis : Geom.Point, Geom.Point -> [Free, Horizontal, Vertical]
+	leg_axis = |a, b| if a.x != b.x {
+		Horizontal
+	} else if a.y != b.y {
+		Vertical
+	} else Free
+
+	Search : { start : Geom.Point, finish : Geom.Point, ends : RouteGrid.Ends, scope : [Local, Widen] }
+
+	# The grid ignores a box containing an endpoint. For a node,
+	# distinguish its actual extent from its requested margin.
+	# Clip only faces between the endpoint and the node. Both
+	# endpoints can lie in different margins of the same box.
+	search_box : Context, { id : U64, start : Geom.Point, finish : Geom.Point } -> Bounds
+	search_box = |ctx, { id, start, finish }| {
+		box = ctx.obstacles.boxes.get(id) ?? crash "missing search obstacle"
+		inside = |p| box.min_x < p.x and p.x < box.max_x and box.min_y < p.y and p.y < box.max_y
+		if id >= ctx.node_boxes.len() or !(inside(start) or inside(finish)) {
+			return box
+		}
+		center = ctx.input.positions.get(id) ?? crash "missing node position"
+		size = ctx.input.graph.nodes.get(id) ?? crash "missing node size"
+		clip = |b, p| if inside(p) {
+			{
+				min_x: if (p.x <= center.x - size.width / 2) b.min_x.max(p.x) else b.min_x,
+				max_x: if (p.x >= center.x + size.width / 2) b.max_x.min(p.x) else b.max_x,
+				min_y: if (p.y <= center.y - size.height / 2) b.min_y.max(p.y) else b.min_y,
+				max_y: if (p.y >= center.y + size.height / 2) b.max_y.min(p.y) else b.max_y,
+			}
+		} else b
+		clip(clip(box, start), finish)
+	}
+
 	## Find a clear orthogonal path near the two ends, or return an empty
 	## list, together with the area inspected. Try a wider window and
 	## then the whole drawing. Each attempt has its own expansion limit.
-	search_path : Context, View, Geom.Point, Geom.Point, Prior, [Local, Widen] -> { points : List(Geom.Point), window : Bounds }
-	search_path = |ctx, view, start, finish, prior, scope| {
+	search_path : Context, View, Prior, Search -> { points : List(Geom.Point), window : Bounds }
+	search_path = |ctx, view, prior, { start, finish, ends, scope }| {
 		skip = RouteInternals.skips(ctx, view)
 		span = (finish.x - start.x).abs().max((finish.y - start.y).abs())
 		# A long leg can cross a narrow corridor. Cap only the extra
@@ -2344,12 +2379,12 @@ RouteInternals :: {}.{
 			)
 			nothing = { min_x: 0, min_y: 0, max_x: 0, max_y: 0 }
 			detour = RouteInternals.indexed_detour(ctx.obstacles, skip, start, finish, ctx.settings.bend_penalty, prior, window, budget)
-			if !detour.is_empty() {
+			if !detour.is_empty() and RouteInternals.view_visible(ctx, view, detour) {
 				return { points: detour, window }
 			}
-			boxes = RouteInternals.window_boxes(ctx, window).keep_if(|id| !skip(id)).map(|id| ctx.obstacles.boxes.get(id) ?? nothing)
+			boxes = RouteInternals.window_boxes(ctx, window).keep_if(|id| !skip(id)).map(|id| RouteInternals.search_box(ctx, { id, start, finish }))
 			shared = RouteIndex.segments_meeting(prior.segments, window, prior.excluded).map(|id| prior.segments.touch.get(id) ?? nothing)
-			{ points: RouteGrid.shortest_touching(start, finish, boxes, ctx.settings.bend_penalty, ctx.settings.shared_path_penalty, shared, window, budget), window }
+			{ points: RouteGrid.between({ start, finish, boxes, bend_penalty: ctx.settings.bend_penalty, shared_penalty: ctx.settings.shared_path_penalty, shared, limits: window, budget, ends }), window }
 		}
 		near = attempt(reach, 4000)
 		if !near.points.is_empty() or scope == Local {
@@ -2497,7 +2532,7 @@ RouteInternals :: {}.{
 		} else if vh_clear {
 			Elbow(vh)
 		} else {
-			searched = RouteInternals.search_path(ctx, view, start, finish, prior, Widen)
+			searched = RouteInternals.search_path(ctx, view, prior, { start, finish, ends: RouteGrid.free, scope: Widen })
 			if searched.points.is_empty() {
 				# Keep the direct elbow when the search finds no clear path.
 				return Detour({ ..searched, points: [start, hv, finish] })
@@ -2694,7 +2729,8 @@ RouteInternals :: {}.{
 				loop(below)
 			} else {
 				# Find a way round the node and its neighbours.
-				searched = RouteInternals.search_path(ctx, body, ap, bp, prior, Widen).points
+				ends = { entry: RouteInternals.leg_axis(a.point, ap), exit: RouteInternals.leg_axis(bp, b.point) }
+				searched = RouteInternals.search_path(ctx, body, prior, { start: ap, finish: bp, ends, scope: Widen }).points
 				if searched.is_empty() {
 					loop(above)
 				} else {
@@ -2812,7 +2848,11 @@ RouteInternals :: {}.{
 						Refine(old) if RouteInternals.view_visible(ctx, { ..body, endpoints: False }, RouteInternals.route_points(old)) => Local
 						_ => Widen
 					}
-					attempt = RouteInternals.search_path(ctx, body, af, bf, prior, scope)
+					ends = {
+						entry: RouteInternals.leg_axis(if (ap == af) a.point else ap, af),
+						exit: RouteInternals.leg_axis(bf, if (bp == bf) b.point else bp),
+					}
+					attempt = RouteInternals.search_path(ctx, body, prior, { start: af, finish: bf, ends, scope })
 					blocked = attempt.points.is_empty() or (ctx.input.groups.is_empty() and !RouteInternals.view_visible(ctx, body, attempt.points))
 					route = if attempt.points.is_empty() {
 						match previous {
@@ -4078,8 +4118,10 @@ Route :: {}.{
 	## `obstacle_gap` sets the desired clearance around every node and group
 	## box. Between facing sides the router tries a turn halfway across
 	## the gap so both ends have room. Obstacles and shared lanes can
-	## move that turn closer to one end. If a search cannot clear the
-	## boxes, drawings without groups, shared ends or waypoints get
+	## move that turn closer to one end. If the path starts or ends in
+	## a neighboring node’s margin, the search reduces that margin to
+	## keep the node clear. If a search cannot clear the boxes,
+	## drawings without groups, shared ends or waypoints get
 	## one more routing attempt at half the requested clearance.
 	##
 	## `edge_gap` sets the desired spacing for parallel lanes, flexible
@@ -4089,8 +4131,9 @@ Route :: {}.{
 	## waypoints, the router also tries to leave one lane beyond the
 	## obstacle gap before the first and last turns. It keeps the order
 	## of coordinate lines, so a nearby bend can limit that space.
-	## Increase `bend_penalty` to favor
-	## fewer turns or `shared_path_penalty` to discourage shared paths.
+	## Increase `bend_penalty` to favor fewer turns. A detour between
+	## ports counts the turns where it joins the port segments.
+	## Increase `shared_path_penalty` to discourage shared paths.
 	## Zero disables the corresponding penalty.
 	##
 	## `max_sweeps` limits passes that improve routes across the graph.
@@ -5027,7 +5070,7 @@ expect {
 	other = track(12)
 	chosen = track(-12)
 	via = |segments, excluded, skip| RouteInternals.indexed_detour(index, skip, start, finish, 16, { segments, excluded }, window, 4000)
-	full = RouteGrid.search(start, finish, boxes, 16, 4, other.touch, window, 4000, False)
+	full = RouteGrid.search({ start, finish, boxes, bend_penalty: 16, shared_penalty: 4, shared: other.touch, limits: window, budget: 4000, ends: RouteGrid.free }, Full)
 	index.entries.len() > boxes.len()
 		and full == [start, p(0, -12), p(120, -12), finish]
 		and via(other, 1, |_| False) == full
@@ -5393,6 +5436,81 @@ expect {
 	match Route.layout(input, { ..Route.default_settings, max_sweeps: 0 }) {
 		Ok(value) => match value.layout.routes {
 			[Polyline([start, a, b, end])] => start.x == 115 and end.x == 80 and a.x == b.x and b.x > 80 and b.x < 94
+			_ => False
+		}
+		Err(_) => False
+	}
+}
+
+## The three blockers exclude both elbows and the centered track.
+## Between escape points either two-bend detour has length 150.
+## Only the vertical departure and arrival also join both ports
+## without adding a bend. Check both orientations of the drawing.
+expect {
+	[False, True].all(
+		|transpose| {
+			p = |x, y| if transpose {
+				Geom.point(y, x)
+			} else Geom.point(x, y)
+			box = |w, h| if transpose {
+				{ width: h, height: w }
+			} else { width: w, height: h }
+			input = {
+				..Route.default_input,
+				graph: { nodes: [box(10, 10), box(10, 10), box(3, 8), box(3, 8), box(3, 8)], edges: [{ from: 0, to: 1 }] },
+				positions: [p(0, -6), p(100, 56), p(67.5, 0), p(32.5, 50), p(7.5, 25)],
+				attachments: [
+					{
+						edge: 0,
+						endpoint: From,
+						attachment: On(
+							if transpose {
+								Right
+							} else Bottom,
+						),
+					},
+					{
+						edge: 0,
+						endpoint: To,
+						attachment: On(
+							if transpose {
+								Left
+							} else Top,
+						),
+					},
+				],
+			}
+			match Route.layout(input, { ..Route.default_settings, obstacle_gap: 1 }) {
+				Ok(result) => match result.layout.routes {
+					[Polyline([start, first, last, finish])] => {
+						y = if transpose {
+							first.x
+						} else first.y
+						start == p(0, -1) and finish == p(100, 51) and first == p(0, y) and last == p(100, y) and y >= 5 and y <= 45 and (y <= 20 or y >= 30)
+					}
+					_ => False
+				}
+				Err(_) => False
+			}
+		},
+	)
+}
+
+## An escape point inside a neighboring margin can still avoid
+## the actual node. Keep the obstacle when the requested gap cannot fit.
+expect {
+	p = Geom.point
+	input = {
+		..Route.default_input,
+		graph: { nodes: [{ width: 54, height: 24 }, { width: 36, height: 34 }, { width: 64, height: 28 }], edges: [{ from: 0, to: 1 }] },
+		positions: [p(534, 284), p(596, 389), p(613, 286)],
+		attachments: [{ edge: 0, endpoint: From, attachment: On(Right) }, { edge: 0, endpoint: To, attachment: On(Top) }],
+		groups: [{ rect: { x: 400, y: 200, width: 300, height: 300 }, parent: Root }],
+		memberships: [0.U64, 1, 2].map(|node| { node, group: 0 }),
+	}
+	match Route.layout(input, { ..Route.default_settings, obstacle_gap: 12 }) {
+		Ok(result) => match result.layout.routes {
+			[Polyline(path)] => path.first() == Ok(p(561, 284)) and path.last() == Ok(p(596, 372)) and RouteGrid.path_visible(path, [{ min_x: 581, max_x: 645, min_y: 272, max_y: 300 }])
 			_ => False
 		}
 		Err(_) => False

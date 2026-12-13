@@ -16,6 +16,22 @@ RouteGrid :: {}.{
 	Point : { x : F64, y : F64 }
 	Bounds : { min_x : F64, min_y : F64, max_x : F64, max_y : F64 }
 
+	## Axes of the legs immediately before and after this search. A free
+	## end has no adjacent leg, so either direction costs the same there.
+	Ends : { entry : [Free, Horizontal, Vertical], exit : [Free, Horizontal, Vertical] }
+
+	Query : {
+		start : Point,
+		finish : Point,
+		boxes : List(Bounds),
+		bend_penalty : F64,
+		shared_penalty : F64,
+		shared : List(Bounds),
+		limits : Bounds,
+		budget : U64,
+		ends : Ends,
+	}
+
 	## The positions `0..<n`.
 	indices : U64 -> List(U64)
 	indices = |n| List.repeat(0, n).map_with_index(|_, i| i)
@@ -277,31 +293,28 @@ RouteGrid :: {}.{
 		$queue.set($at, last) ?? []
 	}
 
-	## The cheapest path from `start` to `finish`, or an empty list when the
-	## finish cannot be reached. A path starts at `start`; its later points are
-	## grid points, and it ends on `finish` when that point is clear.
-	shortest : Point, Point, List(Bounds), F64, F64, List(List(Point)) -> List(Point)
-	shortest = |start, finish, boxes, bend_penalty, shared_penalty, prior| {
-		everywhere = { min_x: 0 - F64.highest, min_y: 0 - F64.highest, max_x: F64.highest, max_y: F64.highest }
-		RouteGrid.shortest_touching(start, finish, boxes, bend_penalty, shared_penalty, RouteGrid.segment_boxes(prior), everywhere, U64.highest)
-	}
+	everywhere : Bounds
+	everywhere = { min_x: 0 - F64.highest, min_y: 0 - F64.highest, max_x: F64.highest, max_y: F64.highest }
 
-	## `shortest`, given the touching box of every earlier segment directly
-	## (in any order) instead of the earlier routes, searching only grid points
-	## within `limits` and expanding at most `budget` points before giving up.
-	## Obstacles that contain `start` or `finish` cannot be avoided and are
-	## ignored. The search is A* towards `finish`, so it expands the points
-	## that can still lie on a cheapest path instead of every cheaper point.
-	shortest_touching : Point, Point, List(Bounds), F64, F64, List(Bounds), Bounds, U64 -> List(Point)
-	shortest_touching = |start, finish, all_boxes, bend_penalty, shared_penalty, shared, limits, budget| {
-		RouteGrid.search(start, finish, all_boxes, bend_penalty, shared_penalty, shared, limits, budget, True)
-	}
+	free : Ends
+	free = { entry: Free, exit: Free }
+
+	## Find a least-cost grid path including both endpoints. Count bends
+	## at the joins to any fixed legs. Ignore boxes containing an endpoint.
+	## Return an empty list if the goal is unreachable within the window
+	## or the expansion budget runs out.
+	between : Query -> List(Point)
+	between = |query| RouteGrid.search(query, Pruned)
 
 	# A straight leg crossing a centered wall needs at least two bends
 	# and twice the half-height in extra distance. When the nearest rows
 	# are both clear and unshared, going directly via either row attains
 	# that bound. The grid encounters the lower coordinate first. An
 	# equally cheap subdivision cannot replace a direct predecessor.
+	# With fixed ends the same detour remains optimal. In the horizontal
+	# case every path must move vertically, horizontally past the wall,
+	# then vertically back. Each horizontal end adds at least one bend
+	# to those two. This detour attains that bound for every pair of ends.
 	aligned_detour : Point, Point, List(Bounds), F64, List(Bounds), Bounds, U64 -> List(Point)
 	aligned_detour = |start, finish, boxes, bend, shared, window, budget| {
 		RouteGrid.detour_in(start, finish, boxes.len(), |i| boxes.get(i) ?? crash "missing obstacle", |_, _| True, bend, shared, window, budget)
@@ -394,11 +407,14 @@ RouteGrid :: {}.{
 		}
 	}
 
-	search : Point, Point, List(Bounds), F64, F64, List(Bounds), Bounds, U64, Bool -> List(Point)
-	search = |start, finish, all_boxes, bend_penalty, shared_penalty, shared, limits, budget, bounded| {
+	# Both modes respect the same window and expansion budget.
+	# Full omits the shortcut and the provisional cost ceiling.
+	search : Query, [Pruned, Full] -> List(Point)
+	search = |query, mode| {
+		{ start, finish, boxes: all_boxes, bend_penalty, shared_penalty, shared, limits, budget, ends } = query
 		inside = |point, box| point.x > box.min_x and point.x < box.max_x and point.y > box.min_y and point.y < box.max_y
 		boxes = all_boxes.keep_if(|box| !inside(start, box) and !inside(finish, box))
-		if bounded {
+		if mode == Pruned {
 			shortcut = RouteGrid.aligned_detour(start, finish, boxes, bend_penalty, shared, limits, budget)
 			if !shortcut.is_empty() {
 				return shortcut
@@ -450,7 +466,7 @@ RouteGrid :: {}.{
 			# the direct route. Beyond the target in any direction, both
 			# candidate cost and remaining distance are nondecreasing.
 			# The allowance affects only when to retry, never the result.
-			ceiling = if bounded and state_count > 4096 {
+			ceiling = if mode == Pruned and state_count > 4096 {
 				remaining(origin) + 256
 			} else {
 				F64.infinity
@@ -472,7 +488,21 @@ RouteGrid :: {}.{
 			# The queue orders by cost so far plus the remaining Manhattan
 			# distance, which never overestimates.
 			initial = { estimate: remaining(origin), cost: 0.F64, state: origin * 2, slot: 0.U64 }
-			var $heap = [initial, { ..initial, state: origin * 2 + 1, slot: 1 }]
+			# Start as if we just arrived on the preceding leg. A free
+			# start keeps the existing expansion order and budget.
+			vertical = { ..initial, state: origin * 2 + 1, slot: 1 }
+			var $heap = match ends.entry {
+				Horizontal => [initial]
+				Vertical => [vertical]
+				Free => [initial, vertical]
+			}
+			# The first goal popped must already include its final turn.
+			# Only the arrival perpendicular to the following leg pays it.
+			turn_at_exit = match ends.exit {
+				Horizontal => finish_key * 2 + 1
+				Vertical => finish_key * 2
+				Free => unset
+			}
 			# Moves found from the current point; the list is reused, and only its
 			# first `$move_count` entries belong to the current point.
 			var $moves = List.with_capacity(64)
@@ -486,7 +516,7 @@ RouteGrid :: {}.{
 				# it, the same states win the same ties as in a full search.
 				# If we need any omitted move, restart once without pruning.
 				if $omitted and $expanded < budget and ($heap.first() ?? { ..initial, estimate: F64.infinity }).estimate > ceiling {
-					return RouteGrid.search(start, finish, all_boxes, bend_penalty, shared_penalty, shared, limits, budget, False)
+					return RouteGrid.search(query, Full)
 				}
 				if $heap.is_empty() {
 					$searching = False
@@ -514,11 +544,11 @@ RouteGrid :: {}.{
 						py = ys.get(yi) ?? 0
 						rx = x_rank.get(xi) ?? 0
 						ry = y_rank.get(yi) ?? 0
-						at_start = key == origin
+						free_start = key == origin and ends.entry == Free
 						nothing = { min_x: 0, min_y: 0, max_x: 0, max_y: 0 }
 						$move_count = 0
 						# Moves along the row: everything visible left and right.
-						row_turn = if at_start or arrival_axis == 0 {
+						row_turn = if free_start or arrival_axis == 0 {
 							0
 						} else {
 							bend_penalty
@@ -591,7 +621,7 @@ RouteGrid :: {}.{
 							$b = $b - 1
 						}
 						# Moves along the column: everything visible up and down.
-						column_turn = if at_start or arrival_axis == 1 {
+						column_turn = if free_start or arrival_axis == 1 {
 							0
 						} else {
 							bend_penalty
@@ -666,6 +696,9 @@ RouteGrid :: {}.{
 						# Every move reaches a distinct state, so their order does not matter.
 						for move_index in 0..<$move_count {
 							move = $moves.get(move_index) ?? { state: 0, candidate: F64.infinity }
+							cost_to_move = if move.state == turn_at_exit {
+								move.candidate + bend_penalty
+							} else move.candidate
 							found_at = RouteGrid.table_find($table, move.state)
 							known = ($table.get(found_at) ?? empty) == move.state
 							slot = if known {
@@ -674,19 +707,19 @@ RouteGrid :: {}.{
 								$slot_state.len()
 							}
 							improves = if known {
-								!($visited.get(slot) ?? True) and move.candidate < ($cost.get(slot) ?? F64.infinity)
+								!($visited.get(slot) ?? True) and cost_to_move < ($cost.get(slot) ?? F64.infinity)
 							} else {
-								move.candidate < F64.infinity
+								cost_to_move < F64.infinity
 							}
 							if improves {
 								if known {
-									$cost = $cost.set(slot, move.candidate) ?? []
+									$cost = $cost.set(slot, cost_to_move) ?? []
 									$previous = $previous.set(slot, popped) ?? []
 								} else {
 									$table = $table.set(found_at, move.state) ?? []
 									$table_slot = $table_slot.set(found_at, slot) ?? []
 									$slot_state = $slot_state.append(move.state)
-									$cost = $cost.append(move.candidate)
+									$cost = $cost.append(cost_to_move)
 									$previous = $previous.append(popped)
 									$visited = $visited.append(False)
 									if $slot_state.len() * 2 > $table.len() {
@@ -704,7 +737,7 @@ RouteGrid :: {}.{
 										$table_slot = $grown_slot
 									}
 								}
-								$heap = RouteGrid.push($heap, { estimate: move.candidate + remaining(move.state // 2), cost: move.candidate, state: move.state, slot })
+								$heap = RouteGrid.push($heap, { estimate: cost_to_move + remaining(move.state // 2), cost: cost_to_move, state: move.state, slot })
 							}
 						}
 						$visited = $visited.set(popped_slot, True) ?? []
@@ -813,7 +846,7 @@ expect {
 					b = point(y, 0)
 					via = RouteGrid.aligned_detour(a, b, boxes, 16, [], limits, 4000)
 					via == [a, point(x, -12), point(y, -12), b]
-						and via == RouteGrid.search(a, b, boxes, 16, 4, [], limits, 4000, False)
+						and via == RouteGrid.search({ start: a, finish: b, boxes, bend_penalty: 16, shared_penalty: 4, shared: [], limits, budget: 4000, ends: RouteGrid.free }, Full)
 						and RouteGrid.aligned_detour(a, b, boxes, 16, [], limits, 8).is_empty()
 						and RouteGrid.aligned_detour(a, b, boxes, 16, [box(10, 30, -13, -11)], limits, 4000).is_empty()
 						and RouteGrid.aligned_detour(a, b, boxes.append(box(0.1, 1, 128, 144)), 16, [], limits, 4000).is_empty()
@@ -837,13 +870,27 @@ expect {
 			{ min_x: at, min_y: at, max_x: at + 1, max_y: at + 1 }
 		},
 	)
-	[20.F64, 500].all(
+	# The first pass also has to retry when even a single turn exceeds
+	# the ceiling. Losing the end axes on retry would choose the other elbow.
+	high_bend = RouteGrid.between({
+		start,
+		finish: { x: 100, y: 50 },
+		boxes: extras,
+		bend_penalty: 300,
+		shared_penalty: 0,
+		shared: [],
+		limits,
+		budget: 1000,
+		ends: { entry: Horizontal, exit: Vertical },
+	})
+	high_bend == [start, finish, { x: 100, y: 50 }] and [20.F64, 500].all(
 		|height| {
 			boxes = extras.append({ min_x: 40, max_x: 60, min_y: 0 - height, max_y: height })
 			[1.U64, 3, 8, 32, 1000].all(
 				|budget| {
-					path = RouteGrid.shortest_touching(start, finish, boxes, 16, 4, [], limits, budget)
-					path == RouteGrid.search(start, finish, boxes, 16, 4, [], limits, budget, False) and (budget != 1000 or !path.is_empty())
+					query = { start, finish, boxes, bend_penalty: 16, shared_penalty: 4, shared: [], limits, budget, ends: RouteGrid.free }
+					path = RouteGrid.between(query)
+					path == RouteGrid.search(query, Full) and (budget != 1000 or !path.is_empty())
 				},
 			)
 		},

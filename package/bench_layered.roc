@@ -883,7 +883,7 @@ grid_search = |kind| Bench.workload({
 			},
 		}
 	},
-	run: |s| RouteGrid.shortest_touching({ x: -32, y: 0 }, { x: -16, y: 0 }, s.boxes, 10, 2, s.tracks, { min_x: -64, max_x: 10000, min_y: -64, max_y: 10000 }, s.budget).len(),
+	run: |s| RouteGrid.between({ start: { x: -32, y: 0 }, finish: { x: -16, y: 0 }, boxes: s.boxes, bend_penalty: 10, shared_penalty: 2, shared: s.tracks, limits: { min_x: -64, max_x: 10000, min_y: -64, max_y: 10000 }, budget: s.budget, ends: RouteGrid.free }).len(),
 })
 
 # One outlier collapses the descending coordinates into one bucket.

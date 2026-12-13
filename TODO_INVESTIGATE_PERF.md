@@ -762,12 +762,26 @@ the three shapes and both span patterns now pass.
 | Corner shortcut | 4,237 → 180 | 343.29 → 9.17 | 42 → 22 | 69.09 → 22.19 | 30.10 → 10.10 |
 | Diagonal in each cell | 4,442 → 199 | 356.89 → 10.43 | 38 → 22 | 78.13 → 22.19 | 45.14 → 10.10 |
 
-Measure preparation separately. At the same size the corner case fell
-from 396 to 58 ms. Diagonals fell from 2,319 to 1,107 ms, with 432,636
-allocation calls, 139.47 MB requested and 70.33 MB peak. Setting
-`max_sweeps` to zero took 23 ms, 38 calls, 84.76 MB requested and
-39.52 MB peak. The remaining expense is in layer ordering. The
-first-span diagonal control also fell from 987 to 20 ms without sweeps.
+Measure preparation separately. With every seventh minimum doubled,
+the corner case fell from 396 to 43 ms. On diagonals, after the ranking
+change alone, setting `max_sweeps` to zero took 23 ms instead of 1,107.
+That control isolates the work of ordering layers.
+
+| Preparation at width 353 with diagonals | Time (ms) | Calls | Requested (MB) | Peak (MB) |
+| --- | ---: | ---: | ---: | ---: |
+| Before either change | 2,319 | 864,403 | 216.64 | 74.56 |
+| Boundary paths | 1,107 | 432,636 | 139.47 | 70.33 |
+| Boundary paths without sweeps | 23 | 38 | 84.76 | 39.52 |
+| Boundary paths and compact neighbor positions | 112 | 2,050 | 125.69 | 70.33 |
+
+A linear scan can skip adjacent swaps when the median sweeps have
+already removed all crossings. With just the first span doubled, the
+scan alone reduced preparation from 987 to 675 ms and calls from
+413,618 to 206,835. It saved no calls with mixed spans. Storing
+nearby positions in a single word reduced the first-span case further
+to 50 ms and 753 calls. At widths 87, 129, 178, 248 and 353 the
+mixed case took 5.9, 13.3, 24.5, 51.7 and 112.5 ms. The plain grid
+control took 40 ms at width 353, down from 55 ms after ranking alone.
 
 For partial refinement, check the exchange order against recomputing
 the cuts in full. Even a run of exchanges that leaves every rank
@@ -781,11 +795,6 @@ instructions at `e8fb518` to 37.52 million and 3.36 to 1.85 ms.
 Calls fell from about 65,300 to 16 and requests from 4.7 to 3.3 MiB.
 Peak memory stayed at 2.5 MiB. The single-neighbor control rose from
 25.68 to 26.61 million instructions.
-
-At width 353, mixed-span preparation fell from about 371,000 calls
-to 2,839 and from 138.0 to 129.6 MiB requested. Peak memory stayed at
-40.3 MiB. Time stayed near 470 ms. Skipping all ordering sweeps still
-took 413 ms and 5.62 billion of the 5.98 billion instructions.
 
 The grid ranking control isolates a graph whose edges already meet their
 minimum spans. Returning those ranks avoids unnecessary exchanges. For
@@ -858,8 +867,10 @@ The two-target control requires the general counter. Both defer
 counting edges from the current source until all its queries finish,
 so edges leaving the same node never count as crossings.
 
-A sweep stores distinct neighbor positions below 64 in one word.
-Repeated positions use a list so parallel edges keep their weight.
+A sweep stores distinct neighbor positions in a 64-bit mask relative
+to the smallest position. A duplicate or a wider span needs a list
+so parallel edges keep their weight. Only use the mask when summing
+the prefix in any order is exact in `F64`.
 Against `4ffb324`, 2,000-node dense ordering fell from 312 to 233 million
 instructions and from 16.36 to 13.51 ms. Calls fell from 31,983 to 31
 and requested memory from 8.21 to 6.02 MiB. Peak live memory stayed
@@ -1155,6 +1166,16 @@ drawing. Approaches of 12 units or less fell from 3,324 to 2,367.
 The count fell in 688 drawings and rose in none. Total length rose
 from 4,899,384 to 4,900,158 units. None of the 4,096 drawings had a
 route through an unrelated node.
+
+Charging for bends at the joins to fixed port segments reduced
+crossings from 459 to 437, bends from 54,853 to 54,847 and short
+approaches from 2,367 to 2,336 on those same 4,096 drawings. Seed
+1201 gained a crossing. Shared tracks rose from 31 to 32, with
+increases on 1654, 2859 and 3534. The first run sent routes through
+nodes on 1572 and 1611. Their starts lay inside the clearance margins
+of other nodes. Clipping the margins before search restored zero
+routes through unrelated nodes. The change optimizes one path in
+its search window. Lane separation can still change the final drawing.
 
 Two controls show why the choice of path still matters. Removing
 the playground's second routing attempt on open layered drawings

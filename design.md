@@ -140,8 +140,10 @@ and routes edges. These phases optimize different parts of the drawing.
    compared directly. A centered edge label can widen a point into a
    reserved box.
 4. Sweep through layers in alternating directions. Median ordering uses
-   adjacent swaps to remove crossings. Average ordering keeps ties in
-   their current order and skips the swaps.
+   adjacent swaps to remove crossings. Skip swaps when every target
+   is at or beyond the furthest target of earlier sources in the same
+   gap. Edges sharing a source or target create no strict inversions.
+   Average ordering keeps ties in their current order and skips swaps.
 5. Balance alignments across the flow while respecting box sizes and gaps.
    Keep `layer_points` in source-to-target order. Straight connections
    pass through these points. The orthogonal router treats them as guides.
@@ -351,6 +353,23 @@ the boxes and ports, so another edge cannot change its selection.
 Keep checking edges with soft guides because a later sweep can recover a
 guide. Check general lane separation separately. It can still move a
 segment after refinement.
+
+### Counting bends at the ports
+
+For a detour, the search state is a point and an arrival axis.
+If a port segment precedes the detour, start on its axis. Charge
+the turn into the following segment **before** adding a goal state
+to the queue. Otherwise the first goal removed from the queue can
+cost more than another arrival after joining the ports. Manhattan
+distance remains a lower bound because turn and contact costs are
+nonnegative. The [reference Dijkstra search](package/fuzz_route_search.roc)
+charges these costs on separate source and sink edges. It checks all
+nine combinations of free, horizontal and vertical ends.
+
+An endpoint can lie inside the margin of another node. Clip the
+facing sides of that margin to the endpoint while retaining the node
+box. This keeps the box in the visibility search. An endpoint inside
+the actual node still prevents a clear path.
 
 ### Room for the first and last turns
 

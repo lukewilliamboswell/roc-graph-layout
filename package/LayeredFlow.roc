@@ -342,7 +342,7 @@ LayeredFlow :: {}.{
 		start = point(a)
 		finish = point(b)
 		boxes = nodes.map(|r| { min_x: Geom.saturate(r.x), min_y: Geom.saturate(r.y), max_x: Geom.saturate(r.x + r.width), max_y: Geom.saturate(r.y + r.height) })
-		path = RouteGrid.shortest(start, finish, boxes, 0, 0, [])
+		path = RouteGrid.between({ start, finish, boxes, bend_penalty: 0, shared_penalty: 0, shared: [], limits: RouteGrid.everywhere, budget: U64.highest, ends: RouteGrid.free })
 		if path.is_empty() {
 			# Overlapping or numerically saturated geometry can prevent a clear
 			# route. Retain a finite orthogonal connection in those cases.
