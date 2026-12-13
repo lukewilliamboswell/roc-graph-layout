@@ -61,12 +61,12 @@ channel = |shape| Bench.workload({
 		}
 		match RouteChannel.place(turns, before, routes, True, { low: 8, high: 72 }, 6) {
 			Placed(paths) => {
-				if shape == Cycle or shape == Exchanged or paths.len() != turns.len() {
+				if paths.len() != turns.len() {
 					crash "unexpected channel assignment"
 				}
 				paths.len()
 			}
-			General => if (shape == Cycle or shape == Exchanged) 0 else crash "missed channel assignment"
+			General => crash "missed channel assignment"
 		}
 	},
 })

@@ -79,6 +79,12 @@ An `Automatic` attachment lets the router choose a side and position.
 its full box remains an obstacle. Label anchors follow the input label
 list, so an edge can have more than one label.
 
+In an open channel, allow half a label's extent plus the obstacle gap
+between its center and the next track when space permits. Check candidate
+anchors against nodes, other routes and labels already placed. If none
+fits with the requested margin, check the same positions with just the
+measured label box before falling back to the preferred anchor.
+
 ## Configuration
 
 Where preparation is reusable, `prepare` checks the input and settings
@@ -478,8 +484,9 @@ with the axes exchanged. Merge the two orders by taking a ready turn
 from the head of either list. Two cursors visit each turn once after
 the coordinate sorts. If both heads are blocked, keep the turns already
 placed and check which of the remaining dependencies are necessary.
-Use the general router if those form a cycle or rounding merges tracks
-or moves one outside the opening.
+If those dependencies form a cycle, split turns across tracks as
+described below. Use the general router if rounding merges tracks,
+moves one outside the opening or leaves no usable intermediate row.
 
 A successful assignment gives exactly one crossing per inverted port
 pair and no shared segments. The proof fixes the ports and confines the
@@ -493,8 +500,8 @@ other from 2 to 0. Whichever turns first must exit on the row the
 other still occupies. Equal tracks share the vertical segment.
 Widening the strip cannot help. This is the two-terminal conflict
 in [Rivest and Fiduccia](https://people.csail.mit.edu/rivest/pubs/RF88.pdf#page=2).
-With room for an intermediate row, [Deutsch’s dogleg](https://my.ece.utah.edu/~kalla/phy_des/doglegcr-1.pdf)
-suggests a way to meet the crossing bound. Move the first path from
+With room for an intermediate row, adapt [Deutsch’s dogleg](https://my.ece.utah.edu/~kalla/phy_des/doglegcr-1.pdf)
+to meet the crossing bound. Move the first path from
 0 to 1, the second from 2 to 0, then the first from 1 to 2 on three
 successive tracks. The paths cross once. The first path gains two
 bends, the minimum possible increase for horizontal approaches at
@@ -538,6 +545,28 @@ Check the exit row directly, then query the open span for a destination
 beyond the exit. Keep a turn in the index until it takes a track. Each
 query discovers a turn, finishes one or proves a cycle. For `k` turns
 left after the linear merge, this takes O(k log k) time and O(k) space.
+
+#### Breaking a cycle with one extra track
+
+Reconsider the whole group, including the prefix, so the extra track
+fits inside the opening. Try the order with all decreasing turns first,
+then its mirror. Within each direction keep the sorted order above.
+Only a shared row where an increasing path starts and a decreasing
+path finishes can block the first order.
+
+On one new track before all the turns, move each such start halfway
+toward the next larger port row on either face. Include straight paths
+when finding that neighbor. The moves occupy disjoint intervals, pass
+no other port and preserve the order of starts. Each moved path can now
+finish in its original position in the increasing list. The same crossing
+argument applies, and each split adds two bends without adding length.
+For the mirror order, move decreasing starts toward smaller rows.
+
+Among the two representable orders, choose fewer splits, then greater
+minimum clearance to the adjacent rows. Break a tie by moving increasing
+starts. This takes linear time and space after sorting the ports. It
+achieves the crossing bound but need not minimize bends across all
+possible ways to split turns.
 
 #### Facing ports that extend past each other
 

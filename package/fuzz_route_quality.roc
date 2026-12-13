@@ -810,7 +810,55 @@ has_order = |paths| {
 	True
 }
 
-check_turns : List(F64), List(F64) -> [Impossible, Solved]
+# Count every contact in the final polylines. Only intersections
+# strictly inside perpendicular segments can represent a crossing.
+check_doglegs : List(ChannelPath), List(Geom.Route) -> {}
+check_doglegs = |paths, routes| {
+	var $prior = []
+	var $split = False
+	for i in 0..<routes.len() {
+		edge = paths.get(i) ?? crash "missing input ports"
+		pts = points_of(routes.get(i) ?? crash "missing dogleg")
+		if pts.first() != Ok(Geom.point(0, edge.a)) or pts.last() != Ok(Geom.point(80, edge.b)) {
+			crash "changed a dogleg port"
+		}
+		if pts.len() == 6 {
+			$split = True
+		} else if pts.len() != 4 {
+			crash "expected two or four bends"
+		}
+		legs = segments(pts)
+		for (a, b) in legs {
+			if a.x > b.x or (a.y != b.y and ((a.y < b.y) != (edge.a < edge.b) or a.x < 8 or a.x > 72)) {
+				crash "dogleg left its opening or reversed direction"
+			}
+		}
+		for other in $prior {
+			var $hits = 0.U64
+			for (a, b) in legs {
+				for (c, d) in other.legs {
+					if a.x.max(c.x) <= b.x.min(d.x) and a.y.min(b.y).max(c.y.min(d.y)) <= a.y.max(b.y).min(c.y.max(d.y)) {
+						(h, k, v, w) = if (a.y == b.y) (a, b, c, d) else (c, d, a, b)
+						if !(h.y == k.y and v.x == w.x and h.x < v.x and v.x < k.x and v.y.min(w.y) < h.y and h.y < v.y.max(w.y)) {
+							crash "dogleg touched or shared another segment"
+						}
+						$hits = $hits + 1
+					}
+				}
+			}
+			inverted = (edge.a < other.edge.a) != (edge.b < other.edge.b)
+			if $hits != (if (inverted) 1 else 0) {
+				crash "dogleg crossings disagree with port inversions"
+			}
+		}
+		$prior = $prior.append({ edge, legs })
+	}
+	if !$split {
+		crash "missing required dogleg"
+	}
+}
+
+check_turns : List(F64), List(F64) -> [Doglegs, Solved]
 check_turns = |near, far| {
 	paths = near.map_with_index(|a, edge| { a, b: far.get(edge) ?? crash "missing far port", x: 40.F64 })
 	possible = has_order(paths)
@@ -821,13 +869,15 @@ check_turns = |near, far| {
 	turns = paths.map_with_index(|p, edge| { edge, low: p.a.min(p.b), high: p.a.max(p.b), increasing: p.a < p.b })
 	routes = paths.map(|p| Polyline([Geom.point(0, p.a), Geom.point(p.x, p.a), Geom.point(p.x, p.b), Geom.point(80, p.b)]))
 	match RouteChannel.place(turns, before, routes, True, { low: 8, high: 72 }, 6) {
-		General => {
-			if possible {
-				crash "missed a feasible order of two-bend paths"
-			}
-			Impossible
-		}
+		General => crash "distinct small port rows have room for doglegs"
 		Placed(result) => {
+			if result.len() != paths.len() {
+				crash "lost channel turn"
+			}
+			if !possible {
+				check_doglegs(paths, result)
+				return Doglegs
+			}
 			actual = result.map_with_index(
 				|route, edge| {
 					expected = paths.get(edge) ?? crash "unexpected edge"
@@ -837,7 +887,7 @@ check_turns = |near, far| {
 					}
 				},
 			)
-			if !possible or !has_valid_pairs(actual) {
+			if !has_valid_pairs(actual) {
 				crash "invalid two-bend channel assignment"
 			}
 			Solved
@@ -850,7 +900,10 @@ permutations = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]
 
 ## Keep the six turns of the sparse two-layer example in source order.
 ## The second input forces a cycle through all six turns.
-expect check_turns([2, 9, 3, 1, 10, 4], [1, 7, 6, 5, 8, 10]) == Solved and check_turns([0, 1, 3, 5, 7, 9], [2, 4, 6, 8, 9, 0]) == Impossible
+expect check_turns([2, 9, 3, 1, 10, 4], [1, 7, 6, 5, 8, 10]) == Solved and check_turns([0, 1, 3, 5, 7, 9], [2, 4, 6, 8, 9, 0]) == Doglegs
+
+## A cycle can require a split even when no two paths exchange rows.
+expect check_turns([0, 1, 2, 4], [3, 4, 5, 0]) == Doglegs
 
 ## Three turns have at most six distinct rows. Rank the used rows
 ## consecutively, label edges by near port and exclude straight routes.
@@ -863,7 +916,7 @@ expect {
 			}
 		}
 	}
-	var $impossible = 0
+	var $with_doglegs = 0
 	var $total = 0
 	for near in $faces {
 		for opposite in $faces {
@@ -875,8 +928,8 @@ expect {
 						$total = $total + 1
 						match check_turns(near, far) {
 							Solved => {}
-							Impossible => {
-								$impossible = $impossible + 1
+							Doglegs => {
+								$with_doglegs = $with_doglegs + 1
 							}
 						}
 					}
@@ -884,7 +937,7 @@ expect {
 			}
 		}
 	}
-	$total == 278 and $impossible == 16
+	$total == 278 and $with_doglegs == 16
 }
 
 # Place one port per node on two parallel faces. Stagger opposite

@@ -2949,8 +2949,7 @@ RouteInternals :: {}.{
 
 	## Whether a label at `p` keeps clear of every node, every label placed
 	## before it, and every route other than its own.
-	label_clear = |p, label, ctx, placed, placed_index, nodes, routes| {
-		gap = ctx.settings.obstacle_gap
+	label_clear = |p, label, gap, placed, placed_index, nodes, routes| {
 		reach = RouteInternals.label_reach(p, label.width, label.height, gap)
 		nothing = { min_x: 0, min_y: 0, max_x: 0, max_y: 0 }
 		nodes_clear = RouteIndex.boxes_meeting(nodes, reach).all(|id| RouteInternals.overlaps_box(p, label.width, label.height, nodes.boxes.get(id) ?? nothing, gap) == False)
@@ -3862,7 +3861,19 @@ RouteInternals :: {}.{
 		}
 		match RouteChannel.predecessors($near, $far) {
 			General => General
-			Ordered(before) => RouteChannel.place($turns, before, routes, horizontal, opening, ctx.settings.edge_gap)
+			Ordered(before) => {
+				# A label centered on a track reaches half its extent
+				# toward the next parallel track. Keep the usual clearance
+				# beyond the box when the opening is wide enough.
+				spacing = input.edge_labels.fold(
+					ctx.settings.edge_gap,
+					|gap, label| {
+						extent = if (horizontal) label.width else label.height
+						gap.max(extent / 2 + ctx.settings.obstacle_gap)
+					},
+				)
+				RouteChannel.place($turns, before, routes, horizontal, opening, spacing)
+			}
 		}
 	}
 
@@ -4066,7 +4077,13 @@ RouteInternals :: {}.{
 				candidates = RouteInternals.label_candidates(route, label.placement, label.width, label.height, settings)
 				placed = $placed
 				placed_index = $placed_index
-				point = candidates.find_first(|p| RouteInternals.label_clear(p, label, ctx, placed, placed_index, node_faces, route_segments)) ?? base
+				# If the margin does not fit, still protect the measured boxes.
+				clear = |margin| candidates.find_first(|p| RouteInternals.label_clear(p, label, margin, placed, placed_index, node_faces, route_segments))
+				point = match clear(settings.obstacle_gap) {
+					Ok(p) => p
+					Err(_) if settings.obstacle_gap > 0 => clear(0) ?? base
+					Err(_) => base
+				}
 				$placed_index = RouteIndex.set_route($placed_index, $placed.len(), [{ x: point.x - label.width / 2, y: point.y - label.height / 2 }, { x: point.x + label.width / 2, y: point.y + label.height / 2 }])
 				$placed = $placed.append({ point, width: label.width, height: label.height })
 			}
@@ -4892,8 +4909,15 @@ expect {
 	input = { ..Route.default_input, graph: { nodes: [{ width: 8, height: 8 }, { width: 8, height: 8 }, { width: 8, height: 8 }, { width: 8, height: 8 }], edges: [{ from: 0, to: 1 }, { from: 2, to: 3 }] }, positions: [{ x: 0, y: 0 }, { x: 60, y: 60 }, { x: 0, y: 60 }, { x: 60, y: 0 }], edge_labels: [{ edge: 0, width: 20, height: 10, placement: Center }, { edge: 1, width: 20, height: 10, placement: Center }] }
 	match Route.layout(input, Route.default_settings) {
 		Ok(result) =>
-			match (result.label_anchors.get(0), result.label_anchors.get(1)) {
-				(Ok(a), Ok(b)) => a != b
+			match (result.label_anchors, result.layout.routes) {
+				([a, b], [first, second]) => {
+					clear = |anchor, route| {
+						box = RouteInternals.label_reach(anchor, 20, 10, 0)
+						points = RouteInternals.route_points(route)
+						points.drop_last(1).map2(points.drop_first(1), |p, q| RouteInternals.segment_hits(p, q, box)).all(|hit| !hit)
+					}
+					((a.x - b.x).abs() >= 20 or (a.y - b.y).abs() >= 10) and clear(a, second) and clear(b, first)
+				}
 				_ => False
 			}
 		Err(_) => False

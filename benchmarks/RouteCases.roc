@@ -467,6 +467,7 @@ RouteCases := [].{
 					"nested" | "nested_rotated" => last * 2 - x
 					"shifted" | "shifted_rotated" => last + x
 					"separate" | "separate_rotated" => x + 20
+					"exchange" | "exchange_rotated" => if (i % 2 == 0) x + 40 else x - 40
 					# In each triple the first turn encloses the other two.
 					# The middle path has to follow both other turns.
 					"aligned" | "aligned_rotated" => match i % 3 {
@@ -516,7 +517,14 @@ RouteCases := [].{
 		# Nested spans reverse every pair of ports. Shifted and separate
 		# spans preserve every pair. A shared track can hide a crossing.
 		n = routes.len()
-		expected = if kind.starts_with("aligned") {
+		exchanged = kind.starts_with("exchange")
+		expected = if exchanged {
+			# Each swap needs one crossing and one extra pair of bends.
+			if Metrics.bends(routes) != 2 * n + 2 * (n // 2) {
+				crash "swapped ports need one dogleg per pair"
+			}
+			n // 2
+		} else if kind.starts_with("aligned") {
 			# All pairs within a triple are inverted. The last group
 			# contributes one crossing if it contains two turns.
 			3 * (n // 3) + (if (n % 3 == 2) 1 else 0)
@@ -537,7 +545,7 @@ RouteCases := [].{
 		var $previous = F64.highest
 		for i in 0..<routes.len() {
 			points = match routes.get(i) {
-				Ok(Polyline(ps)) if ps.len() == 4 => ps
+				Ok(Polyline(ps)) if ps.len() == 4 or (exchanged and ps.len() == 6) => ps
 				_ => crash "expected an elbow at each end of the middle span"
 			}
 			if kind.starts_with("shifted") {

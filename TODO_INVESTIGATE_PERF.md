@@ -1428,45 +1428,60 @@ Run `roc test package/fuzz_route_quality.roc --opt=dev` to distinguish
 [a blocked order from an impossible assignment](design.md#what-a-blocked-order-tells-us).
 The test ranks port rows on both faces together and checks all 278
 arrangements of three two-bend paths with distinct ports on each face.
-Sixteen have no order that avoids shared segments and crosses exactly
-once per reversed pair. The merge solves 258 of the 262 feasible cases.
-Following the required predecessors solves the other four. The test
-rejects any missed order. An optimized native enumeration of 4,952,503
-arrangements with two through six turns agreed with independent pairwise
-checks on all 4,483,874 solutions and 468,629 impossible orders.
+Sixteen need extra bends. The merge solves 258 cases and following
+required predecessors solves four more. A native enumeration of
+4,952,503 arrangements with two through six turns checked every pair
+independently. Of these, 4,483,874 admitted two bends per turn. The
+other 468,629 used [doglegs](design.md#breaking-a-cycle-with-one-extra-track).
 
-In a separate replay of 2,048 sparse two-layer drawings, 1,981 reached
-the crossing bound with no shared segment. The other 67 each contain a
-pair exchanging rows. To reproduce the one changed drawing, use start rows
-`[2, 9, 0, 3, 1, 10, 4, 11]` and end rows `[1, 7, 0, 6, 5, 8, 10, 11]`.
-The six turning edges can take tracks in input-index order 1, 5, 6, 3,
-4, 0 (edges 2 and 7 go straight). That order gives three crossings.
-The old drawing reported one because paths overlapped. Two shared
-segments disappeared. The 12-unit opening leaves a gap of 2.4 units
-between tracks. Five more pairs came within three units over a span
-of at least two units. All 4,096 Routing v1 drawings were unchanged.
+A replay of 2,048 sparse two-layer drawings checked all 10,688 paths
+against their original ports. Compared with `2ed91ca`, 67 drawings
+changed. Shared segment pairs fell from 77 to zero. Visible crossings
+rose from 1,018 to 1,088, exactly one per inverted pair. Each of the
+71 exchanged pairs added two bends without increasing path length.
+Parallel pairs within three units over a span of at least two units
+rose from 584 to 603. The 4,096 default Routing v1 drawings matched
+byte for byte.
 
 The [channel workloads](package/bench_channel.roc) measure ordering and
-placement after fixing the ports. The old merge stopped at the first
-blocked pair in the separate and connected triples. On Apple Silicon
-with Roc nightly `2026-12-13-baadc6a`, all seven series passed the
-linear instruction check from 384 to 12,288 turns. This includes a
-deep cycle and a dense set of interleaved spans. The remaining turns
+placement after fixing the ports. On Apple Silicon with Roc nightly
+`2026-12-13-baadc6a`, all seven series passed the linear instruction
+check from 384 to 12,288 turns. Resolving the remaining dependencies
 can still take O(k log k) work in the worst case.
 
-| Largest input | Time | Instructions (M) | Allocations | Requested (MiB) | Peak (MiB) |
+| 12,288 turns | Time | Instructions (M) | Allocations | Requested (MiB) | Peak (MiB) |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Separate triples | 2.00 ms | 37.55 | 61,500 | 5.5 | 1.5 |
-| Triples joined by one enclosing span | 1.63 ms | 23.60 | 12,300 | 4.8 | 2.2 |
-| Interleaved spans | 2.37 ms | 29.63 | 12,300 | 4.8 | 2.2 |
-| Cycle through all turns | 760 µs | 11.95 | 21 | 3.5 | 2.2 |
-| Dense control with no blocked pair | 539 µs | 8.54 | 12,300 | 2.6 | 1.5 |
+| Separate triples | 2.18 ms | 39.65 | 61,500 | 5.8 | 1.8 |
+| Triples joined by one enclosing span | 1.67 ms | 25.30 | 12,300 | 5.1 | 2.5 |
+| Interleaved spans | 2.41 ms | 30.90 | 12,300 | 5.1 | 2.5 |
+| Exchanged pairs | 1.13 ms | 20.22 | 24,600 | 3.3 | 2.0 |
+| Cycle through all turns | 1.28 ms | 20.28 | 12,300 | 5.1 | 2.5 |
+| Dense control with no blocked pair | 571 µs | 9.66 | 12,300 | 2.6 | 1.5 |
 
-The dense control took 535 µs and 8.44 million instructions on
-`7295d8d` with the same allocation totals. The public `route-elbow-aligned`
-and rotated cases check the ports and crossings after timing. Across
-five sizes from 500 to 8,000 edges, four native runs agreed on geometry
-and allocation counters at each size in both orientations.
+Mutual predecessors prove a cycle immediately. Building the range
+index for exchanged pairs instead cost 48.84 million instructions
+and 6.4 MiB of requests. The dense control shows the extra cost of
+checking port rows. It took 539 µs and 8.54 million instructions on
+`2ed91ca` with the same allocation totals.
+
+For the full public call, compare `route-elbow-exchange` and its rotated
+case with `route-elbow-separate`. The table shows the median of three
+optimized native runs after one warmup. All four runs agreed on geometry
+and allocation counters for each fixture and size.
+
+| Exchanged edges | Time on `2ed91ca` | Time with doglegs | Allocations | Reallocations | Requested (MiB) | Peak (MiB) |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 500 | 8.13 ms | 4.83 ms | 3,568 | 1,084 | 1.94 | 0.74 |
+| 1,000 | 17.14 ms | 11.13 ms | 7,068 | 2,098 | 4.05 | 1.57 |
+| 2,000 | 36.13 ms | 23.14 ms | 14,068 | 4,109 | 7.90 | 3.16 |
+| 4,000 | 73.75 ms | 48.14 ms | 28,068 | 8,121 | 15.68 | 6.47 |
+| 8,000 | 148.53 ms | 97.67 ms | 56,068 | 16,132 | 30.95 | 13.14 |
+
+At 8,000 edges the general router previously needed 64,087 allocations,
+32,159 reallocations, 46.37 MiB requested and 19.23 MiB peak. Rotating
+the drawing gave the same allocation counters and reduced time from
+151.40 to 98.39 ms. The separate control retained its geometry and
+allocation counts, taking 84.90 ms against 85.75 ms.
 
 ### Obstacle and lane indices
 

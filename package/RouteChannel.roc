@@ -12,9 +12,12 @@ RouteChannel :: {}.{
 	# Normalize direction so even reversed edges read left to right.
 	Turn : { edge : U64, low : F64, high : F64, increasing : Bool }
 
+	Shift : [Stay, Move({ row : F64, clearance : F64 })]
+	Ports : { before : List(U64), shifts : List(Shift) }
+
 	# An approach from the left must turn before an approach to the
 	# right on the same line. Each port has at most one such dependency.
-	predecessors : List(F64), List(F64) -> [Ordered(List(U64)), General]
+	predecessors : List(F64), List(F64) -> [Ordered(Ports), General]
 	predecessors = |near, far| {
 		n = near.len()
 		# Sort both faces together. Three equal positions or two on
@@ -22,6 +25,7 @@ RouteChannel :: {}.{
 		values = near.concat(far)
 		order = RouteSort.by_value(values)
 		var $before = List.repeat(n, n)
+		var $shifts = []
 		for i in 1..<order.len() {
 			a = order.get(i - 1) ?? crash "missing first port"
 			b = order.get(i) ?? crash "missing second port"
@@ -32,10 +36,27 @@ RouteChannel :: {}.{
 				}
 				if a != b - n {
 					$before = $before.set(b - n, a) ?? []
+					# A change of direction at a shared row is the only
+					# dependency that can block a uniform order. Find its
+					# empty interval including ports of straight paths.
+					row = values.get(a) ?? crash "missing shared row"
+					target = values.get(n + a) ?? crash "missing destination row"
+					origin = values.get(b - n) ?? crash "missing origin row"
+					if (target > row) == (origin > row) {
+						# The opposite endpoint exists on the chosen side.
+						other = if (target > row) i + 1 else i - 2
+						adjacent = values.get(order.get(other) ?? crash "missing neighbor") ?? crash "missing adjacent row"
+						mid = row / 2 + adjacent / 2
+						clearance = if (mid > row.min(adjacent) and mid < row.max(adjacent)) (mid - row).abs().min((mid - adjacent).abs()) else 0
+						if $shifts.is_empty() {
+							$shifts = List.repeat(Stay, n)
+						}
+						$shifts = $shifts.set(a, Move({ row: mid, clearance })) ?? []
+					}
 				}
 			}
 		}
-		Ordered($before)
+		Ordered({ before: $before, shifts: $shifts })
 	}
 
 	# Sweep connected components of closed intervals. Within each one,
@@ -44,8 +65,8 @@ RouteChannel :: {}.{
 	# orders subject to the approach dependencies. Each cursor visits
 	# each turn at most once. If both block, drop the optional ordering
 	# constraints on the remaining turns before concluding there is a cycle.
-	place : List(Turn), List(U64), List(Geom.Route), Bool, Interval, F64 -> [Placed(List(Geom.Route)), General]
-	place = |turns, before, routes, horizontal, opening, gap| {
+	place : List(Turn), Ports, List(Geom.Route), Bool, Interval, F64 -> [Placed(List(Geom.Route)), General]
+	place = |turns, { before, shifts }, routes, horizontal, opening, gap| {
 		order = RouteSort.by_value(turns.map(|t| t.low))
 		at = |i| turns.get(order.get(i) ?? crash "missing rank") ?? crash "missing turn"
 		dependency = |i| before.get(at(i).edge) ?? crash "missing approach"
@@ -93,8 +114,22 @@ RouteChannel :: {}.{
 							$remaining = $remaining.append(item)
 						}
 					}
-					match resolve($remaining) {
-						Cycle => return General
+					# Mutual predecessors already prove a cycle.
+					swap = $front < $end and $back > $start and dependency($front) == at($back - 1).edge and dependency($back - 1) == at($front).edge
+					result = if (swap) Cycle else resolve($remaining)
+					match result {
+						Cycle => {
+							# A new first track changes the spacing of the
+							# whole component, including any placed prefix.
+							component = if (rank == 0) $remaining else List.repeat({}, count).map_with_index(|_, i| at($start + i))
+							match doglegs($out, { turns: component, shifts, horizontal, opening, gap }) {
+								General => return General
+								Placed(paths) => {
+									$out = paths
+									break
+								}
+							}
+						}
 						Ordered(edges) => {
 							$tail = edges
 							$offset = rank
@@ -173,6 +208,103 @@ RouteChannel :: {}.{
 		}
 		$best
 	}
+}
+
+# The two uniform orders resolve every crossing constraint. Each must
+# first vacate a set of shared rows. Prefer the order with fewer moves,
+# then the one with more room around its tightest intermediate row.
+Cost : { moves : U64, clearance : F64 }
+
+charge : Cost, RouteChannel.Shift -> Cost
+charge = |cost, shift| match shift {
+	Stay => cost
+	Move(step) => { moves: cost.moves + 1, clearance: cost.clearance.min(step.clearance) }
+}
+
+# An initial move goes toward the destination within one empty row
+# interval. All these intervals are disjoint, so the moves use one track.
+# No source changes order. Place the other direction's turns next,
+# followed by the turns in the direction of the initial moves.
+doglegs : List(Geom.Route),
+{
+	turns : List(RouteChannel.Turn),
+	shifts : List(RouteChannel.Shift),
+	horizontal : Bool,
+	opening : RouteChannel.Interval,
+	gap : F64,
+} -> [Placed(List(Geom.Route)), General]
+doglegs = |routes, { turns, shifts, horizontal, opening, gap }| {
+	none = { moves: 0.U64, clearance: F64.highest }
+	var $increasing = none
+	var $decreasing = none
+	for turn in turns {
+		step = shifts.get(turn.edge) ?? crash "missing port shift"
+		if turn.increasing {
+			$increasing = charge($increasing, step)
+		} else {
+			$decreasing = charge($decreasing, step)
+		}
+	}
+	if $increasing.clearance <= 0 and $decreasing.clearance <= 0 {
+		return General
+	}
+	split = if $increasing.clearance <= 0 {
+		False
+	} else if $decreasing.clearance <= 0 {
+		True
+	} else if $increasing.moves == $decreasing.moves {
+		$increasing.clearance >= $decreasing.clearance
+	} else {
+		$increasing.moves < $decreasing.moves
+	}
+	center = opening.low / 2 + opening.high / 2
+	width = opening.high - opening.low
+	count = turns.len() + 1
+	track = |rank| center + RouteChannel.track(width, gap, { rank, count }).offset
+	first = track(0)
+	if !(first >= opening.low and first < opening.high) {
+		return General
+	}
+	var $out = routes
+	var $rank = 0.U64
+	var $previous = first
+	for increasing in [!split, split] {
+		for i in 0..<turns.len() {
+			index = if (increasing) turns.len() - 1 - i else i
+			turn = turns.get(index) ?? crash "missing channel turn"
+			if turn.increasing == increasing {
+				$rank = $rank + 1
+				x = track($rank)
+				if !(x > $previous and x <= opening.high) {
+					return General
+				}
+				$previous = x
+				step = if (increasing == split) (shifts.get(turn.edge) ?? crash "missing port shift") else Stay
+				moved = match $out.get(turn.edge) {
+					Ok(Polyline([a, b, c, d])) => {
+						slide = |p| if (horizontal) { ..p, x } else { ..p, y: x }
+						match step {
+							Stay => Polyline([a, slide(b), slide(c), d])
+							Move({ row, .. }) => {
+								forward = if (horizontal) a.x < d.x else a.y < d.y
+								(p, q) = if (forward) (a, d) else (d, a)
+								point = |u, v| if (horizontal) Geom.point(u, v) else Geom.point(v, u)
+								across = |v| if (horizontal) v.y else v.x
+								start = point(first, across(p))
+								enter = point(first, row)
+								leave = point(x, row)
+								end = point(x, across(q))
+								Polyline(if (forward) [p, start, enter, leave, end, q] else [q, end, leave, enter, start, p])
+							}
+						}
+					}
+					_ => crash "missing channel route"
+				}
+				$out = $out.set(turn.edge, moved) ?? []
+			}
+		}
+	}
+	Placed($out)
 }
 
 # Indices in the sorted list of ports. A nonempty leaf identifies the
@@ -359,9 +491,36 @@ expect {
 		}
 	}
 	match (solve(40), solve(60)) {
-		(Placed([Polyline([_, a, ..]), Polyline([_, b, ..])]), General) => a.x < b.x
+		(Placed([Polyline([_, a, ..]), Polyline([_, b, ..])]), Placed([Polyline([_, u, v, w, x, _]), Polyline([_, m, n, _])])) => a.x < b.x and u.x < m.x and m.x < x.x and v.y == 30 and w.y == 30 and n.x == m.x
 		_ => False
 	}
 }
 
 expect RouteChannel.predecessors([0, 0], [1, 2]) == General and RouteChannel.predecessors([0, 1], [1, 1]) == General
+
+## The intermediate row must also clear straight paths. Exchange axes
+## and reverse the first path to check its output order.
+expect {
+	p = Geom.point
+	straight = Line(p(30, 0), p(30, 80))
+	forward = Polyline([p(60, 0), p(60, 40), p(0, 40), p(0, 80)])
+	routes = [Polyline([p(60, 80), p(60, 40), p(0, 40), p(0, 0)]), forward, straight]
+	turns = [{ edge: 0, low: 0, high: 60, increasing: True }, { edge: 1, low: 0, high: 60, increasing: False }]
+	match RouteChannel.predecessors([0, 60, 30], [60, 0, 30]) {
+		Ordered(ports) => RouteChannel.place(turns, ports, routes, False, { low: 8, high: 72 }, 6) == Placed([Polyline([p(60, 80), p(60, 46), p(15, 46), p(15, 34), p(0, 34), p(0, 0)]), forward, straight])
+		General => False
+	}
+}
+
+## Adjacent floating-point rows have no representable intermediate row.
+expect {
+	low = 9007199254740992.F64
+	high = low + 2
+	p = Geom.point
+	path = |a, b| Polyline([p(0, a), p(40, a), p(40, b), p(80, b)])
+	turns = [{ edge: 0, low, high, increasing: True }, { edge: 1, low, high, increasing: False }]
+	match RouteChannel.predecessors([low, high], [high, low]) {
+		Ordered(ports) => RouteChannel.place(turns, ports, [path(low, high), path(high, low)], True, { low: 8, high: 72 }, 6) == General
+		General => False
+	}
+}
