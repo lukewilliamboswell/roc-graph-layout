@@ -180,10 +180,10 @@ Pileup :: {}.{
 
 	# Separated groups of boxes can join the main block out of
 	# order. Each range stores the largest remaining singleton,
-	# the extremes of the occupied interval and the leftmost
-	# center. Width is measured along the chosen axis. Stored
-	# positions are relative to the main block's bias so shifting
-	# it never requires updating the individual members.
+	# the smallest occupied center and the largest width along
+	# the chosen axis. With exact steps, low and high track both
+	# occupied edges relative to a shared bias. Otherwise high
+	# tracks the largest occupied center and the bias is zero.
 	Interval : { available : F64, width : F64, low : F64, high : F64, origin : F64 }
 	empty_range : Interval
 	empty_range = { available: -1, width: 0, low: F64.infinity, high: 0 - F64.infinity, origin: F64.infinity }
@@ -197,10 +197,23 @@ Pileup :: {}.{
 		origin: a.origin.min(b.origin),
 	}
 
-	occupy : List(Interval), U64, F64 -> List(Interval)
-	occupy = |tree, leaf, offset| {
+	occupy : List(Interval), U64, F64, Bool -> List(Interval)
+	occupy = |tree, leaf, offset, exact_steps| {
 		w = (tree.get(leaf) ?? crash "missing singleton").width
-		var $nodes = tree.set(leaf, { available: -1, width: w, low: offset - w / 2, high: offset + w / 2, origin: offset }) ?? []
+		var $nodes = tree.set(
+			leaf,
+			{
+				available: -1,
+				width: w,
+				low: offset - w / 2,
+				high: if exact_steps {
+					offset + w / 2
+				} else {
+					offset
+				},
+				origin: offset,
+			},
+		) ?? []
 		var $p = leaf // 2
 		while $p > 0 {
 			a = $nodes.get(2 * $p) ?? crash "missing range"
@@ -269,6 +282,48 @@ Pileup :: {}.{
 		{ leaf: 0, budget: $budget }
 	}
 
+	# Reassociating a rounded sum can change the winning rule.
+	# Visit the ranges before the singleton from right to left.
+	# A range's largest center paired with its widest box bounds
+	# every rule in the range by monotonicity. At a leaf these
+	# come from the same box, giving the solver's exact sum.
+	rounded_delta : List(Interval), U64, U64, F64, F64, U64 -> { value : F64, budget : U64 }
+	rounded_delta = |nodes, base, leaf, width, gap, budget| {
+		var $value = 0 - F64.infinity
+		var $budget = budget
+		var $pivot = leaf
+		while $pivot > 1 {
+			if $pivot % 2 == 1 {
+				root = $pivot - 1
+				var $at = root
+				while $at > 0 {
+					item = nodes.get($at) ?? crash "missing occupied range"
+					step = (item.width + width) / 2 + gap
+					upper = item.high + step
+					if $at < base and upper > $value {
+						if $budget == 0 {
+							return { value: $value, budget: 0 }
+						}
+						$budget = $budget - 1
+						$at = 2 * $at + 1
+					} else {
+						# Unoccupied leaves have high = -infinity.
+						$value = $value.max(upper)
+						while $at != root and $at % 2 == 0 {
+							$at = $at // 2
+						}
+						if $at == root {
+							break
+						}
+						$at = $at - 1
+					}
+				}
+			}
+			$pivot = $pivot // 2
+		}
+		{ value: $value, budget: $budget }
+	}
+
 	# Merged offsets are sums of pair gaps. Exact multiples of
 	# 2^-16 with the same path bound as Solver.project let us
 	# combine the two half-widths after selecting each extreme.
@@ -279,7 +334,7 @@ Pileup :: {}.{
 	indexed = |center, sizes, gap, bound, horizontal| {
 		n = sizes.len()
 		exact = |value| value.to_i64_wrap().to_f64() == value
-		if n < 16 or bound * 65536 > 562949953421312.F64 / n.to_f64() or !exact(gap * 65536) {
+		if n < 16 or bound * 65536 > 562949953421312.F64 / n.to_f64() {
 			return General
 		}
 		desired = if horizontal {
@@ -292,13 +347,12 @@ Pileup :: {}.{
 			$width = $width * 2
 		}
 		base = $width
+		var $exact_steps = exact(gap * 65536)
 		var $tree = List.repeat(Pileup.empty_range, base * 2)
 		for i in 0..<n {
 			s = sizes.get(i) ?? crash "missing pile size"
 			w = Pileup.extent(s, horizontal)
-			if !exact(w * 32768) {
-				return General
-			}
+			$exact_steps = $exact_steps and exact(w * 32768)
 			$tree = $tree.set(base + i, { ..Pileup.empty_range, available: w, width: w }) ?? []
 		}
 		for k in 1..<base {
@@ -307,7 +361,14 @@ Pileup :: {}.{
 			b = $tree.get(2 * i + 1) ?? crash "second child"
 			$tree = $tree.set(i, Pileup.combine(a, b)) ?? []
 		}
-		$tree = Pileup.occupy($tree, base, 0)
+		$tree = Pileup.occupy($tree, base, 0, $exact_steps)
+		# Without exact steps each shift must add to every member
+		# separately. Keep just those leaves for bounded replays.
+		var $occupied = if $exact_steps {
+			[]
+		} else {
+			List.with_capacity(n).append(base)
+		}
 		var $bias = 0.F64
 		var $sum = desired
 		var $weight = 1.F64
@@ -316,8 +377,8 @@ Pileup :: {}.{
 		var $first = base + 1
 		# Each singleton joins once. Occupying a leaf and
 		# finding a prefix or suffix extreme cost O(log n).
-		# Bound extra descents when the widest box and the
-		# lowest center belong to different members.
+		# Bound both extra descents for loose range bounds and
+		# individual comparisons and shifts for rounded steps.
 		var $budget = 64 * n
 		for i in base..<(base + n) {
 			if $first == base + n {
@@ -355,29 +416,75 @@ Pileup :: {}.{
 					# This group is the left block. Find the widest
 					# rule from any member to a later main-block box.
 					var $shift = 0 - F64.infinity
-					for member in $group {
-						w = ($tree.get(member.index) ?? crash "local box").width
-						low = Pileup.edge($tree, member.index, False)
-						$shift = $shift.max(member.offset + w / 2 + gap - ($bias + low))
+					if $exact_steps {
+						for member in $group {
+							w = ($tree.get(member.index) ?? crash "local box").width
+							low = Pileup.edge($tree, member.index, False)
+							$shift = $shift.max(member.offset + w / 2 + gap - ($bias + low))
+						}
+						$bias = $bias + $shift
+					} else {
+						for member in $group {
+							if $occupied.len() >= $budget {
+								return General
+							}
+							$budget = $budget - $occupied.len()
+							w = ($tree.get(member.index) ?? crash "local box").width
+							for k in $occupied {
+								if k > member.index {
+									box = $tree.get(k) ?? crash "merged box"
+									step = (w + box.width) / 2 + gap
+									$shift = $shift.max(member.offset + step - box.origin)
+								}
+							}
+						}
+						for k in $occupied {
+							offset = ($tree.get(k) ?? crash "merged box").origin
+							$tree = Pileup.occupy($tree, k, offset + $shift, False)
+						}
 					}
-					$bias = $bias + $shift
 					$sum = $local + $sum - $shift * $weight
 					$weight = $weight + $group.len().to_f64()
 					for member in $group {
-						$tree = Pileup.occupy($tree, member.index, member.offset - $bias)
+						$tree = Pileup.occupy($tree, member.index, member.offset - $bias, $exact_steps)
+						if !$exact_steps {
+							$occupied = $occupied.append(member.index)
+						}
 					}
 					$group = []
 				} else if fresh {
-					delta = $high + target.width / 2 + gap
+					delta = if $exact_steps {
+						$high + target.width / 2 + gap
+					} else {
+						if $group.len() >= $budget {
+							return General
+						}
+						$budget = $budget - $group.len()
+						var $widest = 0 - F64.infinity
+						for member in $group {
+							w = ($tree.get(member.index) ?? crash "local box").width
+							$widest = $widest.max(member.offset + ((w + target.width) / 2 + gap))
+						}
+						$widest
+					}
 					$group = $group.append({ index: j, offset: delta })
 					$local = $local + desired - delta
 					$high = delta + target.width / 2
 				} else {
-					upper = Pileup.edge($tree, j, True)
-					delta = upper + target.width / 2 + gap
+					delta = if $exact_steps {
+						Pileup.edge($tree, j, True) + target.width / 2 + gap
+					} else {
+						comparison = Pileup.rounded_delta($tree, base, j, target.width, gap, $budget)
+						$budget = comparison.budget
+						if $budget == 0 {
+							return General
+						}
+						$occupied = $occupied.append(j)
+						comparison.value
+					}
 					$sum = $sum + desired - ($bias + delta)
 					$weight = $weight + 1
-					$tree = Pileup.occupy($tree, j, delta)
+					$tree = Pileup.occupy($tree, j, delta, $exact_steps)
 				}
 				if !F64.is_finite($sum) or !F64.is_finite($local) {
 					return General
@@ -409,8 +516,9 @@ Pileup :: {}.{
 				y = value.max($prior + (($prev + member.width) / 2 + gap))
 				# The immediate predecessor dominates every older
 				# lower bound when the gain of going through it is
-				# greater than the rounding error in the addition.
-				if !F64.is_finite(y) or y.abs() / 140737488355328 > member.width + gap {
+				# greater than rounding in both the pair gaps
+				# and the addition to the previous position.
+				if !F64.is_finite(y) or y.abs().max(bound) / 140737488355328 > member.width + gap {
 					return General
 				}
 				$result = $result.append({ ..center, y })
@@ -2452,14 +2560,15 @@ expect {
 
 ## A skipped singleton can grow a block of its own before
 ## joining the main block. Compare the indexed merges with
-## every pair in source order on both axes.
+## every pair in source order on both axes. Decimal sizes and
+## gaps require rounding each shift separately for each member.
 expect {
 	n = 48.U64
 	ids = List.repeat(0, n).map_with_index(|_, i| i)
 	center = { x: -3.73.F64, y: -3.73.F64 }
 	points = List.repeat(center, n)
 	bits = |ps| ps.map(|p| (p.x.to_bits(), p.y.to_bits()))
-	[First, Last, Repeated, Shuffled].all(
+	[First, Last, Repeated, Shuffled, Decimal, DecimalGap].all(
 		|order| {
 			size = |i| match order {
 				First => if i == 0 {
@@ -2474,8 +2583,14 @@ expect {
 				}
 				Repeated => 1 + (i % 19).to_f64()
 				Shuffled => 1 + ((37 * i) % 137).to_f64()
+				Decimal => 1 + (i % 137).to_f64() / 10
+				DecimalGap => 1 + (i % 137).to_f64()
 			}
-			gap = 1.F64
+			gap = if order == DecimalGap {
+				0.1.F64
+			} else {
+				1.F64
+			}
 			var $rules = []
 			for i in ids {
 				for j in (i + 1)..<n {
@@ -2497,13 +2612,14 @@ expect {
 	)
 }
 
-## Fractional steps can round differently after moving an
-## entire block. Do not use the indexed offsets in that case.
+## At very different scales, rounding the gap to a large box
+## can exceed the gain from going through its tiny neighbor.
+## Leave the final sweep to the full set of rules.
 expect {
 	center = { x: 0.F64, y: 0.F64 }
-	sizes = List.repeat({ width: 30.F64, height: 12.F64 }, 16)
-	Pileup.indexed(center, sizes, 0.1, 12.1, False) == General
-		and Pileup.indexed(center, sizes.append({ width: 30, height: 12.1 }), 1, 13.1, False) == General
+	sizes = List.repeat({ width: 200000000.F64, height: 1.1e-9.F64 }, 16)
+		.append({ width: 200000000, height: 100000000 })
+	Pileup.indexed(center, sizes, 0, 100000000, False) == General
 }
 
 ## Mixed sizes can put a box on the left of a growing block.
