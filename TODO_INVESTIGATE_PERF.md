@@ -9,15 +9,19 @@ calls, cumulative requested bytes and peak live bytes separately. For
 example, a program that repeatedly copies one large list can have a small
 live set while requesting gigabytes over a run.
 
-The baseline predates the additional force index and channel workloads.
 On Apple Silicon with Roc `nightly-2026-12-13-baadc6a`, roc-star 0.10.0
-and `--opt=speed`, all 2,449 scale cases completed with 7,359 measured samples.
-Repeated samples agreed on results, allocation counters and 1,658 geometry
-fingerprints. All 7,122 observations and 1,625 fingerprints from `4f29679`
-matched.
+and `--opt=speed`, all 2,634 scale cases passed on `fd857c7`. The 7,914
+samples agreed on results, allocation counters and 1,783 geometry
+fingerprints across repetitions.
 
-All 650 growth checks passed across 4,348 cases. The instruction limits
-cover 641 linear, seven n log n and two quadratic workloads.
+All 7,359 observations shared with `d22037b` matched. Of the 1,658
+shared fingerprints, 88 changed in routing and layered layouts. To
+isolate the [zigzag optimization](#straightening-a-zigzag), compare
+with its immediate parent, `4521b94`. All 584 routing and layered
+cases in that comparison kept their fingerprints, including those 88.
+
+All 717 growth checks passed across 4,786 cases. The instruction limits
+cover 707 linear, eight n log n and two quadratic workloads.
 The ceilings apply to the listed fixtures and ranges. They do not prove
 worst-case complexity. A separate [grid alignment check](benchmarks/README.md#check-grid-alignment)
 now passes all seven mixed-span patterns on complete rectangles.
@@ -37,7 +41,7 @@ doublings, through 65,536 nodes and 16,384 lanes respectively. The extended
 instruction exponents were 1.04 and 0.98. Elapsed time for shuffled hints
 still fit n log n.
 
-Five n log n limits cover force runs on stars and two cover isolated
+Six n log n limits cover force runs on stars and two cover isolated
 preference searches on shuffled trees. The two quadratic
 cases measure an exact stress step on a connected path and splitting
 long edges into unit edges. Compare the corresponding
