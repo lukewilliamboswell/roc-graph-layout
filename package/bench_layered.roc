@@ -344,29 +344,75 @@ span_grid = |kind, cases| Bench.workload({
 	name: "rank grid ${kind} span",
 	max_growth: Linear,
 	cases,
-	setup: |n| {
-		g = graph("grid", n)
-		width = g.count.to_f64().sqrt().to_u64_wrap()
-		spans = g.edges.map_with_index(
-			|_, i| {
-				long = match kind {
-					"tail" => i + 1 == g.edges.len()
-					"first" => i == 0
-					"row" => i + 1 < width
-					"mixed" => i % 7 == 0
-					_ => crash "unknown grid span pattern"
-				}
-				if long {
-					2.U64
-				} else {
-					1
-				}
-			},
-		)
-		{ g, spans }
-	},
+	setup: |n| grid_input(kind, n),
 	run: |s| LayeredRank.rank(s.g.count, s.g.edges, [], s.spans).last() ?? 0,
 })
+
+grid_input : Str, U64 -> { g : Graph, spans : List(U64) }
+grid_input = |kind, n| {
+	g = graph("grid", n)
+	width = g.count.to_f64().sqrt().to_u64_wrap()
+	spans = g.edges.map_with_index(
+		|_, i| {
+			long = match kind {
+				"tail" => i + 1 == g.edges.len()
+				"first" => i == 0
+				"row" => i + 1 < width
+				"mixed" => i % 7 == 0
+				_ => crash "unknown grid span pattern"
+			}
+			if long {
+				2.U64
+			} else {
+				1
+			}
+		},
+	)
+	{ g, spans }
+}
+
+# Check the entire ranking outside the timed region. The bottom-right
+# rank alone can stay unchanged even when thousands of other ranks move.
+# The expected costs have matching lower bounds from tight paths between
+# opposite sides. The fingerprint also fixes which ties the solver chose.
+expect {
+	[
+		(24, 1556, 0x588EDD015604F580),
+		(38, 3982, 0xA49C19AF89E36FA1),
+		(59, 9721, 0x0F7F9E562D0EBEDB),
+		(87, 21293, 0x3406FD3C5B2511CB),
+		(129, 47051, 0x1F705CE6052C3950),
+		(178, 89842, 0x3437AD844297F683),
+		(248, 174772, 0x46C75398A138B2AD),
+		(353, 354667, 0x2BEC596A311F7F98),
+	].all(
+		|(width, cost, fingerprint)| {
+			{ g, spans } = grid_input("mixed", width * width)
+			ranks = LayeredRank.rank(g.count, g.edges, [], spans)
+			if ranks.len() != g.count or ranks.first() != Ok(0) {
+				return False
+			}
+			var $total = 0.U64
+			for i in 0..<g.edges.len() {
+				edge = g.edges.get(i) ?? crash "grid edge"
+				a = ranks.get(edge.from) ?? crash "grid source"
+				b = ranks.get(edge.to) ?? crash "grid target"
+				if b < a + (spans.get(i) ?? crash "grid span") {
+					return False
+				}
+				$total = $total + (b - a)
+			}
+			observed = ranks.fold(
+				0.U64,
+				|hash, level| {
+					x = hash.bitwise_xor(level).times_wrap(0x9E3779B185EBCA87)
+					x.bitwise_xor(x.shr_zf_wrap(31))
+				},
+			)
+			$total == cost and observed == fingerprint
+		},
+	)
+}
 
 ## A tenth cannot be represented exactly in binary. Hold the DAG
 ## fixed and vary how its edge weights accumulate across a cut.

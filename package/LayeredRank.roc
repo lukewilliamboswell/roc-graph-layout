@@ -3,7 +3,7 @@ import NetworkSimplex
 import SlotSet
 
 ## Internal layer assignment for the layered family: cycle breaking by a
-## greedy vertex ordering, then exact weighted ranking by network simplex.
+## greedy vertex ordering, then weighted ranking by bounded network simplex.
 ##
 ## Stable source indices break ties. Ranking skips exchanges when every
 ## edge is already tight and updates cuts on the exchanged path.
@@ -2011,10 +2011,10 @@ LayeredRank :: {}.{
 		{ edges: $spanning, weights: $spanning_weights, spans: $spanning_spans }
 	}
 
-	## Exact weighted ranking: every edge spans at least its minimum, and the
-	## total of weight times span is minimal. Self-loops are ignored; each
-	## weakly connected component starts at rank 0. Input should be acyclic
-	## (see `orient`); bounded iteration keeps any input total.
+	## Assign layers on an acyclic graph. Respect each minimum span
+	## and reduce the sum of weight times span. If the exchange limit
+	## stops refinement early, the result can cost more than the minimum.
+	## Ignore loops and start each weakly connected component at zero.
 	rank : U64, List({ from : U64, to : U64 }), List(F64), List(U64) -> List(U64)
 	rank = |node_count, edges, weights, spans| {
 		if node_count == 0 {

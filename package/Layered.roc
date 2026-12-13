@@ -14,8 +14,8 @@ import Solver
 
 ## Layered layouts for directed graphs read as flow — a complete
 ## Sugiyama-style pipeline: break cycles with a greedy vertex-ordering
-## heuristic that preserves the caller's acyclic structure, rank nodes to the
-## exact minimum total edge span by network simplex, insert virtual chains,
+## heuristic that preserves acyclic input, reduce total edge span with a
+## bounded network simplex, insert virtual chains,
 ## order layers by scored median sweeps with transpose polishing, assign
 ## coordinates by the Brandes-Kopf four-alignment median extended for node
 ## widths, and route edges as lines, polylines, or smooth curve chains whose
@@ -50,18 +50,16 @@ LayeredInternals :: {}.{
 	rank_nodes_spec : U64, List({ from : U64, to : U64 }), List(F64), List(U64) -> List(U64)
 	rank_nodes_spec = |node_count, edges, weights, min_spans| LayeredRank.rank(node_count, edges, weights, min_spans)
 
-	## Exact ranking: assign each node an integer layer minimizing the total
-	## number of layers all edges span, with every edge spanning at least one
-	## layer. Feasible longest-path ranks seed a tight spanning forest, and
-	## network-simplex pivots with cut values walk to the optimum; each
-	## component then normalizes to start at layer 0. Self-loops are ignored.
-	## Input must be acyclic — `orient_edges` runs first in the pipeline —
-	## though bounded iteration keeps even bad input from hanging.
+	## Start with feasible longest-path ranks and shorten the total edge
+	## span by exchanging edges of a tight spanning forest. The exchange
+	## limit can stop the search before it reaches the minimum. Every
+	## component starts at layer zero. Ignore self-loops. The pipeline
+	## orients the other edges to make the graph acyclic first.
 	rank_nodes : U64, List({ from : U64, to : U64 }) -> List(U64)
 	rank_nodes = |node_count, edges| LayeredRank.rank(node_count, edges, [], [])
 
 	## The total number of layers all edges span under a ranking, self-loops
-	## ignored — the quantity `rank_nodes` minimizes.
+	## ignored. Lower values mean shorter edges.
 	total_span : List(U64), List({ from : U64, to : U64 }) -> U64
 	total_span = |ranks, edges|
 		edges.fold(
@@ -76,7 +74,7 @@ LayeredInternals :: {}.{
 	## Test oracle only: the smallest total edge span over every rank
 	## assignment with ranks below `depth`, or `None` when none is feasible.
 	## Exponential enumeration — the expects below run it on tiny graphs to
-	## verify that `rank_nodes` is exact.
+	## check whether `rank_nodes` reaches the minimum on small inputs.
 	brute_force_min_span : U64, U64, List({ from : U64, to : U64 }) -> [Some(U64), None]
 	brute_force_min_span = |node_count, depth, edges| {
 		combo_count = LayeredInternals.indices_up_to(node_count).fold(1, |acc, _i| acc * depth)
