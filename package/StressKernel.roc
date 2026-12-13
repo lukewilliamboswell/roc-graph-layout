@@ -558,6 +558,9 @@ StressKernel :: {}.{
 				count = $depths.len() - base
 				if F64.is_finite((count - 1).to_f64() * unit) {
 					$terms = $terms + count.to_f64() * (count - 1).to_f64() / 2
+				} else if !F64.is_finite(2 * unit) {
+					# Only direct neighbors contribute. A tree has count - 1 edges.
+					$terms = $terms + (count - 1).to_f64()
 				}
 			} else if first.shape == Stream or first.shape == Corridor {
 				count = (ends.get(c + 1) ?? 0) - (ends.get(c) ?? 0)
@@ -607,7 +610,7 @@ StressKernel :: {}.{
 		forest = StressKernel.index_forest($depths)
 		# Only extreme units can overflow, in which case we must count
 		# the finite distances explicitly. No pair table is needed.
-		if $trees > 0 and !F64.is_finite($trees.to_f64() * unit) {
+		if $trees > 0 and F64.is_finite(2 * unit) and !F64.is_finite($trees.to_f64() * unit) {
 			for row in $rows {
 				if row.shape == Tree and !F64.is_finite((row.stop - row.start - 1).to_f64() * unit) {
 					for k in (row.here + 1)..<row.stop {
@@ -905,33 +908,47 @@ StressKernel :: {}.{
 		{ next: $next, stress: $stress }
 	}
 
-	pivot_step : List(Point), { data : PivotTable, pin_at : List(PinSlot) } -> List(Point)
-	pivot_step = |positions, { data, pin_at }| positions.map_with_index(
-		|at, i| match pin_at.get(i) ?? Free {
-			Pin(pin) => pin
-			Free => {
-				local = data.index.get(i) ?? crash "missing pivot index"
-				var $pi = local.first
-				var $sums = { x: 0.F64, y: 0.F64, weight: 0.F64 }
-				while $pi < data.rows.len() {
-					row = data.rows.get($pi) ?? crash "missing pivot row"
-					d = row.values.get(local.slot) ?? F64.infinity
-					if row.node != i and F64.is_finite(d) and d > 0 {
+	# Read each pivot once for both the objective and the proposed move.
+	# Pinned nodes contribute to the objective even though they stay put.
+	pivot_step : List(Point), { data : PivotTable, pin_at : List(PinSlot) } -> { next : List(Point), stress : F64 }
+	pivot_step = |positions, { data, pin_at }| {
+		var $next = List.with_capacity(positions.len())
+		var $stress = 0.F64
+		for i in 0..<positions.len() {
+			at = positions.get(i) ?? crash "missing pivot update position"
+			pin = pin_at.get(i) ?? Free
+			local = data.index.get(i) ?? crash "missing pivot index"
+			var $pi = local.first
+			var $sums = { x: 0.F64, y: 0.F64, weight: 0.F64 }
+			while $pi < data.rows.len() {
+				row = data.rows.get($pi) ?? crash "missing pivot row"
+				d = row.values.get(local.slot) ?? F64.infinity
+				if row.node != i and F64.is_finite(d) and d > 0 {
+					other = positions.get(row.node) ?? at
+					dx = at.x - other.x
+					dy = at.y - other.y
+					length = Geom.hypot(dx, dy)
+					err = length - d
+					$stress = $stress + row.size * err * err / (d * d)
+					if pin == Free {
 						w = row.size / (d * d)
-						other = positions.get(row.node) ?? at
-						t = StressKernel.pulled_target(at, other, d, i, row.node)
-						$sums = { x: $sums.x + w * t.x, y: $sums.y + w * t.y, weight: $sums.weight + w }
+						dir = if length > 0 {
+							{ x: dx / length, y: dy / length }
+						} else {
+							StressKernel.fallback_dir(i, row.node)
+						}
+						$sums = { x: $sums.x + w * (other.x + d * dir.x), y: $sums.y + w * (other.y + d * dir.y), weight: $sums.weight + w }
 					}
-					$pi = row.next
 				}
-				StressKernel.position_of($sums, { at, pin: Free })
+				$pi = row.next
 			}
-		},
-	)
+			$next = $next.append(StressKernel.position_of($sums, { at, pin }))
+		}
+		{ next: $next, stress: $stress }
+	}
 
-	# Measure convergence at the projected positions. The last pass
-	# only needs the objective. Until then an exact pass computes a
-	# proposal while reading the same pair distances for the objective.
+	# Measure convergence after projection. Only the final pass
+	# can skip the proposal and compute the objective alone.
 	SolveSettings : {
 		distances : Distances,
 		pin_at : List(PinSlot),
@@ -944,6 +961,39 @@ StressKernel :: {}.{
 	solve : List(Point), SolveSettings -> { positions : List(Point), iterations : U64, converged : Bool }
 	solve = |start, { distances, pin_at, tolerance, terms, max_iterations, project }| {
 		floor = tolerance * terms
+		# If every point is pinned, the projection receives the same
+		# pins on every pass. Return its actual output, including signed
+		# zeros, when the starting positions have the same objective.
+		if max_iterations > 0 and tolerance > 0 and pin_at.len() == start.len() and pin_at.all(|pin| pin != Free) {
+			fixed = pin_at.map(
+				|pin| match pin {
+					Pin(point) => point
+					Free => crash "all nodes are pinned"
+				},
+			)
+			projected = project(fixed)
+			if projected == start {
+				# Equal finite objectives converge after one step. At most
+				# 2^64 hops put every exact distance between 1e-40 and
+				# 1e60 under these bounds. An error term stays below 1e200
+				# with fewer than 2^128 pairs. Outside this range check the
+				# objective once, since an infinite or NaN sum never settles.
+				safe = match distances {
+					AllPairs(data) => data.unit >= 1e-40 and data.unit <= 1e40 and start.all(|p| p.x.abs() <= 1e40 and p.y.abs() <= 1e40)
+					PivotRows(_) => False
+				}
+				settled = safe or F64.is_finite(StressKernel.stress_of(start, distances))
+				return {
+					positions: projected,
+					iterations: if settled {
+						1
+					} else {
+						max_iterations
+					},
+					converged: settled,
+				}
+			}
+		}
 		var $positions = start
 		var $prev = 0.F64
 		var $done = 0.U64
@@ -951,16 +1001,12 @@ StressKernel :: {}.{
 			current = $positions
 			pass = match distances {
 				AllPairs(data) => StressKernel.exact_step(current, { data, pin_at })
-				PivotRows(_) => { stress: StressKernel.stress_of(current, distances), next: [] }
+				PivotRows(data) => StressKernel.pivot_step(current, { data, pin_at })
 			}
 			if $done > 0 and StressKernel.converged({ previous: $prev, current: pass.stress, tolerance, floor }) {
 				return { positions: current, iterations: $done, converged: True }
 			}
-			proposal = match distances {
-				AllPairs(_) => pass.next
-				PivotRows(data) => StressKernel.pivot_step(current, { data, pin_at })
-			}
-			$positions = project(proposal)
+			$positions = project(pass.next)
 			$prev = pass.stress
 			$done = $done + 1
 		}
@@ -1090,6 +1136,53 @@ expect {
 		large.rows.rev().map(|row| (row.node, row.size)) == [(0, 2), (1, 2), (8, 1), (6, 2)] and
 			first.node == 0 and last.node == 6 and last.next == normal.rows.len() and
 				StressKernel.stress_terms_of(PivotRows(large), 9) == 6
+}
+
+## Both endpoints act as pivots. Their moves use the old positions.
+## A pin suppresses its move but keeps its share of the objective.
+expect {
+	adj = Paths.adjacency(2, [{ from: 0, to: 1 }])
+	data = StressKernel.pivot_table(adj, 8, 2)
+	points = [Geom.point(0, 0), Geom.point(2, 0)]
+	free = StressKernel.pivot_step(points, { data, pin_at: [Free, Free] })
+	fixed = StressKernel.pivot_step(points, { data, pin_at: [Pin(Geom.point(-0.0, 0)), Free] })
+	free.next == [Geom.point(-6, 0), Geom.point(8, 0)] and fixed.next == [Geom.point(0, 0), Geom.point(8, 0)]
+		and free.stress == 1.125 and fixed.stress == free.stress
+		and fixed.stress.to_bits() == StressKernel.stress_of(points, PivotRows(data)).to_bits()
+}
+
+## All pins are fixed, but a nonfinite objective cannot converge.
+## Keep the sign of the pinned zero even when the initial zero differs.
+expect {
+	adj = Paths.adjacency(2, [{ from: 0, to: 1 }])
+	points = [Geom.point(0, 0), Geom.point(2, 0)]
+	run = |unit, limit| StressKernel.solve(
+		points,
+		{
+			distances: StressKernel.build_distances(adj, unit, Exact),
+			pin_at: [Pin(Geom.point(-0.0, 0)), Pin(Geom.point(2, 0))],
+			tolerance: 0.001,
+			terms: 1,
+			max_iterations: limit,
+			project: |ps| ps,
+		},
+	)
+	fixed = run(8, 5)
+	large = run(F64.highest, 5)
+	skipped = run(8, 0)
+	fixed.converged and fixed.iterations == 1 and (fixed.positions.get(0) ?? crash "missing pin").x.to_bits() == (-0.0.F64).to_bits()
+		and !large.converged and large.iterations == 5
+		and !skipped.converged and skipped.iterations == 0
+		and (skipped.positions.get(0) ?? crash "missing start").x.to_bits() == (0.F64).to_bits()
+}
+
+## A binary tree with repeated edges has six distinct links and
+## seven two-hop pairs. Only the links fit at the largest scale.
+expect {
+	edges = Paths.indices_up_to(6).map(|i| { from: i // 2, to: i + 1 })
+	adj = Paths.adjacency(7, edges.concat(edges))
+	StressKernel.exact_table(adj, F64.highest, Paths.components(adj)).terms == 6
+		and StressKernel.exact_table(adj, F64.highest / 2, Paths.components(adj)).terms == 13
 }
 
 ## A parallel edge leaves the first component's hop distances
