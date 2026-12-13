@@ -549,16 +549,29 @@ LayeredInternals :: {}.{
 		Some({ labels, widths: $widths, count: $count })
 	}
 
+	# Each accepted edge goes to an equal or greater level. A
+	# return path cannot visit anything above its goal's level.
+	# Without a level table, all nodes share level zero.
+	chain_level = |levels, bases, chain, at| {
+		if levels.is_empty() {
+			0.U64
+		} else {
+			base = bases.get(chain) ?? crash "missing chain base"
+			levels.get(base + at - 1) ?? crash "missing chain level"
+		}
+	}
+
 	# A new rule is blocked if its end can reach its start. Advance
 	# the frontier by one crossing per round. We need at most k-1
 	# rounds for k chains. A path returning to a chain can only
 	# arrive farther along it, since accepted rules are acyclic.
 	# The hard chain already connects those two visits.
 	chain_conflict = |reach, query, index| {
-		{ before, after, stamp } = query
-		{ offsets, mask, tree, count, direct } = index
+		{ before, after, stamp, ceiling } = query
+		{ offsets, mask, tree, count, bases, levels } = index
 		var $reach = reach.set(after.chain, { stamp, at: after.at }) ?? []
 		var $pending = (1.U64).shl_wrap(after.chain.to_u8_wrap())
+		var $visited = $pending
 		var $round = 1.U64
 		while $pending != 0 and $round < count {
 			var $current = $pending
@@ -579,23 +592,18 @@ LayeredInternals :: {}.{
 					$rest = $rest.minus_wrap(bit)
 					base = offsets.get(offset.plus_wrap(next)) ?? crash "missing chain offset"
 					var $best = tree.get(base.plus_wrap(at).minus_wrap(1)) ?? crash "missing crossing"
-					var $slot = if direct {
-						0.U64
-					} else {
-						at - PrefixCounts.low_bit(at)
-					}
+					var $slot = at - PrefixCounts.low_bit(at)
 					while $slot > 0 {
 						$best = $best.max(tree.get(base.plus_wrap($slot).minus_wrap(1)) ?? crash "missing crossing")
 						$slot = $slot - PrefixCounts.low_bit($slot)
 					}
-					if next == before.chain {
-						if $best >= before.at {
-							return { blocked: True, reach: $reach }
-						}
+					if next == before.chain and $best >= before.at {
+						return { blocked: True, reach: $reach, visited: 0 }
 					} else if $best > 0 {
 						prev = $reach.get(next) ?? crash "missing chain"
-						if prev.stamp != stamp or prev.at < $best {
+						if (prev.stamp != stamp or prev.at < $best) and LayeredInternals.chain_level(levels, bases, next, $best) <= ceiling {
 							$reach = $reach.set(next, { stamp, at: $best }) ?? []
+							$visited = $visited.bitwise_or(bit)
 							# A chain still in this round will read the
 							# improved position when its turn comes.
 							if $current.bitwise_and(bit) == 0 {
@@ -606,7 +614,7 @@ LayeredInternals :: {}.{
 				}
 			}
 		}
-		{ blocked: False, reach: $reach }
+		{ blocked: False, reach: $reach, visited: $visited }
 	}
 
 	# A table per directed pair of chains stores the earliest
@@ -620,20 +628,20 @@ LayeredInternals :: {}.{
 		}
 		var $offsets = List.repeat(0.U64, count * count)
 		var $mask = List.repeat(0.U64, count)
-		# Keep each entire prefix maximum while the number of writes is
-		# small. After a linear budget, switch to Fenwick updates. An
-		# existing prefix maximum is valid for every query that visits
-		# that slot and includes the smaller range Fenwick needs there.
-		# Favor cheap lookups with many chains. Above half a word
-		# of chains the search can inspect many more slots than it
-		# updates. Finish the last prefix before switching modes,
-		# which costs at most another node_count writes.
-		budget = if count > 32 {
-			64 * node_count
-		} else {
-			0
+		# Slots on a chain run backwards from its subtree end. A
+		# branching subtree can leave gaps, so bound their total
+		# before allocating one level per slot.
+		var $sum = 0.U64
+		var $bases = List.with_capacity(count)
+		for c in 0..<count {
+			$bases = $bases.append($sum)
+			$sum = $sum + (widths.get(c) ?? 0)
 		}
-		var $writes = 0.U64
+		bases = $bases
+		var $levels = if $sum <= 2 * node_count {
+			List.repeat(0.U64, $sum)
+		} else []
+		var $changes = 0.U64
 		var $tree = []
 		var $accepted = List.with_capacity(rules.len())
 		var $reach = List.repeat({ stamp: 0.U64, at: 0.U64 }, count)
@@ -646,10 +654,35 @@ LayeredInternals :: {}.{
 			if before.chain == after.chain {
 				$blocked = $index > required and after.at >= before.at
 			} else {
-				if $index > required {
-					result = LayeredInternals.chain_conflict($reach, { before, after, stamp: $index }, { offsets: $offsets, mask: $mask, tree: $tree, count, direct: $writes < budget })
+				ceiling = LayeredInternals.chain_level($levels, bases, before.chain, before.at)
+				if $index > required and LayeredInternals.chain_level($levels, bases, after.chain, after.at) <= ceiling {
+					result = LayeredInternals.chain_conflict($reach, { before, after, stamp: $index, ceiling }, { offsets: $offsets, mask: $mask, tree: $tree, count, bases, levels: $levels })
 					$reach = result.reach
 					$blocked = result.blocked
+					# Raise every reachable suffix through the old ceiling.
+					# Its other successors already lie above the ceiling.
+					# This also includes nodes beyond the goal on its own
+					# chain. The highest level grows by at most one per rule.
+					if !$blocked and !$levels.is_empty() {
+						var $visiting = result.visited
+						while $visiting != 0 {
+							c = $visiting.count_trailing_zero_bits().to_u64()
+							$visiting = $visiting.bitwise_and($visiting.minus_wrap(1))
+							start = bases.get(c) ?? crash "missing chain"
+							var $stop = start + ($reach.get(c) ?? crash "missing reach").at
+							while $stop > start and ($levels.get($stop - 1) ?? 0) <= ceiling {
+								$levels = $levels.set($stop - 1, ceiling + 1) ?? []
+								$stop = $stop - 1
+								$changes = $changes + 1
+							}
+						}
+						# One pass can touch at most the whole table.
+						# Stop maintaining levels after a linear budget.
+						# The crossing index alone still decides each rule.
+						if $changes > 32 * node_count {
+							$levels = []
+						}
+					}
 				}
 				if !$blocked {
 					pair = before.chain * count + after.chain
@@ -667,16 +700,10 @@ LayeredInternals :: {}.{
 						}
 					}
 					base = $offsets.get(pair) ?? crash "missing chain offset"
-					direct = $writes < budget
 					var $slot = before.at
 					while $slot <= width and after.at > ($tree.get(base + $slot - 1) ?? crash "missing crossing") {
 						$tree = $tree.set(base + $slot - 1, after.at) ?? []
-						if direct {
-							$slot = $slot + 1
-							$writes = $writes + 1
-						} else {
-							$slot = $slot + PrefixCounts.low_bit($slot)
-						}
+						$slot = $slot + PrefixCounts.low_bit($slot)
 					}
 				}
 			}
@@ -765,7 +792,26 @@ LayeredInternals :: {}.{
 				Some(accepted) => {
 					return accepted
 				}
-				None => LayeredPlace.positions(node_count, [order]).pos.map(|i| i * stride + preferred.len())
+				None => {
+					# A subtree covering one more node than there are
+					# hard rules uses all of them as discovery edges.
+					# Its branches stay together in discovery order.
+					# Keep independent trees in topological queue order
+					# to avoid repeatedly moving entire runs of pairs.
+					one_tree = hard.any(
+						|e| {
+							start = forest.first.get(e.before) ?? crash "missing subtree"
+							end = forest.end.get(e.before) ?? crash "missing subtree"
+							end - start == hard.len() + 1
+						},
+					)
+					indices = if one_tree {
+						forest.first
+					} else {
+						LayeredPlace.positions(node_count, [order]).pos
+					}
+					indices.map(|i| i * stride + preferred.len())
+				}
 			}
 			Err(Cyclic) => List.repeat(preferred.len(), node_count)
 		}
@@ -784,6 +830,8 @@ LayeredInternals :: {}.{
 		# it reaches. Only accepted rules propagate these facts.
 		var $upstream = []
 		var $downstream = []
+		# As the masks fill, charge each additional sample to a
+		# longer search. Common paths can already use earlier bits.
 		var $sample = 0.U64
 		var $queue = List.repeat(0.U64, node_count)
 		var $index = 0.U64
@@ -829,7 +877,7 @@ LayeredInternals :: {}.{
 							mark = $seen.get(w) ?? 0
 							if mark == back {
 								$blocked = True
-								if $count > 256 and $sample < 64 {
+								if $count > 256 + 32 * $sample and $sample < 64 {
 									$meeting = w
 								}
 							} else if mark != front and ($positions.get(w) ?? 0) <= from {
@@ -849,7 +897,7 @@ LayeredInternals :: {}.{
 							mark = $seen.get(w) ?? 0
 							if mark == front {
 								$blocked = True
-								if $count > 256 and $sample < 64 {
+								if $count > 256 + 32 * $sample and $sample < 64 {
 									$meeting = w
 								}
 							} else if mark != back and ($positions.get(w) ?? 0) >= to {
@@ -4521,9 +4569,26 @@ expect {
 	LayeredInternals.compatible_precedences(6, hard, preferred) == hard.concat(preferred.take_first(2)).concat(preferred.drop_first(3))
 }
 
-## Cross two long chains from the last pair back to the first.
-## The prefix updates run out of budget partway through. A return
-## link to an earlier index then conflicts, but a later index is safe.
+## The preference 0 → 2 also raises 1 on the first chain via 2 → 1.
+## Forgetting to raise the later member would let 1 → 2 close a cycle.
+expect {
+	hard = [{ before: 0, after: 1 }, { before: 2, after: 3 }, { before: 2, after: 1 }, { before: 4, after: 5 }]
+	prefs = [{ before: 0, after: 2 }, { before: 1, after: 2 }]
+	LayeredInternals.compatible_precedences(6, hard, prefs) == hard.append({ before: 0, after: 2 })
+}
+
+## Interleaving two long chains raises overlapping suffixes until the
+## level table retires. Keep checking cycles against the crossing index.
+expect {
+	hard = LayeredInternals.indices_up_to(254).map(|i| { before: i, after: i + 2 }).append({ before: 256, after: 257 })
+	links = LayeredInternals.indices_up_to(255).map(|i| { before: i, after: i + 1 })
+	extend = { before: 255, after: 256 }
+	prefs = links.append({ before: 255, after: 0 }).append(extend).append({ before: 257, after: 1 })
+	LayeredInternals.compatible_precedences(258, hard, prefs) == hard.concat(links).append(extend)
+}
+
+## Cross two long chains from the last pair back to the first. A return
+## link to an earlier index conflicts, but a later index is safe.
 expect {
 	chain = |start| LayeredInternals.indices_up_to(319).map(|i| { before: start + i, after: start + i + 1 })
 	extra = LayeredInternals.indices_up_to(31).map(|i| { before: 640 + i, after: 671 + i })
