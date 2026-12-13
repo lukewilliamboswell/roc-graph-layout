@@ -297,10 +297,104 @@ RouteGrid :: {}.{
 		RouteGrid.search(start, finish, all_boxes, bend_penalty, shared_penalty, shared, limits, budget, True)
 	}
 
+	# A straight leg crossing a centered wall needs at least two bends
+	# and twice the half-height in extra distance. When the nearest rows
+	# are both clear and unshared, going directly via either row attains
+	# that bound. The grid encounters the lower coordinate first. An
+	# equally cheap subdivision cannot replace a direct predecessor.
+	aligned_detour : Point, Point, List(Bounds), F64, List(Bounds), Bounds, U64 -> List(Point)
+	aligned_detour = |start, finish, boxes, bend, shared, window, budget| {
+		vertical = start.x.to_bits() == finish.x.to_bits()
+		if (!vertical and start.y.to_bits() != finish.y.to_bits()) or start == finish or bend <= 0 {
+			return []
+		}
+		# Only the center and the two detour rows can be expanded before
+		# the goal. Count both arrival directions at every possible column.
+		if budget <= (boxes.len() * 2 + 4) * 6 {
+			return []
+		}
+		orient = |box| if vertical {
+			{ min_x: box.min_y, max_x: box.max_y, min_y: box.min_x, max_y: box.max_x }
+		} else box
+		from = if (vertical) start.y else start.x
+		to = if (vertical) finish.y else finish.x
+		y = if (vertical) start.x else start.y
+		lo = from.min(to)
+		hi = from.max(to)
+		limits = orient(window)
+		var $wall = limits
+		var $found = False
+		for rect in boxes {
+			box = orient(rect)
+			if box.min_y < y and y < box.max_y and box.min_x < hi and box.max_x > lo {
+				$wall = box
+				$found = True
+				break
+			}
+		}
+		if !$found {
+			return []
+		}
+		wall = $wall
+		height = y - wall.min_y
+		allowance = height + bend
+		extra = allowance * 2
+		cost = hi - lo + extra
+		if wall.min_x >= wall.max_x or wall.max_y - y != height or !F64.is_finite(cost) {
+			return []
+		}
+		# The window edges must lie well beyond the cheapest path.
+		# Visiting one costs at least twice the allowance for the
+		# whole detour. Require that even 1/32 of that gap exceeds
+		# rounding error in a cost addition.
+		if cost + extra / 32 <= cost or y - limits.min_y <= extra or limits.max_y - y <= extra or lo - limits.min_x <= extra or limits.max_x - hi <= extra {
+			return []
+		}
+		for rect in shared {
+			box = orient(rect)
+			if box.max_y >= wall.min_y and box.min_y <= wall.max_y {
+				return []
+			}
+		}
+		# Fractional grid steps can make a subdivided move round down.
+		# Require whole multiples of the spacing at the final cost so
+		# every sum up to that cost is exact. The power of two at the
+		# start of its exponent range has the same spacing.
+		scale = F64.from_bits(cost.to_bits().bitwise_and(0x7ff0000000000000))
+		exact = |v| v.abs() >= scale or (scale + v.abs()) - scale == v.abs()
+		if !exact(from) or !exact(to) or !exact(y) or !exact(bend) {
+			return []
+		}
+		for rect in boxes {
+			box = orient(rect)
+			if !exact(box.min_x) or !exact(box.max_x) or !exact(box.min_y) or !exact(box.max_y) {
+				return []
+			}
+			same = box.min_y.to_bits() == wall.min_y.to_bits() and box.max_y.to_bits() == wall.max_y.to_bits()
+			# A different edge within reach could change the row order
+			# or the expansion count. A taller box might obstruct a turn.
+			far = y - box.max_y > allowance or box.min_y - y > allowance
+			if !same and !far and ((box.min_x < hi and box.max_x > lo) or y - box.min_y <= allowance or box.max_y - y <= allowance) {
+				return []
+			}
+		}
+		if vertical {
+			[start, { x: wall.min_y, y: from }, { x: wall.min_y, y: to }, finish]
+		} else {
+			[start, { x: from, y: wall.min_y }, { x: to, y: wall.min_y }, finish]
+		}
+	}
+
 	search : Point, Point, List(Bounds), F64, F64, List(Bounds), Bounds, U64, Bool -> List(Point)
 	search = |start, finish, all_boxes, bend_penalty, shared_penalty, shared, limits, budget, bounded| {
 		inside = |point, box| point.x > box.min_x and point.x < box.max_x and point.y > box.min_y and point.y < box.max_y
 		boxes = all_boxes.keep_if(|box| !inside(start, box) and !inside(finish, box))
+		if bounded {
+			shortcut = RouteGrid.aligned_detour(start, finish, boxes, bend_penalty, shared, limits, budget)
+			if !shortcut.is_empty() {
+				return shortcut
+			}
+		}
 		low_x = limits.min_x.min(start.x).min(finish.x)
 		high_x = limits.max_x.max(start.x).max(finish.x)
 		low_y = limits.min_y.min(start.y).min(finish.y)
@@ -680,6 +774,45 @@ RouteGrid :: {}.{
 		}
 		$at
 	}
+}
+
+## A centered wall has equally short detours on both sides.
+## Even with many intermediate lines, the first side wins the same
+## tie as the ordinary search, in either direction on either axis.
+expect {
+	limits = { min_x: -1000.F64, min_y: -1000.F64, max_x: 1000.F64, max_y: 1000.F64 }
+	[True, False].all(
+		|vertical| {
+			point = |x, y| if vertical {
+				{ x: y, y: x }
+			} else { x, y }
+			box = |left, right, low, high| if vertical {
+				{ min_x: low, max_x: high, min_y: left, max_y: right }
+			} else { min_x: left, max_x: right, min_y: low, max_y: high }
+			distant = RouteGrid.indices(24).map(
+				|i| {
+					x = i.to_f64() * 4 + 0.125
+					box(x, x + 1, 128, 144)
+				},
+			)
+			boxes = distant.append(box(20, 40, -12, 12)).append(box(100, 160, -32, 32))
+			[True, False].all(
+				|reverse| {
+					x = if (reverse) 100.F64 else 0
+					y = 100 - x
+					a = point(x, 0)
+					b = point(y, 0)
+					via = RouteGrid.aligned_detour(a, b, boxes, 16, [], limits, 4000)
+					via == [a, point(x, -12), point(y, -12), b]
+						and via == RouteGrid.search(a, b, boxes, 16, 4, [], limits, 4000, False)
+						and RouteGrid.aligned_detour(a, b, boxes, 16, [], limits, 8).is_empty()
+						and RouteGrid.aligned_detour(a, b, boxes, 16, [box(10, 30, -13, -11)], limits, 4000).is_empty()
+						and RouteGrid.aligned_detour(a, b, boxes.append(box(0.1, 1, 128, 144)), 16, [], limits, 4000).is_empty()
+						and RouteGrid.aligned_detour(a, b, boxes.append(box(60, 80, -12, 14)), 16, [], limits, 4000).is_empty()
+				},
+			)
+		},
+	)
 }
 
 ## A far wall forces the first search to retry past its cost ceiling.
