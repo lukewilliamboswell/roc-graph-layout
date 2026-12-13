@@ -214,7 +214,10 @@ RouteLanes :: {}.{
 	## The lane coordinate of every segment, index-aligned with `segments`,
 	## which must be listed in order of edge and then of segment index.
 	lanes : List(Segment), F64 -> List(F64)
-	lanes = |segments, gap| {
+	lanes = |segments, gap| RouteLanes.spread(segments, gap).coords
+
+	spread : List(Segment), F64 -> { order : List(U64), coords : List(F64) }
+	spread = |segments, gap| {
 		coords = segments.map(|segment| segment.coord)
 		order = RouteLanes.ordered_lines(segments, coords)
 		var $result = coords
@@ -236,7 +239,57 @@ RouteLanes :: {}.{
 			}
 			$start = $end
 		}
-		$result
+		{ order, coords: $result }
+	}
+
+	# Only slide the middle of a two-turn path whose outer legs
+	# advance in the same direction. Reject detours and fixed stops.
+	advance = |segments, i, mid| {
+		if mid.index != 1 or i == 0 or i + 1 >= segments.len() {
+			return None
+		}
+		first = segments.get(i - 1) ?? crash "missing first leg"
+		last = segments.get(i + 1) ?? crash "missing last leg"
+		if first.edge != mid.edge or last.edge != mid.edge or last.movable {
+			return None
+		}
+		if first.high == mid.coord and last.low == mid.coord {
+			Forward(first.low, last.high)
+		} else if first.low == mid.coord and last.high == mid.coord {
+			Backward(last.low, first.high)
+		} else {
+			None
+		}
+	}
+
+	# At a crossing, separate opposite turns so readers can follow
+	# both lines. The router checks both proposed moves for obstacles.
+	opposed : List(Segment), List(U64), F64, F64, List(F64) -> List(F64)
+	opposed = |segments, order, gap, clearance, coords| {
+		var $coords = coords
+		for k in 1..<order.len() {
+			i = order.get(k - 1) ?? crash "lower track"
+			j = order.get(k) ?? crash "upper track"
+			a = segments.get(i) ?? crash "missing lower track"
+			b = segments.get(j) ?? crash "missing upper track"
+			distance = b.coord - a.coord
+			near = a.horizontal == b.horizontal and distance > 0 and distance < gap
+			if near and a.low < b.high and b.low < a.high and $coords.get(i) == Ok(a.coord) and $coords.get(j) == Ok(b.coord) {
+				match (RouteLanes.advance(segments, i, a), RouteLanes.advance(segments, j, b)) {
+					(Forward(start, _), Backward(_, end)) | (Backward(start, _), Forward(_, end)) => {
+						step = (gap - distance) / 2
+						low = a.coord - step
+						high = b.coord + step
+						if low >= start + clearance and high <= end - clearance and low.is_finite() and high.is_finite() {
+							$coords = $coords.set(i, low) ?? []
+							$coords = $coords.set(j, high) ?? []
+						}
+					}
+					_ => {}
+				}
+			}
+		}
+		$coords
 	}
 
 	# Distances are measured away from the shared node. Near and
@@ -268,6 +321,7 @@ RouteLanes :: {}.{
 		first = at(0)
 		var $prev = first
 		var $out_of_order = False
+		var $crowded = False
 		var $parallel = True
 		var $sum = 0.F64
 		var $last_start = F64.highest
@@ -291,22 +345,35 @@ RouteLanes :: {}.{
 				before = coords.get($prev.middle) ?? crash "missing lane"
 				if sign * (here - before) <= 0 {
 					$out_of_order = True
+				} else if sign * (here - before) < gap {
+					$crowded = True
 				}
 			}
 			$prev = b
 		}
-		if $parallel or !$out_of_order {
+		if $parallel {
 			return coords
+		}
+		count = order.len().to_f64()
+		# Nearly coincident tracks can already be in the right order.
+		# Center them as a group only if there is ample room for the
+		# outer legs and no extra turns need to move with them.
+		if !$out_of_order {
+			margin = (room - gap * (count - 1)) / 2
+			if !$crowded or shared or margin < 0 or clearance + margin <= 2 * gap or branches.any(|b| b.detour) {
+				return coords
+			}
 		}
 		# In an open channel, keep the tracks centered on the individual
 		# gaps. A tight fan needs the opening shared by both directions.
 		# Offset its middle track from the center so it does not land on
 		# an elbow still waiting to move.
-		count = order.len().to_f64()
 		open = !shared and room >= gap * count and $sum.is_finite()
-		step = if (open) gap else gap.min(room / (count + 1))
+		step = if (open or !$out_of_order) gap else gap.min(room / (count + 1))
 		width = (count - 1) * step
-		start = if open {
+		start = if !$out_of_order {
+			base + (room - width) / 2
+		} else if open {
 			(base + ($sum / count - width) / 2).max(base).min($last_start)
 		} else {
 			base + (room - width) / 3
@@ -326,10 +393,11 @@ RouteLanes :: {}.{
 	## still checks escapes, obstacles, fixed stops and crossings.
 	route_lanes : List(Segment), { nodes : List({ width : F64, height : F64 }), edges : List({ from : U64, to : U64 }) }, F64, F64 -> List(F64)
 	route_lanes = |segments, graph, gap, clearance| {
-		var $coords = RouteLanes.lanes(segments, gap)
-		if gap == 0 or graph.edges.len() < 2 or segments.len() < 6 {
-			return $coords
+		placed = RouteLanes.spread(segments, gap)
+		if gap == 0 or graph.edges.len() < 2 or segments.len() < 6 or placed.order.len() < 2 {
+			return placed.coords
 		}
+		var $coords = RouteLanes.opposed(segments, placed.order, gap, clearance, placed.coords)
 		# Link each terminal leg to the fan at its node. A two-bend
 		# route contributes the same middle track to both fans.
 		stop = segments.len()
@@ -480,4 +548,37 @@ expect {
 		(Ok(incoming), Ok(returning)) => incoming >= returning + 6 and incoming <= 92 and returning >= 18
 		_ => False
 	}
+}
+
+## Two paths through a channel turn in opposite directions. Leave a
+## visible crossing between them and preserve the outer legs.
+expect {
+	leg = |edge, index, horizontal, coord, low, high, movable| { edge, index, horizontal, coord, low, high, movable }
+	segments = [
+		leg(0, 0, True, 10, 0, 21, False),
+		leg(0, 1, False, 21, 10, 50, True),
+		leg(0, 2, True, 50, 21, 42, False),
+		leg(1, 0, True, 0, 20, 40, False),
+		leg(1, 1, False, 20, 0, 60, True),
+		leg(1, 2, True, 60, 0, 20, False),
+	]
+	graph = { nodes: List.repeat({ width: 10, height: 10 }, 4), edges: [{ from: 0, to: 2 }, { from: 1, to: 3 }] }
+	RouteLanes.route_lanes(segments, graph, 6, 8) == [10, 23.5, 50, 0, 17.5, 60]
+		and RouteLanes.route_lanes(segments, graph, 6, 18) == segments.map(|s| s.coord)
+}
+
+## The two turns already follow the port order, but differ by only
+## one unit. Center them together when both approaches have room.
+expect {
+	leg = |edge, index, horizontal, coord, low, high, movable| { edge, index, horizontal, coord, low, high, movable }
+	segments = [
+		leg(0, 0, True, 50, 0, 24, False),
+		leg(0, 1, False, 24, 10, 50, True),
+		leg(0, 2, True, 10, 24, 48, False),
+		leg(1, 0, True, 60, 0, 25, False),
+		leg(1, 1, False, 25, 30, 60, True),
+		leg(1, 2, True, 30, 25, 50, False),
+	]
+	graph = { nodes: List.repeat({ width: 10, height: 10 }, 3), edges: [{ from: 0, to: 1 }, { from: 0, to: 2 }] }
+	RouteLanes.route_lanes(segments, graph, 6, 8) == [50, 21, 10, 60, 27, 30]
 }
