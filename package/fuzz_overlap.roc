@@ -94,6 +94,37 @@ check_groups = |bytes| {
 	{}
 }
 
+# Each row pushes its boxes apart by the same amount. After that
+# move each column has only eight boxes, small enough to compare
+# with the full solver in the same source order.
+check_columns : List(U8) -> {}
+check_columns = |bytes| {
+	stride = 1 + 2 * (byte_at(bytes, 1) % 8).to_u64()
+	height = 12.F64 + (byte_at(bytes, 2) % 30).to_f64() / 10
+	points = List.repeat({}, 16).map_with_index(
+		|_, i| {
+			j = i * stride % 16
+			{ x: (j % 2).to_f64() * 18, y: (j // 2).to_f64() * height }
+		},
+	)
+	box = { width: 24.F64, height: 16.F64 }
+	moved = Overlap.remove(points, List.repeat(box, 16), 1)
+	for x in [0.F64, 18] {
+		column = points.keep_if(|p| p.x == x)
+		expected = Overlap.remove(column, List.repeat(box, 8), 1)
+		dx = if x == 0 {
+			-3.5.F64
+		} else {
+			3.5.F64
+		}
+		actual = moved.keep_if(|p| p.x == x + dx)
+		if actual.map(|p| p.y.to_bits()) != expected.map(|p| p.y.to_bits()) {
+			crash "projected column changed a vertical coordinate or source order"
+		}
+	}
+	{}
+}
+
 # Compare independently projected groups with their packed layout.
 # Vary both axes and include tied centers and fractional coordinates.
 check_packed : List(U8) -> {}
@@ -183,6 +214,7 @@ check_mixed_pile = |bytes| {
 }
 
 test = |bytes| {
+	check_columns(bytes)
 	check_mixed_pile(bytes)
 	check_piles(bytes)
 	check_packed(bytes)
@@ -270,6 +302,7 @@ test = |bytes| {
 
 target = Fuzz.target_with({
 	examples: [
+		Fuzz.example({ name: "shuffled rows with decimal spacing", revision: "1", make: || [3, 6, 1] }),
 		Fuzz.example({ name: "rounded heights and gap", revision: "1", make: || [15, 3, 7, 61, 4, 66, 100, 3] }),
 		Fuzz.example({ name: "mixed axes at one center", revision: "1", make: || [11, 1] }),
 		Fuzz.example({ name: "alternating horizontal and vertical piles", revision: "1", make: || [15, 1, 9, 2, 8] }),

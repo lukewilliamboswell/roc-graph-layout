@@ -796,6 +796,55 @@ Generators := [].{
 					1
 				},
 			}
+		} else if name.starts_with("columns_") {
+			# Each row moves into separate columns before the vertical pass.
+			cols = if name == "columns_four" {
+				4.U64
+			} else {
+				2
+			}
+			dx = if name == "columns_apart" {
+				32.F64
+			} else {
+				18
+			}
+			dy = match name {
+				"columns_mixed" => 14.F64
+				"columns_decimal" => 12.1
+				_ => 12
+			}
+			ids = if name == "columns_shuffled" {
+				Generators.indices(n).map(|i| i * 157 % n)
+			} else {
+				Generators.indices(n)
+			}
+			centers = ids.map(
+				|i| {
+					row = i // cols
+					col = if name == "columns_alternating" and row % 2 == 1 {
+						cols - 1 - i % cols
+					} else {
+						i % cols
+					}
+					shift = if name == "columns_staggered" {
+						(row % 2).to_f64()
+					} else {
+						0
+					}
+					Geom.point(col.to_f64() * dx + shift, row.to_f64() * dy)
+				},
+			)
+			sizes = ids.map(
+				|i| {
+					width: 24.F64,
+					height: if name == "columns_mixed" {
+						14.F64 + ((i // cols) % 3).to_f64() * 2
+					} else {
+						16
+					},
+				},
+			)
+			{ positions: centers, sizes, gap: 1.F64 }
 		} else if name == "column_groups" or name == "column_chain" or name == "column_shuffled" {
 			# The ladder uses powers of two. The odd stride permutes every box.
 			ids = if name == "column_shuffled" {

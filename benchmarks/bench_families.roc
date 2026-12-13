@@ -237,6 +237,14 @@ target = Star.suite([
 	mixed_overlap("column_groups"),
 	mixed_overlap("column_shuffled"),
 	mixed_overlap("column_chain"),
+	mixed_overlap("columns_adjacent"),
+	mixed_overlap("columns_apart"),
+	mixed_overlap("columns_four"),
+	mixed_overlap("columns_shuffled"),
+	mixed_overlap("columns_mixed"),
+	mixed_overlap("columns_alternating"),
+	mixed_overlap("columns_decimal"),
+	mixed_overlap("columns_staggered"),
 	mixed_overlap("mixed_row"),
 	mixed_overlap("mixed_column"),
 	mixed_overlap("row_outlier"),
@@ -526,7 +534,7 @@ mixed_overlap : Str -> Target
 mixed_overlap = |shape| Bench.workload({
 	name: "overlap ${shape}",
 	max_growth: Linear,
-	cases: if shape == "pile_saw" or shape == "pile_irregular" or shape.starts_with("pile_outlier") {
+	cases: if shape.starts_with("columns_") or shape == "pile_saw" or shape == "pile_irregular" or shape.starts_with("pile_outlier") {
 		[512, 1024, 2048, 4096, 8192, 16384]
 	} else if shape.ends_with("_outlier") or shape.ends_with("_moved") or shape == "grid_fraction" or shape.starts_with("pairs") {
 		[125, 250, 500, 1000, 2000, 4000, 8000]
