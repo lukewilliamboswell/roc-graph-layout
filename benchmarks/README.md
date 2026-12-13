@@ -245,7 +245,9 @@ also includes ranking and the rest of preparation.
 Use `order dag one round` and `order dense one round` to hold the number
 of sweeps constant. The four-round cases can stop early. The path rule
 workloads with ordered hints start at a feasible drawing. Compare them
-with the seeded starts to see how much time goes to projection.
+with the seeded starts to see how much time goes to projection. Use
+`constrained gap_unpinned` and `constrained gap_unpinned ordered hints`
+to measure this cost without a fixed endpoint.
 
 Use `transpose fan` to exercise a hub that moves across an entire layer
 through adjacent swaps. In `transpose fan_control` the hub starts at the
