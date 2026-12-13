@@ -5,6 +5,7 @@ import star.Star
 import star.Target
 import RouteApproach
 import RouteUncross
+import RouteWalls
 import RouteChannel
 import RouteNeighbors
 import RouteSeparation
@@ -50,6 +51,9 @@ target = Star.suite([
 	joint(Ordered),
 	joint(Shuffled),
 	joint(Blocked),
+	walls(Ascending),
+	walls(Descending),
+	walls(Coincident),
 	nested(True),
 	nested(False),
 ])
@@ -506,5 +510,35 @@ joint = |shape| Bench.workload({
 			Ok(Polyline([_, a, _, _])) if a.x == (if (wall) 20 else 20 + (routes.len() - 1).to_f64() * 10) => a.x
 			_ => crash "missing joint order"
 		}
+	},
+})
+
+# Interleave walls and tracks. Every closed track meets both
+# neighbors, even when all walls share an endpoint.
+walls : [Ascending, Descending, Coincident] -> Target
+walls = |shape| Bench.workload({
+	name: match shape {
+		Ascending => "wall limits ascending"
+		Descending => "wall limits descending"
+		Coincident => "wall limits coincident"
+	},
+	max_growth: Linear,
+	cases: [512.U64, 1024, 2048, 4096, 8192, 16384],
+	setup: |n| List.repeat({}, n).map_with_index(
+		|_, i| {
+			low = match shape {
+				Ascending => i.to_f64()
+				Descending => (n - i).to_f64()
+				Coincident => 1.F64
+			}
+			{ low, high: low + 1, wall: i % 2 == 0 }
+		},
+	),
+	run: |spans| {
+		limits = RouteWalls.limits(spans)
+		if limits.before.get(1) != Ok(0) or limits.after.get(1) != Ok(2) {
+			crash "missing bounding walls"
+		}
+		limits.after.len()
 	},
 })

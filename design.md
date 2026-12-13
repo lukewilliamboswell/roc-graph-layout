@@ -500,33 +500,39 @@ cannot repair the whole order. As in
 separate the order of paths from their positions. Here the bends
 must remain orthogonal and each approach has a minimum length.
 
-Consider parallel turns crossing the same opening from left to
-right. Require distinct columns, the same direction of turn,
-the same strict port order on both sides and a common vertical
-interval at least one edge gap high. For downward turns the
-upper port must turn farther right. Otherwise the two middle
-legs each cross the other's horizontal leg. Reversing their order
-removes both crossings. Reflect vertically for upward turns.
-Every inversion therefore costs exactly two crossings. Sorting
-by port row gives the unique crossing-free order within the group.
-The [small reference](package/fuzz_route_quality.roc) enumerates
-every assignment of three or four tracks in eight orientations.
+Read each turn from left to right. Look for a common opening where
+all the turns go the same way, their vertical spans share an interior
+row and every column lies inside every horizontal range. Both sets of
+endpoints must agree on a strict order. For downward turns the upper
+port must turn farther right. Each inversion on distinct columns
+costs two crossings. Reflect vertically for upward turns. Check that
+the outer rows of each exchange are at least one edge gap apart.
+Checking consecutive port ranks suffices because the distance between
+the two outer rows only increases for more distant ranks.
 
-Use the [span sweep](package/RouteNeighbors.roc) to link nearby
-tracks. Connected components of overlapping turns with the same
-faces and direction separate independent channels even when they
-use identical columns. Check the common interval and port orders
-for the entire component before assigning any tracks.
+Find connected turns that share a face using a [sweep of overlapping
+spans](package/RouteNeighbors.roc). A sweep that includes nearby
+disjoint lines can hide an exchange. Check the conditions above on
+the whole component. The [small reference](package/fuzz_route_quality.roc)
+enumerates every assignment of three or four tracks in eight orientations.
 
-Keep the walls and ports fixed. Treat each ordered group or exchanged
-pair as a block. Assign the turns to its original slots in the new
-order. The sweep supplies an increasing path between every two
-nearby slots. Within a block these paths enforce the new order.
-External links enter the first slot and leave the last. A path
-between two members via an outside track would create a cycle,
-so that placement is rejected. Every redirected external link
-spans at least its original distance. Adding minimum distances
-along a path gives a lower bound for omitted pairs.
+Keep wall clearance independent of track order. Pad each wall at both
+ends. The [wall index](package/RouteWalls.roc) finds the nearest wall
+on each side of each track. A wall can cover the lower endpoint of
+the track or start inside the track's span. A segment tree records
+the last wall satisfying either condition during a sweep from each
+direction. A box that faces just one turn limits only that turn.
+
+Start with port order. If two consecutive ranks cannot exchange
+columns under their wall and approach bounds, preserve their original
+order. Keep chains of such pairs together. At each prefix where the
+old and new orders contain the same tracks, start a new block.
+This lets a free turn pass two neighbors that cannot pass each other.
+
+Link consecutive slots inside each block explicitly. A nearby line
+can otherwise hide a required link. External links enter the first
+slot and leave the last. If a path between members runs through an
+outside track, the resulting cycle rules out the proposed order.
 
 #### Required and preferred gaps
 
@@ -536,12 +542,12 @@ The order stays fixed during both solves. First request the full
 edge gap between reordered turns. Preserve each neighboring distance
 up to the clearance margin, even when the spans only come close.
 
-If that fails, sweep the closed spans again to find which tracks
-need clearance. Extend each wall by the obstacle gap at both ends
-so a turn cannot cut a corner. Preserve distances on this second
-set of links up to the margin. Within a block keep at least the
-smaller of its old width and the requested gap. This covers every
-old pairwise gap up to the request.
+If that fails, keep the order and sweep the closed spans in the
+proposed order. Each neighboring pair keeps its old separation up to
+the requested edge gap. For omitted pairs, summing the distances
+along the ordered path gives at least the old separation by the
+triangle inequality. Capping each term still preserves the capped
+total. An existing close run can grow longer.
 
 Disjoint vertical spans can still bring their horizontal legs too
 close together. Sweep upward and downward turns separately to
@@ -549,9 +555,9 @@ protect the order of nearby legs. When disjoint turns go in
 opposite directions, the two closest horizontal legs both extend
 left or both extend right. Their endpoints can pass each other
 without starting an overlap. The other endpoints are too far away
-if both vertical spans are at least one gap long. Include shorter
-spans, fixed tracks and detours in both sweeps. Keep the closed-span
-constraints for both directions throughout.
+if both vertical spans are at least one gap long. For short turns
+check both low ends and both high ends separately. Include fixed
+tracks and detours in both directional sweeps.
 
 For example, take an opening eleven units wide with two five-unit
 approaches. Tracks at five and six can trade places. Requiring two
@@ -572,10 +578,11 @@ track, a cycle forms or the constraints fail.
 
 The preference applies to the whole axis. This solves spacing for
 one proposed order. It can miss a feasible subset of swaps or a
-path around another box. Each sweep emits at
-most two links per span. With fixed-width coordinate sorting and
-slot indices, time and space for this step grow linearly with the
-number of route points and boxes. The [playground test](playground/test_routing.mjs)
+path around another box. Each neighbor sweep emits at most two
+links per span. Storage is linear. For n spans with d distinct
+endpoint coordinates, the wall index takes O(n log(d + 1)) time
+after sorting. It runs only when the drawing has walls and the
+overlap sweep finds a possible exchange. The [playground test](playground/test_routing.mjs)
 counts crossings by edge index so parallel edges remain distinguishable.
 
 ### Separating segments on one line

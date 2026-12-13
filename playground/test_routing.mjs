@@ -93,6 +93,125 @@ function checkClearance(label, scene, input, gap) {
   }
 }
 
+// Exhaustive reference for small drawings. Keep every point fixed except
+// the ends of one penultimate segment. Try integer coordinates between
+// its two neighbors, so the length, bends and directions stay the same.
+// The three changed legs must end clear of all other segments.
+function bestSingleSlide(scene, input, { obstacleGap, edgeGap }) {
+  const approach = obstacleGap + edgeGap;
+  const span = (a, b) => ({
+    x1: Math.min(a.x, b.x), x2: Math.max(a.x, b.x),
+    y1: Math.min(a.y, b.y), y2: Math.max(a.y, b.y),
+  });
+  const gap = (a, b) => Math.max(a.x1 - b.x2, b.x1 - a.x2, a.y1 - b.y2, b.y1 - a.y2);
+  const overlap = (a, b) => Math.max(
+    Math.min(a.x2, b.x2) - Math.max(a.x1, b.x1),
+    Math.min(a.y2, b.y2) - Math.max(a.y1, b.y1),
+  );
+  const boxes = scene.positions.map(({ x, y }, node) => {
+    const { width, height } = input.nodes[node];
+    return { x1: x - width / 2, x2: x + width / 2, y1: y - height / 2, y2: y + height / 2 };
+  });
+  const paths = scene.routes.map((r) => r.Polyline || r.Line);
+  const legs = paths.map((ps) => ps.slice(1).map((p, i) => {
+    assert.notEqual(p.x === ps[i].x, p.y === ps[i].y, 'expected nonzero orthogonal segments');
+    return span(ps[i], p);
+  }));
+
+  function clear(edge, index, leg, extensions) {
+    const before = legs[edge][index];
+    const { from, to } = input.edges[edge];
+    for (const [node, box] of boxes.entries()) {
+      if (node === from && index === 0) continue;
+      if (node === to && index === legs[edge].length - 1) continue;
+      if (gap(leg, box) < obstacleGap - tolerance) return false;
+    }
+    for (const [other, route] of legs.entries()) {
+      for (const [j, fixed] of route.entries()) {
+        // The last three legs form a simple monotone path by construction.
+        if (other === edge && (j >= route.length - 3 || j === index - 1)) continue;
+        const distance = gap(leg, fixed);
+        if (distance <= tolerance) return false;
+        // Preserve parallel spacing up to the request. Existing runs can
+        // grow longer, but no new close parallel pair can appear.
+        const run = overlap(leg, fixed);
+        if (distance < edgeGap - tolerance && run > 0) {
+          const prior = overlap(before, fixed);
+          if (prior <= 0 || distance < gap(before, fixed) - tolerance) return false;
+          if (run > prior + tolerance) extensions.push({ other, gap: distance, before: prior, after: run });
+        }
+      }
+    }
+    return true;
+  }
+
+  // Count strict crossings on each original segment. A legal slide
+  // removes all crossings on those three legs and changes no others.
+  const hits = legs.map((route, edge) => route.map((a) => {
+    let count = 0;
+    for (const [other, segments] of legs.entries()) {
+      if (other === edge) continue;
+      for (const b of segments) {
+        const [h, v] = a.y1 === a.y2 ? [a, b] : [b, a];
+        if (h.y1 === h.y2 && v.x1 === v.x2 &&
+            h.x1 < v.x1 && v.x1 < h.x2 && v.y1 < h.y1 && h.y1 < v.y2) count++;
+      }
+    }
+    return count;
+  }));
+  const sum = (items) => items.reduce((total, x) => total + x, 0);
+  const current = sum(hits.flat()) / 2;
+  let best = current, move;
+  for (const [edge, path] of paths.entries()) {
+    const remaining = current - sum(hits[edge].slice(-3));
+    if (path.length < 4 || remaining >= best) continue;
+    const [a, b, c, d] = path.slice(-4);
+    const axis = b.x === c.x ? 'x' : 'y';
+    const across = axis === 'x' ? 'y' : 'x';
+    if (a[across] !== b[across] || c[across] !== d[across]) continue;
+    const low = Math.min(a[axis], d[axis]), high = Math.max(a[axis], d[axis]);
+    const old = b[axis];
+    if (!(low < old && old < high)) continue;
+    assert.ok(high - low <= 1024, 'reference search expects a small drawing');
+    // An adjacent leg shorter than the desired approach cannot shrink.
+    const first = Math.ceil(Math.min(low + approach, old));
+    const last = Math.floor(Math.max(high - approach, old));
+    // All legal positions on this edge remove the same crossings.
+    // Report the nearest one to make the proposed move easy to inspect.
+    const candidates = Array.from({ length: last - first + 1 }, (_, i) => first + i);
+    for (const z of candidates.sort((u, v) => Math.abs(u - old) - Math.abs(v - old))) {
+      const p = { ...b, [axis]: z }, q = { ...c, [axis]: z };
+      const start = path.length - 4;
+      const extensions = [];
+      if (clear(edge, start, span(a, p), extensions) &&
+          clear(edge, start + 1, span(p, q), extensions) &&
+          clear(edge, start + 2, span(q, d), extensions)) {
+        best = remaining;
+        move = { edge, axis, from: old, to: z, extensions };
+        break;
+      }
+    }
+  }
+  return { current, best, move };
+}
+
+// With 20-unit approaches and 12 units between turns, moving the
+// second turn left would take it to x ≤ 18. Only the first can move,
+// and its crossing-free column x ≥ 54 needs a corridor 74 units wide.
+function corridor(width) {
+  const turn = (x, y) => ({
+    Polyline: [{ x: 0, y }, { x, y }, { x, y: y + 40 }, { x: width, y: y + 40 }],
+  });
+  const positions = [{ x: -5, y: 7 }, { x: width + 5, y: 47 }];
+  const nodes = positions.map(() => ({ width: 10, height: 28 }));
+  const routes = [turn(30, 0), turn(42, 14)];
+  const edges = routes.map(() => ({ from: 0, to: 1 }));
+  return bestSingleSlide({ positions, routes }, { nodes, edges }, { obstacleGap: 8, edgeGap: 12 });
+}
+assert.equal(corridor(73).best, 2);
+assert.equal(corridor(74).best, 0);
+assert.equal(corridor(74).move.to, 54);
+
 function checkRepeated({ repeated }, limit) {
   if (repeated.length > limit || repeated.some(([, points]) => points.length > 2))
     assert.fail('Repeated crossings exceed the limit of ' + limit + ' double crossings. ' + JSON.stringify(repeated));
@@ -407,6 +526,40 @@ try {
           stats[0],
         );
       }
+    }
+    // Distinguish a regression in the router from a missed improvement.
+    // The reference can leave a drawing alone if it already does better.
+    for (const [seed, limit, referenceLimit] of [[575, 0, 0], [662, 2, 2], [3445, 0, 0], [3653, 0, 0], [3751, 0, 0]]) {
+      await page.goto(base + '#case/v1/' + seed);
+      await page.waitForFunction(
+        (n) => document.querySelector('#title').textContent === 'Seed ' + n && document.querySelector('#graph'),
+        seed,
+      );
+      const input = JSON.parse(await page.locator('#draft').inputValue());
+      for (const order of ['Sweeps', 'Crossing search']) {
+        if (order === 'Crossing search') {
+          await page.selectOption('#search', { label: order });
+          await page.waitForFunction(() => document.querySelector('#orderProof')?.textContent.startsWith('Minimum proved'));
+        }
+        const label = 'Seed ' + seed + ' ' + order;
+        const scene = JSON.parse(await drawing());
+        // Centered elbows request two lanes around the midpoint. A
+        // blocked initial search can retry at half the obstacle gap,
+        // but final turn placement still uses the original settings.
+        assert.equal(await page.inputValue('#routing'), 'Centered');
+        const layerGap = Number(await page.inputValue('#layer_gap'));
+        const obstacleGap = Math.max(8, layerGap / 2 - 6);
+        checkClearance(label, scene, input, obstacleGap);
+        const { current, best, move } = bestSingleSlide(scene, input, { obstacleGap, edgeGap: 12 });
+        const stats = await page.locator('#stats b').allTextContents();
+        assert.equal(current, +stats[0], label + ' crossing count');
+        assert.ok(+stats[2] <= (seed === 3653 ? 1 : 0), label + ' new shared track');
+        assert.ok(current <= limit, label + ' crossing regression');
+        assert.ok(best <= referenceLimit, label + ' lost a feasible one-turn improvement');
+        if (current > best) console.log(label + ' one-turn quality gap', current - best, JSON.stringify(move));
+      }
+      await page.selectOption('#search', { label: 'Sweeps' });
+      await page.waitForSelector('#sweeps');
     }
     // Three A–B turns share an opening with the A–C branch. The
     // crossing-free order needs ten more units of room beside C.

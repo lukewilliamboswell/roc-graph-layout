@@ -10,12 +10,14 @@ import RouteNeighbors
 import RouteSeparation
 import RouteStaircase
 import RouteUncross
+import RouteWalls
 
 ## Measure the finished drawing, including port assignment, lane separation
 ## and refinement. These small scenes have known solutions. Different paths
 ## can meet the same length, bend and clearance requirements.
 target = Fuzz.target_with({
 	examples: [
+		Fuzz.example({ name: "wall starting inside a track and wall covering its lower end", revision: "1", make: || [6, 5, 0, 8, 12, 8, 2, 3, 4, 4, 7, 6, 12] }),
 		Fuzz.example({ name: "reconsider a short jog after a blocked turn", revision: "1", make: || [5, 13, 19, 4, 2, 28, 16, 11, 6] }),
 		Fuzz.example({ name: "zigzag with cancelling steps", revision: "1", make: || [5, 32, 6, 1, 3, 2, 35, 4, 7, 5, 39, 6] }),
 		Fuzz.example({ name: "two turns with only their existing gap available", revision: "1", make: || [6, 2, 2, 0] }),
@@ -104,6 +106,7 @@ test = |bytes| {
 	if (bytes.first() ?? 0) % 16 == 6 {
 		check_exchange({ left: 3 + a % 4, right: 3 + b % 4, gap: 1 + (bytes.get(3) ?? 0) % 3 })
 		check_uncross({ flags: a, extra: b, offset: bytes.get(3) ?? 0 })
+		check_wall_limits(bytes.drop_first(1))
 		check_turn_order(if (a % 2 == 0) permutations else four_permutations, b.to_u64(), a // 2)
 	}
 	if (bytes.first() ?? 0) % 16 == 7 {
@@ -2294,5 +2297,50 @@ expect {
 	for side in 16..<20 {
 		check_loop(side.to_u8_wrap(), 20)
 	}
+	True
+}
+
+# Exhaustive interval intersection is cheap for a small row of tracks.
+check_wall_limits : List(U8) -> {}
+check_wall_limits = |bytes| {
+	spans = bytes.take_first(48).map_with_index(
+		|x, i| {
+			y = bytes.get(i + 1) ?? x
+			a = (x % 16).to_f64() / 3
+			b = (y % 16).to_f64() / 3
+			{ low: a.min(b), high: a.max(b), wall: x % 2 == 1 }
+		},
+	)
+	limits = RouteWalls.limits(spans)
+	if limits != RouteWalls.limits(spans) or limits.before.len() != spans.len() or limits.after.len() != spans.len() {
+		crash "wall lookup is not deterministic and index aligned"
+	}
+	for i in 0..<spans.len() {
+		t = spans.get(i) ?? crash "missing track"
+		var $before = spans.len()
+		var $after = spans.len()
+		if !t.wall {
+			for j in 0..<spans.len() {
+				wall = spans.get(j) ?? crash "missing wall"
+				if wall.wall and wall.high >= t.low and wall.low <= t.high {
+					if j < i {
+						$before = j
+					} else {
+						$after = $after.min(j)
+					}
+				}
+			}
+		}
+		if limits.before.get(i) != Ok($before) or limits.after.get(i) != Ok($after) {
+			crash "wall index missed the nearest intersecting side"
+		}
+	}
+}
+
+expect {
+	check_wall_limits([])
+	check_wall_limits([0, 2, 4, 6])
+	check_wall_limits([1, 1, 1, 1])
+	check_wall_limits([5, 0, 8, 12, 8, 2, 3, 4, 4, 7, 6, 12])
 	True
 }

@@ -105,6 +105,17 @@ with **Sweeps** and one with **Crossing search**. Check both orderings.
 Two edges that share a node can cross twice if their turns are in
 the wrong order. The test rejects that extra pair of crossings.
 
+For **Centered elbows**, compare seeds 575, 662, 3445, 3653 and 3751
+under both layer orders. The [browser test](test_routing.mjs) tries
+every whole-number position of one penultimate segment in a small
+drawing. It keeps ports, bend count and path length fixed. The three
+changed segments must finish clear of other segments, respect the
+box clearance for that layer gap and preserve existing parallel
+spacing up to 12 units. The test reports a better placement if it
+finds one, including any close runs that grow longer. Two crossings
+remain on 662. This search cannot rule out improvements that move
+several segments or use fractional coordinates.
+
 To check crowded lanes, the test counts parallel segments on different
 edges that run alongside each other for at least two units. It reports
 gaps below three and six units. The larger count includes the smaller

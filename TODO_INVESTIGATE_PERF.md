@@ -1518,6 +1518,46 @@ The [local scan](design.md#straightening-a-monotone-path) needs
 forward runs that cannot themselves trigger a shortcut on a zigzag.
 Other paths can still require repeated full checks.
 
+### Moving turns beside different walls
+
+Compare [joint ordering](design.md#ordering-several-turns-together)
+with `1881bbf` on Routing v1. Each layer order lost 18 crossings
+over 4,096 seeds and 46 more over 16,384 additional seeds. The
+2,048 sparse controls matched byte for byte. No drawing gained a
+crossing or bend. Total route lengths matched within 0.000001 units.
+Of the 22 pairs crossing repeatedly under Sweeps, 13 remain.
+Under Crossing search the count fell from 23 to 14.
+
+Use Centered elbows on seeds 575, 662, 3445, 3653 and 3751 to test
+the [one-turn reference](playground/test_routing.mjs). It tries
+integer positions with the drawing's actual obstacle and edge gaps.
+Across the first 4,096 drawings no new close parallel pairs appeared.
+Fifteen close runs per ordering grew longer, including one at a gap
+of 4.67 units that grew from 24 to 42 on 3445.
+
+The [channel suite](package/bench_channel.roc) met all 43 linear
+instruction budgets on Apple Silicon with optimized nightly `baadc6a`.
+These five-run medians include concurrent builds. Compare instruction
+counts before using the timings. The new wall lookup visits a tree
+whose height depends on the number of distinct endpoint coordinates.
+The measured budgets do not establish a linear worst-case bound.
+
+| Case | Instructions before → after | Time after | Allocations | Requested | Peak live |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 8,192 ordered pairs | 56.74 → 34.21 M | 4.09 ms | 19 | 15.8 MiB | 7.8 MiB |
+| 8,192 trapped pairs | 158.90 → 50.11 M | 9.22 ms | 40 | 20.4 MiB | 8.5 MiB |
+| 8,192 staggered pairs | 111.82 → 126.75 M | 14.13 ms | 8,254 | 32.3 MiB | 13.7 MiB |
+| 8,192 tight pairs | 186.84 → 260.06 M | 29.77 ms | ≈16,500 | 64.8 MiB | 20.6 MiB |
+| 4,096 reversed turns | 31.06 → 34.37 M | 3.29 ms | 4,178 | 8.6 MiB | 3.0 MiB |
+| 4,096 turns beside a wall | 40.74 → 68.55 M | 6.97 ms | 128 | 15.7 MiB | 4.1 MiB |
+
+For the ascending wall control, 4,096, 8,192 and 16,384 spans used
+3.15, 6.18 and 12.59 million instructions. The largest run requested
+2.9 MiB and peaked at 1.1 MiB with 13 allocations. Descending spans
+used 12.67 million instructions at that size. Coincident spans used
+3.29 million. The tighter cases pay for a second sweep to recover
+the actual neighboring tracks after reordering.
+
 ### Ordering turns beside a branch
 
 Use Routing v1 seed 471 to check [joint ordering](design.md#ordering-several-turns-together)
