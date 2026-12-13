@@ -457,6 +457,7 @@ LayeredPreferences :: {}.{
 		# Each preference changes the extremes by at most one, so
 		# reserving that many steps at each end also covers cycles.
 		stride = (U64.highest - 2 * preferred.len()) // node_count.max(1)
+		var $defer_children = False
 		var $positions = match sorted {
 			Ok(order) => match LayeredPreferences.chain_precedences(node_count, forest, rules, hard.len()) {
 				Some(accepted) => {
@@ -465,7 +466,8 @@ LayeredPreferences :: {}.{
 				None => {
 					# A subtree covering one more node than there are
 					# hard rules uses all of them as discovery edges.
-					# Its branches stay together in discovery order.
+					# With a single preferred path, defer untouched branches.
+					# Otherwise keep branches together in discovery order.
 					# Keep independent trees in topological queue order
 					# to avoid repeatedly moving entire runs of pairs.
 					one_tree = hard.any(
@@ -475,7 +477,10 @@ LayeredPreferences :: {}.{
 							end - start == hard.len() + 1
 						},
 					)
-					if one_tree {
+					if one_tree and path {
+						$defer_children = True
+						List.repeat({ pos: preferred.len() + 1, seen: 0.U64 }, node_count)
+					} else if one_tree {
 						forest.first.map(|i| { pos: i * stride + preferred.len(), seen: 0.U64 })
 					} else {
 						var $initial = List.repeat({ pos: 0.U64, seen: 0.U64 }, node_count)
@@ -508,14 +513,66 @@ LayeredPreferences :: {}.{
 		# longer search. Common paths can already use earlier bits.
 		var $sample = 0.U64
 		var $queue = List.repeat(0.U64, node_count)
+		# A subtree untouched by the preferred path has no way back to
+		# an earlier endpoint. Keep its links out of both searches and
+		# mask updates until the path first enters it. Each non-root
+		# has one parent. Store that parent in the unused visit mark.
+		# Zero denotes an inactive position. Active positions start
+		# above the number of possible decrements.
+		var $pending = List.repeat(0.U64, if ($defer_children) node_count else 0)
 		var $index = 0.U64
-		for rule in rules {
+		if $defer_children {
+			for rule in hard {
+				$accepted = $accepted.append(rule)
+				$positions = $positions.set(rule.after, { pos: 0, seen: rule.before }) ?? []
+				$pending = $pending.set(rule.before, ($pending.get(rule.before) ?? 0) + 1) ?? []
+			}
+			$index = hard.len()
+		}
+		# Propagating a new bit can touch the entire active tree.
+		sample_step = if $defer_children {
+			16 + node_count // 2048
+		} else 32
+		for rule in (if ($defer_children) preferred else rules) {
 			# Look for a path in the opposite direction to this candidate.
 			source = rule.after
 			target = rule.before
 			$index = $index + 1
 			var $meeting = node_count
 			var $blocked = False
+			if $defer_children {
+				# After the first rule, the start is already active.
+				# Walk up to the closest active ancestor, then add the
+				# branches parent first. Each link enters the queue once
+				# here. A new child inherits its parent's position and
+				# upstream mask and cannot reach any sampled vertex yet.
+				for side in (if ($index == hard.len() + 1) 0.U64 else 1)..<2 {
+					var $v = if (side == 0) target else source
+					var $depth = 0.U64
+					var $entry = $positions.get($v) ?? crash "missing endpoint"
+					while $entry.pos == 0 {
+						$queue = $queue.set($depth, $v) ?? []
+						$depth = $depth + 1
+						$v = $entry.seen
+						$entry = $positions.get($v) ?? crash "missing ancestor"
+					}
+					while $depth != 0 {
+						$depth = $depth - 1
+						child = $queue.get($depth) ?? crash "missing child"
+						$pending = $pending.set($v, ($pending.get($v) ?? 0) - 1) ?? []
+						head = $outgoing_heads.get($v) ?? 0
+						$links = $links.append({ before: $v, after: child, outgoing: head, incoming: 0.U64 })
+						$outgoing_heads = $outgoing_heads.set($v, $links.len()) ?? []
+						$incoming_heads = $incoming_heads.set(child, $links.len()) ?? []
+						$positions = $positions.set(child, { pos: $entry.pos, seen: 0.U64 }) ?? []
+						if $sample > 0 {
+							bits = $upstream.get($v) ?? 0
+							$upstream = $upstream.set(child, bits) ?? []
+						}
+						$v = child
+					}
+				}
+			}
 			if $index > hard.len() {
 				from = ($positions.get(target) ?? crash "missing vertex").pos
 				to = ($positions.get(source) ?? crash "missing vertex").pos
@@ -556,7 +613,7 @@ LayeredPreferences :: {}.{
 							mark = entry.seen
 							if mark == back {
 								$blocked = True
-								if $forward_count > 256 + 32 * $sample and $sample < 64 {
+								if $forward_count > 256 + sample_step * $sample and $sample < 64 {
 									$meeting = w
 								}
 							} else if mark != front and entry.pos <= from {
@@ -578,7 +635,7 @@ LayeredPreferences :: {}.{
 							mark = entry.seen
 							if mark == front {
 								$blocked = True
-								if $forward_count > 256 + 32 * $sample and $sample < 64 {
+								if $forward_count > 256 + sample_step * $sample and $sample < 64 {
 									$meeting = w
 								}
 							} else if mark != back and entry.pos >= to {
@@ -659,7 +716,8 @@ LayeredPreferences :: {}.{
 				# A simple path never names this start vertex again. Leave
 				# its rule in the result but bypass it in future searches
 				# when redirecting a bounded number of links suffices.
-				finished = path and $index > hard.len()
+				# Keep the parent available until all children are linked.
+				finished = path and $index > hard.len() and ($pending.get(target) ?? 0) == 0
 				var $replaced = False
 				# With one parent, redirect that parent's link to the new
 				# endpoint and give it all the former children as well.
@@ -872,4 +930,21 @@ expect {
 	extend = [{ before: 600, after: 0 }, { before: 599, after: 601 }]
 	preferred = links.append({ before: 599, after: 0 }).concat(extend).append({ before: 601, after: 600 })
 	LayeredPreferences.accept(602, hard, preferred) == hard.concat(links).concat(extend)
+}
+
+## After 1 → 2, the child 3 of 1 is still inactive. Reject 2 → 4
+## because 4 already reaches 2. Adding 4 → 3 and 3 → 5 must keep
+## the route 0 → 1 → 3 → 5, which blocks the last preference.
+expect {
+	hard = Paths.indices_up_to(70).map(|i| { before: 6, after: i + 7 }).concat([
+		{ before: 6, after: 0 },
+		{ before: 6, after: 4 },
+		{ before: 4, after: 2 },
+		{ before: 0, after: 1 },
+		{ before: 1, after: 3 },
+	])
+	first = { before: 1, after: 2 }
+	next = [{ before: 4, after: 3 }, { before: 3, after: 5 }]
+	path = [first, { before: 2, after: 4 }].concat(next).append({ before: 5, after: 0 })
+	LayeredPreferences.accept(77, hard, path) == hard.append(first).concat(next)
 }
