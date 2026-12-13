@@ -473,35 +473,45 @@ LayeredRank :: {}.{
 		{ ranks: $ranks, tree: $tree }
 	}
 
-	# A cut value only decides whether an exchange is eligible. Keep
-	# integer weights unchanged when they already sum exactly.
+	# All cut sums are exact when the total fits in 53 bits of
+	# the finest weight unit, even for fractional or tiny weights.
+	# The exponent of the absolute sum can only grow. The first
+	# sum to exceed that range rounds to at least the next power
+	# of two, so testing the final exponent suffices.
 	CutScale : { unit : F64, margin : F64 }
 	cut_scale : U64, U64, List(F64) -> [Some(CutScale), None]
 	cut_scale = |count, m, weights| {
-		var $whole = True
+		if weights.is_empty() and m <= (1.U64).shl_wrap(52) {
+			return Some({ unit: 1, margin: 0 })
+		}
+		var $finest = 2047.U64
 		var $total = 0.F64
 		for i in 0..<m {
-			w = weights.get(i) ?? 1
-			$total = $total + w.abs()
-			if !(w.abs() < 1.0e15 and w.to_i64_wrap().to_f64() == w) {
-				$whole = False
+			w = (weights.get(i) ?? 1).abs()
+			$total = $total + w
+			if w != 0 {
+				bits = w.to_bits()
+				# A subnormal uses the same unit as the smallest
+				# normal. A normal has an implicit bit at position 52.
+				exponent = bits.shr_zf_wrap(52).max(1)
+				$finest = $finest.min(exponent + bits.count_trailing_zero_bits().to_u64().min(52))
 			}
 		}
-		if $whole and $total < 4.0e15 {
+		if $total.to_bits().shr_zf_wrap(52) <= $finest and F64.is_finite($total) {
 			return Some({ unit: 1, margin: 0 })
 		}
 
-		# In 2^50 units the absolute total stays below 2^52, so
-		# subtree sums and exchange updates use exact integers. Limit
-		# summation to 2^40 terms (relative error below 1/1024), keep
-		# one unit normal, and leave room for rounding the total up.
-		# Outside those bounds use the shared solver directly.
-		if m + count > (1.U64).shl_wrap(40) or $total < 1.0e-290 or $total > F64.highest / 2 {
+		# In roughly 2^50 units the absolute total stays below 2^52,
+		# so subtree sums and exchange updates use exact integers.
+		# A non-exact total is at least 2^53 subnormal steps, so
+		# rounding its unit leaves at least eight steps. Keep room
+		# for rounding in both the original and scaled sums.
+		if m + count > (1.U64).shl_wrap(40) or $total > F64.highest / 2 {
 			return None
 		}
 		# Rounding the division and truncating loses less than two
 		# units per edge. NetworkSimplex's rounding bound contributes
-		# (5m + 2n + 4) * 2.3e-16 * 2^50 more units. Check every
+		# at most (5m + 2n + 4) * 2.3e-16 * 2^51 units. Check every
 		# sign within their combined margin in source order.
 		Some({ unit: $total / (1.U64).shl_wrap(50).to_f64(), margin: 8 * (m + count + 1).to_f64() })
 	}
@@ -1464,20 +1474,67 @@ LayeredRank :: {}.{
 		}
 	}
 
-	# A primal cut is a cycle in the dual. The first branch
-	# goes against the cycle path and the second goes with it.
-	dual_exchange : Dual, U64 -> { best : Entry, dual : Dual }
-	dual_exchange = |dual, out| {
-		m = dual.edges.len()
-		leaving = dual.edges.get(out) ?? crash "dual edge"
-		first = LayeredRank.expose(dual.nodes, leaving.from)
+	branches : List(Branch), { from : U64, to : U64 } -> { nodes : List(Branch), meet : U64, head : Branch, branch : U64 }
+	branches = |path, leaving| {
+		first = LayeredRank.expose(path, leaving.from)
 		# We only query the two branches, never their combined
 		# minimum. Leave the top node's minima unused. A rotation
 		# that moves it below the top recomputes both before
 		# they can contribute to a branch.
 		top = { ..first.head, right: first.branch }
 		first_nodes = first.nodes.set(first.meet, top) ?? []
-		{ nodes, meet, head, branch } = LayeredRank.expose(first_nodes, leaving.to)
+		LayeredRank.expose(first_nodes, leaving.to)
+	}
+
+	# A cut with an uncertain sign needs the crossing weights in
+	# source order. In a mesh the two exposed paths list exactly
+	# those crossings, apart from the leaving edge itself. Avoid
+	# visiting the vertices on either side of a long, narrow cut.
+	dual_slots : Dual, U64, List(U64), U64, List(U64) -> { dual : Dual, words : List(U64), stack : List(U64) }
+	dual_slots = |dual, out, words, base, stack| {
+		m = dual.edges.len()
+		leaving = dual.edges.get(out) ?? crash "dual edge"
+		{ nodes, meet, head, branch } = LayeredRank.branches(dual.nodes, leaving)
+		var $words = SlotSet.toggle(words, { base, slot: 2 * out })
+		var $stack = stack
+		# The low bit says which direction leaves the head side.
+		# Pending reversals flip it for both children. Lazy shifts
+		# are multiples of m and cannot affect the edge index.
+		for side in 0..<2 {
+			root = if (side == 0) head.right else branch
+			$stack = $stack.set(0, 2 * root + side) ?? []
+			var $size = if (root == 0) 0.U64 else 1
+			while $size != 0 {
+				$size = $size - 1
+				entry = $stack.get($size) ?? crash "dual stack"
+				link = nodes.get(entry // 2) ?? crash "cut branch"
+				negative = link.forward == (entry % 2 == 1)
+				edge = link.gap.to_u64_wrap() % m
+				slot = 2 * edge + (if (negative) 1 else 0)
+				$words = SlotSet.toggle($words, { base, slot })
+				direction = if (link.reverse) 1 - entry % 2 else entry % 2
+				# The stack has one slot per face. Each child is pushed once.
+				if link.left != 0 {
+					$stack = $stack.set($size, 2 * link.left + direction) ?? []
+					$size = $size + 1
+				}
+				if link.right != 0 {
+					$stack = $stack.set($size, 2 * link.right + direction) ?? []
+					$size = $size + 1
+				}
+			}
+		}
+		placed = nodes.set(meet, head) ?? []
+		{ dual: { edges: dual.edges, nodes: placed }, words: $words, stack: $stack }
+	}
+
+	# A primal cut is a cycle in the dual. The first branch
+	# goes against the cycle path and the second goes with it.
+	dual_exchange : Dual, U64 -> { best : Entry, dual : Dual }
+	dual_exchange = |dual, out| {
+		m = dual.edges.len()
+		leaving = dual.edges.get(out) ?? crash "dual edge"
+		{ nodes, meet, head, branch } = LayeredRank.branches(dual.nodes, leaving)
 		# Each branch's gap is its edge to the common ancestor.
 		# Include that edge alongside the subtree's own minimum.
 		a = nodes.get(head.right) ?? crash "first branch"
@@ -1687,7 +1744,14 @@ LayeredRank :: {}.{
 		var $slack = slack
 		var $marks = List.repeat(0.U64, if ($indexed) m else 0)
 		var $stamp = 1.U64
-		var $queue = List.repeat(0.U64, if (compact) 0 else count)
+		var $queue = List.repeat(
+			0.U64,
+			if compact {
+				0
+			} else if mesh {
+				$dual.nodes.len()
+			} else count,
+		)
 		var $offset = List.repeat(0.I64, if (mesh) 0 else count)
 		var $steps = 0
 		while ($pending.get(0) ?? 0) != 0 and $steps < cap {
@@ -1737,6 +1801,11 @@ LayeredRank :: {}.{
 						$words = SlotSet.toggle($words, { base, slot })
 						$member = crossing.next
 					}
+				} else if mesh {
+					cycle = LayeredRank.dual_slots($dual, out, $words, base, $queue)
+					$dual = cycle.dual
+					$words = cycle.words
+					$queue = cycle.stack
 				} else {
 					side = LayeredRank.cut_side(edges, $tree, out, outgoing, incoming, $seen, $queue, stamp + 3)
 					$seen = side.seen
@@ -1999,9 +2068,8 @@ LayeredRank :: {}.{
 							$marks = []
 						}
 					}
-					# Only a cut scan or an approximate sign check
-					# can consult the original tree bitmap.
-					if !compact {
+					# Only scans outside the mesh need the tree bitmap.
+					if !mesh {
 						$tree = ($tree.set(out, False) ?? []).set(enter, True) ?? []
 					}
 				}
@@ -2719,7 +2787,7 @@ expect {
 }
 
 ## Zero weights still tie. A loop cannot affect a leaf's cut.
-## Extreme sums and tiny totals stay with the shared solver.
+## Overflow still needs the shared solver. Subnormal weights can sum exactly.
 expect {
 	edges = [{ from: 0, to: 1 }, { from: 1, to: 2 }, { from: 2, to: 3 }, { from: 0, to: 4 }, { from: 4, to: 3 }]
 	looped = edges.append({ from: 4, to: 4 })
@@ -2732,7 +2800,8 @@ expect {
 		and LayeredRank.spine_ranks(initial, edges, extreme, 3) == None
 		and LayeredRank.rank(5, edges, extreme, []) == initial
 		and LayeredRank.rank(5, edges, [F64.highest, F64.highest, F64.highest, 0, F64.highest], []) == shifted
-		and LayeredRank.spine_ranks(initial, edges, tiny, 3) == None
+		and LayeredRank.spine_ranks(initial, edges, tiny, 3) == Some(initial)
+		and LayeredRank.rank(5, edges, tiny.set(3, 0) ?? crash "leaf", []) == shifted
 		and LayeredRank.rank(5, edges, tiny, []) == initial
 }
 
@@ -2794,6 +2863,24 @@ expect {
 		and LayeredRank.rank(16, swapped, [], minimums(swapped)) == optimum(3)
 }
 
+## Count the implicit unit weights too. The least positive weight
+## can be subnormal, and the scaled unit must never round to zero.
+expect {
+	tiny = F64.from_bits(1)
+	exact = |m, weights| match LayeredRank.cut_scale(4, m, weights) {
+		Some(scale) => scale.margin == 0
+		None => False
+	}
+	boundary = F64.from_bits(0x0020000000000000)
+	exact(5, [0.125, 0.5, 1.75, 0]) and exact(2, [tiny, boundary - tiny - tiny])
+		and !exact(2, [tiny, boundary - tiny]) and !exact(3, [tiny, tiny])
+		and !exact(3, [0.1, 0.1, 0.1]) and !exact(2, [F64.highest, F64.highest])
+		and match LayeredRank.cut_scale(4, 2, [tiny, boundary]) {
+			Some(scale) => scale.unit > 0 and scale.margin > 0
+			None => False
+		}
+}
+
 ## Compare the dynamic tree with explicit scans before normalizing.
 ## Also compare intermediate states with short exchange budgets.
 expect {
@@ -2808,12 +2895,15 @@ expect {
 			forest = LayeredRank.tight_forest(81, edges, spans, init.map(|r| r.to_i64_wrap()))
 			dual = test_dual(81, edges, spans, forest.ranks, forest.tree)
 			weights = edges.map_with_index(|_, i| ((i % 5) + 1).to_f64() / 10)
-			dual.edges.len() == edges.len() and [[], weights].all(
+			halves = edges.map_with_index(|_, i| if (i % 2 == 0) 0.5.F64 else 1)
+			tiny = weights.map(|w| w * 1.0e-299)
+			dual.edges.len() == edges.len() and [[], weights, halves, tiny].all(
 				|costs| {
 					[3.U64, 12, 19, 908].all(
 						|cap| {
 							solve = |budget| LayeredRank.incremental(81, edges, costs, spans, forest.ranks, forest.tree, cap, budget)
-							solve(4 * edges.len()) == solve(0)
+							reference = NetworkSimplex.refine(81, edges, costs, spans, forest.ranks, forest.tree, { effort_cap: cap, cut_tolerance: 0, order: ByIndex })
+							solve(4 * edges.len()) == reference and solve(0) == reference
 						},
 					)
 				},
