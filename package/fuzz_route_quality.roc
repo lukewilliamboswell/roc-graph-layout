@@ -43,6 +43,7 @@ target = Fuzz.target_with({
 		Fuzz.example({ name: "off-center root inside a branch", revision: "1", make: || [8, 0, 48, 24] }),
 		Fuzz.example({ name: "leaving a branch through its side", revision: "1", make: || [24, 7, 0, 255] }),
 		Fuzz.example({ name: "branch offset rounds below its port", revision: "1", make: || [8, 24, 51, 0] }),
+		Fuzz.example({ name: "touching corners in a narrow opening", revision: "1", make: || [14, 5, 6, 0, 10] }),
 		Fuzz.example({ name: "two approaches competing for the same gap", revision: "1", make: || [10, 0, 0, 59, 80] }),
 	],
 	name: "graph-layout-route-quality",
@@ -126,7 +127,77 @@ test = |bytes| {
 			_ = check_turns(near, far)
 		}
 	}
+	if (bytes.first() ?? 0) % 16 == 14 {
+		check_contacts({ flags: a, size: 2 + (b % 11).to_u64(), left: bytes.get(3) ?? 0, right: bytes.get(4) ?? 10 })
+	}
 	Fuzz.keep
+}
+
+## fuzz regression: multiplying the step by eleven puts the last
+## track a fraction beyond the upper wall.
+expect {
+	check_contacts({ flags: 185, size: 12, left: 254, right: 1 })
+	True
+}
+
+# Touching middle spans form a chain with a forced track order.
+# The sum of its consecutive gaps cannot exceed the aperture.
+check_contacts : { flags : U8, size : U64, left : U8, right : U8 } -> {}
+check_contacts = |{ flags, size, left, right }| {
+	vertical = flags % 2 == 0
+	sign = if (flags % 4 < 2) 1.F64 else -1.F64
+	point = |{ along, track }| if (vertical) Geom.point(sign * track, along) else Geom.point(along, sign * track)
+	at = |p| sign * (if (vertical) p.x else p.y)
+	lo = 0 - left.to_f64() / 4
+	hi = right.to_f64() / 4
+	order = List.repeat({}, size).map_with_index(|_, i| (i + flags.to_u64()) % size)
+	paths = order.map(
+		|index| {
+			x = index.to_f64() * 32
+			ps = [point({ along: x, track: 128 }), point({ along: x, track: 0 }), point({ along: x + 32, track: 0 }), point({ along: x + 32, track: -128 })]
+			Polyline(if (flags % 8 < 4) ps else ps.rev())
+		},
+	)
+	input = {
+		positions: [point({ along: -40, track: lo - 10 }), point({ along: -40, track: hi + 10 })],
+		nodes: List.repeat({ width: 4, height: 4 }, 2),
+		spacing: { obstacle_gap: 8, edge_gap: 6 },
+		ties: { x: True, y: True },
+	}
+	after = RouteApproach.space(paths, input)
+	if after != RouteApproach.space(paths, input) or after.len() != size or Metrics.crossings(after) != 0 or Metrics.bends(after) != 2 * size {
+		crash "separating corners changed the path structure"
+	}
+	var $tracks = List.repeat(0.F64, size)
+	for i in 0..<size {
+		old = points_of(paths.get(i) ?? crash "missing original path")
+		new = points_of(after.get(i) ?? crash "missing moved path")
+		if new.len() != 4 or old.first() != new.first() or old.last() != new.last() {
+			crash "separating corners changed the ports"
+		}
+		value = at(new.get(1) ?? crash "missing track")
+		if value != at(new.get(2) ?? crash "missing turn") or value < lo or value > hi {
+			crash "track left the available opening"
+		}
+		$tracks = $tracks.set(order.get(i) ?? crash "missing rank", value) ?? []
+	}
+	expected = ((hi - lo) / (size - 1).to_f64()).min(6)
+	for i in 1..<size {
+		gap = ($tracks.get(i) ?? crash "missing successor") - ($tracks.get(i - 1) ?? crash "missing predecessor")
+		if (gap - expected).abs() > 1e-9 {
+			crash "corner order or separation missed the bound"
+		}
+	}
+	{}
+}
+
+expect {
+	for flags in 0.U8..<8 {
+		check_contacts({ flags, size: 7, left: 0, right: 10 })
+		check_contacts({ flags, size: 4, left: 96, right: 96 })
+		check_contacts({ flags, size: 3, left: 0, right: 0 })
+	}
+	True
 }
 
 # A branch root sits off center in its group. With one crossing on
@@ -303,7 +374,7 @@ check_approaches = |flags, offsets, spacing, wall| {
 		Polyline([p(0, 0), p(a, 0), p(a, 20), p(width, 20)]),
 		Polyline([p(width, 10), p(b, 10), p(b, -20), p(a, -20), p(a, -40), p(0, -40)]),
 	]
-	space = || RouteApproach.space(before, [p(side + 2, 60)], [{ width: 4, height: 4 }], gap)
+	space = || RouteApproach.space(before, { positions: [p(side + 2, 60)], nodes: [{ width: 4, height: 4 }], spacing: { obstacle_gap: gap / 2, edge_gap: gap / 2 }, ties: { x: True, y: True } })
 	after = space()
 	if after != space() or after.len() != before.len() or Metrics.bends(after) != Metrics.bends(before) {
 		crash "approach spacing changed on repetition or lost a bend"

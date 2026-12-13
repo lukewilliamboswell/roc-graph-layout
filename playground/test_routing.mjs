@@ -167,13 +167,7 @@ try {
     }
     console.log('Routing v1 seeds 1–512 short approaches', short, 'junctions', junctions);
     assert.ok(short <= 332, 'more short approaches across seeds 1–512');
-    // This pair meets at a bend. Let it separate without allowing a
-    // different pair to take its place under the same aggregate count.
-    assert.ok(
-      junctions.length <= 1 &&
-        junctions.every((j) => j.seed === '#case/v1/416' && j.first === 0 && j.second === 5),
-      'unexpected junctions ' + JSON.stringify(junctions),
-    );
+    assert.deepEqual(junctions, []);
     // Allow improvements without updating a screenshot or blessing new totals.
     for (const [key, limit] of Object.entries({ crossings: 46, shared: 0, bends: 6721 })) {
       const total = batch.reduce((sum, card) => sum + card[key], 0);
@@ -236,6 +230,7 @@ try {
       [185, 12],
       [206, 12],
       [223, 12],
+      [416, 20, 1],
       [417, 16],
       [2137, 20],
       [4075, 26],

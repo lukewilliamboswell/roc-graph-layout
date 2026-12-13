@@ -3727,11 +3727,12 @@ RouteInternals :: {}.{
 	## Spread overlapping tracks. For a single movable segment, try both
 	## directions and reject any move that increases the crossing count.
 	## Later moves see the accepted geometry of earlier edges.
-	nudge_all : Context, List(Geom.Route), RouteIndex.Segments -> { routes : List(Geom.Route), others : RouteIndex.Segments }
+	nudge_all : Context, List(Geom.Route), RouteIndex.Segments -> { routes : List(Geom.Route), others : RouteIndex.Segments, ties : RouteLanes.Ties }
 	nudge_all = |ctx, routes, index| {
 		segments = RouteInternals.segment_records(routes)
-		coords = RouteLanes.route_lanes(segments, ctx.input.graph, ctx.settings.edge_gap, ctx.settings.obstacle_gap)
+		{ coords, ties } = RouteLanes.route_lanes(segments, ctx.input.graph, ctx.settings.edge_gap, ctx.settings.obstacle_gap)
 		var $others = index
+		var $moved = False
 		var $checked = False
 		var $out = List.with_capacity(routes.len())
 		var $start = 0.U64
@@ -3793,11 +3794,12 @@ RouteInternals :: {}.{
 				}
 			}
 			if $chosen != route {
+				$moved = True
 				$others = RouteIndex.set_route($others, edge_index, RouteInternals.route_points($chosen))
 			}
 			$out = $out.append($chosen)
 		}
-		{ routes: $out, others: $others }
+		{ routes: $out, others: $others, ties: if ($moved) { x: True, y: True } else ties }
 	}
 
 	nudge_routes = |routes, input, settings| {
@@ -3878,17 +3880,19 @@ RouteInternals :: {}.{
 	}
 
 	## Lane separation followed by jog removal.
-	tidy : Context, List(Geom.Route), RouteIndex.Segments -> List(Geom.Route)
+	tidy : Context, List(Geom.Route), RouteIndex.Segments -> { routes : List(Geom.Route), ties : RouteLanes.Ties }
 	tidy = |ctx, routes, index| {
 		match RouteInternals.open_channel(ctx, routes) {
-			Placed(placed) => return placed
+			Placed(placed) => return { routes: placed, ties: { x: False, y: False } }
 			General => {}
 		}
-		{ routes: nudged, others } = RouteInternals.nudge_all(ctx, routes, index)
+		{ routes: nudged, others, ties } = RouteInternals.nudge_all(ctx, routes, index)
 		if nudged.all(|route| RouteInternals.route_points(route).len() < 5) {
-			return nudged
+			return { routes: nudged, ties }
 		}
-		nudged.map_with_index(
+		# A changed lane or a straightened detour can introduce
+		# a new coincidence on either axis.
+		straightened = nudged.map_with_index(
 			|route, edge_index| {
 				edge = ctx.input.graph.edges.get(edge_index) ?? { from: 0, to: 0 }
 				if (ctx.waypoints.get(edge_index) ?? []).is_empty() and !(ctx.crosses_boundary.get(edge_index) ?? False) {
@@ -3898,6 +3902,7 @@ RouteInternals :: {}.{
 				}
 			},
 		)
+		{ routes: straightened, ties: { x: True, y: True } }
 	}
 
 	## Whether a segment of `points` runs along, or within `gap` of, a segment
@@ -4044,11 +4049,11 @@ RouteInternals :: {}.{
 			},
 		)
 		branch_indexed = input.shared_ends.fold(refined.segments, |index, rule| rule.edges.fold(index, |acc, edge| RouteIndex.set_route(acc, edge, RouteInternals.route_points(shared_branches.get(edge) ?? Polyline([])))))
-		settled = RouteInternals.tidy(ctx, shared_branches, branch_indexed)
+		{ routes: settled, ties } = RouteInternals.tidy(ctx, shared_branches, branch_indexed)
 		# Shared trunks, group crossings and mandatory waypoints have
 		# additional fixed coordinates outside the individual polylines.
 		raw_routes = if input.groups.is_empty() and input.shared_ends.is_empty() and input.waypoints.is_empty() and settings.edge_gap > 0 {
-			RouteApproach.space(settled, input.positions, input.graph.nodes, settings.obstacle_gap + settings.edge_gap)
+			RouteApproach.space(settled, { positions: input.positions, nodes: input.graph.nodes, spacing: { obstacle_gap: settings.obstacle_gap, edge_gap: settings.edge_gap }, ties })
 		} else settled
 		label_routes = input.shared_ends.fold_with_index(
 			raw_routes,

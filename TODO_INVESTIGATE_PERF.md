@@ -1424,6 +1424,42 @@ experiment used quadratic pair enumeration outside the package. A
 sweep over neighboring spans would need to reproduce these constraints
 and account for the regressions before replacing the current pass.
 
+### Separating corners that touch
+
+Measure the [ordered chains](design.md#separating-corners-that-meet-at-a-point)
+with `route-elbow-corners`. In `apart`, the spans stop short of one
+another. In `aligned`, each triple reverses port order in one open
+channel, so the channel solver assigns its tracks directly.
+Compare optimized native layouts against `4855919` at five sizes from
+256 to 4,096 edges. Alternate which binary runs first and take the
+median of seven trials after one warmup per binary and size.
+
+| 4,096 edges | Time (ms) | Allocation calls | Requested (MiB) | Peak (MiB) |
+| --- | ---: | ---: | ---: | ---: |
+| Corners | 44.05 → 45.03 | 20,547 → 24,651 | 14.386 → 17.954 | 5.694 → 5.726 |
+| Apart | 44.02 → 44.03 | 20,547 → 20,547 | 14.386 → 14.386 | 5.694 → 5.726 |
+| Aligned | 50.41 → 50.49 | 32,835 → 32,835 | 16.097 → 16.097 | 6.528 → 6.528 |
+
+Both controls kept identical geometry at every size. The extra
+allocation traffic on touching corners includes rebuilding the moved
+polylines. At 1,024, 2,048 and 4,096 edges the additional requested
+memory was 0.88, 1.77 and 3.57 MiB.
+
+Sorting both axes unconditionally cost 40.68 million instructions on
+8,192 separate pairs. Reusing the lane sweep to rule out contact
+reduced that to 20.31 million. Touching pairs took 36.02 million.
+All 18 series in `bench_channel` passed the roc-star 0.10.0 linear
+instruction check on Apple Silicon with Roc `nightly-2026-12-13-baadc6a`.
+This check isolates channel ordering and spacing. It does not bound
+the cost of finding paths around obstacles.
+
+Native replay with Roc 0.1.0 changed one of 4,096 Routing v1 drawings
+and none of 2,048 sparse drawings. In seed 416, moving one span from
+y = 77.5 to y = 80 removed a false junction and kept the eight-unit
+box clearance, one crossing, 20 bends and total length of 1,596.25.
+Chromium found no false junctions in the first 512 cards of either
+playground build. The 332 short approaches in those cards remain.
+
 ### Ordering a single open channel
 
 Compare joint placement with the general lane pass on `7606ea6`.

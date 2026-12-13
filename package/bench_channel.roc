@@ -3,11 +3,12 @@ app [target] { star: platform "https://github.com/lukewilliamboswell/roc-star/re
 import star.Bench
 import star.Star
 import star.Target
+import RouteApproach
 import RouteChannel
 import Geom
 
 ## Measure track assignment with fixed ports, independently of path finding.
-target = Star.suite([channel(Separate), channel(Connected), channel(Dense), channel(Exchanged), channel(Chain), channel(Interleaved), channel(Cycle), channel(Joined), channel(Mirrored), channel(Enclosed), channel(Mixed), channel(Blocked), channel(Offset)])
+target = Star.suite([channel(Separate), channel(Connected), channel(Dense), channel(Exchanged), channel(Chain), channel(Interleaved), channel(Cycle), channel(Joined), channel(Mirrored), channel(Enclosed), channel(Mixed), channel(Blocked), channel(Offset), approach(Contact), approach(Apart), approach(Aligned), approach(Clear), approach(Reverse)])
 
 Shape : [Separate, Connected, Dense, Exchanged, Chain, Interleaved, Cycle, Joined, Mirrored, Enclosed, Mixed, Blocked, Offset]
 
@@ -106,5 +107,52 @@ channel = |shape| Bench.workload({
 			}
 			General => crash "missed channel assignment"
 		}
+	},
+})
+
+# Vary the number of equal-coordinate rows independently of
+# the number of touching corners. Clear has no short approaches.
+Corners : [Contact, Apart, Aligned, Clear, Reverse]
+
+approach : Corners -> Target
+approach = |shape| Bench.workload({
+	name: match shape {
+		Contact => "approach touching"
+		Apart => "approach separate"
+		Aligned => "approach aligned"
+		Clear => "approach long"
+		Reverse => "approach reverse"
+	},
+	max_growth: Linear,
+	cases: [256.U64, 512, 1024, 2048, 4096, 8192],
+	setup: |n| {
+		var $routes = List.with_capacity(2 * n)
+		var $positions = List.with_capacity(n)
+		for i in 0..<n {
+			x = i.to_f64() * 120
+			y = if shape == Aligned or shape == Reverse {
+				0.F64
+			} else {
+				i.to_f64() * 120
+			}
+			h = if shape == Clear {
+				24.F64
+			} else {
+				8.F64
+			}
+			u = if shape == Apart {
+				x + 46
+			} else {
+				x + 40
+			}
+			$routes = $routes.append(Polyline([Geom.point(x, y + 40), Geom.point(x, y), Geom.point(x + 40, y), Geom.point(x + 40, y - h)]))
+			$routes = $routes.append(Polyline([Geom.point(u, y + 40), Geom.point(u, y), Geom.point(x + 80, y), Geom.point(x + 80, y - 32)]))
+			$positions = $positions.append(Geom.point(x + 72, y + 20.5))
+		}
+		{ routes: if (shape == Reverse) $routes.rev() else $routes, positions: $positions, nodes: List.repeat({ width: 16.F64, height: 20.F64 }, n) }
+	},
+	run: |{ routes, positions, nodes }| {
+		result = RouteApproach.space(routes, { positions, nodes, ties: { x: False, y: shape != Apart }, spacing: { obstacle_gap: 8, edge_gap: 6 } })
+		result.len()
 	},
 })

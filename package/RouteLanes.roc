@@ -62,8 +62,8 @@ RouteLanes :: {}.{
 		$grouped
 	}
 
-	place_line : List(RouteLanes.Segment), List(U64), F64, List(F64) -> List(F64)
-	place_line = |segments, line, gap, coords| {
+	place_line : List(F64), { segments : List(Segment), line : List(U64), gap : F64 } -> { coords : List(F64), touching : Bool }
+	place_line = |coords, { segments, line, gap }| {
 		var $result = coords
 		id_at = |k| line.get(k) ?? crash "missing segment on line"
 		first = segments.get(id_at(0)) ?? crash "missing first segment"
@@ -72,6 +72,7 @@ RouteLanes :: {}.{
 		var $forward = True
 		var $backward = True
 		var $apart = True
+		var $touching = False
 		var $prev = first
 		for k in 1..<line.len() {
 			s = segments.get(id_at(k)) ?? crash "missing segment"
@@ -80,6 +81,7 @@ RouteLanes :: {}.{
 			$forward = $forward and $prev.low <= s.low and $prev.high <= s.high
 			$backward = $backward and $prev.low > s.low and $prev.high > s.high
 			$apart = $apart and ($prev.high <= s.low or s.high <= $prev.low)
+			$touching = $touching or $prev.high == s.low or s.high == $prev.low
 			$prev = s
 		}
 		if $latest < $earliest {
@@ -88,7 +90,7 @@ RouteLanes :: {}.{
 				id = id_at(k)
 				$result = $result.set(id, RouteLanes.shift((segments.get(id) ?? crash "missing segment").coord, k, line.len(), gap)) ?? []
 			}
-			return $result
+			return { coords: $result, touching: False }
 		}
 
 		# Sweep starts and ends independently. When both streams
@@ -96,7 +98,7 @@ RouteLanes :: {}.{
 		n = line.len()
 		ordered = $forward or $backward
 		if ordered and $apart {
-			return $result
+			return { coords: $result, touching: $touching }
 		}
 		lows = if (ordered) [] else RouteSort.by_value(line.map(|id| (segments.get(id) ?? crash "missing segment").low))
 		highs = if (ordered) [] else RouteSort.by_value(line.map(|id| (segments.get(id) ?? crash "missing segment").high))
@@ -121,6 +123,9 @@ RouteLanes :: {}.{
 				index = at(lows, $limit)
 				s = segment(index)
 				if s.low >= $far {
+					# The next component may touch this one without
+					# sharing any length. Preserve that distinction.
+					$touching = $touching or s.low == $far
 					break
 				}
 				$far = $far.max(s.high)
@@ -146,7 +151,7 @@ RouteLanes :: {}.{
 			}
 			$start = $limit
 		}
-		$result
+		{ coords: $result, touching: $touching }
 	}
 
 	## The lane coordinate of every segment, index-aligned with `segments`,
@@ -154,10 +159,13 @@ RouteLanes :: {}.{
 	lanes : List(Segment), F64 -> List(F64)
 	lanes = |segments, gap| RouteLanes.spread(segments, gap).coords
 
-	spread : List(Segment), F64 -> { order : List(U64), coords : List(F64) }
+	Ties : { x : Bool, y : Bool }
+	spread : List(Segment), F64 -> { order : List(U64), coords : List(F64), ties : Ties }
 	spread = |segments, gap| {
 		coords = segments.map(|segment| segment.coord)
 		order = RouteLanes.ordered_lines(segments, coords)
+		var $columns = False
+		var $rows = False
 		var $result = coords
 		var $start = 0
 		while $start < order.len() {
@@ -171,13 +179,17 @@ RouteLanes :: {}.{
 				$end = $end + 1
 			}
 			if $end > $start + 1 {
-				# One line, in segment order (sorting kept equal lines in input order).
 				line = order.sublist({ start: $start, len: $end - $start })
-				$result = RouteLanes.place_line(segments, line, gap, $result)
+				placed = RouteLanes.place_line($result, { segments, line, gap })
+				$result = placed.coords
+				if placed.touching {
+					$columns = $columns or !first.horizontal
+					$rows = $rows or first.horizontal
+				}
 			}
 			$start = $end
 		}
-		{ order, coords: $result }
+		{ order, coords: $result, ties: { x: $columns, y: $rows } }
 	}
 
 	# Only slide the middle of a two-turn path whose outer legs
@@ -328,11 +340,11 @@ RouteLanes :: {}.{
 
 	## Suggest a track even for distinct lines in a fan. The router
 	## still checks escapes, obstacles, fixed stops and crossings.
-	route_lanes : List(Segment), { nodes : List({ width : F64, height : F64 }), edges : List({ from : U64, to : U64 }) }, F64, F64 -> List(F64)
+	route_lanes : List(Segment), { nodes : List({ width : F64, height : F64 }), edges : List({ from : U64, to : U64 }) }, F64, F64 -> { coords : List(F64), ties : Ties }
 	route_lanes = |segments, graph, gap, clearance| {
 		placed = RouteLanes.spread(segments, gap)
 		if gap == 0 or graph.edges.len() < 2 or segments.len() < 6 or placed.order.len() < 2 {
-			return placed.coords
+			return { coords: placed.coords, ties: placed.ties }
 		}
 		var $coords = RouteLanes.opposed(segments, placed.order, gap, clearance, placed.coords)
 		# Link each terminal leg to the fan at its node. A two-bend
@@ -436,7 +448,7 @@ RouteLanes :: {}.{
 				$coords = RouteLanes.fan($increasing, sign, gap, clearance, $limit, $coords)
 			}
 		}
-		$coords
+		{ coords: $coords, ties: placed.ties }
 	}
 }
 
@@ -491,7 +503,7 @@ expect {
 		leg(1, 4, True, 0, 0, 10, False),
 	]
 	graph = { nodes: List.repeat({ width: 20, height: 20 }, 3), edges: [{ from: 0, to: 1 }, { from: 1, to: 2 }] }
-	lanes = RouteLanes.route_lanes(segments, graph, 6, 8)
+	lanes = RouteLanes.route_lanes(segments, graph, 6, 8).coords
 	match (lanes.get(1), lanes.get(4)) {
 		(Ok(incoming), Ok(returning)) => incoming >= returning + 6 and incoming <= 92 and returning >= 18
 		_ => False
@@ -511,8 +523,8 @@ expect {
 		leg(1, 2, True, 60, 0, 20, False),
 	]
 	graph = { nodes: List.repeat({ width: 10, height: 10 }, 4), edges: [{ from: 0, to: 2 }, { from: 1, to: 3 }] }
-	RouteLanes.route_lanes(segments, graph, 6, 8) == [10, 23.5, 50, 0, 17.5, 60]
-		and RouteLanes.route_lanes(segments, graph, 6, 18) == segments.map(|s| s.coord)
+	RouteLanes.route_lanes(segments, graph, 6, 8).coords == [10, 23.5, 50, 0, 17.5, 60]
+		and RouteLanes.route_lanes(segments, graph, 6, 18).coords == segments.map(|s| s.coord)
 }
 
 ## The two turns already follow the port order, but differ by only
@@ -529,6 +541,6 @@ expect {
 	]
 	graph = { nodes: List.repeat({ width: 10, height: 10 }, 3), edges: [{ from: 0, to: 1 }, { from: 0, to: 2 }] }
 	parallel = { ..graph, edges: List.repeat({ from: 0, to: 1 }, 2) }
-	RouteLanes.route_lanes(segments, graph, 6, 8) == [50, 21, 10, 60, 27, 30]
-		and RouteLanes.route_lanes(segments, parallel, 6, 8) == segments.map(|s| s.coord)
+	RouteLanes.route_lanes(segments, graph, 6, 8).coords == [50, 21, 10, 60, 27, 30]
+		and RouteLanes.route_lanes(segments, parallel, 6, 8).coords == segments.map(|s| s.coord)
 }

@@ -755,7 +755,7 @@ It provides no worst-case linear bound.
 
 [RouteApproach](package/RouteApproach.roc) uses a restricted version of
 [constrained nudging](https://arxiv.org/pdf/2309.01671#page=7).
-Keep ports and node sides fixed. Move equal coordinates together and
+Keep ports and node sides fixed. First move equal coordinates together and
 preserve their strict order on each axis. An orthogonal intersection
 depends only on those comparisons, so a move cannot add a crossing,
 create a junction or merge bends. Independent segments that happen
@@ -771,6 +771,49 @@ can use. This maximizes the smaller allocation first. Check the gap
 after rounding. The two sweeps use linear space and linear work after
 sorting the coordinates. Fixed waypoints, group crossings and shared
 trunks require additional anchors, so those drawings skip this pass.
+
+#### Separating corners that meet at a point
+
+Two paths can turn at the same point without sharing any length.
+Neither a crossing count nor a search for overlapping tracks detects
+the apparent junction. Moving the whole line keeps the contact.
+
+Consider horizontal spans on a row without a port or box side. Sort
+them from left to right. Join spans into components using closed
+intervals. A chain can separate when consecutive spans meet only at
+their endpoints, each path goes through the row without turning back,
+and the vertical legs extend in opposite directions at each contact.
+Leave other components in place.
+
+At the contact, the span whose leg continues toward smaller coordinates
+must take the lower coordinate. The opposite order would overlap the
+vertical legs. Since each path enters and leaves on opposite sides,
+this order continues along the chain. Moving each span between its
+outer endpoints lengthens one leg by exactly the amount the other
+shortens. The number of bends stays the same.
+
+Keep the clearance to the nearest box side and the full approach
+distance to the nearest route line, or their existing distances if
+smaller. Check both bounds even when a wall hides a port. Adjacent
+free rows divide the available space using the same rounded calculation
+from both sides. Within that interval, fit the largest uniform gap
+up to the requested spacing and center the chain as close as possible
+to the original row. If two positions round together, leave the chain
+in place.
+
+Distinct rows stay in strict order. A vertical segment passing through
+the row still passes through it. A vertical segment ending on the row
+must belong to a span there, so the component check accounts for that
+endpoint. Thus the only contacts removed are the ones between
+consecutive spans. The same argument applies to columns. The
+implementation moves columns first and uses their new positions
+when ordering the rows.
+
+The lane sweep records which axes can have touching spans. Changing
+lanes or straightening a detour invalidates that information. Each
+point participates in at most one row and one column. Each intervening
+wall is visited at most once from each side. The extra work and space
+are linear after coordinate sorting.
 
 ## Determinism and numerics
 

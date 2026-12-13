@@ -88,8 +88,8 @@ A point where a route ends or turns on another line looks like a junction.
 The test reports the seed, both zero-based edge indices and the coordinates
 of each such contact. Two corners meeting at one point count once.
 
+The first 512 drawings must have no junctions between different edges.
 Use [seed 416](https://lukewilliamboswell.github.io/roc-graph-layout/playground/#case/v1/416)
-to inspect a contact between edges 0 and 5. The check allows that pair to
-separate and rejects new junctions. Individual cases also check arrowhead
-clearance and gaps between parallel segments. Seeds 83 and 107 run with
-both layer orders.
+to inspect two corners on edges 0 and 5 with only 2.5 units of room
+between them. Individual cases also check arrowhead clearance and gaps
+between parallel segments. Seeds 83 and 107 run with both layer orders.

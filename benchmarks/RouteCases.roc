@@ -459,7 +459,8 @@ RouteCases := [].{
 	elbows = |kind, n| {
 		rotated = kind.ends_with("_rotated")
 		mixed = kind == "mixed" or kind == "mixed_rotated"
-		distance = if (mixed) 92.F64 else 50000
+		pairs = kind == "corners" or kind == "apart"
+		distance = if (pairs) 100.F64 else if (mixed) 92 else 50000
 		ids = List.repeat({}, n).map_with_index(|_, i| i)
 		last = n.to_f64() * 40
 		positions = ids.join_map(
@@ -494,6 +495,8 @@ RouteCases := [].{
 					row = i.to_f64() * 40
 					end = match kind {
 						"nested" | "nested_rotated" => last * 2 - row
+						"corners" => row + 40
+						"apart" => row + 34
 						"shifted" | "shifted_rotated" => last + row
 						"separate" | "separate_rotated" => row + 20
 						"exchange" | "exchange_rotated" => if (i % 2 == 0) row + 40 else row - 40
@@ -511,7 +514,10 @@ RouteCases := [].{
 				if rotated {
 					[Geom.point(0, x), Geom.point(distance, target)]
 				} else {
-					[Geom.point(x, 0), Geom.point(target, distance)]
+					# Stagger the pairs so the whole drawing does not
+					# fit within a single channel between parallel faces.
+					y = if (pairs) (i // 2).to_f64() * 240 else 0
+					[Geom.point(x, y), Geom.point(target, y + distance)]
 				}
 			},
 		)
@@ -590,6 +596,13 @@ RouteCases := [].{
 			points = match routes.get(i) {
 				Ok(Polyline(ps)) if ps.len() == 4 or (exchanged and ps.len() == 6) => ps
 				_ => crash "expected an elbow at each end of the middle span"
+			}
+			if kind == "corners" and n >= 4 {
+				track = (points.get(1) ?? crash "missing middle segment").y
+				if i % 2 == 1 and $previous - track != RouteCases.elbow_settings.edge_gap {
+					crash "touching corners need separate tracks"
+				}
+				$previous = track
 			}
 			if mixed or kind.starts_with("shifted") {
 				turn = points.get(1) ?? crash "missing turn"
@@ -972,7 +985,7 @@ expect {
 }
 
 expect {
-	for kind in ["nested", "shifted", "separate", "nested_rotated", "shifted_rotated", "separate_rotated", "mixed", "mixed_rotated", "linked_triples", "blocked", "offset"] {
+	for kind in ["corners", "apart", "nested", "shifted", "separate", "nested_rotated", "shifted_rotated", "separate_rotated", "mixed", "mixed_rotated", "linked_triples", "blocked", "offset"] {
 		input = RouteCases.elbows(kind, 16)
 		match Route.layout(input, RouteCases.elbow_settings) {
 			Ok(value) => RouteCases.check_elbows(kind, input, value.layout.routes)
