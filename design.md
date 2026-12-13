@@ -539,6 +539,24 @@ The bound applies to a single opening with a fixed order. It says
 nothing about the shortest approach to a port or a different path
 around a node. Keep those measurements separate.
 
+#### Which port choices remain open?
+
+[Drawing layered graphs with port constraints](https://doi.org/10.1016/j.jvlc.2013.11.005)
+describes how to tighten port constraints as layout progresses.
+For a node attachment, `Automatic` leaves the side open, `On` fixes
+the side and `Fixed` also fixes the offset. Once port placement has
+chosen a point, the channel solver must keep it. To distinguish a poor
+port choice from a poor path, replay a small drawing with those points
+fixed before enumerating the other permitted assignments.
+
+For example, two ports on the same row face each other across a gap
+of width `w`. Their edges turn away from that row. If the straight
+approaches need lengths `a` and `b` and the turns need separation
+`g`, they fit on the row exactly when `a + b + g <= w`. This checks
+only the approaches. The turns must also clear obstacles and satisfy
+the order imposed by the rest of each path. Count shared approaches
+even if no crossing is visible.
+
 ### What one routing sweep can improve
 
 Hold all but one path fixed. Count proper crossings and shared length
@@ -848,9 +866,10 @@ move. This also prevents simultaneous moves from interfering. The
 rectangle can reject a usable opening, for example when an unrelated
 segment occupies an unchanged corner.
 
-For one request, count those contacts directly. For several, sweep
-the rectangle endpoints from left to right. At the right side count
-all starts in the vertical range. Subtract the ends strictly before
+For a bounded number of requests, count contacts directly. For
+larger batches, sweep the rectangle endpoints from left to right.
+At the right side count all starts in the vertical range.
+Subtract the ends strictly before
 the left side. Process starts first on ties so touching counts.
 Prefix sums over the request endpoints count vertical intersections
 without listing pairs. For r rectangles and c requests, this takes

@@ -1193,6 +1193,33 @@ from 44 to 33, requests from 165 to 146 MiB and peak memory from
 85.69 million instructions in total. All 53 channel workloads met
 their original linear limits.
 
+### Counting contacts for a few requests
+
+On the 16,000-node DAG, 25 requests triggered two sorts of 67,978
+rectangles. Compare the full sweep with direct counts and with the
+check disabled. These are optimized nightly medians on Apple Silicon
+under varying load. Times include routing and refinement.
+
+| Method | Million instructions at 4k / 8k / 16k | ms at 16k | Calls | Requested MiB | Peak MiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Sweep | 767 / 1,651 / 3,076 | 759 | 417,576 | 481.6 | 41.2 |
+| Direct | 757 / 1,611 / 2,996 | 493 | 417,561 | 472.2 | 41.2 |
+| Disabled | 754 / 1,602 / 2,973 | 438 | 417,273 | 466.3 | 41.2 |
+
+The check accounts for about 103 million instructions. A previous
+measurement of 2.64 billion understated the baseline. Rebuilding
+the previous ordering code on the same input took 2.99 billion.
+The fit lies near the linear budget and is consistent with n log n.
+Keep the refinement and zero-sweep controls through 32,000 nodes.
+
+Choose the counting method by batch size. With 65,536 shuffled
+rectangles, scanning for 32 requests took 2.67 ms against 5.31 ms
+for the sweep. At 64 the times were 5.33 and 5.28 ms. Ordered inputs
+also favored direct counts through 32. Coincident rectangles favored
+the sweep by 16. Limit direct counting to 32 scans regardless of input
+size. The choice affects cost alone. Both methods include touching
+rectangles and agree with the independent counts.
+
 ### Moving turns beside different walls
 
 Keep the ordered and trapped controls through 65,536 pairs.

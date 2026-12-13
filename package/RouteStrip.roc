@@ -155,9 +155,11 @@ events = |boxes, horizontal| {
 # least its bottom.
 occupancy : List(RouteIndex.Bounds), U64 -> List(I64)
 occupancy = |boxes, n| {
-	if n == 1 {
-		area = boxes.first() ?? crash "missing request"
-		return [boxes.fold(0.I64, |count, b| if (RouteIndex.overlaps(area, b)) count + 1 else count)]
+	# With few requests it costs less to scan the boxes directly
+	# than to sort every endpoint twice. Cap the number of scans
+	# independently of the drawing size. Both count closed contacts.
+	if n <= 32 {
+		return boxes.take_first(n).map(|area| boxes.fold(0.I64, |count, b| if (RouteIndex.overlaps(area, b)) count + 1 else count))
 	}
 	m = boxes.len()
 	var $rank = List.repeat(0.U64, 2 * m)
