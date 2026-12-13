@@ -330,7 +330,7 @@ drawing without finding a global minimum.
   moves on obstacle coordinates. The grid is implicit, but the number
   of intersections can still be quadratic. Compare search changes
   against a full search on small inputs. The
-  [one-bend visibility graph](https://ialab.it.monash.edu/~mwybrow/papers/marriott-diagrams-2014.pdf)
+  [one-bend visibility graph](https://users.monash.edu/~mwybrow/papers/marriott-diagrams-2014.pdf)
   reduces equivalent paths for the length and bend objective. Moving
   a path around a box can also change which previous routes it crosses,
   so equivalence needs a separate check for that cost.
@@ -362,6 +362,15 @@ the boxes and ports, so another edge cannot change its selection.
 Keep checking edges with soft guides because a later sweep can recover a
 guide. Check general lane separation separately. It can still move a
 segment after refinement.
+
+Use a rectangle to test whether two paths are interchangeable. Place
+the ports at opposite corners and allow either departure axis. Both
+paths around the perimeter have one bend and the same length. A short
+vertical connector crossing only the top side makes their crossing
+costs different. A search that keeps only one representative must
+preserve the cheaper choice for either placement of that connector.
+Compare the cost with the reference search, and check the final drawing
+separately after spacing.
 
 ### Counting bends at the ports
 

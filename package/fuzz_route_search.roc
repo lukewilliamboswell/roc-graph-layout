@@ -310,6 +310,21 @@ expect {
 	agree(c) and search(c).len() > 2
 }
 
+# Both elbows in an open rectangle have the same length and bend count.
+# A prior connector crossing just one side breaks the tie in either direction.
+expect {
+	start = { x: 0.F64, y: 0.F64 }
+	finish = { x: 20.F64, y: 10.F64 }
+	top = [start, { x: finish.x, y: start.y }, finish]
+	bottom = [start, { x: start.x, y: finish.y }, finish]
+	check = |y, clear, crossed| {
+		prior = [[{ x: 10, y: y - 2 }, { x: 10, y: y + 2 }]]
+		c = { ends: free, start, finish, boxes: [], prior, bend: 16, shared: 4 }
+		agree(c) and search(c) == clear and cost(c, clear) == 46 and cost(c, crossed) == 50
+	}
+	check(start.y, bottom, top) and check(finish.y, top, bottom)
+}
+
 # The previous counter included both allocation and reallocation calls.
 # Keep the existing growth bounds on that same quantity.
 allocation_calls : Star.Stats -> U64
