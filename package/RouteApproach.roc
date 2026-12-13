@@ -242,9 +242,9 @@ relax = |values, { marks, walls, spacing }| {
 				b = at(k + 1)
 				if mark(k - 1).fixed {
 					if a < value {
-						$low = $low.max(-RouteSeparation.before(-value, -a, gap))
+						$low = $low.max(-RouteSeparation.before(-value, { stop: -a, gap: gap }))
 					} else if a > value {
-						$high = $high.min(RouteSeparation.before(value, a, gap))
+						$high = $high.min(RouteSeparation.before(value, { stop: a, gap: gap }))
 					}
 				} else if a == value {
 					incoming = at(k - 2)
@@ -252,9 +252,9 @@ relax = |values, { marks, walls, spacing }| {
 				}
 				if mark(k + 1).fixed {
 					if b < value {
-						$low = $low.max(-RouteSeparation.before(-value, -b, gap))
+						$low = $low.max(-RouteSeparation.before(-value, { stop: -b, gap: gap }))
 					} else if b > value {
-						$high = $high.min(RouteSeparation.before(value, b, gap))
+						$high = $high.min(RouteSeparation.before(value, { stop: b, gap: gap }))
 					}
 				}
 			}
@@ -276,10 +276,17 @@ relax = |values, { marks, walls, spacing }| {
 	}
 	tracks = $tracks
 	spans = $spans
-	simple = direct(tracks, spans, margin)
+	simple = direct(tracks, { spans, margin })
 	result = if simple.is_empty() {
 		pairs = RouteNeighbors.pairs(spans, { count: tracks.len(), gap: margin })
-		RouteSeparation.solve_spans(tracks, pairs, spacing, spans)
+		RouteSeparation.solve(
+			tracks,
+			{
+				pairs,
+				spacing,
+				coverage: Spans(spans),
+			},
+		)
 	} else simple
 	if result.is_empty() {
 		return values
@@ -302,8 +309,8 @@ relax = |values, { marks, walls, spacing }| {
 # If every goal fits, no neighbor needs to move on its behalf.
 # A nearby adjacent wall gives a necessary limit. Check the full
 # order with the larger gap, which implies every pairwise bound.
-direct : List(RouteSeparation.Track), List(RouteNeighbors.Span), F64 -> List(F64)
-direct = |tracks, spans, margin| {
+direct : List(RouteSeparation.Track), { spans : List(RouteNeighbors.Span), margin : F64 } -> List(F64)
+direct = |tracks, { spans, margin }| {
 	at = |i| tracks.get(i) ?? crash "missing track"
 	span = |i| spans.get(i) ?? crash "missing span"
 	var $out = List.with_capacity(tracks.len())
@@ -316,7 +323,11 @@ direct = |tracks, spans, margin| {
 			j = if (up) i + 1 else i - 1
 			w = at(j)
 			if w.wall and span(i).low.max(span(j).low) - span(i).high.min(span(j).high) <= margin {
-				$to = if (up) RouteSeparation.before(t.value, w.value, margin) else -RouteSeparation.before(-t.value, -w.value, margin)
+				$to = if up {
+					RouteSeparation.before(t.value, { stop: w.value, gap: margin })
+				} else {
+					-RouteSeparation.before(-t.value, { stop: -w.value, gap: margin })
+				}
 			}
 			$to = if (up) $to.min(t.goal) else $to.max(t.goal)
 		}
@@ -355,8 +366,8 @@ divide = |{ a, b, left, right, gap }| {
 	}
 }
 
-# Two turns compete for the same interval. Give unused space to the
-# longer request. If rounding would merge the lines, move neither.
+## Two turns compete for the same interval. Give unused space to the
+## longer request. If rounding would merge the lines, move neither.
 expect {
 	a = 9007199254740992.F64
 	divide({ a: 0, b: 20, left: 10, right: 10, gap: 8 }) == { low: 6, high: 14 }

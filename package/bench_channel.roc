@@ -10,7 +10,36 @@ import RouteSeparation
 import Geom
 
 ## Measure track assignment with fixed ports, independently of path finding.
-target = Star.suite([channel(Separate), channel(Connected), channel(Dense), channel(Exchanged), channel(Chain), channel(Interleaved), channel(Cycle), channel(Joined), channel(Mirrored), channel(Enclosed), channel(Mixed), channel(Blocked), channel(Offset), approach(Contact), approach(Apart), approach(Remote), approach(Aligned), approach(Clear), approach(Reverse), staircase, neighbors(Dense), neighbors(Staggered), neighbors(Apart), push(False), push(True), spacing(Limited), spacing(Full), spacing(Disjoint)])
+target = Star.suite([
+	channel(Separate),
+	channel(Connected),
+	channel(Dense),
+	channel(Exchanged),
+	channel(Chain),
+	channel(Interleaved),
+	channel(Cycle),
+	channel(Joined),
+	channel(Mirrored),
+	channel(Enclosed),
+	channel(Mixed),
+	channel(Blocked),
+	channel(Offset),
+	approach(Contact),
+	approach(Apart),
+	approach(Remote),
+	approach(Aligned),
+	approach(Clear),
+	approach(Reverse),
+	staircase,
+	neighbors(Dense),
+	neighbors(Staggered),
+	neighbors(Apart),
+	push(False),
+	push(True),
+	spacing(Limited),
+	spacing(Full),
+	spacing(Disjoint),
+])
 
 Shape : [Separate, Connected, Dense, Exchanged, Chain, Interleaved, Cycle, Joined, Mirrored, Enclosed, Mixed, Blocked, Offset]
 
@@ -237,7 +266,14 @@ push = |pinned| Bench.workload({
 		{ tracks, links }
 	},
 	run: |{ tracks, links }| {
-		result = RouteSeparation.solve(tracks, links, { edge_gap: 6, obstacle_gap: 8 })
+		result = RouteSeparation.solve(
+			tracks,
+			{
+				pairs: links,
+				spacing: { edge_gap: 6, obstacle_gap: 8 },
+				coverage: All,
+			},
+		)
 		result.last() ?? crash "missing final track"
 	},
 })
@@ -257,29 +293,78 @@ spacing = |shape| Bench.workload({
 	},
 	max_growth: Linear,
 	cases: [1000.U64, 2000, 4000, 8000, 16000, 32000],
-	setup: |n| {
-		count = if (shape == Disjoint) 5 else n
-		step = if (shape == Full) 6.F64 else 2.F64
-		width = (count - 2).to_f64() * step + 6
-		var $tracks = List.with_capacity(n)
-		var $links = List.with_capacity(n)
-		for i in 0..<n {
-			offset = i % count
-			start = (i // count).to_f64() * (width + 6)
-			end = start + width
-			last = offset + 1 == count
-			value = if (last) end else start + offset.to_f64()
-			fixed = offset == 0 or last
-			goal = if (offset == 1) start + 2 else value
-			$tracks = $tracks.append({ value, low: if (fixed) value else start, high: if (fixed) value else end, goal, wall: False })
-			if !last {
-				$links = $links.append({ a: i, b: i + 1 })
-			}
-		}
-		{ tracks: $tracks, links: $links }
-	},
+	setup: |n| spacing_case(n, shape),
 	run: |{ tracks, links }| {
-		result = RouteSeparation.solve(tracks, links, { edge_gap: 6, obstacle_gap: 8 })
-		result.get(1) ?? crash "missing first movable track"
+		result = RouteSeparation.solve(
+			tracks,
+			{
+				pairs: links,
+				spacing: { edge_gap: 6, obstacle_gap: 8 },
+				coverage: All,
+			},
+		)
+		if result.len() != tracks.len() {
+			crash "missing track placement"
+		}
+		result.len()
 	},
 })
+
+# A size override can leave a short final chain. Give that chain
+# its own endpoint and never link across the end of the input.
+spacing_case : U64, Spacing -> { tracks : List(RouteSeparation.Track), links : List(RouteNeighbors.Pair) }
+spacing_case = |n, shape| {
+	count = if (shape == Disjoint) 5 else n
+	step = if (shape == Full) 6.F64 else 2.F64
+	stride = (count.max(2) - 2).to_f64() * step + 12
+	var $tracks = List.with_capacity(n)
+	var $links = List.with_capacity(n)
+	for i in 0..<n {
+		offset = i % count
+		size = count.min(n - (i - offset))
+		start = (i // count).to_f64() * stride
+		end = if (size == 1) start else start + (size - 2).to_f64() * step + 6
+		last = offset + 1 == size
+		value = if (last) end else start + offset.to_f64()
+		fixed = offset == 0 or last
+		goal = if (!fixed and offset == 1) start + 2 else value
+		$tracks = $tracks.append({
+			value,
+			low: if (fixed) value else start,
+			high: if (fixed) value else end,
+			goal,
+			wall: False,
+		})
+		if !last {
+			$links = $links.append({ a: i, b: i + 1 })
+		}
+	}
+	{ tracks: $tracks, links: $links }
+}
+
+## Every remainder, including the eight-track smoke check, ends on a fixed track.
+expect {
+	for n in 0.U64..<16 {
+		{ tracks, links } = spacing_case(n, Disjoint)
+		if tracks.len() != n or links.len() + (n + 4) // 5 != n {
+			crash "wrong size for disjoint chains"
+		}
+		for p in links {
+			if p.b >= n or p.a + 1 != p.b or p.a // 5 != p.b // 5 {
+				crash "link left its chain"
+			}
+		}
+		result = RouteSeparation.solve(
+			tracks,
+			{
+				pairs: links,
+				spacing: { edge_gap: 6, obstacle_gap: 8 },
+				coverage: All,
+			},
+		)
+		if result.len() != n {
+			crash "incomplete disjoint placement"
+		}
+	}
+	True
+}

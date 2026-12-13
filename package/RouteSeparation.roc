@@ -8,8 +8,8 @@ RouteSeparation :: {}.{
 
 	# Largest position before a fixed stop. Round away from the
 	# stop if subtracting the gap landed just inside the margin.
-	before : F64, F64, F64 -> F64
-	before = |value, stop, gap| {
+	before : F64, { stop : F64, gap : F64 } -> F64
+	before = |value, { stop, gap }| {
 		to = stop - gap
 		if to <= value or stop - value <= gap {
 			value
@@ -25,20 +25,43 @@ RouteSeparation :: {}.{
 		}
 	}
 
-	solve : List(Track), List(RouteNeighbors.Pair), { obstacle_gap : F64, edge_gap : F64 } -> List(F64)
-	solve = |tracks, pairs, spacing| solve_spans(tracks, pairs, spacing, [])
+	Coverage : [All, Spans(List(RouteNeighbors.Span))]
+	Spacing : { obstacle_gap : F64, edge_gap : F64 }
 
-	# When all tracks run parallel, every link participates. With
-	# explicit spans, only positive overlap calls for lane spacing.
-	solve_spans : List(Track), List(RouteNeighbors.Pair), { obstacle_gap : F64, edge_gap : F64 }, List(RouteNeighbors.Span) -> List(F64)
-	solve_spans = |tracks, pairs, spacing, spans| {
+	# All links participate when every run overlaps. Otherwise
+	# the spans identify the links that call for lane spacing.
+	solve : List(Track), { pairs : List(RouteNeighbors.Pair), spacing : Spacing, coverage : Coverage } -> List(F64)
+	solve = |tracks, { pairs, spacing, coverage }| {
 		at = |i| tracks.get(i) ?? crash "missing track"
 		links = ordered(pairs, tracks.len())
-		args = { links, spacing }
-		high = limits(tracks, args, True)
-		low = limits(tracks, args, False)
-		right = push(tracks, args, True, high, low)
-		left = push(tracks, args, False, low, high)
+		increasing = {
+			links,
+			spacing,
+			direction: Increasing,
+		}
+		decreasing = {
+			links,
+			spacing,
+			direction: Decreasing,
+		}
+		high = limits(tracks, increasing)
+		low = limits(tracks, decreasing)
+		right = push(
+			tracks,
+			{
+				network: increasing,
+				toward: high,
+				opposite: low,
+			},
+		)
+		left = push(
+			tracks,
+			{
+				network: decreasing,
+				toward: low,
+				opposite: high,
+			},
+		)
 		var $out = List.with_capacity(tracks.len())
 		for i in 0..<tracks.len() {
 			old = at(i).value
@@ -47,7 +70,8 @@ RouteSeparation :: {}.{
 			# Reserve the terminal requests first. Split a conflict
 			# evenly. With the remaining freedom prefer full lane
 			# spacing, moving as little as possible.
-			value = choose(choose(old, r.preferred, -l.preferred), r.required, -l.required)
+			preferred = choose(old, { lower: r.preferred, upper: -l.preferred })
+			value = choose(preferred, { lower: r.required, upper: -l.required })
 			if !value.is_finite() or value < at(i).low or value > at(i).high {
 				return []
 			}
@@ -57,6 +81,10 @@ RouteSeparation :: {}.{
 		first = $out
 		var $narrow = False
 		placed = |i| first.get(i) ?? crash "missing position"
+		interval = |i| room({
+			right: right.get(i) ?? crash "missing right",
+			left: left.get(i) ?? crash "missing left",
+		})
 		for link in links {
 			a = at(link.a).value
 			b = at(link.b).value
@@ -65,25 +93,33 @@ RouteSeparation :: {}.{
 				return []
 			}
 			if !$narrow and d < spacing.edge_gap {
-				ra = room(right.get(link.a) ?? crash "missing right", left.get(link.a) ?? crash "missing left")
-				rb = room(right.get(link.b) ?? crash "missing right", left.get(link.b) ?? crash "missing left")
-				$narrow = $narrow or ra.low < placed(link.a) or rb.high > placed(link.b)
+				$narrow = interval(link.a).low < placed(link.a) or interval(link.b).high > placed(link.b)
 			}
 		}
 		if !$narrow {
 			return first
 		}
-		ranges = right.map_with_index(|r, i| room(r, left.get(i) ?? crash "missing left"))
+		ranges = right.map_with_index(|_, i| interval(i))
 		# A point may hide a parallel pair in the proximity sweep.
 		# Keep the ordering links through it, and use a second
 		# sweep for runs whose interiors actually overlap.
-		near = if spans.is_empty() {
-			links
-		} else {
-			overlaps = RouteNeighbors.overlapping(spans, tracks.len())
-			ordered(links.keep_if(|p| !parallel(spans, p)).concat(overlaps), tracks.len())
+		near = match coverage {
+			All => links
+			Spans(spans) => {
+				overlaps = RouteNeighbors.overlapping(spans, tracks.len())
+				ordered(links.keep_if(|p| !parallel(coverage, p)).concat(overlaps), tracks.len())
+			}
 		}
-		result = spread(ranges, near, first, tracks, spacing.edge_gap, spans)
+		result = spread(
+			tracks,
+			{
+				ranges,
+				pairs: near,
+				old: first,
+				target: spacing.edge_gap,
+				coverage,
+			},
+		)
 		for i in 0..<result.len() {
 			x = result.get(i) ?? crash "missing track"
 			r = ranges.get(i) ?? crash "missing interval"
@@ -101,14 +137,14 @@ RouteSeparation :: {}.{
 	}
 }
 
-parallel : List(RouteNeighbors.Span), RouteNeighbors.Pair -> Bool
-parallel = |spans, p| {
-	if spans.is_empty() {
-		return True
+parallel : RouteSeparation.Coverage, RouteNeighbors.Pair -> Bool
+parallel = |coverage, p| match coverage {
+	All => True
+	Spans(spans) => {
+		a = spans.get(p.a) ?? crash "missing span"
+		b = spans.get(p.b) ?? crash "missing span"
+		a.low.max(b.low) < a.high.min(b.high)
 	}
-	a = spans.get(p.a) ?? crash "missing span"
-	b = spans.get(p.b) ?? crash "missing span"
-	a.low.max(b.low) < a.high.min(b.high)
 }
 
 # An arrow request and the nearest reachable wall bound
@@ -117,8 +153,8 @@ Interval : { low : F64, high : F64 }
 
 Request : { required : F64, preferred : F64 }
 
-room : Request, Request -> Interval
-room = |r, l| {
+room : { right : Request, left : Request } -> Interval
+room = |{ right: r, left: l }| {
 	if r.required > -l.required {
 		v = r.required / 2 - l.required / 2
 		{ low: v, high: v }
@@ -127,13 +163,15 @@ room = |r, l| {
 	}
 }
 
+Constraints : { ranges : List(Interval), links : List(Constraint), labels : List(U64) }
+
 Constraint : { a : U64, b : U64, floor : F64, adjust : Bool }
 
 # Each path starts at the lower bound of its first track. Each
 # link adds its floor to base or one copy of the proposed gap.
 # A path ending above its upper limit gives a new upper bound.
-tighten : List(Interval), List(Constraint), List(U64), List(F64) -> List(F64)
-tighten = |ranges, links, labels, trials| {
+tighten : Constraints, List(F64) -> List(F64)
+tighten = |{ ranges, links, labels }, trials| {
 	var $paths = ranges.map(|r| { base: r.low, steps: 0.F64 })
 	var $bounds = trials
 	for p in links {
@@ -170,21 +208,21 @@ tighten = |ranges, links, labels, trials| {
 # cuts have not settled in one word's worth of passes, bisect the
 # ordered bit patterns of nonnegative finite gaps. In 64 more
 # passes even the subnormal range is exhausted.
-widest : List(Interval), List(Constraint), List(U64), U64, F64 -> List(F64)
-widest = |ranges, links, labels, count, target| {
+widest : Constraints, { count : U64, target : F64 } -> List(F64)
+widest = |constraints, { count, target }| {
 	var $upper = List.repeat(target, count)
 	for _ in 0..<64 {
-		next = tighten(ranges, links, labels, $upper)
+		next = tighten(constraints, $upper)
 		if next == $upper {
 			return next
 		}
 		$upper = next
 	}
-	bisect(ranges, links, labels, $upper)
+	bisect(constraints, $upper)
 }
 
-bisect : List(Interval), List(Constraint), List(U64), List(F64) -> List(F64)
-bisect = |ranges, links, labels, upper| {
+bisect : Constraints, List(F64) -> List(F64)
+bisect = |constraints, upper| {
 	count = upper.len()
 	var $upper = upper
 	var $lower = List.repeat(0.F64, count)
@@ -196,7 +234,7 @@ bisect = |ranges, links, labels, upper| {
 			$test = $test.append(F64.from_bits(a + (b - a + 1) // 2))
 		}
 		probe = $test
-		cuts = tighten(ranges, links, labels, probe)
+		cuts = tighten(constraints, probe)
 		for i in 0..<count {
 			x = probe.get(i) ?? crash "missing test"
 			if cuts.get(i) == Ok(x) {
@@ -209,21 +247,35 @@ bisect = |ranges, links, labels, upper| {
 	$lower
 }
 
-spread : List(Interval), List(RouteNeighbors.Pair), List(F64), List(RouteSeparation.Track), F64, List(RouteNeighbors.Span) -> List(F64)
-spread = |ranges, pairs, old, tracks, target, spans| {
+Placement : { ranges : List(Interval), pairs : List(RouteNeighbors.Pair), old : List(F64), target : F64, coverage : RouteSeparation.Coverage }
+
+spread : List(RouteSeparation.Track), Placement -> List(F64)
+spread = |tracks, { ranges, pairs, old, target, coverage }| {
 	at = |i| ranges.get(i) ?? crash "missing range"
 	value = |i| (tracks.get(i) ?? crash "missing track").value
 	links = pairs.map(
 		|p| {
 			a = at(p.a)
 			b = at(p.b)
-			adjust = (a.low < a.high or b.low < b.high) and parallel(spans, p)
-			{ a: p.a, b: p.b, floor: (value(p.b) - value(p.a)).min(target), adjust }
+			adjust = (a.low < a.high or b.low < b.high) and parallel(coverage, p)
+			{
+				a: p.a,
+				b: p.b,
+				floor: (value(p.b) - value(p.a)).min(target),
+				adjust,
+			}
 		},
 	)
 	edges = pairs.map(|p| { from: p.a, to: p.b })
 	{ labels, count } = Paths.components(Paths.adjacency(ranges.len(), edges))
-	gaps = widest(ranges, links, labels, count, target)
+	gaps = widest(
+		{
+			ranges,
+			links,
+			labels,
+		},
+		{ count, target },
+	)
 	gap = |p| if p.adjust {
 		id = labels.get(p.a) ?? crash "missing component"
 		p.floor.max(gaps.get(id) ?? crash "missing optimum")
@@ -252,8 +304,8 @@ spread = |ranges, pairs, old, tracks, target, spans| {
 
 # This rule is monotone in all three coordinates and commutes
 # with translation. It therefore preserves every separation bound.
-choose : F64, F64, F64 -> F64
-choose = |old, lower, upper| {
+choose : F64, { lower : F64, upper : F64 } -> F64
+choose = |old, { lower, upper }| {
 	if (lower <= upper) old.max(lower).min(upper) else lower / 2 + upper / 2
 }
 
@@ -288,10 +340,11 @@ ordered = |pairs, count| {
 # Then push requests forward only as far as that bound permits.
 Limit : { cap : F64, wall : U64 }
 
-Network : { links : List(RouteNeighbors.Pair), spacing : { obstacle_gap : F64, edge_gap : F64 } }
+Network : { links : List(RouteNeighbors.Pair), spacing : RouteSeparation.Spacing, direction : [Increasing, Decreasing] }
 
-limits : List(RouteSeparation.Track), Network, Bool -> List(Limit)
-limits = |tracks, { links, spacing }, forward| {
+limits : List(RouteSeparation.Track), Network -> List(Limit)
+limits = |tracks, { links, spacing, direction }| {
+	forward = direction == Increasing
 	sign = if (forward) 1.F64 else -1.F64
 	at = |i| tracks.get(i) ?? crash "missing track"
 	value = |i| sign * at(i).value
@@ -309,10 +362,12 @@ limits = |tracks, { links, spacing }, forward| {
 		{ a, b } = link(links.len() - 1 - k)
 		from = $limits.get(a) ?? crash "missing track bound"
 		to = $limits.get(b) ?? crash "missing neighbor bound"
-		wall = if (to.wall == tracks.len() or (from.wall < tracks.len() and value(from.wall) < value(to.wall))) from.wall else to.wall
+		wall = if to.wall == tracks.len() or (from.wall < tracks.len() and value(from.wall) < value(to.wall)) {
+			from.wall
+		} else to.wall
 		gap = (value(b) - value(a)).min(spacing.edge_gap)
 		stop = if wall < tracks.len() {
-			RouteSeparation.before(value(a), value(wall), spacing.obstacle_gap)
+			RouteSeparation.before(value(a), { stop: value(wall), gap: spacing.obstacle_gap })
 		} else from.cap
 		cap = from.cap.min(to.cap - gap).min(stop).max(value(a))
 		$limits = $limits.set(a, { cap, wall }) ?? []
@@ -320,8 +375,10 @@ limits = |tracks, { links, spacing }, forward| {
 	$limits
 }
 
-push : List(RouteSeparation.Track), Network, Bool, List(Limit), List(Limit) -> List(Request)
-push = |tracks, { links, spacing }, forward, toward, opposite| {
+push : List(RouteSeparation.Track), { network : Network, toward : List(Limit), opposite : List(Limit) } -> List(Request)
+push = |tracks, { network, toward, opposite }| {
+	{ links, spacing, direction } = network
+	forward = direction == Increasing
 	sign = if (forward) 1.F64 else -1.F64
 	value = |i| sign * (tracks.get(i) ?? crash "missing track").value
 	var $out = tracks.map_with_index(
@@ -348,31 +405,114 @@ push = |tracks, { links, spacing }, forward, toward, opposite| {
 	$out
 }
 
-# Exercise the bounded search directly. Two independent components
-# have different optimal gaps. The first branches at track zero.
+## Exercise the bounded search directly. Two independent components
+## have different optimal gaps. The first branches at track zero.
 expect {
 	fixed = |x| { low: x, high: x }
 	free = { low: 0.F64, high: 12.F64 }
-	ranges = [fixed(0.F64), free, free, fixed(7), fixed(0), free, fixed(8)]
-	link = |a, b, d| { a, b, floor: d, adjust: True }
-	links = [link(0.U64, 1.U64, 1.F64), link(0, 2, 1), link(1, 3, 1), link(2, 3, 5), link(4, 5, 1), link(5, 6, 1)]
-	labels = [0.U64, 0, 0, 0, 1, 1, 1]
-	bisect(ranges, links, labels, [6, 6]) == [2, 4] and widest(ranges, links, labels, 2, 6) == [2, 4]
+	ranges = [
+		fixed(0.F64),
+		free,
+		free,
+		fixed(7),
+		fixed(0),
+		free,
+		fixed(8),
+	]
+	link = |{ a, b, floor }| {
+		a,
+		b,
+		floor,
+		adjust: True,
+	}
+	links = [
+		link({
+			a: 0.U64,
+			b: 1.U64,
+			floor: 1.F64,
+		}),
+		link({
+			a: 0,
+			b: 2,
+			floor: 1,
+		}),
+		link({
+			a: 1,
+			b: 3,
+			floor: 1,
+		}),
+		link({
+			a: 2,
+			b: 3,
+			floor: 5,
+		}),
+		link({
+			a: 4,
+			b: 5,
+			floor: 1,
+		}),
+		link({
+			a: 5,
+			b: 6,
+			floor: 1,
+		}),
+	]
+	labels = [
+		0.U64,
+		0,
+		0,
+		0,
+		1,
+		1,
+		1,
+	]
+	constraints = {
+		ranges,
+		links,
+		labels,
+	}
+	bisect(constraints, [6, 6]) == [2, 4] and widest(constraints, { count: 2, target: 6 }) == [2, 4]
 }
 
-# Interleaving requests must balance independently of the order
-# of links. The middle track has no request of its own.
+## Interleaving requests must balance independently of the order
+## of links. The middle track has no request of its own.
 expect {
-	tracks = [0.F64, 10, 20].map(|x| { value: x, low: x - 10, high: x + 10, goal: 10.F64, wall: False })
+	tracks = [
+		0.F64,
+		10,
+		20,
+	].map(
+		|x| {
+			value: x,
+			low: x - 10,
+			high: x + 10,
+			goal: 10.F64,
+			wall: False,
+		},
+	)
 	links = [{ a: 1.U64, b: 2.U64 }, { a: 0, b: 1 }]
 	settings = { edge_gap: 6.F64, obstacle_gap: 8.F64 }
-	RouteSeparation.solve(tracks, links, settings) == [4, 10, 16]
-		and RouteSeparation.solve(tracks, links.rev(), settings) == [4, 10, 16]
+	RouteSeparation.solve(
+		tracks,
+		{
+			pairs: links,
+			spacing: settings,
+			coverage: All,
+		},
+	) == [4, 10, 16]
+		and RouteSeparation.solve(
+			tracks,
+			{
+				pairs: links.rev(),
+				spacing: settings,
+				coverage: All,
+			},
+		) == [4, 10, 16]
 }
 
-# The first track needs six more units for the arrow. A free chain
-# has space for full gaps. If the last track can only move six units,
-# the original gaps use the entire remaining opening.
+## The first track needs six more units for the arrow. A free chain
+## has space for full gaps. If the last track can only move six units,
+## the original gaps use the entire remaining opening.
 expect {
 	for n in 2.U64..<17 {
 		links = List.repeat({}, n - 1).map_with_index(|_, i| { a: i, b: i + 1 })
@@ -381,15 +521,35 @@ expect {
 			tracks = List.repeat({}, n).map_with_index(
 				|_, i| {
 					value = (step * i).to_f64()
-					{ value, low: -256.F64, high: 256.F64, goal: if (i == 0) 6.F64 else value, wall: False }
+					{
+						value,
+						low: -256.F64,
+						high: 256.F64,
+						goal: if (i == 0) 6.F64 else value,
+						wall: False,
+					}
 				},
 			)
 			open = tracks.map_with_index(|_, i| (6 * (i + 1)).to_f64())
-			if RouteSeparation.solve(tracks, links, settings) != open {
+			if RouteSeparation.solve(
+				tracks,
+				{
+					pairs: links,
+					spacing: settings,
+					coverage: All,
+				},
+			) != open {
 				crash "free chain left a narrow gap"
 			}
 			limited = tracks.map_with_index(|t, i| if (i + 1 == n) { ..t, high: t.value + 6 } else t)
-			if RouteSeparation.solve(limited, links, settings) != tracks.map(|t| t.value + 6) {
+			if RouteSeparation.solve(
+				limited,
+				{
+					pairs: links,
+					spacing: settings,
+					coverage: All,
+				},
+			) != tracks.map(|t| t.value + 6) {
 				crash "lane spacing took room from the arrow"
 			}
 		}
@@ -397,9 +557,9 @@ expect {
 	True
 }
 
-# At this scale the subtraction rounds to the stop itself.
+## At this scale the subtraction rounds to the stop itself.
 expect {
 	stop = 9007199254740996.F64
-	RouteSeparation.before(stop - 8, stop, 1) == stop - 2
-		and RouteSeparation.before(-stop - 8, -stop, 1) == -stop - 2
+	RouteSeparation.before(stop - 8, { stop, gap: 1 }) == stop - 2
+		and RouteSeparation.before(-stop - 8, { stop: -stop, gap: 1 }) == -stop - 2
 }

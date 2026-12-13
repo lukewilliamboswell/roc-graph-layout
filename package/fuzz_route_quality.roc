@@ -92,7 +92,13 @@ test = |bytes| {
 		check_walls(a, bytes.drop_first(2))
 	}
 	if (bytes.first() ?? 0) % 16 == 7 {
-		check_chain_gap(a, b, bytes.get(3) ?? 0, bytes.get(4) ?? 2, (bytes.first() ?? 0) // 16)
+		check_chain_gap({
+			i: a,
+			j: b,
+			k: bytes.get(3) ?? 0,
+			spare: bytes.get(4) ?? 2,
+			flags: (bytes.first() ?? 0) // 16,
+		})
 	}
 	if (bytes.first() ?? 0) % 16 == 8 {
 		check_branch(a, b, bytes.get(3) ?? 32)
@@ -155,8 +161,8 @@ test = |bytes| {
 
 # Pin both ends of four gaps. The first movable track requests
 # one unit to the right. Reflection makes the request point left.
-check_chain_gap : U8, U8, U8, U8, U8 -> {}
-check_chain_gap = |i, j, k, spare, flags| {
+check_chain_gap : { i : U8, j : U8, k : U8, spare : U8, flags : U8 } -> {}
+check_chain_gap = |{ i, j, k, spare, flags }| {
 	a = (1 + i % 6).to_f64()
 	b = (1 + j % 6).to_f64()
 	c = (1 + k % 6).to_f64()
@@ -164,7 +170,13 @@ check_chain_gap = |i, j, k, spare, flags| {
 	tracks = [0.F64, a, a + b, a + b + c, last].map_with_index(
 		|value, t| {
 			fixed = t == 0 or t == 4
-			{ value, low: if (fixed) value else 0.F64, high: if (fixed) value else last, goal: if (t == 1) value + 1 else value, wall: False }
+			{
+				value,
+				low: if (fixed) value else 0.F64,
+				high: if (fixed) value else last,
+				goal: if (t == 1) value + 1 else value,
+				wall: False,
+			}
 		},
 	)
 	links = [{ a: 0.U64, b: 1.U64 }, { a: 1, b: 2 }, { a: 2, b: 3 }, { a: 3, b: 4 }]
@@ -174,12 +186,20 @@ check_chain_gap = |i, j, k, spare, flags| {
 	} else tracks
 	order = if (flags // 2 % 2 == 1) links.rev() else links
 	spacing = { obstacle_gap: 8.F64, edge_gap: 6.F64 }
-	result = if flags // 4 % 2 == 0 {
-		RouteSeparation.solve(input, order, spacing)
+	coverage = if flags // 4 % 2 == 0 {
+		All
 	} else {
 		spans = input.map_with_index(|_, line| { line, low: 0.F64, high: 10.F64 })
-		RouteSeparation.solve_spans(input, order, spacing, spans)
+		Spans(spans)
 	}
+	result = RouteSeparation.solve(
+		input,
+		{
+			pairs: order,
+			spacing,
+			coverage,
+		},
+	)
 	positions = if (reflected) result.rev().map(|x| -x) else result
 	(x, y, z) = match positions {
 		[lo, first, second, third, hi] if lo == 0 and hi == last => (first, second, third)
@@ -203,14 +223,26 @@ check_chain_gap = |i, j, k, spare, flags| {
 	{}
 }
 
-# Six choices for each of three gaps and sixteen amounts of spare room.
+## Six choices for each of three gaps and sixteen amounts of spare room.
 expect {
 	for i in 0.U8..<6 {
 		for j in 0.U8..<6 {
 			for k in 0.U8..<6 {
 				for spare in 0.U8..<16 {
-					check_chain_gap(i, j, k, spare, 0)
-					check_chain_gap(i, j, k, spare, 7)
+					check_chain_gap({
+						i,
+						j,
+						k,
+						spare,
+						flags: 0,
+					})
+					check_chain_gap({
+						i,
+						j,
+						k,
+						spare,
+						flags: 7,
+					})
 				}
 			}
 		}
@@ -243,8 +275,22 @@ check_push = |spans, settings, flags, choices| {
 		}
 	}
 	sparse = RouteNeighbors.pairs(spans, settings)
-	out = RouteSeparation.solve(tracks, sparse, spacing)
-	if out.len() != tracks.len() or out != RouteSeparation.solve(tracks, $all.rev(), spacing) {
+	out = RouteSeparation.solve(
+		tracks,
+		{
+			pairs: sparse,
+			spacing,
+			coverage: All,
+		},
+	)
+	if out.len() != tracks.len() or out != RouteSeparation.solve(
+		tracks,
+		{
+			pairs: $all.rev(),
+			spacing,
+			coverage: All,
+		},
+	) {
 		crash "sparse constraints changed the solution"
 	}
 	for pair in $all {
@@ -264,11 +310,12 @@ check_push = |spans, settings, flags, choices| {
 # pair only when a path of increasing line indices connects its ends.
 check_neighbors : List(RouteNeighbors.Span), { count : U64, gap : F64 } -> {}
 check_neighbors = |spans, settings| {
-	check_relation(spans, settings, True)
-	check_relation(spans, settings, False)
+	check_relation(spans, { settings, relation: Interior })
+	check_relation(spans, { settings, relation: Nearby })
 }
 
-check_relation = |spans, settings, strict| {
+check_relation = |spans, { settings, relation }| {
+	strict = relation == Interior
 	pairs = || if (strict) RouteNeighbors.overlapping(spans, settings.count) else RouteNeighbors.pairs(spans, settings)
 	result = pairs()
 	if result.len() > 2 * spans.len() or result != pairs() {
@@ -1468,7 +1515,7 @@ check_channel = |permutation, rotated, reversed| {
 	{}
 }
 
-# Exhaust all 24 port orders, including mixed turn directions.
+## Exhaust all 24 port orders, including mixed turn directions.
 expect {
 	for a in 0..<4 {
 		for b in 0..<3 {

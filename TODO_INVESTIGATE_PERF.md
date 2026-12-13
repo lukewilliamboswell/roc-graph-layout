@@ -1552,13 +1552,13 @@ control repeats the limited case every five tracks.
 | Tracks | Instructions (M) | Time (ms) | Allocations | Requested (MiB) | Peak (MiB) |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Limited, 32,000 on `ee7e49d` | 28.88 | 3.65 | 7 | 2.9 | 2.0 |
-| Limited, 8,000 | 13.56 | 1.56 | 20 | 1.9 | 0.85 |
-| Limited, 16,000 | 27.35 | 3.08 | 20 | 3.8 | 1.7 |
-| Limited, 32,000 | 54.59 | 5.92 | 20 | 7.6 | 3.4 |
+| Limited, 8,000 | 10.11 | 1.24 | 20 | 1.9 | 0.85 |
+| Limited, 16,000 | 20.47 | 2.29 | 20 | 3.8 | 1.7 |
+| Limited, 32,000 | 40.85 | 4.60 | 20 | 7.6 | 3.4 |
 | Full, 32,000 on `ee7e49d` | 28.88 | 3.41 | 7 | 2.9 | 2.0 |
-| Full, 32,000 | 29.58 | 3.25 | 7 | 2.9 | 2.4 |
+| Full, 32,000 | 19.54 | 2.45 | 7 | 2.9 | 2.4 |
 | Disjoint, 32,000 on `ee7e49d` | 24.59 | 3.02 | 7 | 2.8 | 1.9 |
-| Disjoint, 32,000 | 46.56 | 4.86 | 20 | 7.2 | 3.0 |
+| Disjoint, 32,000 | 35.48 | 3.83 | 20 | 7.2 | 3.0 |
 
 ### Keeping room for arrows and lanes
 
