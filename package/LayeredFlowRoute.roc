@@ -554,9 +554,310 @@ LayeredFlowRoute :: {}.{
 			None => {}
 		}
 		match LayeredFlowRoute.overlapping_fan(segs, run, critical_threshold, conflict_threshold) {
-			Some(gap) => Some(gap)
-			None => LayeredFlowRoute.irregular_fan(segs, run, critical_threshold, conflict_threshold)
+			Some(gap) => return Some(gap)
+			None => {}
 		}
+		match LayeredFlowRoute.irregular_fan(segs, run, critical_threshold, conflict_threshold) {
+			Some(gap) => Some(gap)
+			None => LayeredFlowRoute.advancing_fan(segs, run, critical_threshold, conflict_threshold)
+		}
+	}
+
+	## Two chains advance together. A rising lane points to the next
+	## rising lane, a falling one to the previous falling lane. Across
+	## chains, overlapping pairs tie except where ports lie close enough
+	## to incur unequal penalties. Keep the last opposing neighbour that
+	## must leave the sink queue before each lane can join it.
+	advancing_fan : List(Segment), List(U64), F64, F64 -> [Some(Gap), None]
+	advancing_fan = |segs, order, critical_threshold, conflict_threshold| {
+		n = order.len()
+		if n < 2 {
+			return None
+		}
+		margin = critical_threshold.max(conflict_threshold)
+		index = |k| order.get(k) ?? crash "missing advancing lane"
+		at = |k| segs.get(index(k)) ?? crash "missing segment"
+		size = at(0).incoming.len()
+		var $up = []
+		var $down = []
+		var $ends = List.with_capacity(n)
+		for k in 0..<n {
+			s = at(k)
+			if s.incoming.len() != size or s.outgoing.len() != size {
+				return None
+			}
+			f = match LayeredFlowRoute.fan_ends(s, margin) {
+				Some(ends) => ends
+				None => return None
+			}
+			match $ends.last() {
+				Ok(prev) if prev.low_end >= s.start or at(k - 1).end >= f.high_start => return None
+				_ => {}
+			}
+			# Same-direction neighbours must overlap. Even critical
+			# conflicts between them point along the chain.
+			previous = if f.rising {
+				$up.last()
+			} else {
+				$down.last()
+			}
+			match previous {
+				Ok(i) if at(i).end < s.start => return None
+				_ => {}
+			}
+			if f.rising {
+				$up = $up.append(k)
+			} else {
+				$down = $down.append(k)
+			}
+			$ends = $ends.append(f)
+		}
+		if $up.is_empty() or $down.is_empty() {
+			return None
+		}
+		ends = $ends
+		fan = |k| ends.get(k) ?? crash "missing fan ends"
+		# With several ports, the inner groups must lie entirely in
+		# the opposite span. Then both directions cost size crossings.
+		if size > 1 and fan(n - 1).low_end > fan(0).high_start {
+			return None
+		}
+		gap = { segs, deps: [], critical_threshold, conflict_threshold }
+		up = $up
+		down = $down
+		initial = LayeredFlowRoute.conflict_waits(up, down, at, fan, critical_threshold, margin)
+		waits = if size == 1 {
+			initial
+		} else {
+			LayeredFlowRoute.adjust_waits(gap, order, ends, initial)
+		}
+		match LayeredFlowRoute.opposed_order(order, up, down, waits) {
+			None => None
+			Some(lanes) => {
+				if at(n - 1).start <= at(0).end {
+					Some(LayeredFlowRoute.lane_chain(segs, lanes.map(index), critical_threshold, conflict_threshold))
+				} else {
+					Some(LayeredFlowRoute.partial_dependencies(gap, order, up, down, lanes))
+				}
+			}
+		}
+	}
+
+	# Two moving windows find all pairs where just one end conflicts.
+	# A third gives the mandatory order even when both ends conflict.
+	# Reflect falling lanes so the final sink in either window always
+	# has the greatest position. Keep count_conflicts' operand order.
+	conflict_waits : List(U64), List(U64), (U64 -> Segment), (U64 -> Fan), F64, F64 -> List(U64)
+	conflict_waits = |up, down, at, fan, critical, margin| {
+		n = up.len() + down.len()
+		var $waits = List.repeat(n, n)
+		for rising in [True, False] {
+			chain = if (rising) up else down.rev()
+			other = if (rising) down else up.rev()
+			opp = |j| other.get(j) ?? crash "missing opposing lane"
+			low = |k| if (rising) at(k).start else 0 - at(k).end
+			low_end = |k| if (rising) fan(k).low_end else 0 - fan(k).high_start
+			high_start = |k| if (rising) fan(k).high_start else 0 - fan(k).low_end
+			high = |k| if (rising) at(k).end else 0 - at(k).start
+			var $against_first = 0
+			var $against_limit = 0
+			var $for_first = 0
+			var $for_limit = 0
+			var $must_first = 0
+			var $must_limit = 0
+			for i in chain {
+				while $against_first < other.len() and low_end(opp($against_first)) + margin <= low(i) {
+					$against_first = $against_first + 1
+				}
+				while $against_limit < other.len() and low(opp($against_limit)) - margin < low_end(i) {
+					$against_limit = $against_limit + 1
+				}
+				while $for_first < other.len() and high(opp($for_first)) <= high_start(i) - margin {
+					$for_first = $for_first + 1
+				}
+				while $for_limit < other.len() and high_start(opp($for_limit)) < high(i) + margin {
+					$for_limit = $for_limit + 1
+				}
+				while $must_first < other.len() and high(opp($must_first)) <= high_start(i) - critical {
+					$must_first = $must_first + 1
+				}
+				while $must_limit < other.len() and high_start(opp($must_limit)) < high(i) + critical {
+					$must_limit = $must_limit + 1
+				}
+				# Ignore the final tied stretch, then include critical
+				# arcs. Two opposing critical arcs block both chains.
+				end = if $for_limit <= $against_limit {
+					$for_limit.min($against_first)
+				} else {
+					$for_limit
+				}
+				ordinary = if (end > $for_first) end else 0
+				required = if ($must_limit > $must_first) $must_limit else 0
+				last = ordinary.max(required)
+				if last > 0 {
+					$waits = $waits.set(i, other.get(last - 1) ?? crash "missing conflict") ?? []
+				}
+			}
+		}
+		$waits
+	}
+
+	# A disjoint pair compares the lower group's ports with the
+	# upper group's first port. Among lower groups in the conflict
+	# window only the first can be partly inside. Score those pairs
+	# exactly to distinguish unequal nonzero penalties. Each cursor
+	# advances once per group, including for dense windows.
+	adjust_waits : Gap, List(U64), List(Fan), List(U64) -> List(U64)
+	adjust_waits = |gap, order, ends, waits| {
+		n = order.len()
+		margin = gap.conflict_threshold
+		at = |k| LayeredFlowRoute.seg(gap, order.get(k) ?? crash "missing lane")
+		fan = |k| ends.get(k) ?? crash "missing group"
+		var $waits = waits
+		for high in [False, True] {
+			first_port = |i| if (high) fan(i).high_start else at(i).start
+			last_port = |i| if (high) at(i).end else fan(i).low_end
+			for rising in [False, True] {
+				var $first = 0
+				for k in 1..<n {
+					if fan(k).rising == rising {
+						start = first_port(k)
+						near = |p| if (high == rising) p > start - margin else p + margin > start
+						while $first < k and !near(last_port($first)) {
+							$first = $first + 1
+						}
+						j = $first
+						if j < k and fan(j).rising != rising and !near(first_port(j)) {
+							a = at(j)
+							b = at(k)
+							ab = LayeredFlowRoute.count_conflicts(gap, a.outgoing, b.incoming)
+							ba = LayeredFlowRoute.count_conflicts(gap, b.outgoing, a.incoming)
+							if ab > 0 and ba > 0 and ab != ba {
+								(source, target) = if (ab < ba) (j, k) else (k, j)
+								old = $waits.get(source) ?? crash "missing source"
+								later = if (fan(source).rising) target > old else target < old
+								if old == n or later {
+									$waits = $waits.set(source, target) ?? []
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+		$waits
+	}
+
+	# Only the current end of either chain can be a sink. A deferred
+	# sink goes first. Simultaneous sinks enter in input order, as in
+	# detect_cycles. Sources get their own marks and never release
+	# neighbours. If both chains are blocked, use full cycle scoring.
+	opposed_order : List(U64), List(U64), List(U64), List(U64) -> [Some(List(U64)), None]
+	opposed_order = |order, up, down, waits| {
+		n = order.len()
+		at = |k| order.get(k) ?? crash "missing original index"
+		wait = |k| waits.get(k) ?? crash "missing wait"
+		var $i = up.len()
+		var $j = 0.U64
+		var $queued = n
+		var $sources = []
+		var $sinks = List.with_capacity(n)
+		for _ in 0..<n {
+			a = if $i == 0 {
+				n
+			} else {
+				up.get($i - 1) ?? crash "missing rising lane"
+			}
+			b = down.get($j) ?? n
+			ready_a = a != n and (wait(a) == n or wait(a) < b)
+			ready_b = b != n and (wait(b) == n or a == n or wait(b) > a)
+			if !ready_a and !ready_b {
+				return None
+			}
+			rising = ready_a and (!ready_b or $queued == a or ($queued == n and at(a) < at(b)))
+			k = if (rising) a else b
+			$queued = if ready_a and ready_b {
+				if (rising) b else a
+			} else {
+				n
+			}
+			if rising {
+				$i = $i - 1
+			} else {
+				$j = $j + 1
+			}
+			last = if (rising) $i == 0 else $j == down.len()
+			connected = (if (rising) up.len() else down.len()) > 1 or wait(k) != n
+			if last and connected and !waits.contains(k) {
+				$sources = $sources.append(k)
+			} else {
+				$sinks = $sinks.append(k)
+			}
+		}
+		# At most one source per chain. Any dependency targeting a
+		# potential source survives in waits because that end leaves last.
+		sources = if $sources.len() == 2 and at($sources.first() ?? n) > at($sources.last() ?? n) {
+			$sources.rev()
+		} else {
+			$sources
+		}
+		Some(sources.concat($sinks.rev()))
+	}
+
+	# Process the cycle pass's final order. On either chain the
+	# latest overlapping predecessor gives the strongest lower bound
+	# on a lane. The edges of both overlap windows move monotonically.
+	partial_dependencies : Gap, List(U64), List(U64), List(U64), List(U64) -> Gap
+	partial_dependencies = |gap, order, up, down, lanes| {
+		n = order.len()
+		index = |k| order.get(k) ?? crash "missing original index"
+		at = |k| LayeredFlowRoute.seg(gap, index(k))
+		var $i = 0.U64
+		var $j = down.len()
+		var $first = 0.U64
+		var $limit = up.len()
+		var $depth = List.repeat(0.U64, n)
+		var $result = gap
+		for k in lanes {
+			var $preceding = n
+			var $opposite = n
+			if up.get($i) == Ok(k) {
+				if $i > 0 {
+					$preceding = up.get($i - 1) ?? n
+				}
+				$i = $i + 1
+				while $first < down.len() and at(down.get($first) ?? n).end < at(k).start {
+					$first = $first + 1
+				}
+				candidate = down.get($first.max($j)) ?? n
+				if candidate != n and at(candidate).start <= at(k).end {
+					$opposite = candidate
+				}
+			} else {
+				$preceding = down.get($j) ?? n
+				$j = $j - 1
+				while $limit > 0 and at(up.get($limit - 1) ?? n).start > at(k).end {
+					$limit = $limit - 1
+				}
+				stop = $limit.min($i)
+				if stop > 0 {
+					candidate = up.get(stop - 1) ?? n
+					if at(candidate).end >= at(k).start {
+						$opposite = candidate
+					}
+				}
+			}
+			prior = if ($depth.get($opposite) ?? 0) > ($depth.get($preceding) ?? 0) {
+				$opposite
+			} else {
+				$preceding
+			}
+			if prior != n {
+				$result = LayeredFlowRoute.add_dep($result, index(prior), index(k), 1, False)
+			}
+			$depth = $depth.set(k, ($depth.get(prior) ?? 0) + 1) ?? []
+		}
+		$result
 	}
 
 	## In a run, the low and high groups both advance. When adjacent
@@ -1991,7 +2292,7 @@ expect {
 	upper = [segment(30, 0), segment(31, 10), segment(32, 20)]
 	lower = [segment(33, 45), segment(34, 55), segment(35, 65)]
 	tied = [segment(30, 0), segment(30, 10), segment(30, 20), segment(34, 45), segment(34, 55), segment(34, 65)]
-	runs = [upper, upper.rev(), lower, lower.rev(), tied, [segment(1, 2)], [segment(0, 30), segment(10, 30), segment(20, 30)], [segment(30, 0), segment(35, 0)], upper.concat(lower), upper.append(segment(32.5, 32.5)).concat(lower), [segment(0, 10), segment(10, 20), segment(20, 30)]]
+	runs = [upper, upper.rev(), lower, lower.rev(), tied, [segment(0, 20), segment(31, 2)], [segment(1, 2)], [segment(0, 30), segment(10, 30), segment(20, 30)], [segment(30, 0), segment(35, 0)], upper.concat(lower), upper.append(segment(32.5, 32.5)).concat(lower), [segment(0, 10), segment(10, 20), segment(20, 30)]]
 	seed = LayeredFlowRandom.from_seed(1)
 	runs.all(
 		|segs| match LayeredFlowRoute.fan_dependencies(segs, 1, 4) {
@@ -2001,7 +2302,7 @@ expect {
 				LayeredFlowRoute.detect_cycles(full, True, seed) == (seed, []) and LayeredFlowRoute.detect_cycles(full, False, seed) == (seed, []) and LayeredFlowRoute.number(segs, fan.deps) == LayeredFlowRoute.number(segs, full.deps)
 			}
 		},
-	) and [[segment(0, 20), segment(31, 2)], [segment(0, 30), segment(10, 40), segment(15, 18)], [segment(1, 2), segment(2, 3)]].all(|segs| LayeredFlowRoute.fan_dependencies(segs, 1, 4) == None)
+	) and [[segment(0, 30), segment(10, 40), segment(15, 18)], [segment(1, 2), segment(2, 3)]].all(|segs| LayeredFlowRoute.fan_dependencies(segs, 1, 4) == None)
 }
 
 # Exercise the full cycle pass as a test oracle. Condensing the
@@ -2017,6 +2318,7 @@ same_lanes = |segs| {
 			kept = LayeredFlowRoute.upto(full.deps.len()).keep_if(|i| !removed.contains(i)).map(|i| full.deps.get(i) ?? LayeredFlowRoute.no_dep)
 			random == seed and fan.deps.len() < segs.len()
 				and LayeredFlowRoute.detect_cycles(full, True, seed) == (seed, [])
+				and removed.all(|i| (full.deps.get(i) ?? crash "missing dependency").weight == 0)
 				and LayeredFlowRoute.number(segs, fan.deps) == LayeredFlowRoute.number(segs, kept)
 		}
 	}
@@ -2080,12 +2382,56 @@ expect {
 	)
 }
 
-## Unequal conflict costs, critical conflicts and inconsistent
-## branch sizes can change the order. Keep their full dependencies.
+## Partial overlaps and touching spans can reuse a lane. The critical
+## edges between touching same-direction spans need no split.
+expect {
+	segment = |a, b| LayeredFlowRoute.with_extent({ ..LayeredFlowRoute.no_segment, incoming: [a], outgoing: [b] })
+	run = |length| [segment(length, 0), segment(8, 8 + length), segment(16 + length, 16), segment(24, 24 + length), segment(32 + length, 32), segment(40, 40 + length), segment(48 + length, 48)]
+	touch = run(32)
+	far = run(20).map(|s| segment((s.incoming.first() ?? 0) + 100, (s.outgoing.first() ?? 0) + 100))
+	interleaved = touch.take_first(2).concat(far.take_first(3)).append(segment(12, 12)).concat(touch.drop_first(2)).concat(far.drop_first(3))
+	LayeredFlowRoute.dependencies(touch, 1, 4).critical_count >= 2
+		and same_lanes(interleaved)
+		and [touch, run(28), run(20)].all(
+			|segs| {
+				mixed = [4, 1, 6, 2, 0, 3, 5].map(|i| segs.get(i) ?? crash "missing span")
+				[segs, segs.rev(), mixed, mixed.rev()].all(same_lanes)
+			},
+		)
+}
+
+## Unequal opposing penalties order the two chains, including
+## one-sided critical conflicts and groups partly inside a window.
+expect {
+	segment = |incoming, outgoing| LayeredFlowRoute.with_extent({ ..LayeredFlowRoute.no_segment, incoming, outgoing })
+	unequal = [segment([40], [0]), segment([2], [48]), segment([56], [4]), segment([6], [64]), segment([72], [8])]
+	critical = [segment([40], [0]), segment([0.5], [48]), segment([56], [1]), segment([1.5], [64])]
+	partial = [segment([40, 41], [0, 1]), segment([4, 5], [43, 44]), segment([46, 47], [8, 9]), segment([12, 13], [49, 50])]
+	[unequal, critical, partial].all(
+		|segs| {
+			reverse = segs.map(|s| segment(s.outgoing, s.incoming))
+			[segs, segs.rev(), reverse, reverse.rev()].all(same_lanes)
+		},
+	)
+}
+
+## The first chain points from the first span to the third, but
+## the unequal costs through the middle span force the reverse.
+## Preserve full scoring and its random choice for that cycle.
+expect {
+	segment = |a, b| LayeredFlowRoute.with_extent({ ..LayeredFlowRoute.no_segment, incoming: [a], outgoing: [b] })
+	cycle = [segment(40, 0), segment(2, 46), segment(48, 8)]
+	seed = LayeredFlowRandom.from_seed(1)
+	(random, _) = LayeredFlowRoute.detect_cycles(LayeredFlowRoute.dependencies(cycle, 1, 4).gap, False, seed)
+	random != seed and LayeredFlowRoute.fan_dependencies(cycle, 1, 4) == None
+}
+
+## A one-sided conflict forces a single order. Opposing critical
+## conflicts and inconsistent branch sizes still need full scoring.
 expect {
 	segment = |incoming, outgoing| LayeredFlowRoute.with_extent({ ..LayeredFlowRoute.no_segment, incoming, outgoing })
 	a = segment([39, 40], [0, 1])
-	LayeredFlowRoute.fan_dependencies([a, segment([4, 5], [49, 50])], 1, 4) == None
+	same_lanes([a, segment([4, 5], [49, 50])])
 		and LayeredFlowRoute.fan_dependencies([a, segment([4, 5], [43, 44])], 3.5, 4) == None
 		and LayeredFlowRoute.fan_dependencies([a, segment([29, 30], [8])], 1, 4) == None
 }
