@@ -1534,14 +1534,38 @@ RouteInternals :: {}.{
 		$path
 	}
 
+	# Port selection and routing use the same guide at each end. A loop,
+	# waypoint or boundary crossing takes precedence in route_one. Validation
+	# guarantees each guide belongs to one edge and each index is in range.
+	guide_table : Route.Input, GroupIndex -> List(List(Geom.Point))
+	guide_table = |input, ancestry| {
+		if !input.guides.any(|rule| !rule.points.is_empty()) {
+			return []
+		}
+		var $table = List.repeat([], input.graph.edges.len())
+		for rule in input.guides {
+			edge = input.graph.edges.get(rule.edge) ?? crash "missing guided edge"
+			if edge.from != edge.to and ancestry.members.get(edge.from) == ancestry.members.get(edge.to) {
+				$table = $table.set(rule.edge, rule.points) ?? []
+			}
+		}
+		for rule in input.waypoints {
+			if !rule.points.is_empty() {
+				$table = $table.set(rule.edge, []) ?? []
+			}
+		}
+		$table
+	}
+
 	## Flexible node attachments become fixed ones. The ends on one node side
-	## are spread evenly along it in order of the opposite end's position
-	## along that side (then edge order), so neighbouring ends lead towards
-	## neighbouring nodes instead of crossing just outside the node. An edge
+	## are spread evenly along it in order of the nearest guide, or the
+	## opposite end if unguided. A guide can also select an automatic side.
+	## On those sides, compare directions to keep an outer bypass outside
+	## its nearer neighbours. Edge order resolves ties. An edge
 	## that is alone on two facing sides whose spans overlap gets one shared
 	## coordinate at both ends, so it is drawn as a straight line.
-	resolve_node_attachments : Route.Input, Route.Settings, { from : List(Terminal), to : List(Terminal) } -> List(Route.AttachmentRule)
-	resolve_node_attachments = |input, _settings, selected| {
+	resolve_node_attachments : Route.Input, List(List(Geom.Point)), { from : List(Terminal), to : List(Terminal) } -> List(Route.AttachmentRule)
+	resolve_node_attachments = |input, guides, selected| {
 		edge_count = input.graph.edges.len()
 		rules = RouteInternals.first_in_slot(
 			edge_count * 2,
@@ -1553,37 +1577,70 @@ RouteInternals :: {}.{
 			},
 		)
 		nowhere = { point: { x: 0, y: 0 }, outward: { x: 0, y: 0 }, side: Top }
-		uses = List.repeat(0, edge_count * 2).map_with_index(
-			|_, use_index| {
-				edge_index = use_index // 2
-				edge = input.graph.edges.get(edge_index) ?? { from: 0, to: 0 }
-				leaving = use_index % 2 == 0
-				node = if leaving {
-					edge.from
-				} else {
-					edge.to
+		var $uses = List.with_capacity(edge_count * 2)
+		var $aimed = List.repeat(False, if (guides.is_empty()) 0 else input.graph.nodes.len() * 4)
+		for use_index in 0..<(edge_count * 2) {
+			edge_index = use_index // 2
+			edge = input.graph.edges.get(edge_index) ?? crash "missing edge"
+			leaving = use_index % 2 == 0
+			(node, other, base) = if leaving {
+				(edge.from, edge.to, selected.from.get(edge_index) ?? nowhere)
+			} else {
+				(edge.to, edge.from, selected.to.get(edge_index) ?? nowhere)
+			}
+			far = input.positions.get(other) ?? nowhere.point
+			points = guides.get(edge_index) ?? []
+			guide = if leaving {
+				points.first()
+			} else points.last()
+			toward = guide ?? far
+			center = input.positions.get(node) ?? nowhere.point
+			side = match guide {
+				Ok(point) if point != center => {
+					attachment = match input.attachments.get(rules.get(use_index) ?? RouteInternals.no_edge) {
+						Ok(rule) => rule.attachment
+						Err(_) => Automatic
+					}
+					if attachment == Automatic {
+						dx = point.x - center.x
+						dy = point.y - center.y
+						facing = if dx.abs() >= dy.abs() {
+							if (dx < 0) Left else Right
+						} else if (dy < 0) Top else Bottom
+						$aimed = $aimed.set(node * 4 + RouteInternals.side_index(facing), True) ?? []
+						facing
+					} else base.side
 				}
-				other = if leaving {
-					edge.to
-				} else {
-					edge.from
-				}
-				side = if leaving {
-					(selected.from.get(edge_index) ?? nowhere).side
-				} else {
-					(selected.to.get(edge_index) ?? nowhere).side
-				}
-				toward = input.positions.get(other) ?? { x: 0, y: 0 }
-				{ node, side, slot: node * 4 + RouteInternals.side_index(side), along: RouteInternals.coordinate_on(toward, side) }
+				_ => base.side
+			}
+			slot = node * 4 + RouteInternals.side_index(side)
+			$uses = $uses.append({ node, side, slot, toward })
+		}
+		uses = $uses
+		aimed = $aimed
+		nothing = { node: 0, side: Top, slot: 0, toward: nowhere.point }
+		at = |i| uses.get(i) ?? nothing
+		along = uses.map(
+			|use| {
+				if aimed.get(use.slot) ?? False {
+					center = input.positions.get(use.node) ?? nowhere.point
+					dx = Geom.saturate(use.toward.x - center.x)
+					dy = Geom.saturate(use.toward.y - center.y)
+					# Compare slopes without dividing by a vanishing normal.
+					# A side selected by the guide has the larger component.
+					d = dx.abs().max(dy.abs())
+					if d == 0 {
+						0
+					} else RouteInternals.coordinate_on({ x: dx / d, y: dy / d }, use.side)
+				} else RouteInternals.coordinate_on(use.toward, use.side)
 			},
 		)
-		nothing = { node: 0, side: Top, slot: 0, along: 0 }
-		at = |i| uses.get(i) ?? nothing
+		key = |i| along.get(i) ?? 0
 		places = RoutePorts.ranks(
 			uses.len(),
 			|a, b| (at(a)).slot < (at(b)).slot,
 			|a, b| (at(a)).slot == (at(b)).slot,
-			|a, b| (at(a)).along < (at(b)).along or ((at(a)).along == (at(b)).along and a < b),
+			|a, b| key(a) < key(b) or (key(a) == key(b) and a < b),
 		)
 		flexible = |use_index| match input.attachments.get(rules.get(use_index) ?? RouteInternals.no_edge) {
 			Ok(found) => match found.attachment {
@@ -1838,7 +1895,10 @@ RouteInternals :: {}.{
 
 	## Everything routing reads about the resolved input, computed once.
 	context : Route.Input, Route.Settings, GroupIndex -> Context
-	context = |input, settings, ancestry| {
+	context = |input, settings, ancestry| RouteInternals.context_with_guides(input, settings, ancestry, RouteInternals.guide_table(input, ancestry))
+
+	context_with_guides : Route.Input, Route.Settings, GroupIndex, List(List(Geom.Point)) -> Context
+	context_with_guides = |input, settings, ancestry, guides| {
 		selected = RouteInternals.terminals(input)
 		node_boxes = RouteInternals.node_bounds(input, settings)
 		group_boxes = RouteInternals.group_bounds(input, settings)
@@ -1854,7 +1914,6 @@ RouteInternals :: {}.{
 			RouteIndex.boxes(node_boxes)
 		}
 		waypoint_rules = RouteInternals.first_in_slot(edge_count, input.waypoints, |rule| rule.edge)
-		guide_rules = RouteInternals.first_in_slot(edge_count, input.guides, |rule| rule.edge)
 		{
 			input,
 			settings,
@@ -1867,12 +1926,7 @@ RouteInternals :: {}.{
 					Err(_) => []
 				},
 			),
-			guides: guide_rules.map(
-				|position| match input.guides.get(position) {
-					Ok(rule) => rule.points
-					Err(_) => []
-				},
-			),
+			guides,
 			portals: RouteInternals.resolve_portals(input, settings, ancestry, selected),
 			crosses_boundary: input.graph.edges.map(|edge| ancestry.members.get(edge.from) != ancestry.members.get(edge.to)),
 			node_boxes,
@@ -3532,8 +3586,9 @@ RouteInternals :: {}.{
 	prepare = |original, settings| {
 		ancestry = RouteInternals.index_groups(original)
 		selected = RouteInternals.terminals(original)
-		nodes = { ..original, attachments: RouteInternals.resolve_node_attachments(original, settings, selected) }
-		RouteInternals.context(nodes, settings, ancestry)
+		guides = RouteInternals.guide_table(original, ancestry)
+		nodes = { ..original, attachments: RouteInternals.resolve_node_attachments(original, guides, selected) }
+		RouteInternals.context_with_guides(nodes, settings, ancestry, guides)
 	}
 
 	## The length from `low` to `high`, rounded up where needed so that
@@ -3748,9 +3803,13 @@ RouteInternals :: {}.{
 ##
 ## Use waypoints for positions the route must visit in order. Use guides
 ## for preferred positions the router may discard to avoid obstacles,
-## reversals or self-intersections. A route entering or leaving a group
-## passes through a port on its boundary. A group attachment selects
-## that port. A lone crossing on a side chosen with `On` can line up
+## reversals or self-intersections. The first and last guides help choose
+## automatic sides and order flexible ports, even if the route later
+## needs a detour. Use `On` to keep a side or `Fixed` to keep an exact port.
+##
+## A route entering or leaving a group passes through a port on its
+## boundary. A group attachment selects that port. A lone crossing
+## on a side chosen with `On` can line up
 ## with the node port inside it. Use `Fixed` to set the crossing exactly.
 ## The router reduces the gap between ports on a short side.
 ##
@@ -4832,4 +4891,71 @@ expect {
 		}
 		Err(_) => False
 	}
+}
+
+## A bypass around the right of the middle layer must leave the rightmost
+## port even though its destination is left of the ordinary straight edge.
+expect {
+	p = Geom.point
+	nodes = [{ width: 54, height: 40 }, { width: 48, height: 28 }, { width: 80, height: 34 }, { width: 36, height: 28 }]
+	edges = [{ from: 0, to: 1 }, { from: 0, to: 2 }, { from: 1, to: 3 }, { from: 2, to: 3 }, { from: 0, to: 3 }, { from: 1, to: 3 }]
+	attachments = edges.map_with_index(|_, edge| [{ edge, endpoint: From, attachment: On(Bottom) }, { edge, endpoint: To, attachment: On(Top) }]).join()
+	input = {
+		..Route.default_input,
+		graph: { nodes, edges },
+		positions: [p(108, 18.5), p(24, 127.5), p(108, 127.5), p(105, 232)],
+		attachments,
+		guides: [{ edge: 4, points: [p(168, 111.25)] }],
+	}
+	match Route.layout(input, { ..Route.default_settings, obstacle_gap: 30, edge_gap: 12 }) {
+		Ok(result) => {
+			bypass = result.attachments.get(4) ?? crash "missing bypass"
+			bypass.from.side == Bottom and bypass.from.point.x > 108
+				and result.layout.routes.get(1) == Ok(Polyline([p(108, 38.5), p(108, 110.5)]))
+		}
+		Err(_) => False
+	}
+}
+
+## A long route approaches from the right, outside the short route.
+## The last guide is lower but forms a shallower angle to the port.
+expect {
+	p = Geom.point
+	input = {
+		..Route.default_input,
+		graph: {
+			nodes: [{ width: 36, height: 24 }, { width: 54, height: 24 }, { width: 80, height: 28 }],
+			edges: [{ from: 0, to: 2 }, { from: 1, to: 2 }],
+		},
+		positions: [p(231.5, 69), p(184.5, 253), p(150.5, 14)],
+		guides: [{ edge: 1, points: [p(272.5, 216.25), p(272.5, 151.5), p(272.5, 86.75)] }],
+	}
+	match Route.layout(input, Route.default_settings) {
+		Ok(result) => match result.attachments {
+			[near, far] => near.to.side == Right and far.to.side == Right and far.to.point.y < near.to.point.y
+			_ => False
+		}
+		Err(_) => False
+	}
+}
+
+## A fixed port keeps its authored position. With an exact waypoint the
+## guide cannot choose the automatic side at the other end either.
+expect {
+	p = Geom.point
+	base = {
+		..Route.default_input,
+		graph: { nodes: List.repeat({ width: 20, height: 20 }, 2), edges: [{ from: 0, to: 1 }] },
+		positions: [p(0, 0), p(0, 120)],
+		attachments: [{ edge: 0, endpoint: From, attachment: Fixed({ side: Bottom, offset: 0.25 }) }],
+		guides: [{ edge: 0, points: [p(100, 60)] }],
+	}
+	port = |input| match Route.layout(input, Route.default_settings) {
+		Ok(result) => result.attachments.first() ?? crash "missing edge"
+		Err(_) => crash "valid edge rejected"
+	}
+	stop = [{ edge: 0.U64, points: [p(0, 60)] }]
+	(port(base)).from == { side: Bottom, point: p(-5, 10) }
+		and (port(base)).to.side == Right
+		and (port({ ..base, waypoints: stop })).to.side == Top
 }
