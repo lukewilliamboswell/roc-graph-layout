@@ -267,6 +267,7 @@ try {
     const searchLimits = new Map([
       [83, 3], [107, 1], [375, 2], [1202, 0], [1302, 1], [2101, 0],
       [2862, 1], [3351, 1], [3688, 0], [3975, 1],
+      [1984, 0], [2460, 0], [2474, 0], [2938, 0], [3649, 0], [3882, 0],
     ]);
     for (const [seed, budget, maxCrossings = 0, minGap = 0] of [
       [3, 20],
@@ -301,7 +302,13 @@ try {
       [1180, 23, 1],
       [1202, 18],
       [1302, 26, 2],
+      [1984, 22],
       [2101, 21],
+      [2460, 21],
+      [2474, 14],
+      [2938, 18],
+      [3649, 22],
+      [3882, 21],
       [2862, 28, 2],
       [3351, 33, 2],
       [3688, 20],
@@ -372,6 +379,37 @@ try {
           (before) => document.querySelector('#sweeps') && document.querySelector('#stats b').textContent === before,
           stats[0],
         );
+      }
+    }
+    // Three A–B turns share an opening with the A–C branch. The
+    // crossing-free order needs ten more units of room beside C.
+    await page.goto(base + '#case/v1/471');
+    await page.waitForFunction(() =>
+      document.querySelector('#title').textContent === 'Seed 471' && document.querySelector('#graph'),
+    );
+    for (const gap of [24, 34]) {
+      if (gap === 34) {
+        const prior = await drawing();
+        await page.fill('#layer_gap', String(gap));
+        await page.locator('#layer_gap').blur();
+        await page.waitForFunction((old) => document.querySelector('#output').textContent !== old, prior);
+      }
+      const scene = JSON.parse(await drawing());
+      const paths = scene.routes.map((r) => r.Polyline || r.Line);
+      const actual = inspectRoutes('471 gap ' + gap, paths);
+      assert.deepEqual(actual.junctions, []);
+      assert.ok(actual.bends <= 12);
+      if (gap === 34) assert.equal(actual.crossings, 0);
+      const { x, y } = scene.positions[2];
+      const { width, height } = JSON.parse(await page.locator('#draft').inputValue()).nodes[2];
+      for (const edge of [0, 4, 5]) {
+        const path = paths[edge];
+        for (let i = 1; i < path.length; i++) {
+          const a = path[i - 1], b = path[i];
+          const dx = Math.max(Math.min(a.x, b.x) - x, x - Math.max(a.x, b.x)) - width / 2;
+          const dy = Math.max(Math.min(a.y, b.y) - y, y - Math.max(a.y, b.y)) - height / 2;
+          assert.ok(Math.max(dx, dy) >= 8 - tolerance, 'edge ' + edge + ' entered the clearance around C');
+        }
       }
     }
     // Moving a fan can introduce crossings with an unrelated edge.

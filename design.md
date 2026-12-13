@@ -492,32 +492,66 @@ For tracks separated by `d`, one path gains `2d` and the other loses
 Keep both coordinates fixed during spacing and check the entire
 outer span against walls, including the parts beyond the inner span.
 
-Keep the walls and ports fixed. Link nearby tracks in coordinate
-order using [the span sweep](package/RouteNeighbors.roc). Each
-omitted pair within range has an increasing path through these
-links. Reverse the link inside a selected pair and treat the pair
-as a block. All links from outside enter its new first member and
-all links to the outside leave its new last member. Each redirected
-link spans at least its old distance before placement. Adding
-minimum distances along a path gives a lower bound for omitted
-pairs.
+#### Ordering several turns together
+
+A turn can cross two neighbors twice each. Exchanging one pair
+cannot repair the whole order. As in
+[Edge Routing with Ordered Bundles](https://arxiv.org/pdf/1209.4227#page=10),
+separate the order of paths from their positions. Here the bends
+must remain orthogonal and each approach has a minimum length.
+
+Consider parallel turns crossing the same opening from left to
+right. Require distinct columns, the same direction of turn,
+the same strict port order on both sides and a common vertical
+interval at least one edge gap high. For downward turns the
+upper port must turn farther right. Otherwise the two middle
+legs each cross the other's horizontal leg. Reversing their order
+removes both crossings. Reflect vertically for upward turns.
+Every inversion therefore costs exactly two crossings. Sorting
+by port row gives the unique crossing-free order within the group.
+The [small reference](package/fuzz_route_quality.roc) enumerates
+every assignment of three or four tracks in eight orientations.
+
+Use the [span sweep](package/RouteNeighbors.roc) to link nearby
+tracks. Connected components of overlapping turns with the same
+faces and direction separate independent channels even when they
+use identical columns. Check the common interval and port orders
+for the entire component before assigning any tracks.
+
+Keep the walls and ports fixed. Treat each ordered group or exchanged
+pair as a block. Assign the turns to its original slots in the new
+order. The sweep supplies an increasing path between every two
+nearby slots. Within a block these paths enforce the new order.
+External links enter the first slot and leave the last. A path
+between two members via an outside track would create a cycle,
+so that placement is rejected. Every redirected external link
+spans at least its original distance. Adding minimum distances
+along a path gives a lower bound for omitted pairs.
 
 #### Required and preferred gaps
 
 Use the distinction between required and preferred constraints in
 [Constraint Hierarchies](https://constraints.cs.washington.edu/theory/hierarchies-92.html).
 The order stays fixed during both solves. First request the full
-edge gap between exchanged turns. Preserve each neighboring distance
+edge gap between reordered turns. Preserve each neighboring distance
 up to the clearance margin, even when the spans only come close.
 
-If that fails, keep all the order constraints. Sweep the closed
-spans again to find which tracks need clearance. Extend each wall
-by the obstacle gap at both ends so a turn cannot cut a corner.
-Preserve the distances on this second set of links up to the margin.
-Exchanged turns must keep at least the smaller of their previous
-gap and the requested gap. Disjoint spans can share a column when
-they stay in order. The second sweep matters because a disjoint
-span can hide two overlapping spans in the first sweep.
+If that fails, sweep the closed spans again to find which tracks
+need clearance. Extend each wall by the obstacle gap at both ends
+so a turn cannot cut a corner. Preserve distances on this second
+set of links up to the margin. Within a block keep at least the
+smaller of its old width and the requested gap. This covers every
+old pairwise gap up to the request.
+
+Disjoint vertical spans can still bring their horizontal legs too
+close together. Sweep upward and downward turns separately to
+protect the order of nearby legs. When disjoint turns go in
+opposite directions, the two closest horizontal legs both extend
+left or both extend right. Their endpoints can pass each other
+without starting an overlap. The other endpoints are too far away
+if both vertical spans are at least one gap long. Include shorter
+spans, fixed tracks and detours in both sweeps. Keep the closed-span
+constraints for both directions throughout.
 
 For example, take an opening eleven units wide with two five-unit
 approaches. Tracks at five and six can trade places. Requiring two
@@ -528,12 +562,13 @@ preferred gap. Rounding both positions down preserves every integer
 bound on their difference.
 
 Propagate upper limits backwards through the graph. Visit tracks
-in topological order, keeping each as close as possible to its
-old coordinate within the remaining interval. Recheck distances
-after rounding. Equal coordinates need a separate sweep because
+in topological order. For a channel with several turns prefer the
+coordinates of its assigned slots. For an isolated pair keep each
+turn as close to its old coordinate as the interval allows. Recheck
+distances after rounding. Equal coordinates need a separate sweep because
 an order alone cannot distinguish touching from crossing. Keep
-the original placement on that axis if a track belongs to two
-candidate pairs, a cycle forms or the constraints fail.
+the original placement on that axis if two blocks need the same
+track, a cycle forms or the constraints fail.
 
 The preference applies to the whole axis. This solves spacing for
 one proposed order. It can miss a feasible subset of swaps or a

@@ -46,6 +46,10 @@ target = Star.suite([
 	uncross(Tied),
 	uncross(Tight),
 	uncross(Trapped),
+	joint(Reversed),
+	joint(Ordered),
+	joint(Shuffled),
+	joint(Blocked),
 	nested(True),
 	nested(False),
 ])
@@ -455,6 +459,52 @@ nested = |ordered| Bench.workload({
 		match (result.get(0), result.get(1)) {
 			(Ok(Polyline([_, a, _, _])), Ok(Polyline([_, b, _, _]))) if a.x - b.x == 6 => a.x - b.x
 			_ => crash "missing nested tracks"
+		}
+	},
+})
+
+# Every turn crosses a common row. The obstacle beside the first
+# port in the blocked case prevents it taking the last column.
+joint : [Reversed, Ordered, Shuffled, Blocked] -> Target
+joint = |shape| Bench.workload({
+	name: match shape {
+		Reversed => "joint reversed"
+		Ordered => "joint ordered"
+		Shuffled => "joint shuffled"
+		Blocked => "joint blocked"
+	},
+	max_growth: Linear,
+	cases: [128.U64, 256, 512, 1024, 2048, 4096],
+	setup: |n| {
+		width = 40 + 10 * n.to_f64()
+		List.repeat({}, n).map_with_index(
+			|_, i| {
+				x = 20 + (
+					match shape {
+						Ordered => n - 1 - i
+						Shuffled => (i * 317) % n
+						_ => i
+					}
+				).to_f64() * 10
+				y = 10 * i.to_f64()
+				end = width + y
+				Polyline([Geom.point(0, y), Geom.point(x, y), Geom.point(x, end), Geom.point(width, end)])
+			},
+		)
+	},
+	run: |routes| {
+		wall = shape == Blocked
+		result = RouteUncross.place(
+			routes,
+			{
+				positions: if (wall) [Geom.point(28, 0)] else [],
+				nodes: if (wall) [{ width: 4, height: 4 }] else [],
+				spacing: { edge_gap: 6, obstacle_gap: 8 },
+			},
+		)
+		match result.first() {
+			Ok(Polyline([_, a, _, _])) if a.x == (if (wall) 20 else 20 + (routes.len() - 1).to_f64() * 10) => a.x
+			_ => crash "missing joint order"
 		}
 	},
 })

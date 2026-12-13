@@ -1518,6 +1518,58 @@ The [local scan](design.md#straightening-a-monotone-path) needs
 forward runs that cannot themselves trigger a shortcut on a zigzag.
 Other paths can still require repeated full checks.
 
+### Ordering turns beside a branch
+
+Use Routing v1 seed 471 to check [joint ordering](design.md#ordering-several-turns-together)
+against a nearby box. The three A–B paths need columns at least six
+units apart. The first turn needs x ≥ 83 to keep a 14-unit approach.
+The last then needs x ≥ 95. The default layer gap of 24 puts C’s
+clearance boundary at x = 85. The crossing-free permutation of the
+three original columns enters that clearance. At a layer gap of
+34 the boundary is at 95. The three turns fit at 83, 89 and 95.
+
+Across 52 even layer gaps from 18 through 120, gaps 34 and 36
+lost two crossings each against `99be629`. All other drawings
+matched. Grouping by consecutive columns missed independent groups
+on different rows. Requiring every nearby track to stay in order
+also blocked the exchange beside C. The A–C branch turns away and
+only its left approach is close to the group.
+
+Across 4,096 seeds, each layer ordering lost two crossings on
+1984, 2460, 2474, 2938, 3649 and 3882. Sweeps went from 353 to
+341 crossings and Crossing search from 293 to 281. In a separate
+16,384 drawings per ordering, each lost another 48 crossings.
+No drawing gained a crossing. Changed drawings retained their
+endpoints, bend counts and total path lengths within 0.000001 units.
+All kept eight units clear of unrelated nodes. The 2,048 sparse
+controls matched byte for byte.
+
+All 40 [channel workloads](package/bench_channel.roc) passed the
+linear instruction limit with optimized nightly `baadc6a` on Apple
+Silicon. These five-run medians include concurrent builds. In
+`joint reversed` every pair of turns starts in the wrong order.
+
+| Turns | Instructions | Time | Allocations | Requested | Peak live |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,024 | 7.44 M | 0.663 ms | 1,076 | 1.8 MiB | 672.1 KiB |
+| 2,048 | 15.66 M | 1.42 ms | 2,102 | 3.6 MiB | 1.3 MiB |
+| 4,096 | 31.04 M | 2.73 ms | 4,151 | 7.1 MiB | 2.6 MiB |
+
+At 4,096 turns the ordered control used 15.48 million instructions.
+The previous router stopped on the first conflicting pair in the
+reversed case. It left all crossings in place. For 8,192 isolated
+exchanges, building components unconditionally raised instruction
+counts from 99.96 to 127.52 million. Skipping the traversal for
+disjoint pairs and computing each gap once brought this to
+112.77 million, still 12.8% above the original.
+
+For the public API, compare `route guided_triples` with its
+zero-sweep control at 24 through 768 edges. The scale harness
+showed a timing jump at 384. Instruction counts in roc-star
+grew linearly in both runs through 768, reaching 69.67 and
+39.68 million respectively. The scale cases check each turn
+after timing so the cheaper control must retain its guide order.
+
 ### Exchanging turns in tight openings
 
 For two sliding turns, compare the solver with enumeration in 48

@@ -398,6 +398,8 @@ run_case! = |family, operation, source, fixture, n, seed| {
 					RouteCases.check_aligned(fixture, input, value)
 				} else if fixture.starts_with("jog_") {
 					RouteCases.check_jogs(input, value.layout.routes)
+				} else if fixture == "guided_triples" {
+					RouteCases.check_joint(n, settings, value.layout.routes)
 				} else if fixture.starts_with("guided_staircase_") {
 					RouteCases.check_staircase(fixture, n, settings, value.layout.routes)
 				}

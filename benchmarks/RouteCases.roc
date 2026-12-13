@@ -771,8 +771,65 @@ RouteCases := [].{
 		}
 	}
 
+	# Interleave independent groups of three turns in the same columns.
+	# The guides choose the reverse of the crossing-free order.
+	joint_turns : U64 -> Route.Input
+	joint_turns = |edges_count| {
+		if edges_count % 3 != 0 {
+			crash "expected complete triples"
+		}
+		n = edges_count // 3
+		ids = List.repeat({}, n).map_with_index(|_, i| i)
+		positions = ids.join_map(
+			|i| {
+				y = i.to_f64() * 160
+				[Geom.point(-10, y), Geom.point(110, y + 60)]
+			},
+		)
+		edges = ids.join_map(|i| List.repeat({ from: 2 * i, to: 2 * i + 1 }, 3))
+		attachments = ids.join_map(
+			|i| [0.U64, 1, 2].join_map(
+				|j| {
+					offset = (j + 1).to_f64() / 4
+					edge = 3 * i + j
+					[
+						{ edge, endpoint: From, attachment: Fixed({ side: Right, offset }) },
+						{ edge, endpoint: To, attachment: Fixed({ side: Left, offset }) },
+					]
+				},
+			),
+		)
+		guides = edges.map_with_index(
+			|_, edge| {
+				x = 30 + (edge % 3).to_f64() * 20
+				y = (edge // 3).to_f64() * 160 + (edge % 3).to_f64() * 10
+				{ edge, points: [Geom.point(x, y - 10), Geom.point(x, y + 50)] }
+			},
+		)
+		{ ..Route.default_input, positions, graph: { nodes: List.repeat({ width: 20, height: 40 }, 2 * n), edges }, attachments, guides }
+	}
+
+	check_joint : U64, Route.Settings, List(Geom.Route) -> {}
+	check_joint = |n, settings, routes| {
+		if routes.len() != n {
+			crash "missing joint turn"
+		}
+		for i in 0..<n {
+			base = (i // 3).to_f64() * 160 + (i % 3).to_f64() * 10
+			offset = 20 * (i % 3).to_f64()
+			x = if (settings.max_sweeps == 0) 30 + offset else 70 - offset
+			expected = Polyline([Geom.point(0, base - 10), Geom.point(x, base - 10), Geom.point(x, base + 50), Geom.point(100, base + 50)])
+			if routes.get(i) != Ok(expected) {
+				crash "unexpected joint turn at edge ${i.to_str()}"
+			}
+		}
+	}
+
 	make : Str, U64 -> Route.Input
 	make = |fixture, n| {
+		if fixture == "guided_triples" {
+			return RouteCases.joint_turns(n)
+		}
 		if fixture.starts_with("portal_align_") {
 			return RouteCases.aligned(fixture, n)
 		}
@@ -1136,6 +1193,18 @@ expect {
 		match Route.layout(input, Route.default_settings) {
 			Ok(value) => RouteCases.check_aligned(kind, input, value)
 			Err(_) => crash "invalid group port fixture"
+		}
+	}
+	True
+}
+
+expect {
+	for n in [3.U64, 6, 24] {
+		for settings in [Route.default_settings, { ..Route.default_settings, max_sweeps: 0 }] {
+			match Route.layout(RouteCases.make("guided_triples", n), settings) {
+				Ok(result) => RouteCases.check_joint(n, settings, result.layout.routes)
+				Err(_) => crash "valid interleaved triples rejected"
+			}
 		}
 	}
 	True

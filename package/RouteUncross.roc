@@ -1,11 +1,12 @@
 import EdgeIndex
 import Geom
+import Paths
 import RouteNeighbors
 import RouteSort
 
-## Slide parallel legs to remove two crossings at once. Preserve the
-## order of every other pair whose spans can meet. A failed placement
-## leaves the incoming polylines alone.
+## Order parallel turns to remove repeated crossings. Keep other
+## overlapping spans in order. If the spacing constraints have no
+## solution, leave the incoming polylines alone on that axis.
 RouteUncross :: {}.{
 	place : List(Geom.Route), Scene -> List(Geom.Route)
 	place = |routes, scene| {
@@ -148,6 +149,108 @@ lens = |{ a, b, gap }| match (a.motion, b.motion) {
 	_ => False
 }
 
+# Slots are positions in the original sweep. The first and last
+# slot bound a block. The occupant takes this slot in the new order.
+# The target is the preferred coordinate of the original track.
+Slot : { first : U64, last : U64, occupant : U64, target : F64 }
+
+# Turns on separate rows can be interleaved in coordinate order.
+# Use the sweep links to find connected turns in the same opening.
+channel_slots : List(Track), List(RouteNeighbors.Pair), F64 -> List(Slot)
+channel_slots = |tracks, pairs, gap| {
+	n = tracks.len()
+	at = |i| tracks.get(i) ?? crash "missing channel track"
+	var $links = []
+	var $seen = []
+	var $multiple = False
+	for { a, b } in pairs {
+		match (at(a).motion, at(b).motion) {
+			(Slide(u), Slide(v)) if u.left == v.left and u.right == v.right and (u.enter < u.exit) == (v.enter < v.exit) => {
+				if at(a).high.min(at(b).high) - at(a).low.max(at(b).low) >= gap {
+					# Disjoint pairs need no component traversal.
+					if !$multiple {
+						if $seen.is_empty() {
+							$seen = List.repeat(False, n)
+						}
+						$multiple = ($seen.get(a) ?? False) or ($seen.get(b) ?? False)
+						$seen = $seen.set(a, True) ?? []
+						$seen = $seen.set(b, True) ?? []
+					}
+					$links = $links.append({ from: a, to: b })
+				}
+			}
+			_ => {}
+		}
+	}
+	var $slots = tracks.map_with_index(|t, i| { first: i, last: i, occupant: i, target: t.x })
+	if !$multiple {
+		return $slots
+	}
+	{ labels, count } = Paths.components(Paths.adjacency(n, $links))
+	by_channel = EdgeIndex.build(n, labels.map_with_index(|from, to| { from, to }), True)
+	for id in 0..<count {
+		lines = EdgeIndex.items(by_channel, id)
+		if lines.len() > 2 {
+			order = channel_order(tracks, lines, gap)
+			first = lines.first() ?? crash "missing first line"
+			last = lines.last() ?? crash "missing last line"
+			for rank in 0..<order.len() {
+				line = lines.get(rank) ?? crash "missing slot"
+				occupant = order.get(rank) ?? crash "missing occupant"
+				$slots = $slots.set(line, { first, last, occupant, target: at(line).x }) ?? []
+			}
+			# Keep the old spread when the permutation already fits.
+			for rank in 0..<order.len() {
+				line = lines.get(rank) ?? crash "missing slot"
+				occupant = order.get(rank) ?? crash "missing occupant"
+				slot = $slots.get(occupant) ?? crash "missing occupant slot"
+				$slots = $slots.set(occupant, { ..slot, target: at(line).x }) ?? []
+			}
+		}
+	}
+	$slots
+}
+
+# If both port orders agree and every turn crosses a common strip,
+# each inversion costs exactly two crossings. Use RouteChannel's
+# order without enumerating the potentially quadratic set of pairs.
+channel_order : List(Track), List(U64), F64 -> List(U64)
+channel_order = |tracks, lines, gap| {
+	at = |i| tracks.get(i) ?? crash "missing channel track"
+	first = at(lines.first() ?? crash "missing first track")
+	increasing = match first.motion {
+		Slide(t) => t.enter < t.exit
+		_ => crash "only slides are linked"
+	}
+	var $low = first.low
+	var $high = first.high
+	var $prior = first
+	var $ordered = True
+	for line in lines.drop_first(1) {
+		t = at(line)
+		if $prior.x == t.x {
+			return []
+		}
+		$ordered = $ordered and (if (increasing) $prior.low >= t.low else $prior.low <= t.low)
+		$low = $low.max(t.low)
+		$high = $high.min(t.high)
+		$prior = t
+	}
+	if $ordered or $high - $low < gap {
+		return []
+	}
+	order = RouteSort.by_value(lines.map(|i| at(i).low)).map(|i| lines.get(i) ?? crash "missing rank")
+	var $previous = at(order.first() ?? crash "empty channel")
+	for i in order.drop_first(1) {
+		t = at(i)
+		if $previous.low >= t.low or $previous.high >= t.high {
+			return []
+		}
+		$previous = t
+	}
+	if (increasing) order.rev() else order
+}
+
 resolve : List(Track), { obstacle_gap : F64, edge_gap : F64 } -> List(F64)
 resolve = |tracks, { obstacle_gap, edge_gap }| {
 	n = tracks.len()
@@ -159,26 +262,30 @@ resolve = |tracks, { obstacle_gap, edge_gap }| {
 	at = |i| tracks.get(i) ?? crash "missing constraint track"
 	spans = tracks.map_with_index(|t, line| { line, low: t.low, high: t.high })
 	pairs = RouteNeighbors.pairs(spans, { count: n, gap: margin })
-	var $partner = []
+	var $slots = []
 	for { a, b } in pairs {
 		if lens({ a: at(a), b: at(b), gap: edge_gap }) {
-			if $partner.is_empty() {
-				$partner = List.repeat(n, n)
+			if $slots.is_empty() {
+				$slots = channel_slots(tracks, pairs, edge_gap)
 			}
-			if ($partner.get(a) ?? n) != n or ($partner.get(b) ?? n) != n {
-				return []
+			u = $slots.get(a) ?? crash "missing first slot"
+			v = $slots.get(b) ?? crash "missing second slot"
+			if u.first != v.first {
+				if u.first != u.last or v.first != v.last {
+					return []
+				}
+				$slots = $slots.set(a, { first: a, last: b, occupant: b, target: at(a).x }) ?? []
+				$slots = $slots.set(b, { first: a, last: b, occupant: a, target: at(b).x }) ?? []
 			}
-			$partner = $partner.set(a, b) ?? []
-			$partner = $partner.set(b, a) ?? []
 		}
 	}
-	if $partner.is_empty() {
+	if $slots.is_empty() {
 		return []
 	}
 	# Prefer clearance even between tracks whose spans only come
 	# close. If it cannot fit, retain clearance where spans meet
 	# and preserve only order between disjoint spans.
-	constraints = { tracks, spans, pairs, partners: $partner, edge_gap, margin, approach }
+	constraints = { tracks, spans, pairs, slots: $slots, edge_gap, margin, approach }
 	full = project(constraints, Preferred)
 	if !full.is_empty() {
 		return full
@@ -194,60 +301,94 @@ resolve = |tracks, { obstacle_gap, edge_gap }| {
 		},
 	)
 	clearance = RouteNeighbors.pairs(closed, { count: n, gap: 0 })
-	project(constraints, Required(clearance))
+	project(constraints, Required({ clearance, order: approach_order(tracks, spans, pairs, edge_gap) }))
+}
+
+# On two disjoint slides of opposite slope, the closest horizontal
+# legs face the same way. Passing each other cannot start a new
+# overlap between them. If both slides span at least a gap, their
+# other ends are too far apart to matter. Keep short and fixed
+# spans in both sweeps. Actual intersections are always constrained
+# separately, regardless of slope.
+approach_order : List(Track), List(RouteNeighbors.Span), List(RouteNeighbors.Pair), F64 -> List(RouteNeighbors.Pair)
+approach_order = |tracks, spans, pairs, gap| {
+	direction = |i| {
+		t = tracks.get(i) ?? crash "missing approach"
+		match t.motion {
+			Slide(u) if t.high - t.low >= gap => if (u.enter < u.exit) Increasing else Decreasing
+			_ => Both
+		}
+	}
+	if !pairs.any(
+		|p| {
+			a = direction(p.a)
+			b = direction(p.b)
+			a != Both and b != Both and a != b
+		},
+	) {
+		return pairs
+	}
+	links = |skip| RouteNeighbors.pairs(spans.keep_if(|s| direction(s.line) != skip), { count: tracks.len(), gap })
+	links(Increasing).concat(links(Decreasing))
 }
 
 Constraints : {
 	tracks : List(Track),
 	spans : List(RouteNeighbors.Span),
 	pairs : List(RouteNeighbors.Pair),
-	partners : List(U64),
+	slots : List(Slot),
 	edge_gap : F64,
 	margin : F64,
 	approach : F64,
 }
 
-project : Constraints, [Preferred, Required(List(RouteNeighbors.Pair))] -> List(F64)
-project = |{ tracks, spans, pairs, partners, edge_gap, margin, approach }, level| {
+project : Constraints, [Preferred, Required({ clearance : List(RouteNeighbors.Pair), order : List(RouteNeighbors.Pair) })] -> List(F64)
+project = |{ tracks, spans, pairs, slots, edge_gap, margin, approach }, level| {
 	n = tracks.len()
 	at = |i| tracks.get(i) ?? crash "missing constraint track"
-	# Reverse inside each pair. External links enter the new first
-	# member and leave the new last, preserving all old paths between
-	# different pairs, including constraints omitted by the sweep.
-	partner = |i| partners.get(i) ?? crash "missing partner"
+	# The span sweep links consecutive slots on the common row.
+	# Redirect external links to the ends of each block so every
+	# omitted ordering constraint still has a path.
+	slot_at = |i| slots.get(i) ?? crash "missing track slot"
 	# Keep the clearance links first. The remaining links carry
 	# order only, even when they duplicate a clearance link.
 	(clearance_count, constraints) = match level {
 		Preferred => (pairs.len(), pairs)
-		Required(clearance) => (clearance.len(), clearance.concat(pairs))
+		Required({ clearance, order: required }) => (clearance.len(), clearance.concat(required))
 	}
-	links = constraints.map(
-		|{ a, b }| {
-			if partner(a) == b {
-				{ from: b, to: a }
-			} else {
-				{ from: a.min(partner(a)), to: if (partner(b) == n) b else b.max(partner(b)) }
+	var $links = List.with_capacity(constraints.len())
+	var $gaps = List.with_capacity(constraints.len())
+	for { a, b } in constraints {
+		u = slot_at(a)
+		v = slot_at(b)
+		if u.first == v.first {
+			$links = $links.append({ from: u.occupant, to: v.occupant })
+			# New neighbors might have been far apart. The old block
+			# width bounds every previous pairwise gap.
+			minimum = match (level, at(a).motion) {
+				(Preferred, Slide(_)) => edge_gap
+				_ => (at(u.last).x - at(u.first).x).min(edge_gap)
 			}
-		},
-	)
+			$gaps = $gaps.append(minimum)
+		} else {
+			$links = $links.append({ from: slot_at(u.last).occupant, to: slot_at(v.first).occupant })
+			# The old span includes the original gap. Capping each
+			# distance preserves the same cap along an entire path.
+			minimum = if ($gaps.len() < clearance_count) (at(v.last).x - at(u.first).x).min(margin) else 0.F64
+			$gaps = $gaps.append(minimum)
+		}
+	}
+	links = $links
+	gaps = $gaps
+	gap = |slot| gaps.get(slot) ?? crash "missing minimum gap"
 	out = EdgeIndex.build(n, links, True)
 	order = match EdgeIndex.topological_order(n, links, out) {
 		Err(Cyclic) => return []
 		Ok(ids) => ids
 	}
-	# The old span between redirected endpoints includes the original
-	# gap. Capping each gap preserves the same cap on every path.
-	gap = |slot, e| if e.from > e.to {
-		match (level, at(e.from).motion) {
-			(Preferred, Slide(_)) => edge_gap
-			_ => (at(e.from).x - at(e.to).x).min(edge_gap)
-		}
-	} else if slot < clearance_count {
-		(at(e.to).x - at(e.from).x).min(margin)
-	} else 0.F64
 	# A detour can only exchange its coordinate with its partner.
 	# Other moves could increase total length.
-	exchange = |i| at(if (partner(i) == n) i else partner(i)).x
+	exchange = |i| at(slot_at(i).occupant).x
 	var $high = tracks.map_with_index(
 		|t, i| match t.motion {
 			Pinned | Wall => t.x
@@ -266,7 +407,7 @@ project = |{ tracks, spans, pairs, partners, edge_gap, margin, approach }, level
 		var $limit = $high.get(i) ?? crash "missing upper limit"
 		for slot in EdgeIndex.items(out, i) {
 			e = links.get(slot) ?? crash "missing constraint"
-			$limit = $limit.min(($high.get(e.to) ?? crash "missing limit") - gap(slot, e))
+			$limit = $limit.min(($high.get(e.to) ?? crash "missing limit") - gap(slot))
 		}
 		$high = $high.set(i, $limit) ?? []
 	}
@@ -276,7 +417,7 @@ project = |{ tracks, spans, pairs, partners, edge_gap, margin, approach }, level
 		if lo > hi {
 			return []
 		}
-		value = at(i).x.max(lo).min(hi)
+		value = slot_at(i).target.max(lo).min(hi)
 		if !value.is_finite() {
 			return []
 		}
@@ -284,7 +425,7 @@ project = |{ tracks, spans, pairs, partners, edge_gap, margin, approach }, level
 		for slot in EdgeIndex.items(out, i) {
 			e = links.get(slot) ?? crash "missing constraint"
 			prior = $low.get(e.to) ?? crash "missing limit"
-			$low = $low.set(e.to, prior.max(value + gap(slot, e))) ?? []
+			$low = $low.set(e.to, prior.max(value + gap(slot))) ?? []
 		}
 	}
 	values = $low
@@ -309,7 +450,7 @@ project = |{ tracks, spans, pairs, partners, edge_gap, margin, approach }, level
 	}
 	for slot in 0..<links.len() {
 		e = links.get(slot) ?? crash "missing constraint"
-		if v(e.to) - v(e.from) < gap(slot, e) {
+		if v(e.to) - v(e.from) < gap(slot) {
 			return []
 		}
 	}
@@ -414,4 +555,39 @@ expect {
 	!check([turn(0, 15), turn(4, 7), turn(13, 25)])
 		and !check([turn(0, 10), turn(20, 21), turn(14, 18)])
 		and check([turn(0, 10), turn(20, 25), turn(35, 40)])
+}
+
+## Three turns share an opening. A box beside the lowest port
+## limits the last turn to x ≤ 85. Keeping the original approaches
+## and two six-unit gaps needs x ≥ 95. Moving the box ten units
+## makes exactly one ordered placement possible.
+expect {
+	p = Geom.point
+	paths = |a, b, c| [
+		Polyline([p(69, 28), p(a, 28), p(a, 6), p(115, 6)]),
+		Polyline([p(69, 33), p(b, 33), p(b, 12), p(115, 12)]),
+		Polyline([p(69, 38), p(c, 38), p(c, 18), p(115, 18)]),
+	]
+	original = paths(86, 92, 77)
+	place = |wall| RouteUncross.place(
+		original,
+		{
+			positions: [p(wall + 40, 58)],
+			nodes: [{ width: 80, height: 28 }],
+			spacing: { obstacle_gap: 8, edge_gap: 6 },
+		},
+	)
+	# A fourth path turns away. Only its left approach comes
+	# close to the three turns, so it need not follow them.
+	branch = Polyline([p(69, 42), p(89, 42), p(89, 58), p(103, 58)])
+	alongside = RouteUncross.place(
+		original.append(branch),
+		{
+			positions: [p(143, 58)],
+			nodes: [{ width: 80, height: 28 }],
+			spacing: { obstacle_gap: 8, edge_gap: 6 },
+		},
+	)
+	place(93) == original and place(102) == original and place(103) == paths(83, 89, 95)
+		and alongside == paths(83, 89, 95).append(branch)
 }

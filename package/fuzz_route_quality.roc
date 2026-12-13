@@ -19,6 +19,7 @@ target = Fuzz.target_with({
 		Fuzz.example({ name: "reconsider a short jog after a blocked turn", revision: "1", make: || [5, 13, 19, 4, 2, 28, 16, 11, 6] }),
 		Fuzz.example({ name: "zigzag with cancelling steps", revision: "1", make: || [5, 32, 6, 1, 3, 2, 35, 4, 7, 5, 39, 6] }),
 		Fuzz.example({ name: "two turns with only their existing gap available", revision: "1", make: || [6, 2, 2, 0] }),
+		Fuzz.example({ name: "three interleaved turns between facing ports", revision: "1", make: || [6, 0, 0, 0] }),
 		Fuzz.example({ name: "two crossings between staggered turns", revision: "1", make: || [6, 0, 80, 0] }),
 		Fuzz.example({ name: "three tight gaps sharing the room after an arrow request", revision: "1", make: || [7, 0, 0, 0, 2] }),
 		Fuzz.example({ name: "approaches pushing in opposite directions", revision: "1", make: || [15, 24, 0, 1, 2, 3, 4, 5, 6, 7] }),
@@ -103,6 +104,7 @@ test = |bytes| {
 	if (bytes.first() ?? 0) % 16 == 6 {
 		check_exchange({ left: 3 + a % 4, right: 3 + b % 4, gap: 1 + (bytes.get(3) ?? 0) % 3 })
 		check_uncross({ flags: a, extra: b, offset: bytes.get(3) ?? 0 })
+		check_turn_order(if (a % 2 == 0) permutations else four_permutations, b.to_u64(), a // 2)
 	}
 	if (bytes.first() ?? 0) % 16 == 7 {
 		check_chain_gap({
@@ -1631,6 +1633,79 @@ check_turns = |near, far| {
 permutations : List(List(U64))
 permutations = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]]
 
+four_permutations : List(List(U64))
+four_permutations = permutations.join_map(
+	|order| [0.U64, 1, 2, 3].map(|i| order.take_first(i).append(3).concat(order.drop_first(i))),
+)
+
+# All middle spans overlap. Test every assignment of tracks to ports
+# with independent segment comparisons. Only the track order matters
+# because every pair of ports is farther apart than the requested gap.
+check_turn_order : List(List(U64)), U64, U8 -> {}
+check_turn_order = |orders, index, flags| {
+	transpose = flags % 2 == 1
+	sx = if (flags % 4 < 2) 1.F64 else -1.F64
+	sy = if (flags % 8 < 4) 1.F64 else -1.F64
+	point = |x, y| if (transpose) Geom.point(sy * y, sx * x) else Geom.point(sx * x, sy * y)
+	initial = orders.get(index % orders.len()) ?? crash "missing track order"
+	rows = initial.map_with_index(
+		|track, i| {
+			row = ((i + (flags // 8).to_u64()) % initial.len()).to_f64()
+			{ a: 10 * row, b: 60 + 12 * row, x: 20 + 20 * track.to_f64() }
+		},
+	)
+	valid = orders.keep_if(
+		|order| has_valid_pairs(rows.map_with_index(|r, i| { ..r, x: (order.get(i) ?? crash "missing rank").to_f64() })),
+	)
+	if valid.len() != 1 {
+		crash "expected a unique crossing-free order"
+	}
+	path = |r| Polyline([point(0, r.a), point(r.x, r.a), point(r.x, r.b), point(100, r.b)])
+	before = rows.map(path)
+	input = {
+		positions: [point(-20, 15), point(120, 78)],
+		nodes: List.repeat({ width: 40, height: 40 }, 2),
+		spacing: { obstacle_gap: 8, edge_gap: 6 },
+	}
+	after = RouteUncross.place(before, input)
+	if after.len() != before.len() or after != RouteUncross.place(before, input) {
+		crash "expected one repeatable route per edge"
+	}
+	tracks = after.map_with_index(
+		|route, i| {
+			turn = points_of(route).get(1) ?? crash "missing turn"
+			x = sx * (if (transpose) turn.y else turn.x)
+			r = rows.get(i) ?? crash "missing ports"
+			if x < 14 or x > 86 or route != path({ ..r, x }) {
+				crash "joint ordering moved a port or lost clearance"
+			}
+			x
+		},
+	)
+	for i in 0..<tracks.len() {
+		x = tracks.get(i) ?? crash "missing track"
+		if tracks.take_first(i).any(|other| (x - other).abs() < 6) {
+			crash "joint ordering lost track spacing"
+		}
+	}
+	actual = tracks.map(|x| tracks.keep_if(|other| other < x).len())
+	if valid.first() != Ok(actual) {
+		crash "missed the crossing-free order in ${Str.inspect({ before, after, valid, actual })}"
+	}
+	{}
+}
+
+expect {
+	for orders in [permutations, four_permutations] {
+		for index in 0..<orders.len() {
+			for flags in 0.U8..<8 {
+				check_turn_order(orders, index, flags)
+			}
+		}
+	}
+	True
+}
+
 ## Keep the six turns of the sparse two-layer example in source order.
 ## The second input forces a cycle through all six turns.
 expect check_turns([2, 9, 3, 1, 10, 4], [1, 7, 6, 5, 8, 10]) == Solved and check_turns([0, 1, 3, 5, 7, 9], [2, 4, 6, 8, 9, 0]) == Doglegs
@@ -1756,17 +1831,9 @@ check_channel = |permutation, rotated, reversed| {
 
 ## Exhaust all 24 port orders, including mixed turn directions.
 expect {
-	for a in 0..<4 {
-		for b in 0..<3 {
-			for c in 0..<2 {
-				rest = [0.U64, 1, 2, 3].keep_if(|i| i != a)
-				second = rest.get(b) ?? crash "missing second port"
-				pair = rest.keep_if(|i| i != second)
-				order = [a, second, pair.get(c) ?? crash "missing third port", pair.get(1 - c) ?? crash "missing fourth port"]
-				check_channel(order, False, False)
-				check_channel(order, True, True)
-			}
-		}
+	for order in four_permutations {
+		check_channel(order, False, False)
+		check_channel(order, True, True)
 	}
 	True
 }

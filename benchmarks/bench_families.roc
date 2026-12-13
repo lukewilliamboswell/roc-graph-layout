@@ -590,6 +590,8 @@ target = Star.suite([
 	route("portal_align_reverse", [125, 250, 500, 1000, 2000]),
 	route("portal_align_center", [125, 250, 500, 1000, 2000]),
 	route("portal_align_fixed", [125, 250, 500, 1000, 2000]),
+	route("guided_triples", [24, 48, 96, 192, 384, 768]),
+	route_with("guided_triples without refinement", "guided_triples", [24, 48, 96, 192, 384, 768], { ..Route.default_settings, max_sweeps: 0 }),
 	route("guided_staircase_short", [16, 32, 64, 128, 256, 512]),
 	route("guided_staircase_long", [16, 32, 64, 128, 256, 512]),
 	route_with("guided_staircase_short without gap", "guided_staircase_short", [16, 32, 64, 128, 256, 512], { ..Route.default_settings, edge_gap: 0 }),
