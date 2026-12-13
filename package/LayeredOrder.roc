@@ -365,6 +365,38 @@ LayeredOrder :: {}.{
 		}
 	}
 
+	# A strict inversion exists exactly when a target lies before
+	# the furthest target of an earlier source in the same gap.
+	# Snapshot the bound once per source so siblings never cross.
+	is_crossing_free : Order, { shape : Shape, outgoing : LayeredRank.Adjacency, edges : List({ from : U64, to : U64 }) } -> Bool
+	is_crossing_free = |current, { shape, outgoing, edges }| {
+		for lower in 1..<(shape.starts.len() - 1) {
+			start = shape.starts.get(lower - 1) ?? 0
+			end = shape.starts.get(lower) ?? start
+			if end - start >= 2 and (shape.starts.get(lower + 1) ?? end) - end >= 2 {
+				var $furthest = 0.U64
+				for k in start..<end {
+					u = current.flat.get(k) ?? crash "missing source"
+					first = outgoing.offsets.get(u) ?? 0
+					stop = outgoing.offsets.get(u + 1) ?? first
+					earlier = $furthest
+					for slot in first..<stop {
+						e = outgoing.items.get(slot) ?? crash "missing adjacent edge"
+						to = (edges.get(e) ?? crash "missing adjacent edge").to
+						if shape.layer_of.get(to) == Ok(lower) {
+							target = current.pos.get(to) ?? crash "missing target position"
+							if target < earlier {
+								return False
+							}
+							$furthest = $furthest.max(target)
+						}
+					}
+				}
+			}
+		}
+		True
+	}
+
 	## Total crossings of a complete ordering.
 	total_crossings : List(List(U64)), List({ from : U64, to : U64 }) -> U64
 	total_crossings = |layers, edges| {
@@ -377,7 +409,7 @@ LayeredOrder :: {}.{
 	median_key = |positions, fallback| match positions {
 		One(f) => 2 * f
 		Pair(x, y) => x + y
-		Mask(bits) => {
+		Mask({ base, bits }) => {
 			# Remove positions below the lower median. The next
 			# one or two set bits determine the doubled key.
 			var $rest = bits
@@ -385,9 +417,9 @@ LayeredOrder :: {}.{
 			for _ in 0..<((count - 1) // 2) {
 				$rest = $rest.bitwise_and($rest - 1)
 			}
-			low = $rest.count_trailing_zero_bits().to_u64()
+			low = base + $rest.count_trailing_zero_bits().to_u64()
 			if count % 2 == 0 {
-				low + $rest.bitwise_and($rest - 1).count_trailing_zero_bits().to_u64()
+				low + base + $rest.bitwise_and($rest - 1).count_trailing_zero_bits().to_u64()
 			} else {
 				2 * low
 			}
@@ -482,14 +514,15 @@ LayeredOrder :: {}.{
 						key = match neighbors {
 							One(f) => f.to_f64()
 							Pair(x, y) => (x.to_f64() + y.to_f64()) / 2
-							Mask(bits) => {
-								var $sum = 0.U64
+							Mask({ base, bits }) => {
+								count = bits.count_one_bits().to_u64()
+								var $sum = base * count
 								var $rest = bits
 								while $rest != 0 {
 									$sum = $sum + $rest.count_trailing_zero_bits().to_u64()
 									$rest = $rest.bitwise_and($rest - 1)
 								}
-								$sum.to_f64() / bits.count_one_bits().to_u64().to_f64()
+								$sum.to_f64() / count.to_f64()
 							}
 							Many([]) => (k - start).to_f64()
 							Many(values) => values.fold(0.F64, |sum, at| sum + at.to_f64()) / values.len().to_f64()
@@ -524,9 +557,40 @@ LayeredOrder :: {}.{
 	}
 
 	## Keep one or two positions inline, including repeated neighbors.
-	## Larger sets of distinct positions in the first 64 slots fit one
-	## word. Otherwise retain the entire list, including duplicates.
-	Positions : [One(U64), Pair(U64, U64), Mask(U64), Many(List(U64))]
+	## Larger sets of distinct positions within any 64 consecutive
+	## slots fit a bit mask relative to the smallest position.
+	Window : { base : U64, bits : U64 }
+	Positions : [One(U64), Pair(U64, U64), Mask(Window), Many(List(U64))]
+
+	# Keep every prefix sum exact in F64 for the average sweep. At
+	# most 64 positions of at most 2^47 sum to at most 2^53, so even
+	# a prefix decoded in sorted order preserves the original sum.
+	extend_window : Window, U64 -> [Fits(Window), Spill]
+	extend_window = |{ base, bits }, at| {
+		if at > (1.U64).shl_wrap(47) {
+			return Spill
+		}
+		if bits == 0 {
+			return Fits({ base: at, bits: 1 })
+		}
+		if at < base {
+			shift = base - at
+			if shift > bits.count_leading_zero_bits().to_u64() {
+				return Spill
+			}
+			return Fits({ base: at, bits: bits.shl_wrap(shift.to_u8_wrap()).bitwise_or(1) })
+		}
+		offset = at - base
+		if offset >= 64 {
+			return Spill
+		}
+		bit = (1.U64).shl_wrap(offset.to_u8_wrap())
+		if bits.bitwise_and(bit) != 0 {
+			return Spill
+		}
+		Fits({ base, bits: bits.bitwise_or(bit) })
+	}
+
 	positions_in : Shape, List(U64), LayeredRank.Adjacency, List({ from : U64, to : U64 }), U64, U64, Bool, [Some(U64), None] -> Positions
 	positions_in = |shape, pos, adjacency, edges, v, j, use_from, median_limit| {
 		first_edge = adjacency.offsets.get(v) ?? 0
@@ -562,7 +626,7 @@ LayeredOrder :: {}.{
 				(None, None) => Many([])
 			}
 		}
-		var $mask = 0.U64
+		var $window = { base: 0.U64, bits: 0.U64 }
 		var $values = []
 		for slot in first_edge..<stop {
 			e = adjacency.items.get(slot) ?? crash "missing neighbor edge"
@@ -574,28 +638,32 @@ LayeredOrder :: {}.{
 				Some(limit) => u <= limit
 			} {
 				at = if (adjacent_layer) (pos.get(u) ?? 0) else 0
-				bit = (1.U64).shl_wrap(at.to_u8_wrap())
-				if $values.is_empty() and at < 64 and $mask.bitwise_and(bit) == 0 {
-					$mask = $mask.bitwise_or(bit)
-				} else {
-					if $values.is_empty() {
-						# Decode the prefix once, preserving its multiplicities.
-						# Its sum is at most 0 + ... + 63 and stays exact
-						# in any order in the average sweep.
-						$values = List.with_capacity(stop - first_edge)
-						while $mask != 0 {
-							$values = $values.append($mask.count_trailing_zero_bits().to_u64())
-							$mask = $mask.bitwise_and($mask - 1)
+				if $values.is_empty() {
+					match LayeredOrder.extend_window($window, at) {
+						Fits(window) => {
+							$window = window
+						}
+						Spill => {
+							# Decode once. Retain duplicates and all later
+							# positions in their encounter order.
+							$values = List.with_capacity(stop - first_edge)
+							var $rest = $window.bits
+							while $rest != 0 {
+								$values = $values.append($window.base + $rest.count_trailing_zero_bits().to_u64())
+								$rest = $rest.bitwise_and($rest - 1)
+							}
+							$values = $values.append(at)
 						}
 					}
+				} else {
 					$values = $values.append(at)
 				}
 			}
 		}
-		if $mask == 0 {
-			Many($values)
+		if $values.is_empty() and $window.bits != 0 {
+			Mask($window)
 		} else {
-			Mask($mask)
+			Many($values)
 		}
 	}
 
@@ -607,26 +675,29 @@ LayeredOrder :: {}.{
 	}
 
 	# Strict comparisons exclude the key itself, including at bit 63.
-	around_mask : U64, U64 -> { before : U64, after : U64 }
-	around_mask = |bits, key| {
-		if key >= 64 {
+	around_mask : Window, U64 -> { before : U64, after : U64 }
+	around_mask = |{ base, bits }, key| {
+		if key < base {
+			{ before: 0, after: bits.count_one_bits().to_u64() }
+		} else if key - base >= 64 {
 			{ before: bits.count_one_bits().to_u64(), after: 0 }
 		} else {
-			less = (1.U64).shl_wrap(key.to_u8_wrap()) - 1
-			{ before: bits.bitwise_and(less).count_one_bits().to_u64(), after: bits.shr_zf_wrap(key.to_u8_wrap()).shr_zf_wrap(1).count_one_bits().to_u64() }
+			offset = (key - base).to_u8_wrap()
+			less = (1.U64).shl_wrap(offset) - 1
+			{ before: bits.bitwise_and(less).count_one_bits().to_u64(), after: bits.shr_zf_wrap(offset).shr_zf_wrap(1).count_one_bits().to_u64() }
 		}
 	}
 
-	mask_pairs : U64, [Mask(U64), Many(List(U64))] -> { before : U64, after : U64 }
-	mask_pairs = |bits, other| {
+	mask_pairs : Window, [Mask(Window), Many(List(U64))] -> { before : U64, after : U64 }
+	mask_pairs = |{ base, bits }, other| {
 		var $before = 0.U64
 		var $after = 0.U64
 		var $rest = bits
 		while $rest != 0 {
-			bit = $rest.count_trailing_zero_bits().to_u64()
+			position = base + $rest.count_trailing_zero_bits().to_u64()
 			pairs = match other {
-				Mask(mask) => LayeredOrder.around_mask(mask, bit)
-				Many(xs) => LayeredOrder.count_around(xs, bit)
+				Mask(mask) => LayeredOrder.around_mask(mask, position)
+				Many(xs) => LayeredOrder.count_around(xs, position)
 			}
 			$before = $before + pairs.before
 			$after = $after + pairs.after
@@ -642,7 +713,7 @@ LayeredOrder :: {}.{
 			before: (if (key > x) 1 else 0) + (if (key > y) 1 else 0),
 			after: (if (key < x) 1 else 0) + (if (key < y) 1 else 0),
 		}
-		Mask(bits) => LayeredOrder.around_mask(bits, key)
+		Mask(window) => LayeredOrder.around_mask(window, key)
 		Many(xs) => LayeredOrder.count_around(xs, key)
 	}
 
@@ -814,6 +885,12 @@ LayeredOrder :: {}.{
 		while $round < rounds and !$stalled and $best_score != 0 {
 			down = LayeredOrder.sweep(shape, $current, outgoing, incoming, edges, Down, method)
 			up = LayeredOrder.sweep(shape, down, outgoing, incoming, edges, Up, method)
+			# Transpose swaps only on strict improvement. A crossing-free
+			# sweep therefore keeps every tie and already beats the best
+			# positive score, without counting or sorting neighbors again.
+			if method == Median and LayeredOrder.is_crossing_free(up, { shape, outgoing, edges }) {
+				return LayeredOrder.unflatten(shape, up.flat)
+			}
 			polished = match method {
 				Median => LayeredOrder.transpose(shape, up, outgoing, incoming, edges)
 				Average => up
@@ -886,6 +963,51 @@ expect LayeredOrder.total_crossings([[0, 1], [2, 3]], [{ from: 0, to: 3 }, { fro
 expect LayeredOrder.total_crossings([[0, 1], [2, 3]], [{ from: 0, to: 3 }, { from: 1, to: 2 }, { from: 1, to: 3 }, { from: 0, to: 3 }]) == 2
 expect LayeredOrder.total_crossings([[0, 1, 2], [3]], [{ from: 0, to: 3 }, { from: 2, to: 3 }]) == 0
 
+## The zero test ignores edge order within a source, repeats, shared
+## targets and edges outside the gap. Only the final gap can invert.
+expect {
+	edges = [
+		{ from: 0.U64, to: 4.U64 },
+		{ from: 0, to: 3 },
+		{ from: 0, to: 4 },
+		{ from: 1, to: 4 },
+		{ from: 2, to: 5 },
+		{ from: 2, to: 6 },
+		{ from: 2, to: 0 },
+		{ from: 4, to: 2 },
+		{ from: 2, to: 8 },
+		{ from: 3, to: 6 },
+		{ from: 5, to: 7 },
+	]
+	check = |last, expected| {
+		layers = [[0, 1, 2], [3, 4, 5], last]
+		start = LayeredOrder.flatten(layers, edges)
+		outgoing = LayeredRank.adjacency(start.shape.size, edges, True)
+		LayeredOrder.is_crossing_free(start.order, { shape: start.shape, outgoing, edges }) == expected
+			and (LayeredOrder.total_crossings(layers, edges) == 0) == expected
+	}
+	check([6, 7], True) and check([7, 6], False)
+}
+
+## The sweep untangles the two branches. Twin targets keep their
+## original order even when their indices and edge order disagree.
+expect {
+	layers = [[0.U64, 1], [2, 4, 3]]
+	edges = [{ from: 0.U64, to: 3.U64 }, { from: 0, to: 4 }, { from: 1, to: 2 }]
+	LayeredOrder.order(layers, edges, 0, Median) == layers
+		and LayeredOrder.order(layers, edges, 4, Median) == [[0, 1], [4, 3, 2]]
+}
+
+## One crossing survives both sweeps. The strict swap of 3 and 4
+## must still run to remove it.
+expect {
+	layers = [[0.U64, 1, 2], [3, 4, 5]]
+	edges = [{ from: 0.U64, to: 3.U64 }, { from: 0, to: 5 }, { from: 1, to: 3 }, { from: 1, to: 4 }, { from: 2, to: 5 }]
+	up = LayeredOrder.sweep_layers(LayeredOrder.sweep_layers(layers, edges, Down), edges, Up)
+	LayeredOrder.total_crossings(up, edges) == 1
+		and LayeredOrder.order(layers, edges, 1, Median) == [[1, 0, 2], [4, 3, 5]]
+}
+
 expect LayeredOrder.pair_order([1, 3], [0, 2, 3]) == { before: 3, after: 2 }
 
 ## Average sweeps key by the mean neighbor position: node 4's neighbors sit
@@ -904,8 +1026,8 @@ expect {
 ## The mask and list representations agree on medians and crossing
 ## deltas. Equal positions never count, including at the word boundary.
 expect {
-	ends = (1.U64).shl_wrap(63).bitwise_or(1)
-	middle = ends.bitwise_or(8)
+	ends = { base: 0.U64, bits: (1.U64).shl_wrap(63).bitwise_or(1) }
+	middle = { base: 0.U64, bits: ends.bits.bitwise_or(8) }
 	other = [0.U64, 3, 3, 64]
 	LayeredOrder.median_key(Mask(ends), 1) == 63
 		and LayeredOrder.median_key(Mask(middle), 1) == 6
@@ -914,6 +1036,48 @@ expect {
 		and LayeredOrder.changes(Many(other), Mask(middle)) == LayeredOrder.pair_order(other, [0, 3, 63])
 		and LayeredOrder.changes(One(63), Mask(middle)) == { before: 2, after: 0 }
 		and LayeredOrder.changes(Mask(middle), One(64)) == { before: 0, after: 3 }
+}
+
+## Moving the base left can put the first position in bit 63.
+## A duplicate or a wider span spills every position exactly once.
+expect {
+	positions = |values| {
+		edges = values.map(|from| { from, to: 165.U64 })
+		start = LayeredOrder.flatten([LayeredOrder.indices(165), [165]], edges)
+		incoming = LayeredRank.adjacency(start.shape.size, edges, False)
+		LayeredOrder.positions_in(start.shape, start.order.pos, incoming, edges, 165, 0, True, None)
+	}
+	ends = { base: 100.U64, bits: (1.U64).shl_wrap(63).bitwise_or(1) }
+	positions([163, 104, 100]) == Mask({ base: 100, bits: ends.bits.bitwise_or(16) })
+		and positions([163, 104, 100, 163, 80]) == Many([100, 104, 163, 163, 80])
+		and positions([163, 104, 99]) == Many([104, 163, 99])
+		and positions([100, 104, 164]) == Many([100, 104, 164])
+		and LayeredOrder.median_key(Mask(ends), 0) == 263
+}
+
+## Even consecutive positions must spill past the exact sum bound.
+expect {
+	limit = (1.U64).shl_wrap(47)
+	at_limit = { base: limit, bits: 1.U64 }
+	LayeredOrder.extend_window({ base: 0, bits: 0 }, limit) == Fits(at_limit)
+		and LayeredOrder.extend_window(at_limit, limit + 1) == Spill
+}
+
+## Both sweeps place the relative mask at its absolute key of 110
+## and retain the preceding singleton with the same key.
+expect {
+	upper = LayeredOrder.indices(121)
+	layers = [upper, [121, 122, 123]]
+	edges = [{ from: 110.U64, to: 121.U64 }, { from: 109, to: 122 }, { from: 120, to: 123 }, { from: 100, to: 123 }, { from: 110, to: 123 }]
+	start = LayeredOrder.flatten(layers, edges)
+	incoming = LayeredRank.adjacency(start.shape.size, edges, False)
+	outgoing = LayeredRank.adjacency(start.shape.size, edges, True)
+	[Average, Median].all(
+		|method| {
+			moved = LayeredOrder.sweep(start.shape, start.order, outgoing, incoming, edges, Down, method)
+			LayeredOrder.unflatten(start.shape, moved.flat) == [upper, [122, 121, 123]]
+		},
+	)
 }
 
 ## The second copy of position 63 and a position beyond the mask
@@ -965,7 +1129,10 @@ expect {
 	samples = [
 		{ values: [], positions: Many([]) },
 		{ values: [64], positions: One(64) },
-		{ values: [0, 63], positions: Mask(9223372036854775809) },
+		{ values: [0, 63], positions: Mask({ base: 0, bits: 9223372036854775809 }) },
+		{ values: [62, 64, 65], positions: Mask({ base: 62, bits: 13 }) },
+		{ values: [64, 66, 127], positions: Mask({ base: 64, bits: 9223372036854775813 }) },
+		{ values: [1024, 1025, 1026], positions: Mask({ base: 1024, bits: 7 }) },
 		{ values: [63, 64], positions: Pair(64, 63) },
 		{ values: [71, 71], positions: Pair(71, 71) },
 		{ values: [0, 64, 64, 71, 72], positions: Many([0, 64, 64, 71, 72]) },

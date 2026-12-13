@@ -169,7 +169,7 @@ check_chains = |s| {
 check_crossings : List(U8) -> {}
 check_crossings = |bytes| {
 	byte = |i| (bytes.get(i) ?? 0.U8).to_u64()
-	width = 62 + byte(0) % 5
+	width = 62 + byte(0) % 5 + 64 * (byte(0) % 2)
 	lower = LayeredOrder.indices(width).map(|i| i + 4)
 	edges = LayeredOrder.indices(byte(1) % 17).map(
 		|i| {
@@ -192,7 +192,39 @@ check_crossings = |bytes| {
 			}
 		}
 	}
-	if LayeredOrder.total_crossings([[0, 1, 2, 3], lower], edges) != $expected {
+	layers = [[0, 1, 2, 3], lower]
+	{ shape, order } = LayeredOrder.flatten(layers, edges)
+	outgoing = LayeredRank.adjacency(shape.size, edges, True)
+	if LayeredOrder.is_crossing_free(order, { shape, outgoing, edges }) != ($expected == 0) {
+		crash "early exit differs from strict inversions"
+	}
+	# Sort the raw neighbor multiset, including repeats. Compare every
+	# source with the compact representation used by both sweeps.
+	for v in 0..<4.U64 {
+		raw = edges.keep_if(|e| e.from == v).map(|e| e.to - 4).sort_with(
+			|x, y| if x < y {
+				Before
+			} else if x > y {
+				After
+			} else Same,
+		)
+		n = raw.len()
+		key = if (n == 0) 2 * v else (raw.get((n - 1) // 2) ?? 0) + (raw.get(n // 2) ?? 0)
+		positions = LayeredOrder.positions_in(shape, order.pos, outgoing, edges, v, 1, False, None)
+		if LayeredOrder.median_key(positions, v) != key {
+			crash "compact median differs from sorting all neighbors"
+		}
+		sorted = LayeredOrder.sorted_neighbors(positions)
+		for edge in edges {
+			test = edge.to - 4
+			before = raw.count_if(|x| x < test)
+			after = raw.count_if(|x| x > test)
+			if LayeredOrder.around(sorted, test) != { before, after } {
+				crash "compact neighbor counts lost an offset or duplicate"
+			}
+		}
+	}
+	if LayeredOrder.total_crossings(layers, edges) != $expected {
 		crash "crossing count differs from strict inversions"
 	}
 	{}
@@ -353,6 +385,7 @@ target = Fuzz.target_with!({
 	examples: [
 		Fuzz.example({ name: "two-hubs-at-mask-boundary", revision: "1", make: || [2, 7, 0, 1, 0, 1, 0, 1, 1, 0, 2, 0, 3, 0, 0, 0] }),
 		Fuzz.example({ name: "parallel-shortcuts", revision: "1", make: || [2, 5, 0, 1, 1, 2, 2, 3, 0, 3, 0, 3] }),
+		Fuzz.example({ name: "shifted-neighbor-window", revision: "1", make: || [1, 8, 0, 124, 0, 70, 0, 76, 1, 115, 1, 64, 1, 64, 2, 1, 2, 0] }),
 		Fuzz.example({ name: "sparse-bridges", revision: "1", make: || sparse_bridges }),
 	],
 	name: "graph-layout-layered-scaling",
