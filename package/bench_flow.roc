@@ -70,6 +70,8 @@ target = Star.suite(
 		labels("wide", Mixed),
 	]).concat(["wide", "incoming", "reverse", "parallel"].map(port_order)).concat(
 		["ordered", "reverse", "ties", "mixed", "ports", "disjoint", "nested", "shuffled", "opposed", "alternating", "crossing", "irregular", "interleaved", "clusters", "islands", "crowded", "bundles", "conflict", "branches"].map(lane_order),
+	).concat(
+		["partial", "touch", "unequal", "unbalanced", "critical", "dense", "dense bundles"].map(advancing_lanes),
 	).concat(["ordered", "reverse", "ties", "equal", "mixed"].map(port_positions)).append(
 		Bench.workload({
 			name: "place and route independent copies",
@@ -352,5 +354,58 @@ lane_order = |kind| Bench.workload({
 	run: |segments| match LayeredFlowRoute.fan_dependencies(segments, 0.2, 4) {
 		Some(gap) => gap.deps.len()
 		None => LayeredFlowRoute.dependencies(segments, 0.2, 4).gap.deps.len()
+	},
+})
+
+# Alternate the direction of adjacent lanes and then permute the input.
+# With a growing conflict distance each lane can have many neighbours.
+advancing_lanes : Str -> Target
+advancing_lanes = |kind| Bench.workload({
+	name: "lane dependencies ${kind}",
+	max_growth: Linear,
+	cases: [64.U64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384],
+	setup: |n| LayeredFlowRoute.upto(n).map(
+		|i| {
+			x = (157 * i) % n
+			a = match kind {
+				"critical" => x.to_f64() / 8
+				"partial" | "touch" => (8 * x).to_f64()
+				_ => (2 * x).to_f64()
+			}
+			b = match kind {
+				"partial" => a + (4 * n).to_f64() + 4
+				"touch" => a + (4 * n).to_f64()
+				_ => (16 * n + 8 * x).to_f64()
+			}
+			bundle = kind == "unbalanced" or kind == "dense bundles"
+			low = if bundle {
+				[a, a + 1]
+			} else {
+				[a]
+			}
+			high = if bundle {
+				[b - 1, b]
+			} else {
+				[b]
+			}
+			LayeredFlowRoute.with_extent(
+				if x % 2 == 1 {
+					{ ..LayeredFlowRoute.no_segment, incoming: low, outgoing: high }
+				} else {
+					{ ..LayeredFlowRoute.no_segment, incoming: high, outgoing: low }
+				},
+			)
+		},
+	),
+	run: |segs| {
+		distance = if kind.starts_with("dense") {
+			segs.len().to_f64() / 3
+		} else {
+			4
+		}
+		match LayeredFlowRoute.fan_dependencies(segs, 0.2, distance) {
+			Some(gap) => gap.deps.len()
+			None => LayeredFlowRoute.dependencies(segs, 0.2, distance).gap.deps.len()
+		}
 	},
 })
