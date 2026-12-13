@@ -2089,6 +2089,165 @@ Sparse :: {}.{
 		Projected($result)
 	}
 
+	# A final row on different centers can join otherwise independent
+	# columns. For equal boxes and aligned rows the earlier columns
+	# advance identically until every complete row has joined. No
+	# target in the final row is closer than a remaining full row.
+	last_row : List(Point), F64, F64, F64 -> [Projected(List(Point)), General]
+	last_row = |points, dx, step, tolerance| {
+		n = points.len()
+		at = |i| points.get(i) ?? crash "row member"
+		linked = |i, j| (at(i).x - at(j).x).abs() < dx
+		var $width = 1.U64
+		while $width < n and at($width).y == at(0).y {
+			$width = $width + 1
+		}
+		var $end = n - 1
+		while $end > 0 and at($end - 1).y == at(n - 1).y {
+			$end = $end - 1
+		}
+		width = $width
+		end = $end
+		rows = end // width
+		tail = n - end
+		# Bound both the number of cross-column checks per box
+		# and the table of active blocks.
+		if width > 16 or tail > 16 or rows < 2 or end % width != 0 {
+			return General
+		}
+		for i in 0..<width {
+			for j in 0..<i {
+				if linked(i, j) {
+					return General
+				}
+			}
+		}
+		for i in end..<n {
+			for j in end..<i {
+				if linked(i, j) {
+					return General
+				}
+			}
+		}
+		y = |k| at(k * width).y
+		for i in width..<end {
+			if at(i).x != at(i % width).x or at(i).y != y(i // width) {
+				return General
+			}
+		}
+		if y(1) - y(0) >= step - tolerance {
+			return General
+		}
+		# Keep one shared prefix of offsets. When the last full row
+		# joins, other columns finish the same merges before reaching
+		# their first rule to the final row.
+		var $offsets = List.with_capacity(rows).append(0.F64)
+		var $sum = y(0)
+		var $left = 0.U64
+		while $offsets.len() < rows {
+			offset = $offsets.get($left) ?? -1
+			if offset < 0 {
+				return General
+			}
+			k = $offsets.len()
+			if y(k) - ($sum / k.to_f64() + offset) < step {
+				delta = ($offsets.last() ?? 0) + step
+				$sum = $sum + y(k) - delta
+				$offsets = $offsets.append(delta)
+			} else {
+				$left = $left + 1
+			}
+		}
+		# Every edge to a final singleton requires the same maximum
+		# offset, from the last full row. Once attached, a final box
+		# joins two blocks with zero shift. Replay the solver's exact
+		# order of additions and divisions, including fractional gaps.
+		offsets = $offsets
+		final = (offsets.last() ?? 0) + step
+		var $blocks = List.repeat({ sum: $sum, count: rows }, width).concat(List.repeat({ sum: at(end).y, count: 1 }, tail))
+		var $owner = List.repeat(0, width + tail).map_with_index(|_, i| i)
+		# One ordered row of links suffices for every full row.
+		var $links = List.with_capacity(width * tail)
+		for i in 0..<width {
+			for j in 0..<tail {
+				if linked(i, end + j) {
+					$links = $links.append({ left: i, right: width + j })
+				}
+			}
+		}
+		links = $links
+		# Revisit earlier constraints after merges. Every pass except
+		# the last removes at least one of the at most 32 blocks.
+		var $changed = True
+		while $changed {
+			$changed = False
+			for k in $left..<rows {
+				offset = offsets.get(k) ?? crash "row offset"
+				for link in links {
+					a = $owner.get(link.left) ?? crash "column block"
+					b = $owner.get(link.right) ?? crash "end block"
+					if a != b {
+						p = $blocks.get(a) ?? crash "left block"
+						q = $blocks.get(b) ?? crash "right block"
+						lo = p.sum / p.count.to_f64() + offset
+						hi = if q.count == 1 {
+							q.sum
+						} else {
+							q.sum / q.count.to_f64() + final
+						}
+						if hi - lo < step {
+							$changed = True
+							delta = if q.count == 1 {
+								final
+							} else {
+								0
+							}
+							$blocks = $blocks.set(a, { sum: p.sum + q.sum - delta, count: p.count + q.count }) ?? []
+							for t in 0..<(width + tail) {
+								if $owner.get(t) == Ok(b) {
+									$owner = $owner.set(t, a) ?? []
+								}
+							}
+						}
+					}
+				}
+			}
+			$left = 0
+		}
+		owner = $owner
+		blocks = $blocks
+		block = |k| blocks.get(owner.get(k) ?? crash "row root") ?? crash "row block"
+		var $result = points
+		for i in 0..<end {
+			part = block(i % width)
+			p = at(i)
+			raw = part.sum / part.count.to_f64() + (offsets.get(i // width) ?? 0)
+			placed = if i < width {
+				raw
+			} else {
+				raw.max(($result.get(i - width) ?? crash "earlier point").y + step)
+			}
+			$result = $result.set(i, { ..p, y: placed }) ?? []
+		}
+		for j in 0..<tail {
+			q = block(width + j)
+			p = at(end + j)
+			raw = if q.count == 1 {
+				p.y
+			} else {
+				q.sum / q.count.to_f64() + final
+			}
+			var $placed = raw
+			for i in 0..<width {
+				if linked(i, end + j) {
+					$placed = $placed.max(($result.get(end - width + i) ?? crash "last row").y + step)
+				}
+			}
+			$result = $result.set(end + j, { ..p, y: $placed }) ?? []
+		}
+		Projected($result)
+	}
+
 	# Small shifts between rows can link adjacent columns. Replay
 	# merges in source order when equal boxes arrive in y order and
 	# one block absorbs the rows. Keep a prefix maximum up to the
@@ -2108,6 +2267,12 @@ Sparse :: {}.{
 		for i in 1..<n {
 			if at(i).y < at(i - 1).y {
 				return General
+			}
+		}
+		if at(1).y == at(0).y {
+			match Sparse.last_row(points, dx, step, tolerance) {
+				Projected(result) => return Projected(result)
+				General => {}
 			}
 		}
 		# Charge each scan of targets, offsets and corrections
@@ -3440,6 +3605,42 @@ expect {
 			}
 			expected = Nearby.vertical(points, $rules, order)
 			match Sparse.shuffled(points, sizes, 1, 1e-9) {
+				Projected(result) => bits(result) == bits(expected)
+				General => False
+			}
+		},
+	)
+}
+
+## A last row joins the other columns through several tied constraints.
+## Compare both the first pass and any revisits with all vertical rules.
+expect {
+	bits = |ps| ps.map(|p| (p.x.to_bits(), p.y.to_bits()))
+	[1.U64, 2, 3].all(
+		|tail| {
+			ids = List.repeat(0, 60 + tail).map_with_index(|_, i| i)
+			points = ids.map(
+				|i| {
+					x: if i < 60 {
+						(i % 4).to_f64() * 25 - 10.5
+					} else {
+						(i - 60).to_f64() * 25 - (tail - 1).to_f64() * 3.5
+					},
+					y: (i // 4).to_f64() * 12.1 - 78.67,
+				},
+			)
+			sizes = List.repeat({ width: 24.F64, height: 16.1.F64 }, ids.len())
+			x = |i| (points.get(i) ?? crash "row center").x
+			var $rules = []
+			for i in ids {
+				for j in (i + 1)..<ids.len() {
+					if (x(i) - x(j)).abs() < 25 - 1e-9 {
+						$rules = $rules.append({ left: i, right: j, gap: 17.1.F64 })
+					}
+				}
+			}
+			expected = Nearby.vertical(points, $rules, ids)
+			match Sparse.columns(points, sizes, 1, 1e-9) {
 				Projected(result) => bits(result) == bits(expected)
 				General => False
 			}
