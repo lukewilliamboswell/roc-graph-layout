@@ -54,8 +54,9 @@ Quadtree :: {}.{
 	}
 
 	## A built quadtree: the flat cell store. Empty input builds an empty
-	## cell list; otherwise cell 0 is the root.
-	Tree : { cells : List(Cell) }
+	## cell list; otherwise cell 0 is the root. An axis-aligned line
+	## allows queries on that line to skip two children per split.
+	Tree : { cells : List(Cell), line : [Row, Column, Plane] }
 
 	## A cell containing no points, covering the given square.
 	empty_cell : { x : F64, y : F64 }, F64 -> Cell
@@ -173,7 +174,7 @@ Quadtree :: {}.{
 	build : List({ x : F64, y : F64 }) -> Tree
 	build = |points| {
 		if points.is_empty() {
-			{ cells: [] }
+			{ cells: [], line: Plane }
 		} else {
 			first = points.get(0) ?? { x: 0, y: 0 }
 			seed = { min_x: first.x, max_x: first.x, min_y: first.y, max_y: first.y }
@@ -205,7 +206,17 @@ Quadtree :: {}.{
 				Quadtree.depth_cap
 			}
 			cells = points.fold([root], |acc, p| Quadtree.insert(acc, { x: p.x, y: p.y, depth_limit }))
-			{ cells }
+			# Even when all input points share a coordinate, a running
+			# mean can round away from it. In that case the other force
+			# component can be nonzero and we need the full traversal.
+			line = if cells.len() > 1 and bounds.min_y == bounds.max_y and cells.all(|c| c.mass == 0 or c.com_y == first.y) {
+				Row
+			} else if cells.len() > 1 and bounds.min_x == bounds.max_x and cells.all(|c| c.mass == 0 or c.com_x == first.x) {
+				Column
+			} else {
+				Plane
+			}
+			{ cells, line }
 		}
 	}
 
@@ -268,6 +279,53 @@ Quadtree :: {}.{
 		{ x: $x, y: $y }
 	}
 
+	# For a row, both occupied quadrants are in the same half.
+	# For a column, they have the same parity. Visit the two possible
+	# children in the original quadrant order. As in children_force,
+	# keep each pair's sum separate and start at positive zero.
+	line_force : { cells : List(Cell), query : F64, fixed : F64, theta : F64, row : Bool }, U64, F64 -> { x : F64, y : F64 }
+	line_force = |ctx, base, center| {
+		start = if ctx.fixed >= center {
+			base + (if (ctx.row) 2 else 1)
+		} else {
+			base
+		}
+		var $x = 0.F64
+		var $y = 0.F64
+		for i in 0..<2 {
+			step = if ctx.row {
+				i
+			} else {
+				2 * i
+			}
+			cell = ctx.cells.get(start + step) ?? crash "missing quadtree cell"
+			if cell.mass > 0 {
+				delta = ctx.query - (
+					if ctx.row {
+						cell.com_x
+					} else {
+						cell.com_y
+					}
+				)
+				dist = delta.abs().min(F64.highest)
+				if Quadtree.use_mass(cell, dist, ctx.theta) {
+					if dist > 0 {
+						scale = cell.mass / (dist * dist)
+						$x = $x + delta * scale
+						# At tiny separations scale can overflow. Keep
+						# the zero product for the same nonfinite result.
+						$y = $y + 0 * scale
+					}
+				} else {
+					sub = Quadtree.line_force(ctx, cell.first_child, if (ctx.row) cell.center_y else cell.center_x)
+					$x = $x + sub.x
+					$y = $y + sub.y
+				}
+			}
+		}
+		{ x: $x, y: $y }
+	}
+
 	## Approximate the total inverse-distance repulsion of every inserted
 	## point on `query` (pointing away from the points), with opening angle
 	## `theta`. Theta 0 never approximates — every leaf is visited, giving
@@ -282,7 +340,14 @@ Quadtree :: {}.{
 		dy = query.y - root.com_y
 		dist = Quadtree.distance(dx, dy)
 		if !Quadtree.use_mass(root, dist, theta) {
-			Quadtree.children_force({ cells: tree.cells, query, theta }, root.first_child)
+			match tree.line {
+				Row if root.com_y == query.y => Quadtree.line_force({ cells: tree.cells, query: query.x, theta, fixed: query.y, row: True }, root.first_child, root.center_y)
+				Column if root.com_x == query.x => {
+					f = Quadtree.line_force({ cells: tree.cells, query: query.y, theta, fixed: query.x, row: False }, root.first_child, root.center_x)
+					{ x: f.y, y: f.x }
+				}
+				_ => Quadtree.children_force({ cells: tree.cells, query, theta }, root.first_child)
+			}
 		} else if dist == 0 {
 			{ x: 0, y: 0 }
 		} else {
@@ -462,4 +527,32 @@ expect {
 	c = { x: 1.F64, y: 1.F64 }
 	tree = Quadtree.build([a, a, b, c])
 	tree.cells.len() == 1 + 4 * Quadtree.depth_cap and Quadtree.repulsion_at(tree, c, 0) == Quadtree.repulsion_at(Quadtree.build([a, a, a, c]), c, 0)
+}
+
+## A query on a single row or column skips the two empty quadrants.
+## Check the sum bits against the full traversal, also from off the
+## line and when a tiny displacement rounds its squared distance to zero.
+expect {
+	values = [0.F64, -0, 1e-200, 2, 2, 3, 5, 9, 12, 15, 16]
+	row = values.map(|x| { x, y: 0.F64 })
+	column = values.map(|y| { x: 8.F64, y })
+	bits = |p| (p.x.to_bits(), p.y.to_bits())
+	[row, column, row.rev(), column.rev()].all(
+		|points| {
+			tree = Quadtree.build(points)
+			full = { ..tree, line: Plane }
+			tree.line != Plane and points.append({ x: 1, y: 1 }).all(
+				|q| {
+					[0.F64, 0.9, 2].all(|theta| bits(Quadtree.repulsion_at(tree, q, theta)) == bits(Quadtree.repulsion_at(full, q, theta)))
+				},
+			)
+		},
+	)
+}
+
+## The third update of a running mean of 0.1 rounds away from 0.1.
+## Retain that displacement even though all points lie on a row.
+expect {
+	points = [0.F64, 1, 2].map(|x| { x, y: 0.1 })
+	Quadtree.build(points).line == Plane
 }

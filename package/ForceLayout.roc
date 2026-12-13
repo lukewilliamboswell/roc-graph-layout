@@ -442,14 +442,47 @@ ForceInternals :: {}.{
 		RouteSort.by_value(xs).map(|i| by_y.get(i) ?? crash "coordinate index")
 	}
 
+	# Large, scattered queries revisit many of the same cells. Sweep
+	# horizontal strips in x order to keep nearby paths in cache. Only
+	# the query order changes. Each point still sees the original tree.
+	spatial_order : Quadtree.Tree, List({ x : F64, y : F64 }) -> List(U64)
+	spatial_order = |tree, positions| {
+		if positions.len() < 1024 or tree.cells.len() <= 5 or tree.line != Plane {
+			return []
+		}
+		root = tree.cells.first() ?? return []
+		if !(root.half > 0 and root.half.is_finite() and root.center_x.is_finite() and root.center_y.is_finite()) {
+			return []
+		}
+		# Both normalized coordinates span [-1, 1]. A stride of three
+		# keeps the end of one strip before the start of the next.
+		side = positions.len().to_f64().sqrt()
+		keys = positions.map(
+			|p| {
+				row = (((p.y - root.center_y) / root.half + 1) * side).to_u64_wrap()
+				row.to_f64() * 3 + (p.x - root.center_x) / root.half
+			},
+		)
+		RouteSort.by_value(keys)
+	}
+
+	# Signed zeros can produce different force bits.
+	same_position : { x : F64, y : F64 }, { x : F64, y : F64 } -> Bool
+	same_position = |a, b| a.x.to_bits() == b.x.to_bits() and a.y.to_bits() == b.y.to_bits()
+
 	## The tree and opening angle are fixed throughout one iteration. Free
 	## nodes at identical coordinates therefore see the same repulsion.
 	## Evaluate those queries together, then restore source order before
-	## applying springs, gravity and seeded jitter. Skip grouping for a
-	## single split or a tree with no shared leaves.
+	## applying springs, gravity and seeded jitter. With no shared
+	## leaves, reorder only when it helps cache locality.
 	grouped_repulsions : Quadtree.Tree, List({ x : F64, y : F64 }), List([Pin({ x : F64, y : F64 }), Free]), F64 -> List({ x : F64, y : F64 })
 	grouped_repulsions = |tree, positions, pins, theta| {
-		if !Quadtree.can_group_queries(tree) {
+		order = if Quadtree.can_group_queries(tree) {
+			ForceInternals.position_order(positions)
+		} else {
+			ForceInternals.spatial_order(tree, positions)
+		}
+		if order.is_empty() {
 			return []
 		}
 		zero = { x: 0.0, y: 0.0 }
@@ -458,10 +491,10 @@ ForceInternals :: {}.{
 		var $force = zero
 		var $forces = List.repeat(zero, positions.len())
 		# The permutation indexes both positions and the output.
-		for i in ForceInternals.position_order(positions) {
+		for i in order {
 			if !ForceInternals.is_pinned(pins, i) {
 				p = positions.get(i) ?? crash "position index"
-				if !$have_previous or p.x.to_bits() != $previous.x.to_bits() or p.y.to_bits() != $previous.y.to_bits() {
+				if !$have_previous or !ForceInternals.same_position(p, $previous) {
 					$force = Quadtree.repulsion_at(tree, p, theta)
 					$previous = p
 					$have_previous = True
@@ -549,14 +582,31 @@ ForceInternals :: {}.{
 		)
 
 		grouped = ForceInternals.grouped_repulsions(tree, positions, pins, cfg.theta)
-		var $next = positions
+		# Reuse each force slot for its output after reading it. The
+		# original positions remain available for tie detection.
+		have_grouped = !grouped.is_empty()
+		var $next = if (have_grouped) grouped else positions
 		var $max_move = 0.0
 		var $rand = rand0
 		var $ties = []
+		# A single split does not justify sorting. Consecutive
+		# identical positions can still share a query in input order.
+		var $previous = zero
+		var $previous_force = zero
+		var $have_previous = False
 		for i in 0..<n {
 			if !ForceInternals.is_pinned(pins, i) {
 				p = positions.get(i) ?? zero
-				rep = grouped.get(i) ?? Quadtree.repulsion_at(tree, p, cfg.theta)
+				rep = if have_grouped {
+					$next.get(i) ?? crash "missing grouped force"
+				} else {
+					if !$have_previous or !ForceInternals.same_position(p, $previous) {
+						$previous_force = Quadtree.repulsion_at(tree, p, cfg.theta)
+						$previous = p
+						$have_previous = True
+					}
+					$previous_force
+				}
 				sd = spring_disp.get(i) ?? zero
 				fx = ForceInternals.sanitize(sd.x + rep.x * cfg.repulsion_scale + (centroid.x - p.x) * cfg.gravity, temp)
 				fy = ForceInternals.sanitize(sd.y + rep.y * cfg.repulsion_scale + (centroid.y - p.y) * cfg.gravity, temp)
@@ -583,6 +633,8 @@ ForceInternals :: {}.{
 				$next = $next.set(i, { x: p.x + move_x, y: p.y + move_y }) ?? []
 				$max_move = $max_move.max(Geom.hypot(move_x, move_y))
 				$rand = pushed.rand
+			} else if have_grouped {
+				$next = $next.set(i, positions.get(i) ?? zero) ?? []
 			}
 		}
 		{ positions: $next, max_move: $max_move, rand: $rand }
@@ -1839,4 +1891,27 @@ expect {
 			result.positions == hints and result.convergence == { iterations: 3, converged: True }
 		}
 	}
+}
+
+## Spatially batched queries restore the original node order, including
+## pinned nodes that contribute mass but need no force of their own.
+expect {
+	points = ForceInternals.indices_up_to(1024).map(
+		|i| {
+			x: ((i * 97) % 1024).to_f64(),
+			y: ((i * 59) % 101).to_f64(),
+		},
+	)
+	pins = points.map_with_index(|p, i| if (i % 17 == 0) Pin(p) else Free)
+	tree = Quadtree.build(points)
+	actual = ForceInternals.grouped_repulsions(tree, points, pins, 0.9)
+	expected = points.map_with_index(
+		|p, i| if i % 17 == 0 {
+			{ x: 0, y: 0 }
+		} else {
+			Quadtree.repulsion_at(tree, p, 0.9)
+		},
+	)
+	bits = |p| (p.x.to_bits(), p.y.to_bits())
+	!Quadtree.can_group_queries(tree) and actual.map(bits) == expected.map(bits)
 }
