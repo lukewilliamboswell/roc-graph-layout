@@ -34,6 +34,7 @@ check_distances = |graph, unit| {
 	}
 	table = StressKernel.exact_table(adj, unit, Paths.components(adj))
 	var $terms = 0.F64
+	var $work = StressKernel.workspace(table.sparse)
 	for i in 0..<n {
 		d = Paths.bfs_distances(adj, i)
 		for j in (i + 1)..<n {
@@ -43,13 +44,14 @@ check_distances = |graph, unit| {
 		}
 		if !table.rows.is_empty() {
 			row = table.rows.get(i) ?? crash "missing exact row"
+			$work = StressKernel.load_row(table, $work, row, i)
 			for k in row.start..<row.stop {
 				j = table.members.get(k) ?? crash "missing exact member"
 				if k == row.here {
 					if i != j {
 						crash "exact row lost its source"
 					}
-				} else if StressKernel.distance(table, row, k, j) != (d.get(j) ?? F64.infinity) * unit {
+				} else if StressKernel.distance(table, $work, row, k, j) != (d.get(j) ?? F64.infinity) * unit {
 					crash "exact distance differs from breadth-first search"
 				}
 			}
@@ -69,6 +71,14 @@ test = |bytes| {
 		links = Paths.indices_up_to(count - 1).map(
 			|i| { from: byte_at(bytes, i + 2).to_u64() % (i + 1), to: i + 1 },
 		)
+		if byte_at(bytes, 1) >= 248 {
+			extra = Paths.indices_up_to(1 + byte_at(bytes, 2).to_u64() % 10).map(
+				|i| { from: i, to: (i + 2 + byte_at(bytes, i + 3).to_u64()) % count },
+			)
+			graph = { nodes: List.repeat({}, count), edges: links.concat(extra) }
+			check_distances(graph, 0.1)
+			check_distances(graph, F64.highest / 3)
+		}
 		forest = links.keep_if(|e| byte_at(bytes, e.to + 2) % 13 != 12)
 		check_distances({ nodes: List.repeat({}, count), edges: forest }, 0.1)
 	}
@@ -204,6 +214,7 @@ test = |bytes| {
 
 target = Fuzz.target_with({
 	examples: [
+		Fuzz.example({ name: "tree with shortcuts", revision: "1", make: || [32, 248, 7, 1, 0, 3, 4, 1, 6, 4] }),
 		Fuzz.example({ name: "dense with repeated neighbors", revision: "1", make: || [8, 162, 0, 0, 1, 1, 2, 3, 1, 0] }),
 		Fuzz.example({ name: "branching tree", revision: "1", make: || [6, 224, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 2, 2] }),
 		Fuzz.example({ name: "folded path", revision: "1", make: || [6, 64] }),

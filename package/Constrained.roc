@@ -1024,8 +1024,10 @@ Constrained := [].{
 	## node pinned twice keeps the last pin in the list.
 	##
 	## The default `Exact` visits every pair in each connected component
-	## on every iteration. Trees and simple cycles need only linear
-	## storage for distances. Other shapes can need quadratic storage.
+	## on every iteration. Components with at most
+	## eight distinct neighbors per node on average use linear space
+	## for distances. Some recompute distances on each pass to save
+	## memory. Denser components can store one distance per pair.
 	## For a large component, choose `Pivots(k)` with a
 	## positive count to store distances to at most `k` representative nodes.
 	## A component with no representative receives no distance-based pull.

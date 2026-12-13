@@ -9,9 +9,9 @@ StressKernel :: {}.{
 	# Members of each component in input order occupy [start, stop).
 	# Offset holds a walk position, hub code or tree preorder index. For a
 	# general component it starts the distances to all later members.
-	Shape : [Path, Cycle, Hubs, Tree, General]
+	Shape : [Path, Cycle, Hubs, Tree, Stream, General]
 	Row : { start : U64, here : U64, stop : U64, offset : U64, shape : Shape }
-	ExactTable : { rows : List(Row), members : List(U64), values : List(F64), forest : Forest, unit : F64, terms : F64 }
+	ExactTable : { rows : List(Row), members : List(U64), values : List(F64), sparse : Paths.Adjacency, forest : Forest, unit : F64, terms : F64 }
 
 	## `AllPairs` represents all distances within each component.
 	## Each node's update visits its component in global source order.
@@ -75,7 +75,7 @@ StressKernel :: {}.{
 
 	## No distances contribute when there are no iterations or no pairs.
 	empty_table : ExactTable
-	empty_table = { rows: [], members: [], values: [], forest: empty_forest, unit: 0, terms: 0 }
+	empty_table = { rows: [], members: [], values: [], sparse: { offsets: [], neighbors: [] }, forest: empty_forest, unit: 0, terms: 0 }
 
 	# A connected undirected graph with maximum degree two is a
 	# path (including one isolated vertex) or a cycle. Parallel
@@ -135,6 +135,11 @@ StressKernel :: {}.{
 						},
 					},
 				) ?? []
+			} else if part.shape == General and count >= 32 and part.degree_sum <= 8 * count {
+				# Keep small tables for reuse. Above that size, scanning at
+				# most eight neighbor slots per node on average keeps the
+				# cost of a fresh BFS row proportional to its length.
+				$parts = $parts.set(c, { ..part, shape: Stream }) ?? []
 			}
 		}
 		$parts
@@ -277,8 +282,57 @@ StressKernel :: {}.{
 		x.depth + y.depth - 2 * ($low - 1)
 	}
 
-	distance : ExactTable, Row, U64, U64 -> F64
-	distance = |data, row, k, j| {
+	Workspace : { queue : List(U64), visits : List({ source : U64, hops : F64 }) }
+
+	workspace : Paths.Adjacency -> Workspace
+	workspace = |adj| {
+		n = Paths.node_count_of(adj)
+		{ queue: List.repeat(0.U64, n), visits: List.repeat({ source: n, hops: 0.F64 }, n) }
+	}
+
+	# A pass visits each source once. Use that index as the generation
+	# so disconnected components never require clearing a graph-sized
+	# array. Mark on enqueue so each node uses at most one queue slot.
+	search : Paths.Adjacency, Workspace, U64, U64, U64 -> Workspace
+	search = |adj, work, i, count, limit| {
+		var $head = 0.U64
+		var $tail = 1.U64
+		var $queue = work.queue.set(0, i) ?? []
+		var $visits = work.visits.set(i, { source: i, hops: 0 }) ?? []
+		while $head < $tail and $head < limit and $tail < count {
+			node = $queue.get($head) ?? crash "missing queued node"
+			$head = $head + 1
+			hops = ($visits.get(node) ?? crash "missing queued visit").hops + 1
+			var $slot = adj.offsets.get(node) ?? 0
+			stop = adj.offsets.get(node + 1) ?? 0
+			while $slot < stop {
+				j = adj.neighbors.get($slot) ?? crash "adjacency offset outside neighbor table"
+				if ($visits.get(j) ?? crash "missing neighbor visit").source != i {
+					$visits = $visits.set(j, { source: i, hops }) ?? []
+					$queue = $queue.set($tail, j) ?? []
+					$tail = $tail + 1
+				}
+				$slot = $slot + 1
+			}
+		}
+		{ queue: $queue, visits: $visits }
+	}
+
+	load_row : ExactTable, Workspace, Row, U64 -> Workspace
+	load_row = |data, work, row, i| {
+		if row.shape == Stream {
+			count = row.stop - row.start
+			StressKernel.search(data.sparse, work, i, count, count)
+		} else {
+			work
+		}
+	}
+
+	distance : ExactTable, Workspace, Row, U64, U64 -> F64
+	distance = |data, work, row, k, j| {
+		if row.shape == Stream {
+			return (work.visits.get(j) ?? crash "missing streamed distance").hops * data.unit
+		}
 		if row.shape != General {
 			other = (data.rows.get(j) ?? crash "missing component position").offset
 			if row.shape == Tree {
@@ -322,7 +376,7 @@ StressKernel :: {}.{
 		}
 		ends = $ends
 		original = StressKernel.classify(raw, components, ends)
-		adj = if original.any(|part| part.shape == General) {
+		adj = if original.any(|part| part.shape == General or part.shape == Stream) {
 			Paths.distinct_neighbors(raw)
 		} else {
 			raw
@@ -332,6 +386,12 @@ StressKernel :: {}.{
 		} else {
 			StressKernel.classify(adj, components, ends)
 		}
+		sparse = if parts.any(|part| part.shape == Stream) {
+			adj
+		} else {
+			{ offsets: [], neighbors: [] }
+		}
+		var $count_stream = False
 		var $cursor = List.repeat(0.U64, components.count)
 		var $members = List.repeat(0.U64, n)
 		var $rows = List.with_capacity(n)
@@ -391,6 +451,16 @@ StressKernel :: {}.{
 				if F64.is_finite((count - 1).to_f64() * unit) {
 					$terms = $terms + count.to_f64() * (count - 1).to_f64() / 2
 				}
+			} else if first.shape == Stream {
+				count = (ends.get(c + 1) ?? 0) - (ends.get(c) ?? 0)
+				if F64.is_finite((count - 1).to_f64() * unit) {
+					$terms = $terms + count.to_f64() * (count - 1).to_f64() / 2
+				} else if !F64.is_finite(2 * unit) {
+					# Only immediate neighbors contribute.
+					$terms = $terms + (first.degree_sum // 2).to_f64()
+				} else {
+					$count_stream = True
+				}
 			} else if first.shape == Hubs {
 				$terms = $terms + StressKernel.hub_terms(adj, first, unit)
 			} else if first.shape != General {
@@ -440,43 +510,22 @@ StressKernel :: {}.{
 		}
 		rows = $rows
 		members = $members
-		if $pairs == 0 {
-			return { rows, members, unit, forest, values: [], terms: $terms }
+		if $pairs == 0 and !$count_stream {
+			return { rows, members, unit, forest, sparse, values: [], terms: $terms }
 		}
 		bounds = Paths.hop_bounds(adj, components)
-		# Mark on enqueue. The source doubles as a generation number so
-		# a short traversal never has to clear a graph-sized array.
-		var $visits = List.repeat({ source: n, hops: 0.F64 }, n)
-		var $queue = List.repeat(0.U64, n)
+		var $work = StressKernel.workspace(adj)
 		var $values = List.with_capacity($pairs)
 		for i in 0..<n {
 			row = rows.get(i) ?? crash "one exact distance row per node"
-			if row.shape == General and row.here + 1 < row.stop {
-				var $head = 0.U64
-				var $tail = 1.U64
-				$queue = $queue.set(0, i) ?? []
-				$visits = $visits.set(i, { source: i, hops: 0 }) ?? []
-				count = row.stop - row.start
+			count = row.stop - row.start
+			count_only = row.shape == Stream and $count_stream and !F64.is_finite((count - 1).to_f64() * unit)
+			if (row.shape == General or count_only) and row.here + 1 < row.stop {
 				limit = Paths.search_limit(adj, { bounds, labels: components.labels, source: i })
-				while $head < $tail and $head < limit and $tail < count {
-					node = $queue.get($head) ?? crash "missing queued node"
-					$head = $head + 1
-					hops = ($visits.get(node) ?? crash "missing queued visit").hops + 1
-					var $slot = adj.offsets.get(node) ?? 0
-					stop = adj.offsets.get(node + 1) ?? 0
-					while $slot < stop {
-						j = adj.neighbors.get($slot) ?? crash "adjacency offset outside neighbor table"
-						if ($visits.get(j) ?? crash "missing neighbor visit").source != i {
-							$visits = $visits.set(j, { source: i, hops }) ?? []
-							$queue = $queue.set($tail, j) ?? []
-							$tail = $tail + 1
-						}
-						$slot = $slot + 1
-					}
-				}
+				$work = StressKernel.search(adj, $work, i, count, limit)
 				for k in (row.here + 1)..<row.stop {
 					j = members.get(k) ?? crash "missing component member"
-					visit = $visits.get(j) ?? crash "missing distance"
+					visit = $work.visits.get(j) ?? crash "missing distance"
 					d = (
 						if visit.source == i {
 							visit.hops
@@ -486,14 +535,16 @@ StressKernel :: {}.{
 							crash "component member unreachable"
 						}
 					) * unit
-					$values = $values.append(d)
+					if !count_only {
+						$values = $values.append(d)
+					}
 					if F64.is_finite(d) and d > 0 {
 						$terms = $terms + 1
 					}
 				}
 			}
 		}
-		{ rows, members, unit, forest, values: $values, terms: $terms }
+		{ rows, members, unit, forest, sparse, values: $values, terms: $terms }
 	}
 
 	## Each node's closest pivot (as an index into `rows`), ties toward the
@@ -606,13 +657,17 @@ StressKernel :: {}.{
 		var $sums = List.repeat({ x: 0.F64, y: 0.F64, weight: 0.F64 }, positions.len())
 		var $next = List.with_capacity(positions.len())
 		var $stress = 0.F64
+		var $work = StressKernel.workspace(data.sparse)
 		for i in 0..<positions.len() {
 			row = data.rows.get(i) ?? crash "missing exact update row"
 			at = positions.get(i) ?? crash "missing stress position"
 			var $sum = $sums.get(i) ?? crash "missing update sum"
+			if row.here + 1 < row.stop {
+				$work = StressKernel.load_row(data, $work, row, i)
+			}
 			for k in (row.here + 1)..<row.stop {
 				j = data.members.get(k) ?? crash "missing update member"
-				d = StressKernel.distance(data, row, k, j)
+				d = StressKernel.distance(data, $work, row, k, j)
 				if F64.is_finite(d) and d > 0 {
 					other = positions.get(j) ?? crash "missing pair position"
 					dx = at.x - other.x
@@ -719,12 +774,16 @@ StressKernel :: {}.{
 		match distances {
 			AllPairs(data) => {
 				var $sum = 0.F64
+				var $work = StressKernel.workspace(data.sparse)
 				for i in 0..<data.rows.len() {
 					row = data.rows.get(i) ?? crash "missing exact stress row"
 					at = positions.get(i) ?? crash "missing stress position"
+					if row.here + 1 < row.stop {
+						$work = StressKernel.load_row(data, $work, row, i)
+					}
 					for k in (row.here + 1)..<row.stop {
 						j = data.members.get(k) ?? crash "missing stress member"
-						d = StressKernel.distance(data, row, k, j)
+						d = StressKernel.distance(data, $work, row, k, j)
 						if F64.is_finite(d) and d > 0 {
 							other = positions.get(j) ?? at
 							err = Geom.hypot(at.x - other.x, at.y - other.y) - d
@@ -856,7 +915,7 @@ expect {
 						if k == row.here {
 							same and i == j
 						} else if k >= row.start and k < row.stop {
-							same and StressKernel.distance(table, row, k, j) == 2 * (d.get(j) ?? F64.infinity)
+							same and StressKernel.distance(table, StressKernel.workspace(table.sparse), row, k, j) == 2 * (d.get(j) ?? F64.infinity)
 						} else {
 							same and d.get(j) == Ok(F64.infinity)
 						}
@@ -886,12 +945,65 @@ expect {
 						if k < row.start or k >= row.stop or k == row.here {
 							same
 						} else {
-							same and StressKernel.distance(normal, row, k, j) == (d.get(j) ?? F64.infinity) * 0.1
+							same and StressKernel.distance(normal, StressKernel.workspace(normal.sparse), row, k, j) == (d.get(j) ?? F64.infinity) * 0.1
 						}
 					},
 				)
 			},
 		)
+}
+
+## A cycle with a shortcut and a tree with a shortcut occupy alternate
+## source slots. Both use one row at a time, even with repeated links
+## and an extreme scale that leaves only the short distances finite.
+expect {
+	ids = Paths.indices_up_to(32)
+	ring = ids.map(|i| { from: 2 * i, to: 2 * ((i + 1) % 32) }).append({ from: 0, to: 32 })
+	tree = Paths.indices_up_to(31).map(|i| { from: 2 * (i // 2) + 1, to: 2 * (i + 1) + 1 }).append({ from: 3, to: 5 })
+	links = ring.concat(tree)
+	adj = Paths.adjacency(64, links.concat(links.map(|e| { from: e.to, to: e.from })))
+	comps = Paths.components(adj)
+	points = Paths.indices_up_to(64).map(|i| Geom.point(i.to_f64(), 0))
+	data = StressKernel.exact_table(adj, 0.1, comps)
+	var $work = StressKernel.workspace(data.sparse)
+	var $same = True
+	var $short = 0.F64
+	for i in 0..<64 {
+		row = data.rows.get(i) ?? crash "missing row"
+		$work = StressKernel.load_row(data, $work, row, i)
+		d = Paths.bfs_distances(adj, i)
+		for k in row.start..<row.stop {
+			j = data.members.get(k) ?? crash "missing member"
+			hops = d.get(j) ?? F64.infinity
+			if k != row.here {
+				$same = $same and StressKernel.distance(data, $work, row, k, j) == hops * 0.1
+			}
+			if k > row.here and hops <= 2 {
+				$short = $short + 1
+			}
+		}
+	}
+	$same and data.values.is_empty() and data.terms == 32 * 31
+		and data.sparse.neighbors.len() == 130
+		and StressKernel.exact_table(adj, F64.highest, comps).terms == 65
+		and StressKernel.exact_table(adj, F64.highest / 2, comps).terms == $short
+		and StressKernel.exact_step(points, { data, pin_at: [] }).stress.to_bits() == StressKernel.stress_of(points, AllPairs(data)).to_bits()
+}
+
+## A single extra link above the sparse limit switches to stored rows.
+## Duplicating existing links leaves the choice and geometry unchanged.
+expect {
+	links = Paths.indices_up_to(32).join_map(|i| [1.U64, 2, 3, 4].map(|step| { from: i, to: (i + step) % 32 }))
+	build = |edges| {
+		adj = Paths.adjacency(32, edges)
+		StressKernel.exact_table(adj, 1, Paths.components(adj))
+	}
+	sparse = build(links.concat(links))
+	dense = build(links.append({ from: 0, to: 5 }))
+	points = Paths.indices_up_to(32).map(|i| Geom.point(i.to_f64(), 0))
+	sparse.values.is_empty() and sparse.sparse.neighbors.len() == 256
+		and dense.values.len() == 496 and dense.sparse.offsets.is_empty()
+		and StressKernel.exact_step(points, { data: sparse, pin_at: [] }) == StressKernel.exact_step(points, { data: build(links), pin_at: [] })
 }
 
 ## A tree, a triangle with a pendant edge and an isolated vertex
@@ -932,7 +1044,7 @@ expect {
 			for k in row.start..<row.stop {
 				if k != row.here {
 					j = data.members.get(k) ?? crash "missing member"
-					d = StressKernel.distance(data, row, k, j)
+					d = StressKernel.distance(data, StressKernel.workspace(data.sparse), row, k, j)
 					t = StressKernel.pulled_target(at, points.get(j) ?? crash "missing point", d, i, j)
 					w = 1.0 / (d * d)
 					$sum = { x: $sum.x + w * t.x, y: $sum.y + w * t.y, weight: $sum.weight + w }
