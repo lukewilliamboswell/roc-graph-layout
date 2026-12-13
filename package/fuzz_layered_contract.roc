@@ -2,6 +2,7 @@ app [target] { star: platform "https://github.com/lukewilliamboswell/roc-star/re
 
 import star.Fuzz
 import Layered
+import LayeredPreferences
 import Route
 
 byte_at : List(U8), U64 -> U8
@@ -71,7 +72,12 @@ check_preferences = |bytes| {
 	count = 3 + (byte_at(bytes, 0) % 6).to_u64()
 	n = count * 2
 	ids = List.repeat({}, n).map_with_index(|_, i| i)
-	hard = ids.take_first(count).map(|i| { before: i, after: i + count })
+	pairs = ids.take_first(count).map(|i| { before: i, after: i + count })
+	hard = match byte_at(bytes, n + 1) % 3 {
+		0 => pairs
+		1 => ids.drop_first(1).map(|i| { before: byte_at(bytes, n + 1 + i).to_u64() % i, after: i })
+		_ => pairs.concat(ids.take_first(count).map(|i| { before: (i + 1) % count, after: i + count }))
+	}
 	key = |node| byte_at(bytes, node + 1).to_u64() * n + node
 	order = ids.sort_with(
 		|a, b| if key(a) < key(b) {
@@ -98,6 +104,13 @@ check_preferences = |bytes| {
 				}
 			}
 		}
+	}
+	# A disjoint star has more leaves than the chain index can hold.
+	# Its edges cannot change which hints the small graph accepts.
+	# Compare every accepted link in order, including redundant ones.
+	star_edges = List.repeat({}, 65).map_with_index(|_, i| { before: n, after: n + 1 + i })
+	if LayeredPreferences.accept(n + 66, star_edges.concat(hard), links) != star_edges.concat($accepted) {
+		crash "preference search differs from transitive closure"
 	}
 	input = { ..Layered.default_input, graph: { nodes: List.repeat({ width: 10, height: 6 }, n), edges: [] }, order_constraints: hard }
 	hints = order.map_with_index(|node, i| { node, x: i.to_f64() * 50, y: 0.F64 })

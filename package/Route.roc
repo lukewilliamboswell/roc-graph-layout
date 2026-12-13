@@ -4258,9 +4258,12 @@ Route :: {}.{
 	## Increase `shared_path_penalty` to discourage shared paths.
 	## Zero disables the corresponding penalty.
 	##
-	## `max_sweeps` limits passes that improve routes across the graph.
-	## Zero keeps the initial routes and still assigns ports and lanes.
-	## A pass can keep a clear detour if it finds no better path nearby.
+	## `max_sweeps` limits passes that reconsider one path at a time.
+	## A replacement must reduce crossings or, on a tie, improve shared
+	## length, bend count or total length, in that order. A zero penalty
+	## skips the corresponding comparison. A pass can miss improvements
+	## that require changing several paths together. Zero skips these
+	## passes. Lane spacing and straightening still run afterwards.
 	Settings : { obstacle_gap : F64, bend_penalty : F64, shared_path_penalty : F64, edge_gap : F64, max_sweeps : U64 }
 	SelectedAttachment : { point : Geom.Point, side : Side }
 	EdgeAttachments : { from : SelectedAttachment, to : SelectedAttachment }
@@ -5176,6 +5179,46 @@ expect {
 	problems == [InvalidEdgeFrom(0), InvalidEdgeTo(0), InvalidObstacleGap]
 		and Route.layout(input, settings) == Err(problems)
 		and Route.validate(Route.default_input, Route.default_settings).is_empty()
+}
+
+## A detour crosses each intervening line twice. Returning to the
+## straight track removes every crossing and attains the distance
+## between ports. Check the sweep before lane spacing can move a turn.
+expect {
+	p = Geom.point
+	check = |rows| {
+		ids = List.repeat({}, rows).map_with_index(|_, i| i)
+		input = {
+			..Route.default_input,
+			graph: {
+				nodes: List.repeat({ width: 10, height: 10 }, rows * 2),
+				edges: ids.map(|i| { from: 2 * i, to: 2 * i + 1 }),
+			},
+			positions: ids.join_map(|i| [p(0, 40 * i.to_f64()), p(100, 40 * i.to_f64())]),
+		}
+		ctx = RouteInternals.prepare(input, Route.default_settings)
+		ranks = RouteInternals.track_ranks(ctx, input.attachments)
+		fans = RouteInternals.endpoint_fan_table(ctx.input, { from: ctx.from_terminals, to: ctx.to_terminals })
+		straight = ids.map(|i| [p(5, 40 * i.to_f64()), p(95, 40 * i.to_f64())])
+		y = 40 * rows.to_f64()
+		detour = [p(5, 0), p(25, 0), p(25, y), p(75, y), p(75, 0), p(95, 0)]
+		lines = straight.set(0, detour) ?? crash "missing first track"
+		segments = lines.fold_with_index(RouteIndex.empty(ctx.mode, rows), |index, points, i| RouteIndex.set_route(index, i, points))
+		sweep = |limit| {
+			options = { ..Route.default_settings, max_sweeps: limit }
+			RouteInternals.refine_routes({ ..ctx, settings: options }, ranks, fans, lines.map(|points| Polyline(points)), segments)
+		}
+		before = sweep(0)
+		RouteInternals.route_stats(Polyline(detour), before.segments, 0, ctx.settings).crossings == 2 * (rows - 1)
+			and [1.U64, 2, 4].all(
+				|limit| {
+					after = sweep(limit)
+					after.routes.map(RouteInternals.route_points) == straight
+						and ids.all(|i| RouteInternals.route_stats(after.routes.get(i) ?? crash "missing route", after.segments, i, ctx.settings).crossings == 0)
+				},
+			)
+	}
+	[2.U64, 3, 8].all(check)
 }
 
 ## A later sweep must notice changes along either path it compared,

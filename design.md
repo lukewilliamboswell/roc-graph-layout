@@ -109,6 +109,21 @@ most k − 1 rounds because a return to a chain can only reach a later
 position. Use the general search if more than 64 chains participate or
 the index would require more than eight entries per node on average.
 
+For a proposed order `a → b`, search forward from `b` and backward
+from `a`. Alternate one link at a time so a large fan on one side
+cannot delay a short proof on the other. Meeting at any vertex gives
+a return path. Exhausting either side rules one out. The search can
+ignore positions outside the interval from `b` to `a` because positions
+never decrease along an accepted link. A cached path can prove a
+conflict. A missing cache entry proves nothing.
+
+This uses the two search directions described by Haeupler et al. in
+[Incremental Cycle Detection, Topological Ordering, and Strong Component Maintenance](https://arxiv.org/pdf/1105.2397#page=6).
+Their compatible search pairs arcs according to a total order. Here
+positions can tie and each side follows its own queue. The paper's
+amortized bound needs the compatibility condition and does not follow
+from alternating directions alone.
+
 ## Spec classes and their algorithms
 
 ### The tree class
@@ -428,6 +443,28 @@ drawing without finding a global minimum.
 The bound applies to a single opening with a fixed order. It says
 nothing about the shortest approach to a port or a different path
 around a node. Keep those measurements separate.
+
+### What one routing sweep can improve
+
+Hold all but one path fixed. Count proper crossings and shared length
+once per unordered pair of paths, then count bends and length once per
+path. Compare those four totals in that order, skipping disabled costs.
+Only pairs involving the changed path can differ. Comparing the two
+paths against the same index with their own edge excluded therefore
+gives the same decision as comparing the whole drawing in exact
+arithmetic. This explains why a route with more bends can win.
+
+Test this before spacing. Draw parallel horizontal lines between aligned
+ports. Give the first line a detour past the last line and back. It
+crosses each of the other lines twice. One sweep can recover the straight
+line, which has zero crossings and the shortest possible length. The
+[sweep test](package/Route.roc) checks the updated segment index too.
+
+The sweep considers one candidate at a time. Two paths may need to
+change together, or a better detour may lie outside the search window.
+A pass with no change certifies neither a minimum nor even the best
+single replacement among all possible paths. Check the final geometry
+again after lane spacing and straightening.
 
 ### Separating segments on one line
 

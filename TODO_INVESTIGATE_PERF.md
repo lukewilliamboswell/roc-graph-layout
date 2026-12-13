@@ -1040,11 +1040,10 @@ five-way tree fit a power of 1.14. The accepted rules matched the
 earlier search on 130,320 inputs.
 
 Once a simple path of preferences leaves a vertex, no later preference
-uses it. Bypass a sink with up to four incoming edges. With one parent,
+uses it. Bypass a sink with up to eight incoming edges. With one parent,
 redirect up to five outgoing edges to that parent. Keep larger lists
 intact so a long path cannot repeatedly move a large fan of links.
-Store the visit marks next to positions. Search forward twice for
-each reverse step since the new endpoint typically has few successors.
+Store the visit marks next to positions.
 
 At 65,536 nodes, compare with `13a532a`. Both searches still fit n log n
 in isolation. All 145,320 sets of accepted rules matched the previous
@@ -1118,6 +1117,32 @@ Both searches still fit n log n. Calls fell from 21 to 14, requests from
 148 to 104 MiB and peak space from 96 to 88 MiB. Five-way timings
 overlapped in repeat runs. The forward control stayed at 29.6 million
 instructions. Each compiler reproduced 80,000 sets of accepted rules.
+
+#### Alternating search directions
+
+Compare one link in each direction with the 16-link batches and
+two-to-one schedule on `400a696`. With Roc 0.1.0, roc-star 0.10.0 and
+`--opt=speed`, all three hub checks passed the linear instruction limit
+from 256 through 32,768 pairs. Large adjacency lists accounted for
+much of the difference. The control gives each pair a separate hub.
+
+| At 32,768 pairs | Instructions, millions | Median ms | Calls | Requested MiB | Peak MiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Shared hub | 69.62 → 55.89 | 4.33 → 3.21 | 18 | 18.8 | 12 |
+| Shared hub with chain | 81.56 → 69.46 | 5.16 → 3.95 | 20 | 23 | 14 |
+| Separate hubs | 45.34 → 45.76 | 3.05 → 3.10 | 18 | 18.8 | 12 |
+
+All 23 full layouts with hints passed their linear instruction checks.
+On the isolated shuffled trees the effect was mixed. Extending the
+series through 524,288 nodes gave 1.13 → 1.12 billion instructions
+and 438 → 426 ms for binary, 881 → 874 million and 238 → 234 ms for
+five-way. Both used 14 calls, 104 MiB requested and 88 MiB peak.
+At 131,072 nodes binary rose from 239 to 256 million and 41 to 43 ms.
+The forward control stayed near 43 million instructions at 524,288.
+Keep both n log n limits. Alternating links bounds the wait for the
+opposite search. Later hints can still revisit the same vertices.
+
+#### Indexing chains
 
 Store prefix maxima in a Fenwick tree for each indexed chain pair.
 Give each node a level. Every accepted rule leads to an equal or

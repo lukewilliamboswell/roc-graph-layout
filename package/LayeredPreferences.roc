@@ -673,20 +673,14 @@ LayeredPreferences :: {}.{
 					var $left = 1.U64
 					var $right = node_count - 1
 					var $forward_count = 0.U64
-					# For short lists take two forward steps per reverse
-					# step. The new endpoint often has few successors but
-					# the previous one has accumulated many predecessors.
 					var $reverse_count = 0.U64
 					# Track the nearest successors and predecessors outside
 					# the search. Leave one step for each later preference.
 					remaining = total - $index
 					var $ceiling = U64.highest - remaining
 					var $floor = remaining
-					# A hub can have thousands of neighbors. Give the
-					# opposite search a turn after a bounded number of
-					# links, even if the current vertex has more. Only
-					# count completed vertices when moving either side.
-					batch = 16.U64
+					# Alternate one link at a time. Large adjacency lists
+					# on either side cannot starve the opposite search.
 					var $front_link = 0.U64
 					var $back_link = 0.U64
 					while !$blocked and $forward_count < $left and $reverse_count < node_count - $right {
@@ -694,9 +688,7 @@ LayeredPreferences :: {}.{
 							v = $queue.get($forward_count) ?? crash "precedence queue"
 							$front_link = $outgoing_heads.get(v) ?? 0
 						}
-						var $checked = 0.U64
-						while !$blocked and $front_link != 0 and $checked < batch {
-							$checked = $checked + 1
+						if $front_link != 0 {
 							link = $links.get($front_link - 1) ?? crash "precedence link"
 							w = link.after
 							$front_link = link.outgoing
@@ -719,14 +711,12 @@ LayeredPreferences :: {}.{
 						if $front_link == 0 {
 							$forward_count = $forward_count + 1
 						}
-						if $forward_count < $left and ($front_link != 0 or $forward_count % 2 == 0) {
+						if !$blocked and $forward_count < $left {
 							if $back_link == 0 {
 								u = $queue.get(node_count - 1 - $reverse_count) ?? crash "precedence queue"
 								$back_link = $incoming_heads.get(u) ?? 0
 							}
-							$checked = 0
-							while !$blocked and $back_link != 0 and $checked < batch {
-								$checked = $checked + 1
+							if $back_link != 0 {
 								link = $links.get($back_link - 1) ?? crash "precedence link"
 								w = link.before
 								$back_link = link.incoming
@@ -734,7 +724,7 @@ LayeredPreferences :: {}.{
 								mark = entry.seen
 								if mark == front {
 									$blocked = True
-									if $forward_count > 256 + sample_step * $sample and $sample < 64 {
+									if $forward_count >= 256 + sample_step * $sample and $sample < 64 {
 										$meeting = w
 									}
 								} else if entry.pos < to {
