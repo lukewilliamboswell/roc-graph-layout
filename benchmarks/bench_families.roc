@@ -269,6 +269,13 @@ target = Star.suite([
 	compound_case("fraction"),
 	compound_case("empty"),
 	compound_case("branches"),
+	compound_case("deep_tree"),
+	compound_case("deep_reverse"),
+	compound_case("deep_layered"),
+	compound_case("deep_circular"),
+	compound_case("deep_edgeless"),
+	compound_case("deep_star"),
+	compound_case("deep_decimal"),
 	force_case("disconnected", "disconnected", False, 1),
 	Bench.workload({
 		name: "force disconnected including preparation",
@@ -672,7 +679,9 @@ compound_case : Str -> Target
 compound_case = |kind| Bench.workload({
 	name: "compound ${kind}",
 	max_growth: Linear,
-	cases: if CompoundCases.counts_groups(kind) {
+	cases: if CompoundCases.deep_combs.contains(kind) {
+		[32, 64, 128, 256, 512, 1024]
+	} else if CompoundCases.counts_groups(kind) {
 		[32, 64, 128, 256, 512]
 	} else {
 		small.concat([4000, 8000])
