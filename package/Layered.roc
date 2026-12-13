@@ -756,7 +756,8 @@ LayeredInternals :: {}.{
 	}
 
 	# Try a single preferred path whose hard rules all point in one
-	# direction along it. No other vertex may participate in a rule.
+	# direction along it. Keep the simple path certificate even when
+	# a hard rule leaves that path or points against another rule.
 	monotone_preferences = |node_count, hard, preferred| {
 		if preferred.len() >= node_count {
 			return None
@@ -779,12 +780,12 @@ LayeredInternals :: {}.{
 			a = $at.get(rule.before) ?? 0
 			b = $at.get(rule.after) ?? 0
 			if a == 0 or b == 0 or a == b {
-				return None
+				return MixedPath
 			}
 			$forward = $forward or a < b
 			$backward = $backward or b < a
 			if $forward and $backward {
-				return None
+				return MixedPath
 			}
 		}
 		if !$backward {
@@ -823,9 +824,10 @@ LayeredInternals :: {}.{
 		if hard.is_empty() {
 			return preferred
 		}
-		match LayeredInternals.monotone_preferences(node_count, hard, preferred) {
+		path = match LayeredInternals.monotone_preferences(node_count, hard, preferred) {
 			Some(accepted) => return accepted
-			None => {}
+			MixedPath => True
+			None => False
 		}
 		# Start with a topological order of the hard rules. A path
 		# back to a candidate's start cannot run past its interval.
@@ -988,12 +990,6 @@ LayeredInternals :: {}.{
 					}
 				}
 			}
-			if !$blocked {
-				$links = $links.append({ before: target, after: source, outgoing: $outgoing_heads.get(target) ?? 0, incoming: $incoming_heads.get(source) ?? 0 })
-				$accepted = $accepted.append(rule)
-				$outgoing_heads = $outgoing_heads.set(target, $accepted.len()) ?? []
-				$incoming_heads = $incoming_heads.set(source, $accepted.len()) ?? []
-			}
 			# A meeting after a long search can certify future conflicts.
 			# At most 64 samples fit in the two masks per vertex.
 			if $meeting != node_count or (!$blocked and $sample > 0) {
@@ -1030,6 +1026,44 @@ LayeredInternals :: {}.{
 				$queue = b.queue
 				if sampling {
 					$sample = $sample + 1
+				}
+			}
+			if !$blocked {
+				$accepted = $accepted.append(rule)
+				incoming = $incoming_heads.get(source) ?? 0
+				out_head = $outgoing_heads.get(target) ?? 0
+				first = $incoming_heads.get(target) ?? 0
+				# A simple path never names this start vertex again. If it
+				# was a sink, all paths through it now continue to source.
+				# Redirect its incoming links after propagating sample bits.
+				# Cap the splice so a large fan-in cannot move at every step.
+				var $bypass = path and out_head == 0 and $index > hard.len()
+				var $cursor = first
+				if $bypass {
+					var $count = 0.U64
+					while $cursor != 0 and $count < 4.U64 {
+						$cursor = ($links.get($cursor - 1) ?? crash "missing incoming rule").incoming
+						$count = $count + 1
+					}
+					$bypass = $cursor == 0
+				}
+				if $bypass {
+					$cursor = first
+					while $cursor != 0 {
+						link = $links.get($cursor - 1) ?? crash "missing incoming rule"
+						tail = if link.incoming == 0 {
+							incoming
+						} else link.incoming
+						$links = $links.set($cursor - 1, { ..link, after: source, incoming: tail }) ?? []
+						$cursor = link.incoming
+					}
+					if first != 0 {
+						$incoming_heads = $incoming_heads.set(source, first) ?? []
+					}
+				} else {
+					$links = $links.append({ before: target, after: source, outgoing: out_head, incoming })
+					$outgoing_heads = $outgoing_heads.set(target, $links.len()) ?? []
+					$incoming_heads = $incoming_heads.set(source, $links.len()) ?? []
 				}
 			}
 		}
@@ -4647,6 +4681,14 @@ expect {
 	hard = [{ before: 0, after: 1 }, { before: 2, after: 3 }, { before: 2, after: 1 }, { before: 4, after: 5 }]
 	prefs = [{ before: 0, after: 2 }, { before: 1, after: 2 }]
 	LayeredInternals.compatible_precedences(6, hard, prefs) == hard.append({ before: 0, after: 2 })
+}
+
+## After accepting 1 → 2, the first pair reaches the second through
+## the former sink 1. Reject 2 → 0 but keep the later 0 → 3.
+expect {
+	hard = LayeredInternals.indices_up_to(65).map(|i| { before: 2 * i, after: 2 * i + 1 })
+	path = [{ before: 1, after: 2 }, { before: 2, after: 0 }, { before: 0, after: 3 }]
+	LayeredInternals.compatible_precedences(130, hard, path) == hard.concat([{ before: 1, after: 2 }, { before: 0, after: 3 }])
 }
 
 ## Interleaving two long chains raises overlapping suffixes until the
