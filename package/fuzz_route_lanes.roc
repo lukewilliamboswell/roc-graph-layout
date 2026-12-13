@@ -187,9 +187,9 @@ check_port_groups = |bytes| {
 	if byte(1) % 8 == 2 {
 		# Disjoint groups can be close enough to incur penalties.
 		# Preserve the relative positions within each pair when
-		# shuffling so both directions pay exactly the same cost.
+		# shuffling, then vary the counts at one end to break ties.
 		pairs = 2 + byte(0) % 8
-		family = byte(1) // 8 % 4
+		family = byte(1) // 16 % 4
 		shuffled = RouteSort.by(pairs, |i, j| byte(56 + i) < byte(56 + j))
 		nearby = RouteSort.by(2 * pairs, |i, j| byte(32 + i) < byte(32 + j)).map(
 			|i| {
@@ -200,13 +200,18 @@ check_port_groups = |bytes| {
 					x
 				}
 				p = 1 + byte(2 + if (family == 2) x else i) % 5
+				q = if byte(1) % 16 == 10 {
+					1 + byte(60 + i) % 5
+				} else {
+					p
+				}
 				base = 32 * x + 5 * (i % 2)
 				offset = 32 * y + 5 * (i % 2)
 				low = LayeredFlowRoute.upto(p).map(|k| (base + k).to_f64())
 				high = if family == 2 {
-					LayeredFlowRoute.upto(p).map(|k| (64 * pairs - offset - k).to_f64()).rev()
+					LayeredFlowRoute.upto(q).map(|k| (64 * pairs - offset - k).to_f64()).rev()
 				} else {
-					LayeredFlowRoute.upto(p).map(|k| (32 * pairs + offset + k).to_f64())
+					LayeredFlowRoute.upto(q).map(|k| (32 * pairs + offset + k).to_f64())
 				}
 				rising = if family == 3 {
 					byte(20 + x) % 2 == 1

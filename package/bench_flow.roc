@@ -80,7 +80,7 @@ target = Star.suite(
 	).concat(
 		["equal", "asymmetric", "many", "separate", "shuffle equal", "shuffle asymmetric", "shuffle many", "shuffle separate"].map(varied_lanes),
 	).concat(
-		["bands", "shuffle bands", "varied", "shuffle varied", "nested", "same direction", "separated"].map(close_lanes),
+		["bands", "shuffle bands", "varied", "shuffle varied", "nested", "unequal", "shuffle unequal", "nested unequal", "same direction", "separated"].map(close_lanes),
 	).concat(["ordered", "reverse", "ties", "equal", "mixed"].map(port_positions)).append(
 		Bench.workload({
 			name: "place and route independent copies",
@@ -467,7 +467,7 @@ varied_lanes = |kind| Bench.workload({
 	},
 })
 
-# Both ends of an opposing pair have the same number of conflicts.
+# Unequal port counts can give opposing lanes different penalties.
 # The separated control moves neighboring groups beyond the threshold.
 close_lanes : Str -> Target
 close_lanes = |kind| Bench.workload({
@@ -479,10 +479,15 @@ close_lanes = |kind| Bench.workload({
 			x = 157 * i % n
 			p = if kind.ends_with("bands") {
 				1 + x % 3
-			} else if kind == "nested" {
+			} else if kind.starts_with("nested") {
 				1 + (x // 2) % 5
 			} else {
 				1 + x % 5
+			}
+			q = if kind.ends_with("unequal") {
+				1 + (x // 5) % 5
+			} else {
+				p
 			}
 			stride = if kind == "separated" {
 				10.U64
@@ -497,10 +502,10 @@ close_lanes = |kind| Bench.workload({
 			a = 32 * (x // 2) + stride * (x % 2)
 			b = 32 * n + 32 * group + stride * (x % 2)
 			low = LayeredFlowRoute.upto(p).map(|k| (a + k).to_f64())
-			high = if kind == "nested" {
-				LayeredFlowRoute.upto(p).map(|k| (64 * n - b - k).to_f64()).rev()
+			high = if kind.starts_with("nested") {
+				LayeredFlowRoute.upto(q).map(|k| (64 * n - b - k).to_f64()).rev()
 			} else {
-				LayeredFlowRoute.upto(p).map(|k| (b + k).to_f64())
+				LayeredFlowRoute.upto(q).map(|k| (b + k).to_f64())
 			}
 			rising = if kind == "same direction" {
 				x % 4 < 2
@@ -518,7 +523,7 @@ close_lanes = |kind| Bench.workload({
 	),
 	run: |segs| match LayeredFlowRoute.lane_dependencies(segs, 0.2, 4, LayeredFlowRandom.from_seed(1)) {
 		Some(done) => done.gap.deps.len()
-		None => crash "balanced nearby groups fell back to pair scoring"
+		None => crash "nearby groups fell back to pair scoring"
 	},
 })
 
