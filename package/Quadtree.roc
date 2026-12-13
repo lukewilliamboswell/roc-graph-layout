@@ -121,9 +121,11 @@ Quadtree :: {}.{
 
 	## Descend to a leaf, folding the point into each ancestor on
 	## the way down. Above the depth cap, all residents of an unsplit
-	## leaf coincide exactly with its center of mass.
-	insert : List(Cell), { x : F64, y : F64, depth_limit : U64, count : U64, line : [Row, Column, Plane] } -> List(Cell)
-	insert = |store, { x, y, depth_limit, count, line }| {
+	## leaf coincide exactly with its center of mass. On an increasing
+	## line, next_x bounds the remaining coordinates from below. Negative
+	## infinity leaves every cell available for future insertions.
+	insert : List(Cell), { x : F64, y : F64, depth_limit : U64, count : U64, next_x : F64, line : [Row, Column, Plane] } -> List(Cell)
+	insert = |store, { x, y, depth_limit, count, line, next_x }| {
 		width = if (line == Plane) 4.U64 else 2
 		child_index = |c, px, py| match line {
 			Row | Column => if (px >= c.center_x) 1.U64 else 0
@@ -132,6 +134,7 @@ Quadtree :: {}.{
 		var $cells = store
 		var $idx = 0.U64
 		var $depth = 0.U64
+		var $upper = F64.infinity
 		while True {
 			cell = $cells.get($idx) ?? crash "missing quadtree cell"
 			if cell.mass == 0 {
@@ -166,6 +169,35 @@ Quadtree :: {}.{
 				}
 				resident = child_index(cell, cell.com_x, cell.com_y)
 				offset = if (line != Plane and y >= cell.center_y) 2.U64 else 0
+				# On an increasing line the first future point bounds all
+				# remaining ones. Once they lie beyond this cell, remove
+				# splits that would have just one occupied child. Those
+				# splits have identical sums, and the narrowest width
+				# decides when to use their common aggregate.
+				if line != Plane and $depth > 0 and next_x >= $upper and resident == child_index(cell, x, y) {
+					var $split = cell
+					while (cell.com_x >= $split.center_x) == (x >= $split.center_x) {
+						q = Quadtree.quadrant_of($split, { x, y })
+						$split = Quadtree.child_cell($split, q)
+						$depth = $depth + 1
+						if $depth == depth_limit {
+							return $cells.set($idx, updated) ?? []
+						}
+					}
+					$cells = $cells.set($idx, { ..updated, half: $split.half, center_x: $split.center_x, center_y: $split.center_y, first_child: index }) ?? []
+					side = if (y >= $split.center_y) 2.U64 else 0
+					for q in 0..<2 {
+						child = Quadtree.child_cell($split, side + q)
+						$cells = $cells.append(
+							if (q == 1) == (x >= $split.center_x) {
+								{ ..child, mass: 1, com_x: x, com_y: y }
+							} else {
+								{ ..child, mass: cell.mass, com_x: cell.com_x, com_y: cell.com_y }
+							},
+						)
+					}
+					return $cells
+				}
 				for q in 0..<width {
 					child = Quadtree.child_cell(cell, offset + q)
 					$cells = $cells.append(
@@ -182,6 +214,11 @@ Quadtree :: {}.{
 			}
 			# Every visited index is the root or a child already appended.
 			$cells = $cells.set($idx, { ..updated, first_child: base }) ?? []
+			# Every future point following this path must also take
+			# this left branch. The latest such bound is sufficient.
+			if x < cell.center_x {
+				$upper = cell.center_x
+			}
 			$idx = base + child_index(cell, x, y)
 			$depth = $depth + 1
 		}
@@ -290,11 +327,30 @@ Quadtree :: {}.{
 			} else if compress and extent > 0 and bounds.min_x == bounds.max_x and Quadtree.stable_mean(first.x, count) {
 				Column
 			} else Plane
-			cells = points.fold(
+			ordered = if line != Plane and count >= 64 and extent.is_finite() {
+				var $prev = -F64.infinity
+				var $ok = True
+				for p in points {
+					v = if (line == Column) p.y else p.x
+					if v < $prev {
+						$ok = False
+						break
+					}
+					$prev = v
+				}
+				$ok
+			} else False
+			cells = points.fold_with_index(
 				[if (line == Column) { ..root, center_x: root.center_y, center_y: root.center_x } else root],
-				|acc, p| {
+				|acc, p, i| {
 					point = if (line == Column) { x: p.y, y: p.x } else p
-					Quadtree.insert(acc, { x: point.x, y: point.y, depth_limit, count, line })
+					next_x = if ordered {
+						match points.get(i + 1) {
+							Ok(np) => if (line == Column) np.y else np.x
+							Err(_) => F64.infinity
+						}
+					} else -F64.infinity
+					Quadtree.insert(acc, { x: point.x, y: point.y, depth_limit, count, line, next_x })
 				},
 			)
 			{ cells, line }
@@ -645,7 +701,7 @@ expect {
 	points = List.repeat({}, 2049).map_with_index(|_, i| { x: (i // 2).to_f64(), y: 2.F64 })
 	tree = Quadtree.build(points)
 	root = tree.cells.first() ?? crash "missing root"
-	same = points.fold([Quadtree.empty_cell({ x: root.center_x, y: root.center_y }, root.half)], |acc, p| Quadtree.insert(acc, { x: p.x, y: p.y, depth_limit: Quadtree.depth_cap, count: 0, line: Row }))
+	same = points.fold([Quadtree.empty_cell({ x: root.center_x, y: root.center_y }, root.half)], |acc, p| Quadtree.insert(acc, { x: p.x, y: p.y, depth_limit: Quadtree.depth_cap, count: 0, line: Row, next_x: -F64.infinity }))
 	tree.cells == same
 }
 
@@ -719,4 +775,20 @@ expect {
 expect {
 	ps = List.repeat({ x: -0.5.F64, y: -1.F64 }, 64).concat([{ x: -0.5000000000000001, y: -1 }, { x: -1, y: 1 }, { x: 1, y: 1 }])
 	Quadtree.build(ps).cells == Quadtree.build_tree(ps, False).cells
+}
+
+## Nearby pairs on a sorted line can branch many levels below their
+## neighbors. Compress the completed paths without changing the opening
+## decision or any query, including those between the input points.
+expect {
+	row = List.repeat({}, 128).map_with_index(|_, i| { x: (i // 2).to_f64() + (i % 2).to_f64() * 1e-8, y: 8.F64 })
+	bits = |p| (p.x.to_bits(), p.y.to_bits())
+	[row, row.map(|p| { x: p.y, y: p.x })].all(
+		|points| {
+			tree = Quadtree.build(points)
+			full = Quadtree.build_tree(points, False)
+			tree.cells.len() < 3 * points.len() and [0.F64, 0.9, 1, 4].all(|theta|
+				[{ x: 0.F64, y: 8.F64 }, { x: 26.000000003, y: 8 }, { x: 8, y: 26.000000002 }, { x: 8, y: 63 }].all(|p| bits(Quadtree.repulsion_at(tree, p, theta)) == bits(Quadtree.repulsion_at(full, p, theta))))
+		},
+	)
 }
