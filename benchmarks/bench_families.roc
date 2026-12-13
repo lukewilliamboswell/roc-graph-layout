@@ -343,6 +343,14 @@ target = Star.suite([
 	crossing_case("staggered_shuffled"),
 	crossing_case("staggered_reversed"),
 	crossing_case("staggered_aligned"),
+	crossing_case("staggered_fanin"),
+	crossing_case("staggered_fanout"),
+	crossing_case("staggered_shared"),
+	crossing_case("staggered_shared_shuffled"),
+	crossing_case("staggered_shared_reversed"),
+	crossing_case("staggered_shared_aligned"),
+	crossing_case("staggered_vertical"),
+	crossing_case("staggered_vertical_aligned"),
 	crossing_case("fractional_strip"),
 	separation("spread"),
 	separation("pileup"),
@@ -647,6 +655,12 @@ expect ["diagonal_parallel", "diagonal_collinear", "diagonal_sparse"].all(|shape
 expect ["staggered_ports", "staggered_shuffled", "staggered_aligned"].all(|shape| Metrics.crossings(Generators.routes(shape, 32)) == 192)
 
 expect Metrics.crossings(Generators.routes("staggered_reversed", 32)) == 496
+
+expect ["staggered_fanin", "staggered_fanout"].all(|shape| Metrics.crossings(Generators.routes(shape, 32)) == 176)
+
+expect ["staggered_shared", "staggered_shared_shuffled", "staggered_shared_aligned", "staggered_vertical", "staggered_vertical_aligned"].all(|shape| Metrics.crossings(Generators.routes(shape, 32)) == 160)
+
+expect Metrics.crossings(Generators.routes("staggered_shared_reversed", 32)) == 448
 
 expect Metrics.crossings(Generators.routes("fractional_strip", 32)) == 496
 

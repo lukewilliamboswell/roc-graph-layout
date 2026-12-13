@@ -1042,22 +1042,47 @@ Generators := [].{
 		} else if name.starts_with("staggered_") {
 			# The two port columns move inwards by up to two units.
 			# Their vertical order stays fixed until the common strip.
-			j = if name == "staggered_shuffled" {
+			j = if name.ends_with("_shuffled") {
 				(i * 37) % n
 			} else {
 				i
 			}
-			k = if name == "staggered_reversed" {
+			k = if name.ends_with("_reversed") {
 				n - 1 - j
 			} else {
 				(j * 17) % n
 			}
-			dx = if name == "staggered_aligned" {
-				0.F64
+			if name.starts_with("staggered_shared") or name.starts_with("staggered_vertical") or name == "staggered_fanin" or name == "staggered_fanout" {
+				# Reuse a port four times on either or both sides.
+				u = if name == "staggered_fanin" {
+					j
+				} else {
+					j // 4
+				}
+				v = if name == "staggered_fanout" {
+					k
+				} else {
+					k // 4
+				}
+				offset = |port| if name.ends_with("_aligned") {
+					0.F64
+				} else {
+					(port % 3).to_f64()
+				}
+				point = |x, y| if name.starts_with("staggered_vertical") {
+					Geom.point(y, x)
+				} else {
+					Geom.point(x, y)
+				}
+				Line(point(offset(u), u.to_f64() * 4), point(6 * n.to_f64() - offset(v), v.to_f64() * 4))
 			} else {
-				(j % 3).to_f64()
+				dx = if name == "staggered_aligned" {
+					0.F64
+				} else {
+					(j % 3).to_f64()
+				}
+				Line(Geom.point(dx, j.to_f64() * 4), Geom.point(6 * n.to_f64() - dx, k.to_f64() * 4))
 			}
-			Line(Geom.point(dx, j.to_f64() * 4), Geom.point(6 * n.to_f64() - dx, k.to_f64() * 4))
 		} else if name == "diagonal_sparse" {
 			x = i.to_f64() * 4
 			Line(Geom.point(x, 0), Geom.point(x + 2, 2))
