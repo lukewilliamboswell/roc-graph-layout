@@ -2531,7 +2531,7 @@ RouteInternals :: {}.{
 
 	# A direct route can depend only on the segments inside a known
 	# rectangle. A search depends on every window it inspected.
-	Choice : { route : Geom.Route, region : [All, Local(Bounds), Search(Bounds)] }
+	Choice : { route : Geom.Route, region : [All, Local(Bounds), Search(Bounds), NoPath] }
 
 	untracked : Geom.Route -> Choice
 	untracked = |route| { route, region: All }
@@ -2744,6 +2744,7 @@ RouteInternals :: {}.{
 						_ => Widen
 					}
 					attempt = RouteInternals.search_path(ctx, body, af, bf, prior, scope)
+					blocked = attempt.points.is_empty() or (ctx.input.groups.is_empty() and !RouteInternals.view_visible(ctx, body, attempt.points))
 					route = if attempt.points.is_empty() {
 						match previous {
 							Refine(old) => old
@@ -2755,6 +2756,8 @@ RouteInternals :: {}.{
 					# A failed guide can depend on segments beyond
 					# the windows visited by the fallback search.
 					return match previous {
+						Refine(old) if blocked => RouteInternals.untracked(old)
+						Initial if blocked => { route, region: NoPath }
 						Refine(_) if use_guides => { route, region: Search(attempt.window) }
 						_ => RouteInternals.untracked(route)
 					}
@@ -3700,18 +3703,26 @@ RouteInternals :: {}.{
 	)
 
 	## Routes for every edge in edge order, each avoiding those before it.
-	initial_routes : Context, List({ rank : U64, count : U64 }), List({ from : { rank : U64, count : U64 }, to : { rank : U64, count : U64 } }) -> { routes : List(Geom.Route), segments : RouteIndex.Segments }
+	initial_routes : Context, List({ rank : U64, count : U64 }), List({ from : { rank : U64, count : U64 }, to : { rank : U64, count : U64 } }) -> { blocked : Bool, routes : List(Geom.Route), segments : RouteIndex.Segments }
 	initial_routes = |ctx, ranks, fan_table| {
 		edge_count = ctx.input.graph.edges.len()
 		var $routes = List.with_capacity(edge_count)
 		var $segments = RouteIndex.empty(ctx.mode, edge_count)
+		var $blocked = False
 		for edge_index in 0..<edge_count {
-			edge = ctx.input.graph.edges.get(edge_index) ?? { from: 0, to: 0 }
-			route = RouteInternals.route_one(ctx, edge_index, edge, ranks.get(edge_index) ?? { rank: 0, count: 1 }, fan_table.get(edge_index) ?? { from: { rank: 0.U64, count: 1.U64 }, to: { rank: 0.U64, count: 1.U64 } }, { segments: $segments, excluded: RouteInternals.no_edge }, True, Initial).route
+			edge = ctx.input.graph.edges.get(edge_index) ?? crash "missing edge"
+			rank = ranks.get(edge_index) ?? { rank: 0, count: 1 }
+			fan = fan_table.get(edge_index) ?? { from: { rank: 0.U64, count: 1.U64 }, to: { rank: 0.U64, count: 1.U64 } }
+			prior = { segments: $segments, excluded: RouteInternals.no_edge }
+			choice = RouteInternals.route_one(ctx, edge_index, edge, rank, fan, prior, True, Initial)
+			route = choice.route
+			if choice.region == NoPath {
+				$blocked = True
+			}
 			$routes = $routes.append(route)
 			$segments = RouteIndex.set_route($segments, edge_index, RouteInternals.route_points(route))
 		}
-		{ routes: $routes, segments: $segments }
+		{ blocked: $blocked, routes: $routes, segments: $segments }
 	}
 
 	## Fix flexible attachments, then build the routing context.
@@ -3782,11 +3793,19 @@ RouteInternals :: {}.{
 
 	compute : Route.Input, Route.Settings -> Route.Result
 	compute = |original, settings| {
-		ctx = RouteInternals.prepare(original, settings)
-		input = ctx.input
-		ranks = RouteInternals.track_ranks(ctx, original.attachments)
-		fan_table = RouteInternals.endpoint_fan_table(input, { from: ctx.from_terminals, to: ctx.to_terminals })
-		initial = RouteInternals.initial_routes(ctx, ranks, fan_table)
+		primary = RouteInternals.prepare(original, settings)
+		input = primary.input
+		ranks = RouteInternals.track_ranks(primary, original.attachments)
+		fan_table = RouteInternals.endpoint_fan_table(input, { from: primary.from_terminals, to: primary.to_terminals })
+		first = RouteInternals.initial_routes(primary, ranks, fan_table)
+		# Overlapping clearance boxes can leave an escape inside a
+		# neighbor. Retry the drawing once so parallel edges still
+		# agree on the usable channel and the lane order.
+		(ctx, initial) = if first.blocked and settings.obstacle_gap > 0 and input.groups.is_empty() and input.shared_ends.is_empty() and input.waypoints.is_empty() {
+			options = { ..settings, obstacle_gap: settings.obstacle_gap / 2 }
+			retry = RouteInternals.context_with_guides(input, options, primary.ancestry, primary.guides)
+			(retry, RouteInternals.initial_routes(retry, ranks, fan_table))
+		} else (primary, first)
 		refined = RouteInternals.refine_routes(ctx, ranks, fan_table, initial.routes, initial.segments)
 		independent_routes = refined.routes
 		shared = input.shared_ends.map(|rule| RouteInternals.shared_geometry(ctx, rule, { segments: refined.segments, excluded: RouteInternals.no_edge }))
@@ -3977,7 +3996,9 @@ Route :: {}.{
 	## `obstacle_gap` sets the desired clearance around every node and group
 	## box. Between facing sides the router tries a turn halfway across
 	## the gap so both ends have room. Obstacles and shared lanes can
-	## move that turn closer to one end.
+	## move that turn closer to one end. If a search cannot clear the
+	## boxes, drawings without groups, shared ends or waypoints get
+	## one more routing attempt at half the requested clearance.
 	##
 	## `edge_gap` sets the spacing for parallel lanes, flexible group ports
 	## and bundles leaving one fixed point. Increase `bend_penalty` to favor
@@ -5227,4 +5248,23 @@ expect {
 		}
 	}
 	[False, True].all(|reversed| check(80, reversed) and check(-80, reversed))
+}
+
+## A 14-unit passage cannot accommodate two 8-unit margins. The
+## incoming edge must turn between the boxes instead of inside its
+## neighbor, even with no improvement sweeps.
+expect {
+	input = {
+		..Route.default_input,
+		graph: { nodes: [{ width: 80, height: 40 }, { width: 80, height: 28 }, { width: 54, height: 34 }], edges: [{ from: 0, to: 1 }] },
+		positions: [{ x: 155, y: 17 }, { x: 40, y: 89 }, { x: 121, y: 89 }],
+		attachments: [{ edge: 0, endpoint: From, attachment: On(Left) }, { edge: 0, endpoint: To, attachment: On(Right) }],
+	}
+	match Route.layout(input, { ..Route.default_settings, max_sweeps: 0 }) {
+		Ok(value) => match value.layout.routes {
+			[Polyline([start, a, b, end])] => start.x == 115 and end.x == 80 and a.x == b.x and b.x > 80 and b.x < 94
+			_ => False
+		}
+		Err(_) => False
+	}
 }

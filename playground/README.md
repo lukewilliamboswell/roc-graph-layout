@@ -8,9 +8,9 @@ starting graphs.
 ## Review routing by seed
 
 Choose **Routing stress test**. Each batch shows 256 graphs. Use **Larger
-graphs** to compare two at a time, or filter for crossings, shared tracks
-or final approaches of 12 units or less. These are prompts for inspection.
-Some graphs need crossings.
+graphs** to compare two at a time, or choose **Through nodes** to find edges that enter
+another node's interior. The other filters highlight crossings, shared
+tracks and final approaches of 12 units or less. Some graphs need crossings.
 
 Open a card to inspect paths and zoom in. Select **Flag** on any card
 and **Copy flags** to collect its replay code with the others. Flags stay
@@ -50,11 +50,12 @@ different window sizes, and all 16 examples. It prints the crossing,
 shared track and bend totals for seeds 1–512 and fails if any total
 increases beyond its limit. It also checks how many drawings each filter
 flags, including approaches of 12 units or less after the last bend.
-The same totals can hide a worse drawing.
-For seeds 3, 7, 9, 20, 22, 23, 144, 163, 185, 206 and 223 it also checks segments
-for crossings, touches and overlaps, and checks arrowhead clearance.
-Seeds 39, 51, 146, 203 and 402 check routes between groups and the
-approaches to the last node in a stage.
+
+Every route in the batch must clear the interior of unrelated nodes.
+Individual cases also check for arrowhead clearance, shared segments,
+ambiguous junctions and nearly coincident turns. Seeds 83 and 107 allow
+crossings inside both segments. A route that ends or turns on another
+line still fails.
 
 ## Legacy app
 

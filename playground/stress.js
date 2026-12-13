@@ -245,6 +245,31 @@ function pump() {
   lab.active = card;
   emit({ id: ++id, mode: mode + 'Mode', doc, config: c });
 }
+// V1 generates small orthogonal drawings. Test open interiors so a
+// segment that only touches a boundary does not count as a collision.
+function throughNode({ nodes, edges }, { positions, routes }) {
+  return routes.some((route, edge) => {
+    const { from, to } = edges[edge];
+    const points = route.Polyline || route.Line;
+    for (let i = 1; i < points.length; i++) {
+      const a = points[i - 1],
+        b = points[i];
+      for (let j = 0; j < nodes.length; j++) {
+        if (j === from || j === to) continue;
+        const { x, y } = positions[j];
+        const { width, height } = nodes[j];
+        if (
+          Math.max(a.x, b.x) > x - width / 2 &&
+          Math.min(a.x, b.x) < x + width / 2 &&
+          Math.max(a.y, b.y) > y - height / 2 &&
+          Math.min(a.y, b.y) < y + height / 2
+        )
+          return true;
+      }
+    }
+    return false;
+  });
+}
 function receiveTile(reply, result) {
   const card = lab.active;
   if (!card || reply !== id) return;
@@ -269,8 +294,10 @@ function receiveTile(reply, result) {
         (b.x - a.x) * (c.y - b.y) !== (b.y - a.y) * (c.x - b.x) && Math.hypot(c.x - b.x, c.y - b.y) <= 12
       );
     });
-    card.risk = card.cross || card.shared || card.tight;
+    card.blocked = throughNode(entry.doc.graph, d);
+    card.risk = card.blocked || card.cross || card.shared || card.tight;
     metric.title = [
+      card.blocked ? 'Route through another node' : null,
       card.shared ? 'Shared tracks' : null,
       card.tight ? '12 units or less after the last bend' : null,
       card.cross ? crossings + ' crossings' : null,
@@ -288,6 +315,7 @@ function receiveTile(reply, result) {
             : entry.c.middle
               ? 'Centered'
               : 'Orthogonal';
+    if (card.blocked) metric.textContent = 'Through node';
   }
   card.tile.classList.toggle('risk', card.risk);
   card.tile.dataset.ready = 'true';

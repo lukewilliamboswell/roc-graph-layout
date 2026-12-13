@@ -69,14 +69,14 @@ try {
     );
     for (const [i, card] of batch.entries()) assert.equal(card.seed, '#case/v1/' + (i + 1));
     // Allow improvements without updating a screenshot or blessing new totals.
-    for (const [key, limit] of Object.entries({ crossings: 50, shared: 3, bends: 6845 })) {
+    for (const [key, limit] of Object.entries({ crossings: 48, shared: 1, bends: 6723 })) {
       const total = batch.reduce((sum, card) => sum + card[key], 0);
       console.log('Routing v1 seeds 1–512', key, total);
       assert.ok(total <= limit, key + ' exceeded ' + limit + ' across seeds 1–512');
     }
     // The same totals can spread across more drawings. Check what a reviewer sees.
     const matches = {};
-    const limits = { cross: 26, shared: 3, tight: 222, risk: 229 };
+    const limits = { blocked: 0, cross: 25, shared: 1, tight: 217, risk: 227 };
     for (const [filter, limit] of Object.entries(limits)) {
       await page.selectOption('#filter', filter);
       matches[filter] = await page
@@ -105,13 +105,21 @@ try {
     }
     // Crossing counts alone miss T-junctions and collinear overlaps.
     // Check every pair of segments in the reported graphs, fans and a feedback loop.
-    for (const [seed, budget] of [
+    for (const [seed, budget, maxCrossings = 0, minGap = 0] of [
       [3, 20],
       [7, 19],
       [9, 20],
       [20, 12],
       [22, 12],
       [23, 12],
+      [29, 21, 0, 5],
+      [53, 17, 0, 6],
+      [61, 8, 0, 5],
+      [65, 16, 0, 3],
+      [75, 2],
+      [79, 18, 0, 5],
+      [83, 36, 4, 3],
+      [107, 24, 1, 6],
       [39, 20],
       [51, 18],
       [144, 12],
@@ -132,7 +140,7 @@ try {
       );
       const { routes } = JSON.parse(await drawing());
       const stats = await page.locator('#stats b').allTextContents();
-      assert.equal(stats[0], '0');
+      assert.ok(+stats[0] <= maxCrossings, 'unexpected crossings on seed ' + seed);
       assert.ok(+stats[1] <= budget);
       assert.equal(stats[2], '0');
       const markers = await page.locator('#graph path[marker-end]').evaluateAll((paths) =>
@@ -144,6 +152,7 @@ try {
       assert.equal(markers.length, routes.length);
       const segments = [];
       const tips = [];
+      let crossings = 0;
       for (const [edge, route] of routes.entries()) {
         const points = route.Polyline || route.Line;
         const tip = points.at(-1),
@@ -165,13 +174,39 @@ try {
             y1: Math.min(a.y, b.y),
             y2: Math.max(a.y, b.y),
           };
-          for (const s of segments)
-            if (s.edge !== edge)
-              assert.ok(
-                s.x2 < box.x1 || s.x1 > box.x2 || s.y2 < box.y1 || s.y1 > box.y2,
-                'seed ' + seed + ' routes ' + s.edge + ' and ' + edge + ' touch',
-              );
+          for (const s of segments) {
+            if (s.edge === edge) continue;
+            const dx = Math.min(s.x2, box.x2) - Math.max(s.x1, box.x1);
+            const dy = Math.min(s.y2, box.y2) - Math.max(s.y1, box.y1);
+            const message = 'seed ' + seed + ' routes ' + s.edge + ' and ' + edge;
+            if (dx < 0 || dy < 0) {
+              // Parallel legs need a visible gap along their common span.
+              if (dx > 0 || dy > 0)
+                assert.ok(-Math.min(dx, dy) >= minGap - 1e-6, message + ' too close');
+              continue;
+            }
+            // Allow a crossing strictly inside both segments. A contact
+            // at either end could look like a junction or a shared track.
+            const [h, v] = s.y1 === s.y2 ? [s, box] : [box, s];
+            assert.ok(
+              h.y1 === h.y2 &&
+                v.x1 === v.x2 &&
+                h.x1 < v.x1 &&
+                v.x1 < h.x2 &&
+                v.y1 < h.y1 &&
+                h.y1 < v.y2,
+              message + ' touch',
+            );
+            crossings++;
+          }
           segments.push(box);
+        }
+      }
+      assert.ok(crossings <= maxCrossings, 'too many intersections on seed ' + seed);
+      if (seed === 83) {
+        for (const { Polyline: points } of routes) {
+          const [a, b] = points.slice(-2);
+          assert.ok(Math.hypot(b.x - a.x, b.y - a.y) > 12, 'seed 83 has a short approach');
         }
       }
     }

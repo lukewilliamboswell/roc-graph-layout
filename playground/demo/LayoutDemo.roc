@@ -4,6 +4,7 @@ import layout.Constrained
 import layout.Compound
 import layout.Graph
 import layout.Layered
+import layout.Metrics
 import layout.Route
 import layout.Tree
 
@@ -133,6 +134,22 @@ LayoutDemo := [].{
 					match routed {
 						Err(errors) => layout_error(errors)
 						Ok(value) => Ok(make_drawing(doc, value.layout, []))
+					}
+				}
+				Orthogonal(options) if !config.middle and config.node_gap.min(config.layer_gap) >= 2 * (options.obstacle_gap + 2 * options.edge_gap) => {
+					# Leave another lane of space beside boxes when crossing
+					# routes have room for a longer approach.
+					current = result.layout
+					crossings = Metrics.crossings(current.routes)
+					if crossings == 0 {
+						return Ok(make_drawing(doc, current, []))
+					}
+					guides = result.layer_points.map_with_index(|points, edge| { edge, points })
+					base = { ..Route.default_input, graph: doc.graph, positions: current.positions, guides }
+					wider = { ..options, obstacle_gap: options.obstacle_gap + options.edge_gap }
+					match Route.layout(base, wider) {
+						Ok(value) if Metrics.bends(value.layout.routes) <= Metrics.bends(current.routes) and Metrics.crossings(value.layout.routes) <= crossings => Ok(make_drawing(doc, value.layout, []))
+						_ => Ok(make_drawing(doc, current, []))
 					}
 				}
 				_ => Ok(make_drawing(doc, result.layout, []))
