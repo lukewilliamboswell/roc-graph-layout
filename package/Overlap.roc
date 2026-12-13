@@ -689,10 +689,10 @@ Pileup :: {}.{
 	# At a common center, equal boxes have the same rule and gap
 	# to any given box. Keep a queue in source order for each size.
 	# After x moves we also group by x for the vertical rules.
-	# Limit the number of kinds so that processing each kind for
-	# every box still takes linear time. Each queue ends at n,
+	# Charge actual queue probes, row scans and matrix entries
+	# to a linear work budget. Each queue ends at n,
 	# which also marks boxes with no possible vertical rule.
-	Queues : { ids : List(U64), heads : List(U64), next : List(U64), matrix : List(F64), exact : Bool }
+	Queues : { ids : List(U64), heads : List(U64), next : List(U64), matrix : List(F64), exact : Bool, probes : U64 }
 	build_queues : Point, List(Point), List(Size), F64, F64, Bool -> [Ready(Queues), General]
 	build_queues = |center, points, sizes, gap, tolerance, horizontal| {
 		n = points.len()
@@ -711,6 +711,9 @@ Pileup :: {}.{
 			}
 		}
 		var $kinds = []
+		# A full row may scan the queues several times. Charge
+		# actual probes so a rare size need not rule out the pile.
+		var $probes = 128 * n
 		var $heads = []
 		var $next = List.repeat(n, n)
 		var $ids = List.repeat(n, n)
@@ -731,8 +734,13 @@ Pileup :: {}.{
 				while $kind < $kinds.len() and $kinds.get($kind) != Ok(key) {
 					$kind = $kind + 1
 				}
+				if $kind >= $probes {
+					return General
+				}
+				$probes = $probes - ($kind + 1)
 				if $kind == $kinds.len() {
-					if $kind == 8 {
+					# The square table may use at most 32 bytes per box.
+					if ($kind + 1) * ($kind + 1) > 4 * n {
 						return General
 					}
 					$kinds = $kinds.append(key)
@@ -745,6 +753,10 @@ Pileup :: {}.{
 			}
 		}
 		count = $kinds.len()
+		if count * count > $probes {
+			return General
+		}
+		$probes = $probes - count * count
 		kinds = $kinds
 		none = 0 - F64.infinity
 		# Every pair in a mixed pile needs more than the tolerance
@@ -776,7 +788,7 @@ Pileup :: {}.{
 				$matrix = $matrix.append(step)
 			}
 		}
-		Ready({ ids: $ids, heads: $heads, next: $next, matrix: $matrix, exact: $exact })
+		Ready({ ids: $ids, heads: $heads, next: $next, matrix: $matrix, exact: $exact, probes: $probes })
 	}
 
 	# The block can absorb a singleton on its left. Check the
@@ -838,11 +850,18 @@ Pileup :: {}.{
 		var $bias = 0.F64
 		var $stop = 0.U64
 		var $budget = 16 * n
+		var $probes = queues.probes
 		for i in 0..<n {
 			a = kind(i)
 			if a != n {
 				$heads = $heads.set(a, next.get(i) ?? n) ?? []
 				if $offsets.get(i) == Ok(none) {
+					# One scan finds the first neighbor. The next checks
+					# isolation or updates the newly merged member.
+					if 2 * count > $probes {
+						return General
+					}
+					$probes = $probes - 2 * count
 					# A new row may start at an isolated box. Otherwise
 					# it must join the current block before growing it.
 					var $first = n
@@ -877,11 +896,10 @@ Pileup :: {}.{
 								# With rounded gaps, reproduce every addition in
 								# solver order. Clear the cached maxima and
 								# charge for recomputing them on the next merge.
-								work = $stop * (count + 1)
-								if work > $budget {
+								if $stop > $budget // (count + 1) {
 									return General
 								}
-								$budget = $budget - work
+								$budget = $budget - $stop * (count + 1)
 								for j in 0..<$stop {
 									$offsets = $offsets.set(j, ($offsets.get(j) ?? none) + shift) ?? []
 								}
@@ -906,9 +924,19 @@ Pileup :: {}.{
 					# A failed comparison rules out the whole kind
 					# until the next merge. If a skipped target would
 					# now win, defer to the full solver.
+					# Reserve one row per merged member for the final
+					# corrections if this is the vertical pass.
+					if count > $probes {
+						return General
+					}
+					$probes = $probes - count
 					var $cursor = i
 					# Each merge advances the cursor to a later target.
 					for _ in i..<n {
+						if count > $probes {
+							return General
+						}
+						$probes = $probes - count
 						position = $sum / $weight + ($bias + ($offsets.get(i) ?? none))
 						var $target = n
 						for b in 0..<count {
@@ -930,6 +958,13 @@ Pileup :: {}.{
 						# merged offsets preceding its target. A box can
 						# join behind another kind's scan, so also update
 						# any maxima already past this index.
+						# The target's queue only advances. Charge the
+						# newly covered prefix and the row update.
+						work = (j - row.scanned) + count
+						if work > $probes {
+							return General
+						}
+						$probes = $probes - work
 						var $widest = row.widest
 						for k in row.scanned..<j {
 							if kind(k) != n and step(kind(k), b) != none {
@@ -2630,15 +2665,16 @@ expect {
 	ids = List.repeat(0, n).map_with_index(|_, i| i)
 	points = List.repeat({ x: -3.73.F64, y: 1.6.F64 }, n)
 	bits = |ps| ps.map(|p| { x: p.x.to_bits(), y: p.y.to_bits() })
-	[True, False].all(
-		|dense| {
+	[Alternating, Repeated(7.U64), Repeated(9)].all(
+		|shape| {
 			sizes = ids.map(
-				|i| if dense {
-					{ width: 12.F64 + (i % 7).to_f64(), height: 18.F64 - (i % 7).to_f64() }
-				} else if i % 2 == 0 {
-					{ width: 12, height: 18 }
-				} else {
-					{ width: 24, height: 12 }
+				|i| match shape {
+					Repeated(count) => { width: 12.F64 + (i % count).to_f64(), height: 12.F64 + (count - 1 - i % count).to_f64() }
+					Alternating => if i % 2 == 0 {
+						{ width: 12, height: 18 }
+					} else {
+						{ width: 24, height: 12 }
+					}
 				},
 			)
 			[1.F64, 0.1].all(
@@ -2666,7 +2702,7 @@ expect {
 					}
 					expected = Nearby.vertical(with_x, $ys, ids)
 					fast = match Pileup.project(points, sizes, gap, 1e-9) {
-						Horizontal(partial) => dense and bits(partial) == bits(with_x)
+						Horizontal(partial) => shape != Alternating and bits(partial) == bits(with_x)
 						Projected(result) => bits(result) == bits(expected)
 						General => False
 					}
@@ -2675,6 +2711,24 @@ expect {
 			)
 		},
 	)
+}
+
+## The same sizes can justify the pair table for a long pile
+## while exceeding its storage budget for a short one.
+expect {
+	center = { x: 0.F64, y: 0.F64 }
+	points = List.repeat(center, 128)
+	sizes = points.map_with_index(|_, i| { width: 12 + (i % 17).to_f64(), height: 28 - (i % 17).to_f64() })
+	match Pileup.build_queues(center, points, sizes, 1, 1e-9, True) {
+		Ready(q) => {
+			short = Pileup.build_queues(center, points.take_first(64), sizes.take_first(64), 1, 1e-9, True)
+			q.heads.len() == 17
+				and Pileup.merge(q, 0) != General
+				and Pileup.merge({ ..q, probes: 1 }, 0) == General
+				and short == General
+		}
+		General => False
+	}
 }
 
 ## The first pair to merge can leave an independent pair that
