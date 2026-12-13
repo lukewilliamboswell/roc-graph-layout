@@ -1906,19 +1906,25 @@ Sparse :: {}.{
 
 	Size : { width : F64, height : F64 }
 
-	# Every pair of boxes in one column has a vertical rule. For
-	# equal heights, the solver's next target is the first remaining
-	# input whose y is less than one step above the current left box.
-	# Track the minimum available y by input index, and the largest
-	# merged offset by y rank. A single growing block needs at most
-	# n-1 successful searches and one failed search per left box.
+	# Every pair of boxes in one column has a vertical rule.
+	# Track the minimum unmerged y by source index and the largest
+	# merged offset by y rank. The tallest box bounds both searches.
+	# Evaluate each surviving rule with the original pair's heights
+	# so the comparison and offset round exactly as in the solver.
 	shuffled : List(Point), List(Size), F64, F64 -> [Projected(List(Point)), General]
 	shuffled = |points, sizes, gap, tolerance| {
-		h = (sizes.first() ?? crash "column height").height
-		if h <= 0 or !sizes.all(|s| s.height == h) {
-			return General
+		var $tallest = 0.F64
+		for s in sizes {
+			if s.height <= 0 {
+				return General
+			}
+			$tallest = $tallest.max(s.height)
 		}
-		step = (h + h) / 2 + gap
+		height = |i| (sizes.get(i) ?? crash "column height").height
+		step = |i, j| (height(i) + height(j)) / 2 + gap
+		tallest = $tallest
+		equal = sizes.all(|s| s.height == tallest)
+		bound = (tallest + tallest) / 2 + gap
 		n = points.len()
 		if n < 2 {
 			return General
@@ -1926,7 +1932,8 @@ Sparse :: {}.{
 		order = RouteSort.by_value(points.map(|p| p.y))
 		first = order.get(0) ?? crash "first column point"
 		y = |i| (points.get(i) ?? crash "column point").y
-		if y(order.get(1) ?? crash "second point") - y(first) >= step - tolerance {
+		second = order.get(1) ?? crash "second point"
+		if y(second) - y(first) >= step(first, second) - tolerance {
 			return General
 		}
 		var $width = 1.U64
@@ -1937,6 +1944,11 @@ Sparse :: {}.{
 		var $rank = List.repeat(0.U64, n)
 		var $low = List.repeat(F64.infinity, 2 * base)
 		var $high = List.repeat(0 - F64.infinity, 2 * base).set(base, 0) ?? []
+		var $ancestor = base // 2
+		while $ancestor > 0 {
+			$high = $high.set($ancestor, 0) ?? []
+			$ancestor = $ancestor // 2
+		}
 		for k in 0..<n {
 			i = order.get(k) ?? crash "column order"
 			$rank = $rank.set(i, k) ?? []
@@ -1948,6 +1960,9 @@ Sparse :: {}.{
 			j = base - k
 			$low = $low.set(j, ($low.get(2 * j) ?? F64.infinity).min($low.get(2 * j + 1) ?? F64.infinity)) ?? []
 		}
+		# There are fewer than n merges. Charge extra candidates to
+		# a shared budget, since a tall outlier can defeat pruning.
+		var $budget = 32 * n
 		var $sum = y(first)
 		var $count = 1.U64
 		for k in 0..<n {
@@ -1961,10 +1976,23 @@ Sparse :: {}.{
 			if offset < 0 {
 				return General
 			}
+			left = order.get(k) ?? crash "column left"
+			reach = if equal {
+				bound
+			} else {
+				(height(left) + tallest) / 2 + gap
+			}
 			var $at = 1.U64
 			while $at > 0 {
 				pos = $sum / $count.to_f64() + offset
-				if ($low.get($at) ?? F64.infinity) - pos >= step {
+				distance = ($low.get($at) ?? F64.infinity) - pos
+				if distance >= reach or (!equal and $at >= base and distance >= step(left, $at - base)) {
+					if distance < reach {
+						if $budget == 0 {
+							return General
+						}
+						$budget = $budget - 1
+					}
 					while $at % 2 == 1 {
 						$at = $at // 2
 					}
@@ -1976,18 +2004,42 @@ Sparse :: {}.{
 				} else {
 					i = $at - base
 					j = $rank.get(i) ?? crash "column rank"
-					# Only earlier positions can constrain this member.
-					# All vertical steps are equal, so their largest
-					# offset also gives the largest required shift.
+					# Left siblings partition the prefix before j. Equal
+					# heights make each subtree maximum exact. Otherwise
+					# descend only where the bound could improve delta.
 					var $before = base + j
-					var $max = 0.F64
-					while $before > 1 {
-						if $before % 2 == 1 {
-							$max = $max.max($high.get($before - 1) ?? 0)
+					delta = if equal {
+						var $max = 0.F64
+						while $before > 1 {
+							if $before % 2 == 1 {
+								$max = $max.max($high.get($before - 1) ?? 0)
+							}
+							$before = $before // 2
 						}
-						$before = $before // 2
+						$max + bound
+					} else {
+						limit = (height(i) + tallest) / 2 + gap
+						var $best = offset + step(left, i)
+						while $before > 1 {
+							if $before % 2 == 0 {
+								$before = $before // 2
+							} else {
+								$before = $before - 1
+								while $before < base and ($high.get($before) ?? 0) + limit > $best {
+									if $budget == 0 {
+										return General
+									}
+									$budget = $budget - 1
+									$before = 2 * $before + 1
+								}
+								if $before >= base {
+									member = order.get($before - base) ?? crash "earlier column member"
+									$best = $best.max(($high.get($before) ?? 0) + step(member, i))
+								}
+							}
+						}
+						$best
 					}
-					delta = $max + step
 					$sum = $sum + y(i) - delta
 					$count = $count + 1
 					var $insert = base + j
@@ -2011,11 +2063,27 @@ Sparse :: {}.{
 		}
 		origin = $sum / n.to_f64()
 		var $last = 0 - F64.infinity
+		var $older = $last
+		var $prior = first
 		var $result = points
 		for k in 0..<n {
 			i = order.get(k) ?? crash "column result"
 			p = $result.get(i) ?? crash "column member"
-			$last = (origin + ($high.get(base + k) ?? 0)).max($last + step)
+			# Each swept center is at least as high as its predecessor.
+			# Verify that the adjacent rule dominates every older one.
+			required = $last + (
+				if equal {
+					bound
+				} else {
+					step($prior, i)
+				}
+			)
+			if !equal and $older + ((tallest + height(i)) / 2 + gap) > required {
+				return General
+			}
+			$prior = i
+			$older = $last
+			$last = (origin + ($high.get(base + k) ?? 0)).max(required)
 			$result = $result.set(i, { ..p, y: $last }) ?? []
 		}
 		Projected($result)
@@ -3345,6 +3413,36 @@ expect {
 			expected = Nearby.vertical(with_x, $rules, order)
 			Sparse.columns(with_x, sizes, 1, 1e-9) == Projected(expected)
 				and bits(Overlap.remove(points, sizes, 1)) == bits(expected)
+		},
+	)
+}
+
+## In source order the next singleton can lie above a nearer one.
+## Check both the triggering pair and the strongest offset against
+## a full projection when steps vary and the origin can round.
+expect {
+	n = 32.U64
+	ids = List.repeat(0, n).map_with_index(|_, i| i)
+	bits = |ps| ps.map(|p| p.y.to_bits())
+	[11.U64, 19, 31].all(
+		|stride| {
+			rows = ids.map(|i| i * stride % n)
+			sizes = rows.map(|r| { width: 24.F64, height: 14.1.F64 + (r % 3).to_f64() * 2 })
+			height = |i| (sizes.get(i) ?? crash "column height").height
+			points = rows.map(|r| { x: 0.F64, y: r.to_f64() * 12.1 - 92.8 })
+			order = RouteSort.by_value(points.map(|p| p.y))
+			var $rules = []
+			for k in ids {
+				i = order.get(k) ?? crash "earlier row"
+				for j in order.drop_first(k + 1) {
+					$rules = $rules.append({ left: i, right: j, gap: (height(i) + height(j)) / 2 + 1 })
+				}
+			}
+			expected = Nearby.vertical(points, $rules, order)
+			match Sparse.shuffled(points, sizes, 1, 1e-9) {
+				Projected(result) => bits(result) == bits(expected)
+				General => False
+			}
 		},
 	)
 }
