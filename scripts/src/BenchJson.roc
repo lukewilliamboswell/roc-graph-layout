@@ -90,8 +90,8 @@ BenchJson := [].{
 					Err(_) => U64.from_str(raw).map_ok(|s| s * 1000).map_err(|_| NotSeconds(key))
 					Ok({ before, after }) => {
 						whole = U64.from_str(before).map_err(|_| NotSeconds(key))?
-						digits = Str.to_utf8(after).take_first(3)
-						fraction = U64.from_str(Str.concat(Str.from_utf8_lossy(digits), Str.repeat("0", 3 - digits.len()))).map_err(|_| NotSeconds(key))?
+						fraction_digits = Str.to_utf8(after).take_first(3)
+						fraction = U64.from_str(Str.concat(Str.from_utf8_lossy(fraction_digits), Str.repeat("0", 3 - fraction_digits.len()))).map_err(|_| NotSeconds(key))?
 						Ok(whole * 1000 + fraction)
 					}
 				}

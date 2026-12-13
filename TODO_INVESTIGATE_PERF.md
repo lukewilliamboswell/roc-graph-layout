@@ -44,6 +44,29 @@ long edges into unit edges. Compare the corresponding
 costs per reachable pair and per expanded edge. Both are linear in
 the amount of work produced.
 
+## Reading benchmark cases
+
+Scanning all previous IDs for each row made duplicate detection quadratic.
+The [case reader](scripts/src/BenchCases.roc) now indexes decoded bytes in a
+prefix tree. Each byte visits at most 256 siblings. The number of entries
+is bounded by the total byte count plus the root. A terminal flag lets a
+shorter ID end at a prefix of another ID.
+
+On Apple Silicon with Roc 0.1.0 and `--opt=speed`, the [shared-prefix
+workload](benchmarks/bench_cases.roc) measured the following medians.
+
+| Rows | Scan | Prefix tree | Scan instructions | Prefix tree instructions |
+| ---: | ---: | ---: | ---: | ---: |
+| 2,048 | 19.24 ms | 12.91 ms | 280.01 M | 158.07 M |
+| 4,096 | 60.26 ms | 25.82 ms | 928.04 M | 316.02 M |
+| 8,192 | 214.38 ms | 51.88 ms | 3.57 G | 631.90 M |
+
+At 8,192 rows both versions used about 434,200 allocations, requested
+115.1 MiB and peaked at 6.4 MiB. The short-ID control fell from 112.72 ms
+to 51.08 ms. Both workloads passed the linear limit over five sizes on
+0.1.0 and nightly. The stable runner read identical records for all 17
+smoke cases and 2,547 scale cases before and after the change.
+
 ## Repeated layers and partial stress scores
 
 These medians use five optimized runs on Apple Silicon with
