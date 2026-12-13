@@ -7,11 +7,9 @@
 #     blueprint shell        # the environment, to run scripts/*.roc directly
 #     blueprint update       # refresh Blueprint.lock
 #
-# Two compilers are in play and are not interchangeable. `roc-stable` is the
-# release named below; it runs the scripts under scripts/. The package, its
-# examples, the site and the benchmarks are built with whatever `roc` is on
-# PATH, which is meant to be the latest nightly, so nothing here provides a
-# bare `roc`.
+# The release named below provides `roc-stable` for the build scripts
+# and Mermaid corpus inspector. The packages, examples, site and
+# benchmarks use the latest nightly supplied as `roc` on PATH.
 app [config] { pf: platform "https://github.com/lukewilliamboswell/roc-blueprint/releases/download/0.15.0/5giAmGTfXJEHeG1gewGLv1fCGsF8cWowLJLkk7qij9di.tar.zst" }
 
 import pf.Config
