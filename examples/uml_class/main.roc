@@ -51,10 +51,13 @@ route_svg = |route, marker| {
 	}
 }
 
-main! = |args| match Layered.layout(input, { ..Layered.default_settings, direction: Up, node_gap: 97 + args.len().to_f64() * 0, layer_gap: 90 }, Layered.default_run) {
+main! = |args| match Layered.layout(input, { ..Layered.default_settings, direction: Up, node_gap: 176 + args.len().to_f64() * 0, layer_gap: 90 }, Layered.default_run) {
 	Err(problems) => Err(LayoutProblems(problems))
 	Ok(placed) => {
-		route_input = { ..Route.default_input, graph: { nodes, edges }, positions: placed.layout.positions, boundaries: [{ node: 4, outline: Ellipse }], edge_labels: label_specs, shared_ends: [{ edges: [0, 1, 2], endpoint: To, attachment: On(Bottom) }] }
+		# The inheritance branches leave the tops of the subclasses. Leave
+		# the side of CardPayment free for the association and its arrow.
+		attachments = [0.U64, 1, 2].map(|edge| { edge, endpoint: From, attachment: On(Top) })
+		route_input = { ..Route.default_input, attachments, graph: { nodes, edges }, positions: placed.layout.positions, boundaries: [{ node: 4, outline: Ellipse }], edge_labels: label_specs, shared_ends: [{ edges: [0, 1, 2], endpoint: To, attachment: On(Bottom) }] }
 		match Route.layout(route_input, Route.default_settings) {
 			Err(problems) => Err(RouteProblems(problems))
 			Ok(result) => {
@@ -98,7 +101,7 @@ main! = |args| match Layered.layout(input, { ..Layered.default_settings, directi
 					),
 					"\n",
 				)
-				doc = Svg.square_document(result.layout.bounds.width + padding * 2, result.layout.bounds.height + padding * 2, Svg.arrow_marker_defs("arrow", "#64748b"), Str.join_with([routes, trunks, shapes, labels], "\n"))
+				doc = Svg.document(result.layout.bounds.width + padding * 2, result.layout.bounds.height + padding * 2, Svg.arrow_marker_defs("arrow", "#64748b"), Str.join_with([routes, trunks, shapes, labels], "\n"))
 				output = Path.utf8("examples/uml_class/output.svg")
 				match output.write_utf8!(doc) {
 					Err(problem) => Err(WriteFailed(problem))
