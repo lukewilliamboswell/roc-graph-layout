@@ -254,16 +254,17 @@ Pileup :: {}.{
 	# existing members the widest box and lowest center give
 	# a conservative comparison until we reach a single box.
 	# Keep the original operation order for rounding at ties.
-	next_target : List(Interval), U64, U64, { width : F64, left : F64, desired : F64, gap : F64, fresh : Bool, base : F64, bias : F64 }, U64 -> { leaf : U64, budget : U64 }
+	next_target : List(Interval), U64, U64, { width : F64, left : F64, desired : F64, gap : F64, fresh : Bool, base : F64, bias : F64 }, U64 -> { leaf : U64, budget : U64, skipped : F64 }
 	next_target = |nodes, start, base, row, budget| {
 		var $at = start
+		var $skipped = 0 - F64.infinity
 		var $budget = budget
 		while $at > 0 {
 			r = nodes.get($at) ?? crash "missing search range"
 			if (r.available >= 0 and row.desired - row.left < (row.width + r.available) / 2 + row.gap)
 				or (row.fresh and row.base + (row.bias + r.origin) - row.left < (row.width + r.width) / 2 + row.gap) {
 				if $at >= base {
-					return { leaf: $at, budget: $budget }
+					return { leaf: $at, budget: $budget, skipped: $skipped }
 				}
 				if $budget == 0 {
 					break
@@ -271,6 +272,7 @@ Pileup :: {}.{
 				$budget = $budget - 1
 				$at = 2 * $at
 			} else {
+				$skipped = $skipped.max(r.high)
 				while $at % 2 == 1 {
 					$at = $at // 2
 				}
@@ -279,7 +281,7 @@ Pileup :: {}.{
 				}
 			}
 		}
-		{ leaf: 0, budget: $budget }
+		{ leaf: 0, budget: $budget, skipped: $skipped }
 	}
 
 	# Reassociating a rounded sum can change the winning rule.
@@ -394,12 +396,18 @@ Pileup :: {}.{
 				$group = $group.append({ index: i, offset: 0.F64 })
 			}
 			var $cursor = $first.max(i + 1)
+			var $previous_end = 0 - F64.infinity
 			while $cursor < base + n {
 				fresh = !$group.is_empty()
 				left = if fresh {
 					$local / $group.len().to_f64()
 				} else {
 					$sum / $weight + ($bias + ($tree.get(i) ?? crash "row source").origin)
+				}
+				# No occupied target can join this block. Stop once
+				# even the largest singleton gap would be satisfied.
+				if !fresh and desired - left >= bound {
+					break
 				}
 				row = { width: entry.width, left, desired, gap, fresh, base: $sum / $weight, bias: $bias }
 				found = Pileup.next_target($tree, $cursor, base, row, $budget)
@@ -472,7 +480,17 @@ Pileup :: {}.{
 					$high = delta + target.width / 2
 				} else {
 					delta = if $exact_steps {
-						Pileup.edge($tree, j, True) + target.width / 2 + gap
+						# After the first merge in this row, the target
+						# search already visits every range between the
+						# previous singleton and this one.
+						end = if F64.is_finite($previous_end) {
+							$previous_end.max(found.skipped)
+						} else {
+							Pileup.edge($tree, j, True)
+						}
+						next = end + target.width / 2 + gap
+						$previous_end = next + target.width / 2
+						next
 					} else {
 						comparison = Pileup.rounded_delta($tree, base, j, target.width, gap, $budget)
 						$budget = comparison.budget
@@ -3166,7 +3184,7 @@ expect {
 	center = { x: -3.73.F64, y: -3.73.F64 }
 	points = List.repeat(center, n)
 	bits = |ps| ps.map(|p| (p.x.to_bits(), p.y.to_bits()))
-	[First, Last, Repeated, Shuffled, Decimal, DecimalGap].all(
+	[First, Last, Repeated, Saw, Shuffled, Decimal, DecimalGap].all(
 		|order| {
 			size = |i| match order {
 				First => if i == 0 {
@@ -3180,6 +3198,7 @@ expect {
 					12
 				}
 				Repeated => 1 + (i % 19).to_f64()
+				Saw => 1 + (i % 31).to_f64()
 				Shuffled => 1 + ((37 * i) % 137).to_f64()
 				Decimal => 1 + (i % 137).to_f64() / 10
 				DecimalGap => 1 + (i % 137).to_f64()
