@@ -283,7 +283,9 @@ Quadtree :: {}.{
 		minor = ax.min(ay)
 		ratio = minor / major
 		value = major * (1 + ratio * ratio).sqrt()
-		if (value.is_finite()) value else F64.highest
+		# A length cannot be negative. This ordered comparison also
+		# saturates infinity and NaN when coordinate differences overflow.
+		if (value < F64.highest) value else F64.highest
 	}
 
 	# The opening test is side / distance < theta. A coincident
@@ -320,6 +322,33 @@ Quadtree :: {}.{
 					sub = Quadtree.children_force(ctx, cell.first_child)
 					$x = $x + sub.x
 					$y = $y + sub.y
+				}
+			}
+		}
+		{ x: $x, y: $y }
+	}
+
+	# At an opening angle of zero, internal cells never contribute
+	# directly. Descend before computing any distances. Keep a fresh
+	# sum at every split so leaves still add in the same groups.
+	exact_children : { cells : List(Cell), query : { x : F64, y : F64 } }, U64 -> { x : F64, y : F64 }
+	exact_children = |ctx, start| {
+		var $x = 0.F64
+		var $y = 0.F64
+		for i in 0..<4 {
+			cell = ctx.cells.get(start + i) ?? crash "missing quadtree cell"
+			if cell.first_child != Quadtree.no_index {
+				sub = Quadtree.exact_children(ctx, cell.first_child)
+				$x = $x + sub.x
+				$y = $y + sub.y
+			} else if cell.mass > 0 {
+				dx = ctx.query.x - cell.com_x
+				dy = ctx.query.y - cell.com_y
+				dist = Quadtree.distance(dx, dy)
+				if dist > 0 {
+					scale = cell.mass / (dist * dist)
+					$x = $x + dx * scale
+					$y = $y + dy * scale
 				}
 			}
 		}
@@ -377,7 +406,9 @@ Quadtree :: {}.{
 		dy = query.y - root.com_y
 		dist = Quadtree.distance(dx, dy)
 		if !Quadtree.use_mass(root, dist, theta) {
-			if tree.line != Plane and root.com_y == query.y {
+			if theta == 0 and tree.line == Plane {
+				Quadtree.exact_children({ cells: tree.cells, query }, root.first_child)
+			} else if tree.line != Plane and root.com_y == query.y {
 				Quadtree.line_force(tree.cells, query.x, theta, root.first_child)
 			} else {
 				width = if (tree.line == Plane) 4.U64 else 2
@@ -433,6 +464,21 @@ expect {
 			approx = Quadtree.repulsion_at(tree, q, 0)
 			exact = brute_repulsion(six_irregular_points, q)
 			ok and (approx.x - exact.x).abs() < 1e-9 and (approx.y - exact.y).abs() < 1e-9
+		},
+	)
+}
+
+## The exact walk must keep the grouping of additions, including
+## repeated points, deep splits and queries outside the root.
+expect {
+	points = six_irregular_points.concat(six_irregular_points).append({ x: 1e-12, y: 1e-12 })
+	tree = Quadtree.build(points)
+	root = tree.cells.first() ?? crash "missing root"
+	bits = |p| (p.x.to_bits(), p.y.to_bits())
+	tree.line == Plane and points.append({ x: 22, y: -11 }).all(
+		|query| {
+			full = Quadtree.children_force({ cells: tree.cells, query, theta: 0, width: 4 }, root.first_child)
+			bits(Quadtree.repulsion_at(tree, query, 0)) == bits(full)
 		},
 	)
 }
@@ -604,7 +650,7 @@ expect {
 
 ## Compare both axes at ordinary, tiny and overflowing distances.
 expect {
-	values = [0.F64, -0, 1e-200, 3, -4, 1e200, F64.highest]
+	values = [0.F64, -0, 1e-200, 3, -4, 1e200, F64.highest, F64.infinity]
 	values.all(|x| values.all(|y| Quadtree.distance(x, y).to_bits() == Geom.hypot(x, y).to_bits()))
 }
 
