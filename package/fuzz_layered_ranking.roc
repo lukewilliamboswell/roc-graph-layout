@@ -47,12 +47,62 @@ check_branches = |bytes| {
 	{}
 }
 
+# Rectangular meshes have long cuts. Vary the embedding and edge
+# order. Compare ranks before removing the offset of each component.
+check_mesh : List(U8) -> {}
+check_mesh = |bytes| {
+	byte = |i| (bytes.get(i) ?? 0).to_u64()
+	width = 8 + byte(1) % 3
+	n = width * (8 + byte(2) % 3)
+	ids = List.repeat({}, n).map_with_index(|_, i| i)
+	right = ids.keep_if(|i| i % width + 1 < width).map(|i| { from: i, to: i + 1 })
+	down = ids.drop_last(width).map(|i| { from: i, to: i + width })
+	all = right.concat(down)
+	ordered = if byte(3) % 2 == 0 {
+		all
+	} else {
+		all.rev()
+	}
+	edges = if byte(4) % 2 == 0 {
+		ordered
+	} else {
+		ordered.keep_if(|e| byte(7 + e.from) % 7 != 1)
+	}
+	spans = edges.map_with_index(
+		|_, i| if byte(5) % 2 == 0 {
+			if i % 7 == 0 {
+				2.U64
+			} else {
+				1
+			}
+		} else {
+			1 + byte(7 + i) % 3
+		},
+	)
+	weights = if byte(6) % 2 == 0 {
+		[]
+	} else {
+		edges.map_with_index(|_, i| (1 + byte(7 + i) % 10).to_f64() / 10)
+	}
+	init = LayeredRank.initial_ranks(n, edges, spans)
+	forest = LayeredRank.tight_forest(n, edges, spans, init.map(|r| r.to_i64_wrap()))
+	cap = 8 + 4 * (n + edges.len())
+	expected = NetworkSimplex.refine(n, edges, weights, spans, forest.ranks, forest.tree, { effort_cap: cap, cut_tolerance: 0, order: ByIndex })
+	if LayeredRank.improve(n, edges, weights, spans, forest.ranks, forest.tree) != expected {
+		crash "mesh rank refinement disagrees with full cut recomputation"
+	}
+	{}
+}
+
 ## Exercise tied cuts, parallel edges, isolated nodes and both vertex
 ## orders. Compare the unnormalized ranks too, so a wrong side shift
 ## cannot disappear when a component is moved back to zero.
 test : List(U8) -> Fuzz.Outcome
 test = |bytes| {
 	check_branches(bytes)
+	if (bytes.first() ?? 0) % 16 == 0 {
+		check_mesh(bytes)
+	}
 	n = ((bytes.get(0) ?? 0) % 24).to_u64()
 	mode = bytes.get(1) ?? 0
 	var $edges = []
@@ -114,6 +164,8 @@ test = |bytes| {
 
 target = Fuzz.target_with({
 	examples: [
+		Fuzz.example({ name: "every seventh grid edge spans two layers", revision: "1", make: || [16, 2, 2] }),
+		Fuzz.example({ name: "reversed mesh with missing edges", revision: "1", make: || [32, 1, 2, 1, 1, 1, 1, 1, 5, 3, 2, 8, 4, 3, 5, 1] }),
 		Fuzz.example({ name: "branch weights one bit apart", revision: "1", make: || [7, 3, 1, 1, 3, 2, 5, 4, 6, 7] }),
 		Fuzz.example({ name: "fractional weights on parallel edges", revision: "1", make: || [6, 8, 0, 5, 0, 10, 1, 2, 2, 1, 4, 3] }),
 		Fuzz.example({ name: "reverse edges with no cut index budget", revision: "1", make: || [5, 7, 0, 1, 1, 3, 2, 4, 0, 3, 2, 2] }),

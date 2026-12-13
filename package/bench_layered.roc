@@ -70,23 +70,10 @@ target = Star.suite([
 	rank("grid", large),
 	rank("grid corner", large),
 	rank("grid diagonals", large),
-	Bench.workload({
-		name: "rank grid tail span",
-		max_growth: Linear,
-		cases: large,
-		setup: |n| {
-			g = graph("grid", n)
-			spans = g.edges.map_with_index(
-				|_, i| if i + 1 == g.edges.len() {
-					2.U64
-				} else {
-					1
-				},
-			)
-			{ g, spans }
-		},
-		run: |s| LayeredRank.rank(s.g.count, s.g.edges, [], s.spans).last() ?? 0,
-	}),
+	span_grid("tail", large),
+	span_grid("first", [256, 512, 1024, 2048, 4096]),
+	span_grid("row", [256, 512, 1024, 2048, 4096]),
+	span_grid("mixed", [256, 512, 1024, 2048, 4096]),
 	weighted_rank("grid corner", "tenths"),
 	rank("dag", large),
 	weighted_rank("dag", "tenths"),
@@ -343,6 +330,38 @@ rank = |shape, cases| Bench.workload({
 		{ count: g.count, oriented: LayeredRank.orient(g.count, g.edges).edges }
 	},
 	run: |s| LayeredRank.rank(s.count, s.oriented, [], []).len(),
+})
+
+## Right edges precede down edges. The first row contains width - 1
+## edges. The scale suite also fixes the alignment of every seventh
+## edge by choosing widths with the same remainder modulo seven.
+span_grid : Str, List(U64) -> Target
+span_grid = |kind, cases| Bench.workload({
+	name: "rank grid ${kind} span",
+	max_growth: Linear,
+	cases,
+	setup: |n| {
+		g = graph("grid", n)
+		width = g.count.to_f64().sqrt().to_u64_wrap()
+		spans = g.edges.map_with_index(
+			|_, i| {
+				long = match kind {
+					"tail" => i + 1 == g.edges.len()
+					"first" => i == 0
+					"row" => i + 1 < width
+					"mixed" => i % 7 == 0
+					_ => crash "unknown grid span pattern"
+				}
+				if long {
+					2.U64
+				} else {
+					1
+				}
+			},
+		)
+		{ g, spans }
+	},
+	run: |s| LayeredRank.rank(s.g.count, s.g.edges, [], s.spans).last() ?? 0,
 })
 
 ## A tenth cannot be represented exactly in binary. Hold the DAG

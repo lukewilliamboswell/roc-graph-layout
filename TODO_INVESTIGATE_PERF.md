@@ -349,9 +349,22 @@ a span of two on the last grid edge fell from 460 million instructions
 to 1.19 million and 26.22 ms to 74 µs. Calls fell from 76 to seven,
 requests from 1.74 MB to 145 kB and peak memory from 1.14 MB to 97 kB.
 
-A grid requiring a span of two on every seventh edge still needed
-277 million instructions. The solver can still make many exchanges when
-the path check cannot establish optimality.
+For meshes with varying minimum spans, index the cuts using the faces
+between edges. If the embedding passes the cycle checks, a dynamic tree
+finds the next entering edge without scanning the entire cut. At 4,096
+nodes with every seventh span doubled, this cut 1.46 billion instructions
+to 37.83 million and 79.40 ms to 2.80 ms against `d5d7d42`. Calls fell
+from 87 to 55, requests from 3.63 to 2.93 MB and peak memory from 2.31
+to 1.65 MB. At 45 × 45 the cost fell from 277 to 23 million instructions.
+
+Grid width changes which edges need two layers. The doubling series
+through 4,096 nodes passes the linear instruction limit. The
+`prepare-grid-mixed` series keeps the pattern aligned at widths 17,
+24, 31, 45, 59, 87 and 129. Measuring ranking alone on these grids gave
+an exponent of 1.35, rising from 2.30 to 534 million instructions.
+Compare `prepare-grid-first`, which changes only the first edge.
+Long tree paths and increasing numbers of exchanges can still make
+the mixed case superlinear.
 
 The grid ranking control isolates a graph whose edges already meet their
 minimum spans. Returning those ranks avoids unnecessary exchanges. For

@@ -322,6 +322,15 @@ Generators := [].{
 				{ input: { ..base, layer_constraints }, settings: straight }
 			}
 			"prepare_plain" => { input: base, settings: straight }
+			"prepare_grid_first" | "prepare_grid_mixed" => {
+				selected = if operation == "prepare_grid_first" {
+					ids.take_first(1)
+				} else {
+					ids.keep_if(|i| i % 7 == 0)
+				}
+				min_spans = selected.map(|edge| { edge, span: 2 })
+				{ input: { ..base, min_spans }, settings: straight }
+			}
 			"prepare_tenths" | "prepare_mixed_tenths" => {
 				edge_weights = ids.map(
 					|edge| {
