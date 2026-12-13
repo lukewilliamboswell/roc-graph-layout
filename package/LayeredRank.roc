@@ -364,11 +364,16 @@ LayeredRank :: {}.{
 	## endpoints inside `0 ..< node_count`.
 	tight_forest : U64, List({ from : U64, to : U64 }), List(U64), List(I64) -> { ranks : List(I64), tree : List(Bool) }
 	tight_forest = |node_count, edges, spans, init| {
+		outgoing = LayeredRank.adjacency(node_count, edges, True)
+		LayeredRank.grow_forest(node_count, edges, spans, init, outgoing)
+	}
+
+	grow_forest : U64, List({ from : U64, to : U64 }), List(U64), List(I64), Adjacency -> { ranks : List(I64), tree : List(Bool) }
+	grow_forest = |node_count, edges, spans, init, outgoing| {
 		match LayeredRank.tight_tree(node_count, edges, spans, init) {
 			Some(tree) => return { tree, ranks: init }
 			None => {}
 		}
-		outgoing = LayeredRank.adjacency(node_count, edges, True)
 		incoming = LayeredRank.adjacency(node_count, edges, False)
 		span_of = |i| (spans.get(i) ?? 1).to_i64_wrap()
 		var $ranks = init
@@ -1414,17 +1419,24 @@ LayeredRank :: {}.{
 	## discard stale entries when they reach the top.
 	incremental : U64, List({ from : U64, to : U64 }), List(F64), List(U64), List(I64), List(Bool), U64, U64 -> List(I64)
 	incremental = |count, edges, weights, spans, init_ranks, init_tree, cap, budget| {
+		outgoing = LayeredRank.adjacency(count, edges, True)
+		LayeredRank.refine_forest(count, edges, weights, spans, init_ranks, init_tree, cap, budget, outgoing).ranks
+	}
+
+	# A pivot replaces one tree edge with another inside the same
+	# component. Retain the initial labels for the final shift.
+	refine_forest : U64, List({ from : U64, to : U64 }), List(F64), List(U64), List(I64), List(Bool), U64, U64, Adjacency -> { ranks : List(I64), component : List(U64) }
+	refine_forest = |count, edges, weights, spans, init_ranks, init_tree, cap, budget, outgoing| {
 		m = edges.len()
 		scale = match LayeredRank.cut_scale(count, m, weights) {
 			Some(value) => value
-			None => return NetworkSimplex.refine(count, edges, weights, spans, init_ranks, init_tree, { effort_cap: cap, cut_tolerance: 0, order: ByIndex })
+			None => return { component: [], ranks: NetworkSimplex.refine(count, edges, weights, spans, init_ranks, init_tree, { effort_cap: cap, cut_tolerance: 0, order: ByIndex }) }
 		}
-		outgoing = LayeredRank.adjacency(count, edges, True)
 		incoming = LayeredRank.adjacency(count, edges, False)
 		margin = scale.margin
 		{ parent, component, pending, first } = LayeredRank.initial_cuts(count, edges, init_tree, outgoing, incoming, weights, scale)
 		if (pending.get(0) ?? 0) == 0 {
-			return init_ranks
+			return { ranks: init_ranks, component }
 		}
 		var $parent = parent
 		var $pending = pending
@@ -1801,7 +1813,7 @@ LayeredRank :: {}.{
 				}
 			}
 		}
-		if $indexed or mesh {
+		result = if $indexed or mesh {
 			LayeredRank.tree_ranks(count, spans, $parent, $ranks)
 		} else {
 			for v in 0..<count {
@@ -1809,6 +1821,7 @@ LayeredRank :: {}.{
 			}
 			$ranks
 		}
+		{ ranks: result, component }
 	}
 
 	## Network-simplex refinement with weighted cut values: while some tree
@@ -1818,9 +1831,12 @@ LayeredRank :: {}.{
 	## `8 + 4 * (node_count + edge_count)` exchanges.
 	improve : U64, List({ from : U64, to : U64 }), List(F64), List(U64), List(I64), List(Bool) -> List(I64)
 	improve = |node_count, edges, weights, spans, init_ranks, init_tree| {
-		cap = 8 + 4 * (node_count + edges.len())
+		cap = LayeredRank.exchange_limit(node_count, edges.len())
 		LayeredRank.incremental(node_count, edges, weights, spans, init_ranks, init_tree, cap, 4 * edges.len())
 	}
+
+	exchange_limit : U64, U64 -> U64
+	exchange_limit = |node_count, edge_count| 8 + 4 * (node_count + edge_count)
 
 	## Shift every weakly connected component so its lowest rank is 0.
 	normalize : U64, List({ from : U64, to : U64 }), List(I64) -> List(U64)
@@ -1828,17 +1844,14 @@ LayeredRank :: {}.{
 		outgoing = LayeredRank.adjacency(node_count, edges, True)
 		incoming = LayeredRank.adjacency(node_count, edges, False)
 		var $label = List.repeat(node_count, node_count)
-		var $lowest = List.repeat(0, node_count)
 		for start in 0..<node_count {
 			if ($label.get(start) ?? 0) == node_count {
 				$label = $label.set(start, start) ?? []
 				var $queue = [start]
 				var $head = 0
-				var $low = ranks.get(start) ?? 0
 				while $head < $queue.len() {
 					v = $queue.get($head) ?? 0
 					$head = $head + 1
-					$low = $low.min(ranks.get(v) ?? 0)
 					for dir in 0..<2 {
 						adj = if dir == 0 {
 							outgoing
@@ -1859,14 +1872,27 @@ LayeredRank :: {}.{
 						}
 					}
 				}
-				$lowest = $lowest.set(start, $low) ?? []
 			}
 		}
-		label = $label
+		LayeredRank.shift_ranks(ranks, $label)
+	}
+
+	shift_ranks : List(I64), List(U64) -> List(U64)
+	shift_ranks = |ranks, component| {
+		# Roots are the least index of their component. On the
+		# first visit, initialize its minimum with its own rank.
+		var $lowest = List.repeat(0.I64, ranks.len())
+		for v in 0..<ranks.len() {
+			root = component.get(v) ?? crash "component root"
+			r = ranks.get(v) ?? crash "component rank"
+			if root == v or r < ($lowest.get(root) ?? 0) {
+				$lowest = $lowest.set(root, r) ?? []
+			}
+		}
 		lowest = $lowest
 		ranks.map_with_index(
 			|rank_value, v| {
-				shifted = rank_value - (lowest.get(label.get(v) ?? 0) ?? 0)
+				shifted = rank_value - (lowest.get(component.get(v) ?? 0) ?? 0)
 				if shifted < 0 {
 					0
 				} else {
@@ -2173,9 +2199,20 @@ LayeredRank :: {}.{
 						None => {}
 					}
 				}
-				forest = LayeredRank.tight_forest(node_count, active.edges, active.spans, init.map(|r| r.to_i64_wrap()))
-				refined = LayeredRank.improve(node_count, active.edges, active.weights, active.spans, forest.ranks, forest.tree)
-				LayeredRank.normalize(node_count, edges, refined)
+				# Removing loops changes the edge indices. Otherwise the
+				# original outgoing table still names the same edges.
+				rows = if $loops == 0 {
+					outgoing
+				} else {
+					LayeredRank.adjacency(node_count, active.edges, True)
+				}
+				forest = LayeredRank.grow_forest(node_count, active.edges, active.spans, init.map(|r| r.to_i64_wrap()), rows)
+				cap = LayeredRank.exchange_limit(node_count, active.edges.len())
+				{ ranks, component } = LayeredRank.refine_forest(node_count, active.edges, active.weights, active.spans, forest.ranks, forest.tree, cap, 4 * active.edges.len(), rows)
+				if component.is_empty() {
+					return LayeredRank.normalize(node_count, edges, ranks)
+				}
+				LayeredRank.shift_ranks(ranks, component)
 			}
 		}
 	}
@@ -2296,6 +2333,21 @@ expect {
 	spans = [4, 1, 2]
 	LayeredRank.rank(6, edges, [0, 1, 2], spans) == [0, 4, 3, 0, 2, 0]
 		and LayeredRank.tight_components(6, edges.append({ from: 0, to: 2 }), spans.append(1)) == None
+}
+
+## Removing the loop renumbers both components' edges. Neither
+## component's first vertex has its minimum rank. The isolated
+## vertex between them still has its own zero.
+expect {
+	a = { from: 0, to: 1 }
+	b = { from: 5, to: 4 }
+	edges = [{ from: 3, to: 3 }, a, { from: 2, to: 1 }, b, { from: 6, to: 4 }, a, b, b]
+	spans = [9, 1, 4, 6, 2, 1, 6, 6]
+	expected = [3, 4, 0, 0, 6, 0, 4]
+	LayeredRank.rank(7, edges, [], spans) == expected
+		and LayeredRank.rank(7, edges.drop_first(1), [], spans.drop_first(1)) == expected
+		# Tiny weights use the shared solver, which returns no labels.
+		and LayeredRank.rank(7, edges, List.repeat(1.0e-300, 8), spans) == expected
 }
 
 ## The same edges in two orders produce different rounded cut signs.
