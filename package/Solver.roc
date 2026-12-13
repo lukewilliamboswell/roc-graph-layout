@@ -1,6 +1,7 @@
 import EdgeIndex
 import SlotSet
 import RouteSort
+import RoundedShifts
 
 ## Project ordered separation constraints by merging rigid blocks. A block
 ## links its members starting at its representative. The logical offset
@@ -350,7 +351,10 @@ Solver :: {}.{
 		} else {
 			match Solver.repeated_sums(tail) {
 				Some(totals) => totals
-				None => return General
+				None => match RoundedShifts.sums(tail, $largest) {
+					Some(values) => values
+					None => return General
+				}
 			}
 		}
 		base = $weighted / $weight
@@ -1117,4 +1121,16 @@ expect {
 			}
 		},
 	)
+}
+
+## Every leaf joins. Force the general solver with a self-pair
+## and compare the position of every member, including the center.
+expect {
+	vars = List.repeat({}, 259).map_with_index(|_, i| { position: 6 * i.to_f64(), weight: 1.F64 })
+	rules = vars.map_with_index(|_, i| { left: i, right: 0.U64, gap: (i.times_wrap(11400714819323198485) % 523 + 1).to_f64() / 100 }).drop_first(1)
+	ref = Solver.project(vars, rules.append({ left: 0, right: 0, gap: 0.1 }))
+	match Solver.inward(vars, rules, vars.map(|v| v.position)) {
+		Merged(actual) => actual.map(|x| x.to_bits()) == ref.map(|x| x.to_bits())
+		General => False
+	}
 }

@@ -71,6 +71,12 @@ test = |bytes| {
 	ordered = vars.map_with_index(|v, i| { ..v, position: node(i).to_f64() / 100 })
 	check(ordered, indices.map(|i| { left: node(i), right: node(i - 1), gap: amount(i) }))
 	check(ordered, indices.map(|i| { left: node(i), right: node(0), gap: amount(i) }))
+	# Increasing desired positions force even the smallest gap to
+	# join. Longer mixed sequences exhaust the direct replay budget.
+	if bytes.len() >= 4 {
+		moving = List.repeat({}, 38 + n).map_with_index(|_, i| { position: 6 * i.to_f64(), weight: 1 + amount(i) })
+		check(moving, moving.map_with_index(|_, i| { left: i, right: 0.U64, gap: amount(i % bytes.len()) }).drop_first(1))
+	}
 	Fuzz.keep
 }
 
@@ -80,6 +86,7 @@ target = Fuzz.target_with({
 	test,
 	show: Str.inspect,
 	examples: [
+		Fuzz.example({ name: "mixed shifts at every leaf", revision: "1", make: || [6, 8, 99, 17, 219, 11, 12, 58, 249, 101, 5] }),
 		Fuzz.example({ name: "reordered leaves", revision: "1", make: || [14, 40, 25, 90, 15, 35, 24, 42] }),
 		Fuzz.example({ name: "varying gaps at a hub", revision: "1", make: || [12, 121, 130, 119, 154, 139, 220, 185, 211, 199, 251, 250] }),
 		Fuzz.example({ name: "fractional chain", revision: "1", make: || [15, 0, 8, 2, 5, 0, 3] }),

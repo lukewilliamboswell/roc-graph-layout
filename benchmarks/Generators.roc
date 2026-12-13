@@ -724,7 +724,11 @@ Generators := [].{
 					j.to_f64() / 10
 				} else if shape == "inward_falling" {
 					(n - j).to_f64() / 10
-				} else if shape == "backward_irregular" or shape == "inward_irregular" {
+				} else if shape == "inward_binary" {
+					(j.times_wrap(11400714819323198485) % 523 + 1).to_f64() / 8192
+				} else if shape == "inward_fine" {
+					(j.times_wrap(11400714819323198485) % 91243 + 1).to_f64() / 17852
+				} else if shape == "backward_irregular" or shape == "inward_irregular" or shape == "inward_decimals" {
 					(j.times_wrap(11400714819323198485) % 523 + 1).to_f64() / 100
 				} else if shape.ends_with("fractional") {
 					0.1.F64
@@ -748,9 +752,16 @@ Generators := [].{
 		} else {
 			chain
 		}
+		# Separate the starting positions so even small gaps move
+		# the center. Tied positions can leave most leaves untouched.
+		move_all = match shape {
+			"inward_aligned" | "inward_reverse" | "inward_zigzag" | "inward_turns" => True
+			"inward_decimals" | "inward_binary" | "inward_fine" => True
+			_ => False
+		}
 		hints = ids.map(
 			|i| Geom.point(
-				if shape == "inward_aligned" or shape == "inward_reverse" or shape == "inward_zigzag" or shape == "inward_turns" {
+				if move_all {
 					node(i).to_f64() * 6
 				} else if shape == "backward_aligned" or shape == "backward_zigzag" {
 					node(i).to_f64() / 100
