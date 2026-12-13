@@ -184,6 +184,46 @@ check_port_groups = |bytes| {
 		)
 		check_dependencies(varied, 4, seed, True)
 	}
+	if byte(1) % 8 == 2 {
+		# Disjoint groups can be close enough to incur penalties.
+		# Preserve the relative positions within each pair when
+		# shuffling so both directions pay exactly the same cost.
+		pairs = 2 + byte(0) % 8
+		family = byte(1) // 8 % 4
+		shuffled = RouteSort.by(pairs, |i, j| byte(56 + i) < byte(56 + j))
+		nearby = RouteSort.by(2 * pairs, |i, j| byte(32 + i) < byte(32 + j)).map(
+			|i| {
+				x = i // 2
+				y = if family == 1 {
+					shuffled.get(x) ?? crash "missing group"
+				} else {
+					x
+				}
+				p = 1 + byte(2 + if (family == 2) x else i) % 5
+				base = 32 * x + 5 * (i % 2)
+				offset = 32 * y + 5 * (i % 2)
+				low = LayeredFlowRoute.upto(p).map(|k| (base + k).to_f64())
+				high = if family == 2 {
+					LayeredFlowRoute.upto(p).map(|k| (64 * pairs - offset - k).to_f64()).rev()
+				} else {
+					LayeredFlowRoute.upto(p).map(|k| (32 * pairs + offset + k).to_f64())
+				}
+				rising = if family == 3 {
+					byte(20 + x) % 2 == 1
+				} else {
+					i % 2 == 1
+				}
+				LayeredFlowRoute.with_extent(
+					if rising {
+						{ ..LayeredFlowRoute.no_segment, incoming: high, outgoing: low }
+					} else {
+						{ ..LayeredFlowRoute.no_segment, incoming: low, outgoing: high }
+					},
+				)
+			},
+		)
+		check_dependencies(nearby, 4, seed, True)
+	}
 	if byte(1) % 8 == 0 {
 		# Three runs form a weighted cycle. Within each run all
 		# active members tie, including after a random removal.
@@ -210,7 +250,7 @@ check_port_groups = |bytes| {
 check_dependencies : List(LayeredFlowRoute.Segment), F64, LayeredFlowRandom.Random, Bool -> {}
 check_dependencies = |segs, threshold, seed, require_order| {
 	match LayeredFlowRoute.lane_dependencies(segs, 0.2, threshold, seed) {
-		None if require_order => crash "separated port groups fell back to pair scoring"
+		None if require_order => crash "eligible port groups fell back to pair scoring"
 		None => {}
 		Some(done) => {
 			full = LayeredFlowRoute.dependencies(segs, 0.2, threshold).gap

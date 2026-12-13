@@ -79,6 +79,8 @@ target = Star.suite(
 		["cycle", "interleaved", "acyclic"].map(tied_lanes),
 	).concat(
 		["equal", "asymmetric", "many", "separate", "shuffle equal", "shuffle asymmetric", "shuffle many", "shuffle separate"].map(varied_lanes),
+	).concat(
+		["bands", "shuffle bands", "varied", "shuffle varied", "nested", "same direction", "separated"].map(close_lanes),
 	).concat(["ordered", "reverse", "ties", "equal", "mixed"].map(port_positions)).append(
 		Bench.workload({
 			name: "place and route independent copies",
@@ -462,6 +464,61 @@ varied_lanes = |kind| Bench.workload({
 	run: |segs| match LayeredFlowRoute.lane_dependencies(segs, 0.2, 4, LayeredFlowRandom.from_seed(1)) {
 		Some(done) => done.gap.deps.len()
 		None => crash "varied port benchmark fell back to pair scoring"
+	},
+})
+
+# Both ends of an opposing pair have the same number of conflicts.
+# The separated control moves neighboring groups beyond the threshold.
+close_lanes : Str -> Target
+close_lanes = |kind| Bench.workload({
+	name: "lane dependencies close ${kind}",
+	max_growth: Linear,
+	cases: [512.U64, 1024, 2048, 4096, 8192, 16384],
+	setup: |n| LayeredFlowRoute.upto(n).map(
+		|i| {
+			x = 157 * i % n
+			p = if kind.ends_with("bands") {
+				1 + x % 3
+			} else if kind == "nested" {
+				1 + (x // 2) % 5
+			} else {
+				1 + x % 5
+			}
+			stride = if kind == "separated" {
+				10.U64
+			} else {
+				5
+			}
+			group = if kind.starts_with("shuffle ") {
+				53 * (x // 2) % (n // 2)
+			} else {
+				x // 2
+			}
+			a = 32 * (x // 2) + stride * (x % 2)
+			b = 32 * n + 32 * group + stride * (x % 2)
+			low = LayeredFlowRoute.upto(p).map(|k| (a + k).to_f64())
+			high = if kind == "nested" {
+				LayeredFlowRoute.upto(p).map(|k| (64 * n - b - k).to_f64()).rev()
+			} else {
+				LayeredFlowRoute.upto(p).map(|k| (b + k).to_f64())
+			}
+			rising = if kind == "same direction" {
+				x % 4 < 2
+			} else {
+				x % 2 == 1
+			}
+			LayeredFlowRoute.with_extent(
+				if rising {
+					{ ..LayeredFlowRoute.no_segment, incoming: high, outgoing: low }
+				} else {
+					{ ..LayeredFlowRoute.no_segment, incoming: low, outgoing: high }
+				},
+			)
+		},
+	),
+	run: |segs| match LayeredFlowRoute.lane_dependencies(segs, 0.2, 4, LayeredFlowRandom.from_seed(1)) {
+		Some(done) => done.gap.deps.len()
+		None => crash "balanced nearby groups fell back to pair scoring"
 	},
 })
 

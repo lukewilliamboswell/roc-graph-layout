@@ -217,6 +217,13 @@ independent counts and `varied many` for up to eleven ports at the far
 end. The `varied separate` case groups lanes by direction. Add `shuffle`
 after `varied` in each name to permute the far ends by a stride of 53.
 
+Compare `lane dependencies close varied` with `close separated` to
+bring neighboring ports within the conflict distance. Each pair pays
+the same penalty in both directions. Use `close shuffle varied` to
+reorder the pairs at one end. The two `bands` cases use up to three
+ports per end. The `nested` case reverses the far end and `same
+direction` makes both neighbors travel together.
+
 In `lane dependencies tied cycle`, each third of the lanes ends in
 reverse order. The middle third has two ports at each end. Compare
 `tied interleaved` to change the input order and `tied acyclic` to
