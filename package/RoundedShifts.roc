@@ -356,7 +356,7 @@ RoundedShifts :: {}.{
 					if $budget == 0 {
 						# The steps that forced a coarse grid may all
 						# precede this suffix. Retry once on its own scale.
-						match RoundedShifts.tail_sums(gaps.drop_first(i)) {
+						match RoundedShifts.tail_sums(gaps.drop_first(i), GridOnly) {
 							Some(xs) => return Some($out.concat(xs))
 							None => return None
 						}
@@ -425,8 +425,8 @@ RoundedShifts :: {}.{
 		} else None
 	}
 
-	tail_sums : List(F64) -> [Some(List(F64)), None]
-	tail_sums = |steps| {
+	tail_sums : List(F64), [GridOnly, SmallerScale] -> [Some(List(F64)), None]
+	tail_sums = |steps, mode| {
 		match RoundedShifts.one_direction(steps) {
 			Some(values) => return Some(values)
 			None => {}
@@ -443,7 +443,15 @@ RoundedShifts :: {}.{
 			$hi = $hi.max(0) + d
 			$bound = $bound.max($lo.abs()).max($hi.abs())
 		}
-		RoundedShifts.grid(steps, $bound)
+		match mode {
+			GridOnly => RoundedShifts.grid(steps, $bound)
+			# Only a separated tail permits a new split. Its steps
+			# are below 2^-55 of the previous bound. Even with up
+			# to 2^40 rounded additions the bound drops by at least
+			# 14 exponents, so depth is bounded by the F64 range.
+			# Base zero requires the actual sum for every suffix.
+			SmallerScale => RoundedShifts.offsets_at(steps, $bound, 0)
+		}
 	}
 
 	# Either every negative sum survives a run of small shifts
@@ -508,7 +516,7 @@ RoundedShifts :: {}.{
 				tail = if trailing.len() <= 32 {
 					RoundedShifts.replay(trailing)
 				} else {
-					match RoundedShifts.tail_sums(trailing) {
+					match RoundedShifts.tail_sums(trailing, SmallerScale) {
 						Some(xs) => xs
 						None => return None
 					}
@@ -897,6 +905,21 @@ expect {
 			},
 		),
 	)
+}
+
+## Each cancellation exposes another scale. No single integer grid
+## can hold the signed steps at every scale, including subnormals.
+expect {
+	pairs = |v| List.repeat({}, 34).map_with_index(
+		|_, i| if i % 2 == 0 {
+			v
+		} else 0 - v,
+	)
+	steps = [1.F64, -1].concat(pairs(1.0e-100)).concat(pairs(1.0e-200)).concat(pairs(F64.from_bits(1))).append(F64.from_bits(3))
+	match RoundedShifts.sums(steps, 1) {
+		None => False
+		Some(xs) => xs.map(|x| x.to_bits()) == RoundedShifts.replay(steps).map(|x| x.to_bits())
+	}
 }
 
 ## A zero base exposes distinct tiny sums after cancellation.
