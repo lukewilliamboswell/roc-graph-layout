@@ -10,7 +10,16 @@ RouteChannel :: {}.{
 	# A single strip between parallel faces. The caller certifies that
 	# there are no obstacles in the strip or fixed interior points.
 	# Normalize direction so even reversed edges read left to right.
-	Turn : { edge : U64, low : F64, high : F64, increasing : Bool }
+	Direction : [Increasing, Decreasing]
+	Turn : { edge : U64, low : F64, high : F64, direction : Direction }
+
+	# Straight paths contribute ports but never enter the turn list.
+	turn : U64, F64, F64 -> Turn
+	turn = |edge, start, finish| if start < finish {
+		{ edge, low: start, high: finish, direction: Increasing }
+	} else {
+		{ edge, low: finish, high: start, direction: Decreasing }
+	}
 
 	Shift : [Stay, Move({ row : F64, clearance : F64 })]
 	Ports : { before : List(U64), shifts : List(Shift) }
@@ -92,9 +101,9 @@ RouteChannel :: {}.{
 				run_order(shifts, at, $start, $end)
 			} else Merge
 			match choice {
-				Sweep(increasing_last) => {
+				Sweep(last_direction) => {
 					component = List.repeat({}, count).map_with_index(|_, i| at($start + i))
-					match place_runs($out, { turns: component, shifts: [], horizontal, opening, gap }, increasing_last) {
+					match place_runs($out, { turns: component, shifts: [], horizontal, opening, gap }, last_direction) {
 						General => return General
 						Placed(paths) => {
 							$out = paths
@@ -110,10 +119,10 @@ RouteChannel :: {}.{
 					var $tail = []
 					var $offset = count
 					for rank in 0..<count {
-						while $front < $end and at($front).increasing {
+						while $front < $end and at($front).direction == Increasing {
 							$front = $front + 1
 						}
-						while $back > $start and !at($back - 1).increasing {
+						while $back > $start and at($back - 1).direction == Decreasing {
 							$back = $back - 1
 						}
 						edge = if rank >= $offset {
@@ -233,17 +242,17 @@ RouteChannel :: {}.{
 # Putting one direction entirely before the other is legal unless a
 # shared row forces the opposite order. If both orders are blocked,
 # merge the directions before considering any extra bends.
-run_order : List(RouteChannel.Shift), (U64 -> RouteChannel.Turn), U64, U64 -> [Merge, Sweep(Bool)]
+run_order : List(RouteChannel.Shift), (U64 -> RouteChannel.Turn), U64, U64 -> [Merge, Sweep(RouteChannel.Direction)]
 run_order = |shifts, at, start, end| {
 	if shifts.is_empty() {
-		return Sweep(True)
+		return Sweep(Increasing)
 	}
 	var $increasing_last = True
 	var $decreasing_last = True
 	for i in start..<end {
 		turn = at(i)
 		if (shifts.get(turn.edge) ?? crash "missing port shift") != Stay {
-			if turn.increasing {
+			if turn.direction == Increasing {
 				$increasing_last = False
 			} else {
 				$decreasing_last = False
@@ -253,7 +262,7 @@ run_order = |shifts, at, start, end| {
 			}
 		}
 	}
-	Sweep($increasing_last)
+	Sweep(if ($increasing_last) Increasing else Decreasing)
 }
 
 # Sweep from smaller to larger rows. For each direction the turns
@@ -283,12 +292,12 @@ depth = |stack| match stack.last() {
 # Reflect the rows so all initial moves go toward larger coordinates.
 # A move occupies just the start row and part of the following empty
 # interval. The decreasing turn ending there spans the entire move.
-compact : List(RouteChannel.Turn), List(RouteChannel.Shift), Bool -> { count : U64, depths : List(U64) }
-compact = |turns, shifts, increasing_last| {
-	order = if (increasing_last) [] else RouteSort.by_value(turns.map(|t| 0 - t.high))
-	index = |i| if (increasing_last) i else (order.get(i) ?? crash "missing reflected rank")
+compact : List(RouteChannel.Turn), List(RouteChannel.Shift), RouteChannel.Direction -> { count : U64, depths : List(U64) }
+compact = |turns, shifts, last_direction| {
+	order = if (last_direction == Increasing) [] else RouteSort.by_value(turns.map(|t| 0 - t.high))
+	index = |i| if (last_direction == Increasing) i else (order.get(i) ?? crash "missing reflected rank")
 	at = |i| turns.get(index(i)) ?? crash "missing compacted turn"
-	low = |turn| if (increasing_last) turn.low else 0 - turn.high
+	low = |turn| if (last_direction == Increasing) turn.low else 0 - turn.high
 	var $next = if (shifts.is_empty()) turns.len() else 0.U64
 	var $left = []
 	var $right = []
@@ -297,10 +306,10 @@ compact = |turns, shifts, increasing_last| {
 	for i in 0..<turns.len() {
 		turn = at(i)
 		row = low(turn)
-		high = if (increasing_last) turn.high else 0 - turn.low
+		high = if (last_direction == Increasing) turn.high else 0 - turn.low
 		$left = expire($left, row)
 		$right = expire($right, row)
-		if turn.increasing == increasing_last {
+		if turn.direction == last_direction {
 			# Increasing turns take tracks from the far side inward.
 			d = depth($right) + 1
 			$right = $right.append({ high, depth: d })
@@ -310,7 +319,7 @@ compact = |turns, shifts, increasing_last| {
 			# intersects this span. Later turns inherit that constraint.
 			while $next < turns.len() {
 				candidate = at($next)
-				if candidate.increasing == increasing_last and low(candidate) >= row and (shifts.get(candidate.edge) ?? crash "missing move") != Stay {
+				if candidate.direction == last_direction and low(candidate) >= row and (shifts.get(candidate.edge) ?? crash "missing move") != Stay {
 					break
 				}
 				$next = $next + 1
@@ -359,7 +368,7 @@ doglegs = |routes, group| {
 	var $decreasing = none
 	for turn in turns {
 		step = shifts.get(turn.edge) ?? crash "missing port shift"
-		if turn.increasing {
+		if turn.direction == Increasing {
 			$increasing = charge($increasing, step)
 		} else {
 			$decreasing = charge($decreasing, step)
@@ -368,22 +377,24 @@ doglegs = |routes, group| {
 	if $increasing.clearance <= 0 and $decreasing.clearance <= 0 {
 		return General
 	}
-	increasing_last = if $increasing.clearance <= 0 {
-		False
+	last_direction = if $increasing.clearance <= 0 {
+		Decreasing
 	} else if $decreasing.clearance <= 0 {
-		True
+		Increasing
 	} else if $increasing.moves == $decreasing.moves {
-		$increasing.clearance >= $decreasing.clearance
+		if ($increasing.clearance >= $decreasing.clearance) Increasing else Decreasing
+	} else if $increasing.moves < $decreasing.moves {
+		Increasing
 	} else {
-		$increasing.moves < $decreasing.moves
+		Decreasing
 	}
-	place_runs(routes, group, increasing_last)
+	place_runs(routes, group, last_direction)
 }
 
 # A connected group of at least two turns needs at least two tracks.
 # Two turns always intersect and can reach this phase only on a cycle.
-place_runs : List(Geom.Route), Group, Bool -> [Placed(List(Geom.Route)), General]
-place_runs = |routes, { turns, shifts, horizontal, opening, gap }, increasing_last| {
+place_runs : List(Geom.Route), Group, RouteChannel.Direction -> [Placed(List(Geom.Route)), General]
+place_runs = |routes, { turns, shifts, horizontal, opening, gap }, last_direction| {
 	center = opening.low / 2 + opening.high / 2
 	width = opening.high - opening.low
 	# Two mutually blocked turns form a chain of three spans.
@@ -391,7 +402,7 @@ place_runs = |routes, { turns, shifts, horizontal, opening, gap }, increasing_la
 	(count, plan) = if turns.len() == 2 {
 		(3.U64, Exchange)
 	} else {
-		swept = compact(turns, shifts, increasing_last)
+		swept = compact(turns, shifts, last_direction)
 		(swept.count, Swept(swept.depths))
 	}
 	track = |rank| center + RouteChannel.track(width, gap, { rank, count }).offset
@@ -411,14 +422,14 @@ place_runs = |routes, { turns, shifts, horizontal, opening, gap }, increasing_la
 	for i in 0..<turns.len() {
 		turn = turns.get(i) ?? crash "missing channel turn"
 		rank = match plan {
-			Exchange => if (turn.increasing == increasing_last) 2 else 1
+			Exchange => if (turn.direction == last_direction) 2 else 1
 			Swept(depths) => {
 				level = depths.get(i) ?? crash "missing turn depth"
-				if (turn.increasing == increasing_last) count - level else level - 1
+				if (turn.direction == last_direction) count - level else level - 1
 			}
 		}
 		x = track(rank)
-		step = if (!shifts.is_empty() and turn.increasing == increasing_last) (shifts.get(turn.edge) ?? crash "missing port shift") else Stay
+		step = if (!shifts.is_empty() and turn.direction == last_direction) (shifts.get(turn.edge) ?? crash "missing port shift") else Stay
 		moved = match $out.get(turn.edge) {
 			Ok(Polyline([a, b, c, d])) => {
 				slide = |p| if (horizontal) { ..p, x } else { ..p, y: x }
@@ -498,8 +509,8 @@ blocker = |tree, span| {
 resolve : List(RouteChannel.Turn) -> [Ordered(List(U64)), Cycle]
 resolve = |turns| {
 	n = turns.len()
-	starts = turns.map(|t| if (t.increasing) t.low else t.high)
-	finishes = turns.map(|t| if (t.increasing) t.high else t.low)
+	starts = turns.map(|t| if (t.direction == Increasing) t.low else t.high)
+	finishes = turns.map(|t| if (t.direction == Increasing) t.high else t.low)
 	rows = starts.concat(finishes)
 	ports = RouteSort.by_value(rows)
 	# One-based ranks leave zero for an empty leaf. Stable ties put
@@ -621,7 +632,7 @@ expect {
 			Polyline([p(0, 0), p(40, 0), p(40, end), p(80, end)]),
 			Polyline([p(0, 60), p(40, 60), p(40, 0), p(80, 0)]),
 		]
-		turns = [{ edge: 0, low: 0, high: end, increasing: True }, { edge: 1, low: 0, high: 60, increasing: False }]
+		turns = [RouteChannel.turn(0, 0, end), RouteChannel.turn(1, 60, 0)]
 		match RouteChannel.predecessors([0, 60], [end, 0]) {
 			Ordered(before) => RouteChannel.place(turns, before, routes, True, { low: 8, high: 72 }, 6)
 			General => crash "ports on each face are distinct"
@@ -642,7 +653,7 @@ expect {
 	straight = Line(p(30, 0), p(30, 80))
 	forward = Polyline([p(60, 0), p(60, 40), p(0, 40), p(0, 80)])
 	routes = [Polyline([p(60, 80), p(60, 40), p(0, 40), p(0, 0)]), forward, straight]
-	turns = [{ edge: 0, low: 0, high: 60, increasing: True }, { edge: 1, low: 0, high: 60, increasing: False }]
+	turns = [RouteChannel.turn(0, 0, 60), RouteChannel.turn(1, 60, 0)]
 	match RouteChannel.predecessors([0, 60, 30], [60, 0, 30]) {
 		Ordered(ports) => RouteChannel.place(turns, ports, routes, False, { low: 8, high: 72 }, 6) == Placed([Polyline([p(60, 80), p(60, 46), p(15, 46), p(15, 34), p(0, 34), p(0, 0)]), forward, straight])
 		General => False
@@ -655,7 +666,7 @@ expect {
 	high = low + 2
 	p = Geom.point
 	path = |a, b| Polyline([p(0, a), p(40, a), p(40, b), p(80, b)])
-	turns = [{ edge: 0, low, high, increasing: True }, { edge: 1, low, high, increasing: False }]
+	turns = [RouteChannel.turn(0, low, high), RouteChannel.turn(1, high, low)]
 	match RouteChannel.predecessors([low, high], [high, low]) {
 		Ordered(ports) => RouteChannel.place(turns, ports, [path(low, high), path(high, low)], True, { low: 8, high: 72 }, 6) == General
 		General => False

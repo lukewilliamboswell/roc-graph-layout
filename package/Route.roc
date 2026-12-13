@@ -3847,7 +3847,7 @@ RouteInternals :: {}.{
 			$near = $near.append(u)
 			$far = $far.append(v)
 			if u != v {
-				$turns = $turns.append({ edge: i, low: u.min(v), high: u.max(v), increasing: u < v })
+				$turns = $turns.append(RouteChannel.turn(i, u, v))
 			}
 		}
 		if $turns.len() < 2 {

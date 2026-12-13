@@ -66,7 +66,7 @@ channel = |shape| Bench.workload({
 		)
 		near = pairs.map(|(a, _)| a)
 		far = pairs.map(|(_, b)| b)
-		turns = pairs.map_with_index(|(a, b), edge| { edge, low: a.min(b), high: a.max(b), increasing: a < b })
+		turns = pairs.map_with_index(|(a, b), edge| RouteChannel.turn(edge, a, b))
 		routes = pairs.map(|(a, b)| Polyline([Geom.point(0, a), Geom.point(40, a), Geom.point(40, b), Geom.point(80, b)]))
 		{ near, far, turns, routes }
 	},

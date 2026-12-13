@@ -933,7 +933,7 @@ check_turns = |near, far| {
 		Ordered(indices) => indices
 		General => crash "ports on each face are distinct"
 	}
-	turns = paths.map_with_index(|p, edge| { edge, low: p.a.min(p.b), high: p.a.max(p.b), increasing: p.a < p.b })
+	turns = paths.map_with_index(|p, edge| RouteChannel.turn(edge, p.a, p.b))
 	routes = paths.map(|p| Polyline([Geom.point(0, p.a), Geom.point(p.x, p.a), Geom.point(p.x, p.b), Geom.point(80, p.b)]))
 	# Request the full opening so even small components need to share tracks.
 	requested = 64.F64
