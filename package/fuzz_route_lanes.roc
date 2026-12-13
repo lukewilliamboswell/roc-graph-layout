@@ -2,6 +2,8 @@ app [target] { star: platform "https://github.com/lukewilliamboswell/roc-star/re
 
 import star.Fuzz
 import star.Star
+import Metrics
+import Route
 import LayeredFlowRandom
 import LayeredFlowRoute
 import RouteLanes
@@ -309,6 +311,9 @@ check_dependencies = |segs, threshold, seed, require_order| {
 test! : List(U8) => Fuzz.Outcome
 test! = |bytes| {
 	check_port_groups(bytes)
+	if (bytes.first() ?? 0) % 8 == 4 {
+		check_fan((bytes.get(1) ?? 0).to_u64(), (bytes.get(2) ?? 0).to_f64() / 4)
+	}
 	gap = (bytes.get(1) ?? 0).to_f64() / 8
 	small = segments(bytes, 1, False)
 	if !same_bits(RouteLanes.lanes(small, gap), reference(small, gap)) {
@@ -352,6 +357,7 @@ target = Fuzz.target_with!({
 		Fuzz.example({ name: "nested branches", revision: "1", make: || [2, 2, 4, 2, 0, 3, 1] }),
 		Fuzz.example({ name: "overlapping and touching horizontal spans", revision: "1", make: || [5, 12].concat(List.repeat(0, 8)).concat([0, 3, 6, 1, 3, 6, 0, 3, 0, 0, 3, 6, 4, 1, 6]) }),
 		Fuzz.example({ name: "coincident vertical spans with zero gap", revision: "1", make: || [4].concat(List.repeat(0, 9)).concat([2, 3, 7, 2, 3, 7, 2, 3, 7, 2, 0, 7]) }),
+		Fuzz.example({ name: "wide fan with staggered branch faces", revision: "1", make: || [4, 0, 0] }),
 	],
 	name: "graph-layout-route-lanes",
 	generator: Fuzz.raw_bytes,
@@ -413,5 +419,63 @@ expect {
 	seed = LayeredFlowRandom.from_seed(1)
 	check_dependencies([a, b], 1, seed, True)
 	check_dependencies([b, a], 1, seed, True)
+	True
+}
+
+# The offset branch faces in the layered playground gave three
+# slightly different tracks on each side of the straight approach.
+check_fan : U64, F64 -> {}
+check_fan = |variant, clearance| {
+	nodes = [(64.F64, 40.F64), (54, 34), (80, 40), (54, 28), (48, 28), (54, 34), (64, 24), (64, 34), (36, 24), (80, 24)].map(|(width, height)| { width, height })
+	edges = [(1.U64, 0.U64), (2, 1), (3, 0), (4, 0), (5, 0), (6, 5), (7, 0), (8, 0), (9, 0)].map(|(from, to)| { from, to })
+	positions = [(32.F64, 152.F64), (170.5, 20), (310.5, 20), (170.5, 65), (170.5, 107), (170.5, 152), (310.5, 152), (170.5, 200), (170.5, 243), (170.5, 281)].map(|(x, y)| { x, y })
+	vertical = variant % 2 == 1
+	sign = if (variant // 2 % 2 == 1) -1.F64 else 1
+	reverse = variant // 4 % 2 == 1
+	(first, last) = match variant % 4 {
+		0 => (Left, Right)
+		1 => (Top, Bottom)
+		2 => (Right, Left)
+		_ => (Bottom, Top)
+	}
+	graph = {
+		nodes: if (vertical) nodes.map(|n| { width: n.height, height: n.width }) else nodes,
+		edges: if (reverse) edges.map(|e| { from: e.to, to: e.from }) else edges,
+	}
+	centers = positions.map(
+		|p| {
+			x = sign * (if (p.x > 32) p.x + clearance else p.x)
+			if (vertical) { x: p.y, y: x } else { x, y: p.y }
+		},
+	)
+	attachments = edges.map_with_index(|_, edge| [{ edge, endpoint: From, attachment: On(if (reverse) last else first) }, { edge, endpoint: To, attachment: On(if (reverse) first else last) }]).join()
+	input = { ..Route.default_input, graph, positions: centers, attachments }
+	settings = { ..Route.default_settings, edge_gap: 12, obstacle_gap: 24 }
+	result = match Route.layout(input, settings) {
+		Ok(out) => out
+		Err(e) => crash "wide fan rejected ${Str.inspect(e)}"
+	}
+	routes = result.layout.routes
+	if Metrics.crossings(routes) != 0 or Metrics.bends(routes) != 12 or routes.len() != edges.len() {
+		crash "wide fan crossed or detoured ${Str.inspect({ variant, clearance, routes })}"
+	}
+	along = |p| if (vertical) p.y else p.x
+	for i in 0..<routes.len() {
+		ends = result.attachments.get(i) ?? crash "missing branch ports"
+		match routes.get(i) {
+			Ok(Polyline([a, b, c, d])) if a == ends.from.point and d == ends.to.point and along(b) == along(c) and (along(a) - along(b)).abs() >= settings.obstacle_gap and (along(c) - along(d)).abs() >= settings.obstacle_gap => {}
+			Ok(Polyline([a, b])) | Ok(Line(a, b)) if a == ends.from.point and b == ends.to.point => {}
+			_ => crash "fan lost a port or terminal clearance ${Str.inspect({ variant, clearance, routes })}"
+		}
+	}
+}
+
+## fuzz regression: playground seed 20 had four avoidable crossings
+## despite every two-bend track having a different coordinate.
+expect {
+	for i in 0.U64..<8 {
+		check_fan(i, 0)
+		check_fan(i, 63.75)
+	}
 	True
 }

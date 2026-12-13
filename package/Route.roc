@@ -3458,7 +3458,7 @@ RouteInternals :: {}.{
 	nudge_all : Context, List(Geom.Route), RouteIndex.Segments -> { routes : List(Geom.Route), others : RouteIndex.Segments }
 	nudge_all = |ctx, routes, index| {
 		segments = RouteInternals.segment_records(routes)
-		coords = RouteLanes.lanes(segments, ctx.settings.edge_gap)
+		coords = RouteLanes.route_lanes(segments, ctx.input.graph, ctx.settings.edge_gap, ctx.settings.obstacle_gap)
 		var $others = index
 		var $checked = False
 		var $out = List.with_capacity(routes.len())

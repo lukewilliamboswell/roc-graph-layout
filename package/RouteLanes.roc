@@ -238,6 +238,146 @@ RouteLanes :: {}.{
 		}
 		$result
 	}
+
+	# Distances are measured away from the shared node. Near and
+	# far are the coordinates of its port and the opposite port.
+	Branch : { middle : U64, near : F64, far : F64, origin : F64, limit : F64, other : U64 }
+
+	# Normalize both axes. The outside branch bends closest to
+	# the shared node, followed by progressively shorter branches.
+	fan : List(Branch), F64, F64, F64, List(F64) -> List(F64)
+	fan = |branches, sign, gap, clearance, coords| {
+		order = RouteSort.by_value(branches.map(|b| b.near))
+		at = |k| branches.get(order.get(k) ?? crash "missing rank") ?? crash "missing branch"
+		first = at(0)
+		base = first.origin + clearance
+		var $step = gap
+		var $prev = first
+		var $out_of_order = False
+		var $parallel = True
+		var $sum = 0.F64
+		# All tracks must overlap and both ends must advance in
+		# the same order. Leave parallel edges to ordinary spacing.
+		for k in 0..<order.len() {
+			b = at(k)
+			room = b.limit - clearance - base
+			if b.origin != first.origin or room <= 0 or !room.is_finite() {
+				return coords
+			}
+			$sum = $sum + room
+			if k > 0 {
+				if b.near <= $prev.near or b.far <= $prev.far or b.far >= first.near {
+					return coords
+				}
+				$parallel = $parallel and b.other == first.other
+				$step = $step.min(room / k.to_f64())
+				here = coords.get(b.middle) ?? crash "missing lane"
+				before = coords.get($prev.middle) ?? crash "missing lane"
+				if sign * (here - before) <= 0 {
+					$out_of_order = True
+				}
+			}
+			$prev = b
+		}
+		if $parallel or !$out_of_order or $step <= 0 {
+			return coords
+		}
+		# A track at rank k needs room for k earlier gaps. Center
+		# the lanes on the mean of the available channel midpoints,
+		# shifting them toward the hub if one branch has less room.
+		var $end = first.limit
+		for k in 0..<order.len() {
+			$end = $end.min(at(k).limit - clearance - k.to_f64() * $step)
+		}
+		start = (base + ($sum / order.len().to_f64() - (order.len() - 1).to_f64() * $step) / 2).max(base).min($end)
+		var $result = coords
+		for k in 0..<order.len() {
+			b = at(k)
+			lane = sign * (start + k.to_f64() * $step)
+			if lane.is_finite() {
+				$result = $result.set(b.middle, lane) ?? []
+			}
+		}
+		$result
+	}
+
+	## Suggest a track even for distinct lines in a fan. The router
+	## still checks escapes, obstacles, fixed stops and crossings.
+	route_lanes : List(Segment), { nodes : List({ width : F64, height : F64 }), edges : List({ from : U64, to : U64 }) }, F64, F64 -> List(F64)
+	route_lanes = |segments, graph, gap, clearance| {
+		var $coords = RouteLanes.lanes(segments, gap)
+		if gap == 0 or graph.edges.len() < 2 or segments.len() < 6 {
+			return $coords
+		}
+		# Link each two-bend route into the lists of both its ends.
+		stop = segments.len()
+		var $heads = List.repeat(stop, graph.nodes.len())
+		var $links = List.repeat(stop, stop)
+		for i in 1..<(stop - 1) {
+			m = segments.get(i) ?? crash "missing track"
+			if m.movable and m.index == 1 {
+				a = segments.get(i - 1) ?? crash "missing start"
+				b = segments.get(i + 1) ?? crash "missing end"
+				# Only complete two-bend paths moving forward
+				# between facing ports can form this kind of fan.
+				complete = a.edge == m.edge and b.edge == m.edge and !b.movable and b.high > b.low and a.high > a.low
+				facing = (a.high == m.coord and b.low == m.coord) or (a.low == m.coord and b.high == m.coord)
+				if complete and facing and b.horizontal != m.horizontal and a.horizontal != m.horizontal {
+					edge = graph.edges.get(m.edge) ?? crash "missing edge"
+					$links = $links.set(i - 1, $heads.get(edge.from) ?? crash "missing source") ?? []
+					$heads = $heads.set(edge.from, i - 1) ?? []
+					$links = $links.set(i + 1, $heads.get(edge.to) ?? crash "missing target") ?? []
+					$heads = $heads.set(edge.to, i + 1) ?? []
+				}
+			}
+		}
+		for head in $heads {
+			# Take one side and turn direction at a time. Unrelated
+			# branches stay linked for at most seven further scans.
+			var $rest = head
+			while $rest < stop and ($links.get($rest) ?? stop) < stop {
+				var $slot = $rest
+				$rest = stop
+				var $branches = []
+				var $side = (False, False, False)
+				while $slot < stop {
+					next = $links.get($slot) ?? crash "missing link"
+					a = segments.get($slot) ?? crash "missing branch"
+					from = a.index == 0
+					middle = if (from) $slot + 1 else $slot - 1
+					m = segments.get(middle) ?? crash "missing track"
+					b = segments.get(if (from) middle + 1 else middle - 1) ?? crash "missing opposite"
+					forward = a.high == m.coord
+					group = (a.horizontal, forward, a.coord > b.coord)
+					if $branches.is_empty() {
+						$side = group
+					}
+					if group == $side {
+						edge = graph.edges.get(m.edge) ?? crash "missing edge"
+						outside = if (a.coord > b.coord) 1.F64 else -1.F64
+						$branches = $branches.append({
+							middle,
+							origin: if (forward) a.low else 0 - a.high,
+							limit: if (forward) b.high else 0 - b.low,
+							near: outside * a.coord,
+							far: outside * b.coord,
+							other: if (from) edge.to else edge.from,
+						})
+					} else {
+						$links = $links.set($slot, $rest) ?? []
+						$rest = $slot
+					}
+					$slot = next
+				}
+				if $branches.len() >= 2 {
+					(_, forward, _) = $side
+					sign = if (forward) 1.F64 else -1.F64
+					$coords = RouteLanes.fan($branches, sign, gap, clearance, $coords)
+				}
+			}
+		}
+		$coords
+	}
 }
 
 # Mix directions and fixed endpoints at the same coordinate. Every
