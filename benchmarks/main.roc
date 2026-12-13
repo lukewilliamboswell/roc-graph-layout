@@ -292,6 +292,20 @@ run_case! = |family, operation, source, fixture, n, seed| {
 		_ = Measure.start!({})
 		score = Metrics.stress(graph, positions, 40)
 		Measure.finish!(score.to_u64_wrap())
+	} else if family == "route" and operation == "validate" {
+		input = RouteCases.validation(fixture, n)
+		_ = Measure.start!({})
+		problems = Route.validate(input, Route.default_settings)
+		measured = Measure.finish!(problems.len())
+		expected = if fixture == "blocked" and n > 1 {
+			n
+		} else {
+			0.U64
+		}
+		if problems.len() != expected {
+			crash "unexpected routing validation result"
+		}
+		measured
 	} else if family == "route" {
 		input = RouteCases.make(fixture, n)
 		settings = match operation {

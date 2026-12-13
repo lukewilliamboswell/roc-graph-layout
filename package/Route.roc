@@ -176,6 +176,7 @@ RouteInternals :: {}.{
 				}
 			},
 		)
+		group_index = RouteInternals.index_groups(input)
 		p5d = input.group_attachments.fold_with_index(
 			p5c,
 			|acc, rule, i| {
@@ -208,8 +209,8 @@ RouteInternals :: {}.{
 				}
 				if edge_valid and group_valid {
 					edge = input.graph.edges.get(rule.edge) ?? { from: 0, to: 0 }
-					from_inside = RouteInternals.node_in_group(edge.from, rule.group, input)
-					to_inside = RouteInternals.node_in_group(edge.to, rule.group, input)
+					from_inside = RouteInternals.node_in_group(edge.from, rule.group, input, group_index)
+					to_inside = RouteInternals.node_in_group(edge.to, rule.group, input, group_index)
 					if from_inside != to_inside {
 						d
 					} else {
@@ -241,6 +242,7 @@ RouteInternals :: {}.{
 				c
 			},
 		)
+		obstacles = RouteInternals.waypoint_index(input, settings)
 		p6a = input.waypoints.fold_with_index(
 			p6,
 			|acc, rule, i| {
@@ -249,7 +251,8 @@ RouteInternals :: {}.{
 				} else {
 					acc.append(InvalidWaypointEdge(i))
 				}
-				b = if rule.points.all(|point| RouteInternals.finite_point(point)) {
+				finite = rule.points.all(RouteInternals.finite_point)
+				b = if finite {
 					a
 				} else {
 					a.append(InvalidWaypoint(i))
@@ -260,10 +263,15 @@ RouteInternals :: {}.{
 				} else {
 					b
 				}
-				blocked = if rule.edge < input.graph.edges.len() and rule.points.all(|point| RouteInternals.finite_point(point)) and F64.is_finite(settings.obstacle_gap) and settings.obstacle_gap >= 0 {
-					edge = input.graph.edges.get(rule.edge) ?? { from: 0, to: 0 }
-					boxes = RouteInternals.obstacles(input, settings, edge.from, edge.to)
-					rule.points.any(|point| RouteInternals.point_blocked(point, boxes))
+				blocked = if rule.edge < input.graph.edges.len() and finite {
+					edge = input.graph.edges.get(rule.edge) ?? crash "missing waypoint edge"
+					skip = |id| if id < input.positions.len() {
+						id == edge.from or id == edge.to
+					} else {
+						group = id - input.positions.len()
+						RouteInternals.node_in_group(edge.from, group, input, group_index) or RouteInternals.node_in_group(edge.to, group, input, group_index)
+					}
+					rule.points.any(|point| RouteInternals.waypoint_blocked(obstacles, point, skip))
 				} else {
 					False
 				}
@@ -295,6 +303,7 @@ RouteInternals :: {}.{
 				}
 			},
 		)
+		flags = RouteInternals.shared_flags(input)
 		p6b = input.shared_ends.fold_with_index(
 			p6g,
 			|acc, rule, i| {
@@ -309,8 +318,8 @@ RouteInternals :: {}.{
 				} else {
 					a.append(InvalidSharedEndEdge(i))
 				}
-				duplicate_edge = rule.edges.fold_with_index(False, |found, edge, j| found or rule.edges.take_first(j).contains(edge))
-				c = if duplicate_edge {
+				flag = flags.get(i) ?? crash "missing shared end flags"
+				c = if flag.duplicate {
 					b.append(DuplicateSharedEndEdge(i))
 				} else {
 					b
@@ -351,14 +360,12 @@ RouteInternals :: {}.{
 				} else {
 					c2.append(SharedEndMismatch(i))
 				}
-				ambiguous_attachment = valid_edges.any(|edge| input.attachments.any(|attachment| attachment.edge == edge and attachment.endpoint == rule.endpoint))
-				e = if ambiguous_attachment == False {
+				e = if !flag.attached {
 					d
 				} else {
 					d.append(SharedEndMemberAttachment(i))
 				}
-				overlaps = input.shared_ends.fold_with_index(False, |found, other, j| found or (j < i and rule.edges.any(|edge| other.edges.contains(edge))))
-				if overlaps {
+				if flag.overlaps {
 					e.append(SharedEndOverlap(i))
 				} else {
 					e
@@ -395,9 +402,142 @@ RouteInternals :: {}.{
 		Err(_) => Automatic
 	}
 
-	node_in_group = |node, group, input| match input.memberships.find_first(|membership| membership.node == node) {
-		Ok(membership) => RouteInternals.group_in_chain(membership.group, group, input.groups, input.groups.len() + 1)
-		Err(_) => False
+	# Number a group's subtree consecutively. Parents precede
+	# children in valid inputs, so one backwards pass finds their
+	# sizes and a forward pass assigns the intervals.
+	GroupIndex : { members : List(U64), starts : List(U64), sizes : List(U64) }
+	index_groups : Route.Input -> GroupIndex
+	index_groups = |input| {
+		groups = input.groups
+		empty = { members: [], starts: [], sizes: [] }
+		if groups.is_empty() or (input.group_attachments.is_empty() and input.waypoints.is_empty()) {
+			return empty
+		}
+		members = RouteInternals.first_in_slot(input.graph.nodes.len(), input.memberships, |m| m.node)
+		n = groups.len()
+		var $sizes = List.repeat(1.U64, n)
+		for k in 0..<n {
+			i = n - 1 - k
+			match (groups.get(i) ?? crash "missing group").parent {
+				Root => {}
+				Parent(parent) => {
+					if parent >= i {
+						return { ..empty, members }
+					}
+					size = ($sizes.get(parent) ?? 0) + ($sizes.get(i) ?? 0)
+					$sizes = $sizes.set(parent, size) ?? []
+				}
+			}
+		}
+		# The extra slot is the cursor for top-level groups.
+		var $next = List.repeat(0.U64, n + 1)
+		var $starts = List.with_capacity(n)
+		for i in 0..<n {
+			parent = match (groups.get(i) ?? crash "missing group").parent {
+				Root => n
+				Parent(p) => p
+			}
+			first = $next.get(parent) ?? 0
+			$starts = $starts.append(first)
+			$next = $next.set(parent, first + ($sizes.get(i) ?? 0)) ?? []
+			$next = $next.set(i, first + 1) ?? []
+		}
+		{ members, starts: $starts, sizes: $sizes }
+	}
+
+	node_in_group : U64, U64, Route.Input, GroupIndex -> Bool
+	node_in_group = |node, group, input, index| {
+		# Even an invalid node can have a membership. Keep all
+		# independent diagnostics for malformed inputs.
+		member = match index.members.get(node) {
+			Ok(i) => input.memberships.get(i)
+			Err(_) => input.memberships.find_first(|m| m.node == node)
+		}
+		match member {
+			Ok(m) => {
+				if index.starts.is_empty() {
+					# Invalid parent references may form cycles.
+					var $at = m.group
+					for _ in 0..<(input.groups.len() + 1) {
+						if $at == group {
+							return True
+						}
+						match input.groups.get($at) {
+							Ok(g) => match g.parent {
+								Root => return False
+								Parent(p) => {
+									$at = p
+								}
+							}
+							Err(_) => return False
+						}
+					}
+					False
+				} else {
+					first = index.starts.get(group) ?? crash "unknown group"
+					start = index.starts.get(m.group) ?? input.groups.len()
+					start >= first and start < first + (index.sizes.get(group) ?? 0)
+				}
+			}
+			Err(_) => False
+		}
+	}
+
+	# Keep the last rule to name each edge. Seeing it again in
+	# that rule is a duplicate. Seeing it later is an overlap.
+	SharedFlags : { duplicate : Bool, overlaps : Bool, attached : Bool }
+	shared_flags : Route.Input -> List(SharedFlags)
+	shared_flags = |input| {
+		if input.shared_ends.is_empty() {
+			return []
+		}
+		count = input.graph.edges.len()
+		var $last = List.repeat(RouteInternals.no_edge, count)
+		var $ends = List.repeat(False, 2 * count)
+		for a in input.attachments {
+			if a.edge < count {
+				$ends = $ends.set(2 * a.edge + RouteInternals.endpoint_index(a.endpoint), True) ?? []
+			}
+		}
+		var $flags = List.with_capacity(input.shared_ends.len())
+		var $invalid = []
+		for rule in input.shared_ends {
+			index = $flags.len()
+			side = RouteInternals.endpoint_index(rule.endpoint)
+			var $duplicate = False
+			var $overlaps = False
+			var $attached = False
+			for edge in rule.edges {
+				if edge < count {
+					previous = $last.get(edge) ?? RouteInternals.no_edge
+					$duplicate = $duplicate or previous == index
+					$overlaps = $overlaps or previous < index
+					$attached = $attached or ($ends.get(2 * edge + side) ?? False)
+					$last = $last.set(edge, index) ?? []
+				} else {
+					$invalid = $invalid.append({ edge, index })
+				}
+			}
+			$flags = $flags.append({ duplicate: $duplicate, overlaps: $overlaps, attached: $attached })
+		}
+		# Invalid references count too. Stable sorting keeps rule
+		# order without allocating by an unchecked edge index.
+		bad = $invalid
+		at = |i| bad.get(i) ?? crash "missing invalid edge"
+		order = RouteSort.by(bad.len(), |a, b| at(a).edge < at(b).edge)
+		var $prev = None
+		for pos in order {
+			item = at(pos)
+			match $prev {
+				Some(p) if p.edge == item.edge => {
+					f = $flags.get(item.index) ?? crash "missing rule"
+					$flags = $flags.set(item.index, { ..f, duplicate: f.duplicate or p.index == item.index, overlaps: f.overlaps or p.index < item.index }) ?? []
+				}
+				_ => {}
+			}
+			$prev = Some(item)
+		}
+		$flags
 	}
 
 	boundary_outline = |node, rules| match rules.find_first(|rule| rule.node == node) {
@@ -797,52 +937,62 @@ RouteInternals :: {}.{
 		False
 	}
 
-	group_in_chain = |group, target, groups, fuel| if fuel == 0 {
-		False
-	} else if group == target {
-		True
-	} else {
-		match groups.get(group) {
-			Ok(item) => match item.parent {
-				Root => False
-				Parent(parent) => RouteInternals.group_in_chain(parent, target, groups, fuel - 1)
+	node_bounds : Route.Input, Route.Settings -> List(Bounds)
+	node_bounds = |input, settings| input.positions.map_with_index(
+		|p, node| {
+			n = input.graph.nodes.get(node) ?? { width: 0, height: 0 }
+			{ min_x: p.x - n.width / 2 - settings.obstacle_gap, min_y: p.y - n.height / 2 - settings.obstacle_gap, max_x: p.x + n.width / 2 + settings.obstacle_gap, max_y: p.y + n.height / 2 + settings.obstacle_gap }
+		},
+	)
+
+	group_bounds : Route.Input, Route.Settings -> List(Bounds)
+	group_bounds = |input, settings| input.groups.map(|group| { min_x: group.rect.x - settings.obstacle_gap, min_y: group.rect.y - settings.obstacle_gap, max_x: group.rect.x + group.rect.width + settings.obstacle_gap, max_y: group.rect.y + group.rect.height + settings.obstacle_gap })
+
+	# Reuse one index across all waypoint rules. Large nested
+	# boxes can cover the entire grid. Limit cell entries to a
+	# linear budget and use a hierarchy of bounds in that case.
+	WaypointIndex : [Empty, Cells(RouteIndex.Boxes), Ranges(List(Bounds), List(Bounds))]
+	waypoint_index : Route.Input, Route.Settings -> WaypointIndex
+	waypoint_index = |input, settings| {
+		if input.waypoints.is_empty() or !F64.is_finite(settings.obstacle_gap) or settings.obstacle_gap < 0 {
+			return Empty
+		}
+		boxes = RouteInternals.node_bounds(input, settings).concat(RouteInternals.group_bounds(input, settings))
+		if boxes.is_empty() {
+			return Empty
+		}
+		# An inverted or NaN interval cannot block a finite point.
+		# Keep its slot so other problems still name the right node.
+		items = boxes.map(
+			|b| if b.min_x < b.max_x and b.min_y < b.max_y {
+				b
+			} else {
+				{ min_x: 0, max_x: 0, min_y: 0, max_y: 0 }
+			},
+		)
+		grid = RouteIndex.grid_for(items, items.len())
+		var $entries = 0.U64
+		for box in items {
+			width = RouteIndex.column_of(grid, box.max_x) + 1 - RouteIndex.column_of(grid, box.min_x)
+			height = RouteIndex.row_of(grid, box.max_y) + 1 - RouteIndex.row_of(grid, box.min_y)
+			$entries = $entries + width * height
+			if $entries > 8 * items.len() {
+				return Ranges(items, RouteIndex.ranges_for(items))
 			}
-			Err(_) => False
+		}
+		Cells(RouteIndex.boxes(items))
+	}
+
+	waypoint_blocked : WaypointIndex, Geom.Point, (U64 -> Bool) -> Bool
+	waypoint_blocked = |index, point, skip| match index {
+		Empty => False
+		Cells(grid) => RouteIndex.point_blocked(grid, point, skip)
+		Ranges(items, ranges) => {
+			# A point is a zero-length segment. A complete walk
+			# visits at most 2n - 1 nodes.
+			RouteIndex.range_blocked(items, ranges, point, point, skip, items.len()) ?? crash "incomplete point query"
 		}
 	}
-
-	obstacles = |input, settings, from, to| {
-		nodes = input.positions.fold_with_index(
-			[],
-			|acc, p, node| if node == from or node == to {
-				acc
-			} else {
-				n = input.graph.nodes.get(node) ?? { width: 0, height: 0 }
-				acc.append({ min_x: p.x - n.width / 2 - settings.obstacle_gap, min_y: p.y - n.height / 2 - settings.obstacle_gap, max_x: p.x + n.width / 2 + settings.obstacle_gap, max_y: p.y + n.height / 2 + settings.obstacle_gap })
-			},
-		)
-		from_group = input.memberships.find_first(|membership| membership.node == from)
-		to_group = input.memberships.find_first(|membership| membership.node == to)
-		groups = input.groups.fold_with_index(
-			[],
-			|acc, group, group_index| {
-				owns_endpoint = match (from_group, to_group) {
-					(Ok(a), Ok(b)) => RouteInternals.group_in_chain(a.group, group_index, input.groups, input.groups.len() + 1) or RouteInternals.group_in_chain(b.group, group_index, input.groups, input.groups.len() + 1)
-					(Ok(a), Err(_)) => RouteInternals.group_in_chain(a.group, group_index, input.groups, input.groups.len() + 1)
-					(Err(_), Ok(b)) => RouteInternals.group_in_chain(b.group, group_index, input.groups, input.groups.len() + 1)
-					_ => False
-				}
-				if owns_endpoint {
-					acc
-				} else {
-					acc.append({ min_x: group.rect.x - settings.obstacle_gap, min_y: group.rect.y - settings.obstacle_gap, max_x: group.rect.x + group.rect.width + settings.obstacle_gap, max_y: group.rect.y + group.rect.height + settings.obstacle_gap })
-				}
-			},
-		)
-		nodes.concat(groups)
-	}
-
-	point_blocked = |point, boxes| boxes.any(|box| point.x > box.min_x and point.x < box.max_x and point.y > box.min_y and point.y < box.max_y)
 
 	proper_segment_intersection = |a, b, c, d| {
 		if a.x == b.x and c.y == d.y {
@@ -1443,13 +1593,8 @@ RouteInternals :: {}.{
 	## Everything routing reads about the resolved input, computed once.
 	context : Route.Input, Route.Settings, List(List(U64)) -> Context
 	context = |input, settings, chains| {
-		node_boxes = input.positions.map_with_index(
-			|p, node| {
-				n = input.graph.nodes.get(node) ?? { width: 0, height: 0 }
-				{ min_x: p.x - n.width / 2 - settings.obstacle_gap, min_y: p.y - n.height / 2 - settings.obstacle_gap, max_x: p.x + n.width / 2 + settings.obstacle_gap, max_y: p.y + n.height / 2 + settings.obstacle_gap }
-			},
-		)
-		group_boxes = input.groups.map(|group| { min_x: group.rect.x - settings.obstacle_gap, min_y: group.rect.y - settings.obstacle_gap, max_x: group.rect.x + group.rect.width + settings.obstacle_gap, max_y: group.rect.y + group.rect.height + settings.obstacle_gap })
+		node_boxes = RouteInternals.node_bounds(input, settings)
+		group_boxes = RouteInternals.group_bounds(input, settings)
 		edge_count = input.graph.edges.len()
 		waypoint_rules = RouteInternals.first_in_slot(edge_count, input.waypoints, |rule| rule.edge)
 		guide_rules = RouteInternals.first_in_slot(edge_count, input.guides, |rule| rule.edge)
@@ -3539,4 +3684,53 @@ expect {
 	changed = RouteInternals.mark_changed(removed, grid, new, 2)
 	current = |x, version| RouteInternals.unchanged(changed, grid, RouteIndex.segment_extent(Geom.point(x, 11), Geom.point(x, 19)), version)
 	!current(9, 1) and !current(10, 1) and !current(25, 1) and current(35, 1) and current(10, 2)
+}
+
+## Repeated invalid edges still participate in duplicate and overlap checks.
+expect {
+	input = {
+		..Route.default_input,
+		graph: { nodes: [{ width: 10, height: 10 }], edges: [{ from: 0, to: 0 }] },
+		positions: [Geom.point(0, 0)],
+		attachments: [{ edge: 0, endpoint: From, attachment: Automatic }],
+		shared_ends: [
+			{ edges: [U64.highest, 0, U64.highest], endpoint: To, attachment: Automatic },
+			{ edges: [9, U64.highest, 9], endpoint: From, attachment: Automatic },
+			{ edges: [0, 0], endpoint: From, attachment: Automatic },
+		],
+	}
+	Route.validate(input, Route.default_settings) == [
+		InvalidSharedEndEdge(0),
+		DuplicateSharedEndEdge(0),
+		InvalidSharedEndEdge(1),
+		DuplicateSharedEndEdge(1),
+		SharedEndOverlap(1),
+		DuplicateSharedEndEdge(2),
+		SharedEndMemberAttachment(2),
+		SharedEndOverlap(2),
+	]
+}
+
+## Sibling groups can be interleaved in input order. Only ancestors of
+## either endpoint are exempt from the waypoint clearance check.
+expect {
+	rect = { x: 0.F64, y: 0.F64, width: 10.F64, height: 10.F64 }
+	input = {
+		..Route.default_input,
+		graph: { nodes: List.repeat({ width: 10, height: 10 }, 2), edges: [{ from: 0, to: 1 }] },
+		positions: [Geom.point(0, 0), Geom.point(100, 0)],
+		groups: [
+			{ rect, parent: Root },
+			{ rect: { ..rect, x: 50 }, parent: Root },
+			{ rect, parent: Parent(0) },
+			{ rect: { ..rect, x: 50 }, parent: Parent(1) },
+			{ rect, parent: Parent(2) },
+		],
+		memberships: [{ node: 0, group: 4 }],
+		group_attachments: [{ edge: 0, group: 0, attachment: Automatic }],
+	}
+	clear = { ..input, waypoints: [{ edge: 0, points: [Geom.point(5, 5)] }] }
+	blocked = { ..input, waypoints: [{ edge: 0, points: [Geom.point(55, 5)] }] }
+	cycle = { ..clear, groups: [{ rect, parent: Parent(0) }], memberships: [{ node: 0, group: 0 }] }
+	Route.validate(clear, Route.default_settings) == [] and Route.validate(blocked, Route.default_settings) == [BlockedWaypoint(0)] and Route.validate(cycle, Route.default_settings) == [InvalidGroupParent(0)]
 }

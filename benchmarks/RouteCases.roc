@@ -4,6 +4,74 @@ import layout.Route
 
 ## The two benchmark drivers use the same geometry. Size counts edges.
 RouteCases := [].{
+
+	## Keep the fan fixed while varying one kind of routing rule.
+	validation : Str, U64 -> Route.Input
+	validation = |kind, n| {
+		ids = List.repeat({}, n).map_with_index(|_, i| i)
+		nodes = List.repeat({ width: 12, height: 8 }, n + 1)
+		positions = nodes.map_with_index(|_, i| Geom.point(64 * i.to_f64(), 0))
+		edges = ids.map(|i| { from: 0, to: i + 1 })
+		base = { ..Route.default_input, graph: { nodes, edges }, positions }
+		match kind {
+			"plain" => base
+			"waypoints" | "blocked" => {
+				waypoints = ids.map(
+					|edge| {
+						x = if kind == "blocked" and n > 1 {
+							((edge + 1) % n + 1).to_f64() * 64
+						} else {
+							edge.to_f64() * 64 + 32
+						}
+						{ edge, points: [Geom.point(x, 0)] }
+					},
+				)
+				{ ..base, waypoints }
+			}
+			"groups" | "nested" => {
+				nested = kind == "nested"
+				groups = ids.map(
+					|i| {
+						rect: { x: 64 * i.to_f64() + 48, y: -16, width: 32, height: 32 },
+						parent: if nested and i > 0 {
+							Parent(i - 1)
+						} else {
+							Root
+						},
+					},
+				)
+				memberships = ids.map(
+					|i| {
+						node: i + 1,
+						group: if nested {
+							n - 1
+						} else {
+							i
+						},
+					},
+				)
+				group_attachments = ids.map(|edge| { edge, group: edge, attachment: Automatic })
+				{ ..base, groups, memberships, group_attachments }
+			}
+			"fan" | "pairs" | "attachments" => {
+				shared_ends = if kind == "pairs" {
+					ids.take_first(n // 2).map(|i| { edges: [2 * i, 2 * i + 1], endpoint: From, attachment: Automatic })
+				} else if n >= 2 {
+					[{ edges: ids, endpoint: From, attachment: Automatic }]
+				} else {
+					[]
+				}
+				attachments = if kind == "attachments" {
+					ids.map(|edge| { edge, endpoint: To, attachment: Automatic })
+				} else {
+					[]
+				}
+				{ ..base, shared_ends, attachments }
+			}
+			_ => crash "unknown routing rule fixture"
+		}
+	}
+
 	make : Str, U64 -> Route.Input
 	make = |fixture, n| {
 		if fixture.starts_with("jog_") {

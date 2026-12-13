@@ -309,6 +309,14 @@ target = Star.suite([
 		run: |input| Metrics.stress(input.graph, input.positions, 40),
 		max_growth: Linear,
 	}),
+	route_validation("plain"),
+	route_validation("waypoints"),
+	route_validation("blocked"),
+	route_validation("groups"),
+	route_validation("nested"),
+	route_validation("fan"),
+	route_validation("pairs"),
+	route_validation("attachments"),
 	route("disjoint", small),
 	shared_port("shared_port", Route.default_settings),
 	shared_port("shared port without refinement", { ..Route.default_settings, max_sweeps: 0 }),
@@ -582,6 +590,26 @@ tree_size = |result| match result {
 	Ok(value) => value.layout.positions.len() + value.depths.len()
 	Err(_) => crash "invalid benchmark input"
 }
+
+route_validation : Str -> Target
+route_validation = |kind| Bench.workload({
+	name: "route validation ${kind}",
+	max_growth: Linear,
+	cases: [125, 250, 500, 1000, 2000, 4000, 8000, 16000],
+	setup: |n| RouteCases.validation(kind, n),
+	run: |input| {
+		problems = Route.validate(input, Route.default_settings)
+		expected = if kind == "blocked" and input.graph.edges.len() > 1 {
+			input.graph.edges.len()
+		} else {
+			0.U64
+		}
+		if problems.len() != expected {
+			crash "unexpected routing validation result"
+		}
+		problems.len()
+	},
+})
 
 route = |fixture, cases| Bench.workload({
 	name: "route ${fixture}",
