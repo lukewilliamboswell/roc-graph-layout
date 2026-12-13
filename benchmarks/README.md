@@ -221,8 +221,9 @@ Compare `lane dependencies close varied` with `close separated` to
 bring neighboring ports within the conflict distance. Each pair pays
 the same penalty in both directions. Use `close shuffle varied` to
 reorder the pairs at one end. The two `bands` cases use up to three
-ports per end. The `nested` case reverses the far end and `same
-direction` makes both neighbors travel together.
+ports per end. The `nested` case reverses the far end. In
+`same direction` both neighbors travel together. The three `unequal`
+cases vary the number of ports at one end to break ties.
 
 In `lane dependencies tied cycle`, each third of the lanes ends in
 reverse order. The middle third has two ports at each end. Compare
@@ -274,6 +275,11 @@ use wall time and allocator measurements. Growth fits describe the sampled
 sizes and shapes. They do not prove a bound on other inputs.
 
 ### Check grid alignment
+
+Run `roc test package/bench_layered.roc --opt=dev` to check the
+mixed-span rankings at widths 24, 38, 59, 87, 129, 178, 248 and 353.
+The test checks each minimum span, the total span and a fingerprint
+of all ranks in node order. It runs outside the timed benchmark.
 
 Doubling every seventh minimum span gives seven different patterns
 as the grid width changes. To see whether the linear limit holds for
