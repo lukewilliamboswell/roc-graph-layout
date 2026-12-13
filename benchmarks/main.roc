@@ -151,7 +151,7 @@ run_case! = |family, operation, source, fixture, n, seed| {
 		}
 		settings = {
 			..ForceLayout.force_defaults,
-			opening_angle: if operation == "hinted_repeated_exact" {
+			opening_angle: if operation == "hinted_repeated_exact" or operation == "hinted_signed_exact" {
 				0
 			} else {
 				ForceLayout.force_defaults.opening_angle
@@ -187,15 +187,9 @@ run_case! = |family, operation, source, fixture, n, seed| {
 			}
 		}
 	} else if family == "stress" {
-		pivot_count : U64
-		pivot_count = n.min(16)
 		settings = {
 			..StressLayout.stress_defaults,
-			mode: if operation == "exact_placement" or operation == "exact_five" or operation == "exact" or operation == "prepare_exact" {
-				Exact
-			} else {
-				Pivots(pivot_count)
-			},
+			mode: Generators.stress_mode(operation, n),
 			max_iterations: if operation == "exact_five" {
 				5
 			} else {

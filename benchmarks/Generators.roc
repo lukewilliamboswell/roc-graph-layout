@@ -214,6 +214,11 @@ Generators := [].{
 			Generators.indices(n).map(|i| { from: i, to: (i + 1) % n }).concat(
 				Generators.indices(n).map(|i| { from: i, to: (i + n / 2 + seed % n) % n }),
 			)
+		} else if name == "disconnected_interleaved" {
+			# Consecutive nodes belong to different paths. Distribute
+			# any leftover vertices across the first paths.
+			step = (n // 4).max(1)
+			Generators.indices(n - step).map(|i| { from: i, to: i + step })
 		} else if name == "disconnected" {
 			Generators.indices(n - 1).keep_if(|i| i % 4 != 3).map(|i| { from: i, to: i + 1 })
 		} else if name == "fan" or name == "fan_control" {
@@ -275,6 +280,19 @@ Generators := [].{
 				v + copy * half
 			}
 			[0.U64, 1].join_map(|copy| component.edges.map(|edge| { from: id(edge.from, copy), to: id(edge.to, copy) }))
+		} else if name == "grid_serpentine" or name == "grid_shuffled" {
+			# Keep the edge list in the same order as the row-major
+			# control. Only the node indices change.
+			grid = Generators.graph("grid_dag", n, seed)
+			width = n.to_f64().sqrt().to_u64_wrap().max(1)
+			number = |i| if name == "grid_shuffled" {
+				# The prime stride permutes every size except multiples of 257.
+				step = if (n % 257 == 0) n - 1 else 257
+				(i * step + 29) % n
+			} else if i // width % 2 == 1 {
+				(i // width * width + width).min(n) - 1 - i % width
+			} else i
+			grid.edges.map(|e| { from: number(e.from), to: number(e.to) })
 		} else if name == "grid_dag" {
 			# The scale cases are square. A partial last row is valid too.
 			width = n.to_f64().sqrt().to_u64_wrap().max(1)
@@ -519,21 +537,34 @@ Generators := [].{
 		{ input: { graph: g, constraints }, settings: { ..Constrained.default_settings, pins, max_iterations: 0 } }
 	}
 
+	stress_mode : Str, U64 -> [Exact, Pivots(U64)]
+	stress_mode = |operation, n| match operation {
+		"exact_placement" | "exact_five" | "exact" | "prepare_exact" => Exact
+		"pivots_every" => Pivots(n)
+		"pivots_half" => Pivots(n // 2)
+		_ => Pivots(n.min(16))
+	}
+
 	## Repeated positions can be adjacent in the input or a half-list apart.
-	## A single outlier keeps a pile of coincident nodes in a nonempty region.
-	force_hints = |n, operation| Generators.indices(n).map(
-		|i| Geom.point(
-			match operation {
-				"hinted_pairs" => (i % (n // 2).max(1)).to_f64()
-				"hinted_neighbors" => (i // 2).to_f64()
-				"hinted_repeated" | "hinted_repeated_exact" => (i % n.to_f64().sqrt().to_u64_wrap().max(1)).to_f64()
-				"hinted_distinct" => i.to_f64()
-				"hinted_outlier" if i + 1 == n => 1
-				_ => 0
-			},
-			0,
-		),
-	)
+	## Signed cases alternate the sign of zero at each return to a position.
+	force_hints = |n, operation| {
+		width = n.to_f64().sqrt().to_u64_wrap().max(1)
+		Generators.indices(n).map(
+			|i| Geom.point(
+				match operation {
+					"hinted_pairs" => (i % (n // 2).max(1)).to_f64()
+					"hinted_neighbors" => (i // 2).to_f64()
+					"hinted_repeated" | "hinted_repeated_exact" | "hinted_signed" | "hinted_signed_exact" => (i % width).to_f64()
+					"hinted_distinct" => i.to_f64()
+					"hinted_outlier" if i + 1 == n => 1
+					_ => 0
+				},
+				if operation.starts_with("hinted_signed") and i // width % 2 == 0 {
+					F64.from_bits(9223372036854775808)
+				} else 0,
+			),
+		)
+	}
 
 	# Every source is pinned. A stricter gap at the hub can affect all
 	# outgoing rules. With the widest gap first it only changes once.
@@ -1324,6 +1355,27 @@ Generators := [].{
 			Line(Geom.point(0, i.to_f64() * 2), Geom.point(1000, i.to_f64() * 2))
 		},
 	)
+}
+
+expect {
+	signed = Generators.force_hints(16, "hinted_signed_exact")
+	signed == Generators.force_hints(16, "hinted_repeated_exact")
+		and signed.take_first(4).all(|p| p.y.to_bits() == 9223372036854775808)
+		and signed.drop_first(4).take_first(4).all(|p| p.y.to_bits() == 0)
+}
+
+expect {
+	edges = Generators.graph("disconnected_interleaved", 12, 0).edges
+	edges.len() == 9 and edges.all(|e| e.from + 3 == e.to and e.to < 12)
+}
+
+expect {
+	snake = Generators.graph("grid_serpentine", 16, 0)
+	shuffled = Generators.graph("grid_shuffled", 16, 0)
+	snake.edges.get(3) == Ok({ from: 7, to: 6 })
+		and snake.edges.get(12) == Ok({ from: 0, to: 7 })
+		and shuffled.edges.get(0) == Ok({ from: 13, to: 14 })
+		and shuffled.edges.get(12) == Ok({ from: 13, to: 1 })
 }
 
 expect Generators.graph("grid_dag", 16, 0).edges.len() == 24

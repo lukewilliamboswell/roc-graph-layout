@@ -179,8 +179,14 @@ target = Star.suite([
 			Err(_) => crash "invalid disconnected stress input"
 		},
 	}),
-	disconnected_stress("exact"),
-	disconnected_stress("pivots"),
+	disconnected_stress("disconnected", "exact"),
+	disconnected_stress("disconnected", "pivots"),
+	disconnected_stress("disconnected", "pivots_half"),
+	disconnected_stress("disconnected", "pivots_every"),
+	disconnected_stress("disconnected_interleaved", "exact"),
+	disconnected_stress("disconnected_interleaved", "pivots"),
+	disconnected_stress("disconnected_interleaved", "pivots_half"),
+	disconnected_stress("disconnected_interleaved", "pivots_every"),
 	prepare_exact("path"),
 	prepare_exact("folded_path"),
 	prepare_exact("cycle"),
@@ -280,6 +286,8 @@ target = Star.suite([
 	force_hints("star", "hinted_distinct"),
 	force_hints("star", "hinted_repeated"),
 	force_hints("star", "hinted_repeated_exact"),
+	force_hints("star", "hinted_signed"),
+	force_hints("star", "hinted_signed_exact"),
 	force_hints("star", "hinted_outlier"),
 	Bench.workload({
 		name: "stress path, one iteration",
@@ -570,20 +578,20 @@ place_exact = |shape, steps| Bench.workload({
 	},
 })
 
-disconnected_stress : Str -> Target
-disconnected_stress = |mode| Bench.workload({
-	name: "stress disconnected ${mode} layout",
+disconnected_stress : Str, Str -> Target
+disconnected_stress = |shape, mode| Bench.workload({
+	name: "stress ${shape} ${mode} layout",
 	max_growth: Linear,
-	cases: [125, 250, 500, 1000, 2000, 4000, 8000],
-	setup: |n| Generators.graph("disconnected", n, 0),
+	cases: if mode == "pivots" {
+		small.concat([4000, 8000, 16000, 32000, 64000])
+	} else {
+		small.concat([4000, 8000])
+	},
+	setup: |n| Generators.graph(shape, n, 0),
 	run: |graph| {
 		settings = {
 			..StressLayout.stress_defaults,
-			mode: if mode == "exact" {
-				Exact
-			} else {
-				Pivots(16)
-			},
+			mode: Generators.stress_mode(mode, graph.nodes.len()),
 			max_iterations: 1,
 		}
 		match StressLayout.layout_stress(graph, settings, StressLayout.stress_default_run) {
@@ -974,13 +982,15 @@ force_case = |name, fixture, hinted, iterations| Bench.workload({
 force_hints : Str, Str -> Target
 force_hints = |fixture, operation| Bench.workload({
 	name: "force ${fixture} ${operation}",
-	max_growth: if fixture == "edgeless" or operation == "hinted_outlier" or operation.starts_with("hinted_repeated") {
+	max_growth: if fixture == "edgeless" or operation == "hinted_outlier" or operation.starts_with("hinted_repeated") or operation.starts_with("hinted_signed") {
 		Linear
 	} else {
 		NLogN
 	},
 	cases: if fixture == "edgeless" {
 		[500, 1000, 2000, 4000, 8000]
+	} else if operation.starts_with("hinted_repeated") or operation.starts_with("hinted_signed") {
+		[2000, 4000, 8000, 16000, 32000, 64000]
 	} else {
 		[2000, 4000, 8000, 16000]
 	},
@@ -991,7 +1001,7 @@ force_hints = |fixture, operation| Bench.workload({
 		} else {
 			1.U64
 		}
-		angle = if operation == "hinted_repeated_exact" {
+		angle = if operation == "hinted_repeated_exact" or operation == "hinted_signed_exact" {
 			0
 		} else {
 			ForceLayout.force_defaults.opening_angle
