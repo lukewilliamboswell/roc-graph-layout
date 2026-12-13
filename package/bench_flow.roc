@@ -303,7 +303,11 @@ lane_order : Str -> Target
 lane_order = |kind| Bench.workload({
 	name: "lane dependencies ${kind}",
 	max_growth: Linear,
-	cases: [64.U64, 128, 256, 512, 1024, 2048],
+	cases: if kind == "ordered" or kind == "reverse" or kind == "ties" {
+		[64.U64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384]
+	} else {
+		[64.U64, 128, 256, 512, 1024, 2048]
+	},
 	setup: |n| LayeredFlowRoute.upto(n).map(
 		|i| {
 			# Repeat a permutation of the far ends in separate

@@ -10,13 +10,13 @@ example, a program that repeatedly copies one large list can have a small
 live set while requesting gigabytes over a run.
 
 On Apple Silicon with Roc `nightly-2026-12-13-baadc6a`, roc-star 0.10.0
-and `--opt=speed`, all 2,370 scale cases completed with 7,122 measured samples.
-Repeated samples agreed on results, allocation counters and 1,625 geometry
-fingerprints. All 6,834 observations and 1,591 fingerprints from `6c39a3a`
+and `--opt=speed`, all 2,449 scale cases completed with 7,359 measured samples.
+Repeated samples agreed on results, allocation counters and 1,658 geometry
+fingerprints. All 7,122 observations and 1,625 fingerprints from `4f29679`
 matched.
 
-All 635 growth checks passed across 4,236 cases. The instruction limits
-cover 626 linear, seven n log n and two quadratic workloads.
+All 650 growth checks passed across 4,348 cases. The instruction limits
+cover 641 linear, seven n log n and two quadratic workloads.
 The ceilings apply to the listed fixtures and ranges. They do not prove
 worst-case complexity. A separate [grid alignment check](benchmarks/README.md#check-grid-alignment)
 exceeded the linear limit on three of seven mixed-span patterns.
@@ -27,6 +27,14 @@ on repeated runs, including n log n. The extended series keeps those
 sizes and adds five more through 64,000. Compare the seeded start with
 ordered hints on the same path to separate the cost of merging blocks
 from the cost of checking already satisfied rules.
+
+Two other six-size series also exceeded their linear limits in short runs.
+Full layout with shuffled tree hints fit n log n through 8,192 nodes.
+Ordered lane dependencies varied from about 162,300 to 181,300 instructions
+at size 2,048. Both checks keep the original sizes and limits and add three
+doublings, through 65,536 nodes and 16,384 lanes respectively. The extended
+instruction exponents were 1.04 and 0.98. Elapsed time for shuffled hints
+still fit n log n.
 
 Five n log n limits cover force runs on stars and two cover isolated
 preference searches on shuffled trees. The two quadratic
@@ -64,27 +72,27 @@ concurrently, so prefer instructions to elapsed time for comparisons.
 | grouped incoming ports (families) | 65–1,025 | 1.00 | — | 104.73 | 10.66 | 2.92 |
 | grouped reversed ports (families) | 65–1,025 | 1.00 | — | 104.06 | 10.66 | 2.92 |
 | grouped parallel ports (families) | 65–1,025 | 1.00 | — | 109.71 | 11.10 | 2.75 |
-| hints wide reflow (families) | 125–2,000 | 1.00 | — | 13.59 | 3.36 | 0.48 |
-| hints wide reverse (families) | 125–2,000 | 1.00 | — | 13.84 | 3.54 | 0.48 |
+| hints wide reflow (families) | 125–2,000 | 1.00 | — | 13.58 | 3.36 | 0.48 |
+| hints wide reverse (families) | 125–2,000 | 0.99 | — | 13.83 | 3.54 | 0.48 |
 | hints wide hard (families) | 125–2,000 | 0.99 | — | 15.82 | 4.15 | 0.61 |
-| hints wide aligned (families) | 125–2,000 | 1.00 | — | 14.06 | 3.62 | 0.48 |
-| hints wide opposed (families) | 125–2,000 | 1.00 | — | 14.82 | 3.96 | 0.46 |
-| hints wide pairs (families) | 125–8,000 | 1.03 | — | 85.21 | 17.87 | 2.50 |
-| hints wide join (families) | 125–2,000 | 1.00 | — | 15.78 | 4.48 | 0.61 |
-| hints wide fan (families) | 125–2,000 | 1.00 | — | 16.15 | 4.23 | 0.61 |
-| hints wide skip (families) | 125–2,000 | 1.00 | — | 16.58 | 4.28 | 0.61 |
+| hints wide aligned (families) | 125–2,000 | 1.00 | — | 14.05 | 3.62 | 0.48 |
+| hints wide opposed (families) | 125–2,000 | 1.00 | — | 14.81 | 3.96 | 0.46 |
+| hints wide pairs (families) | 125–8,000 | 1.03 | — | 85.22 | 17.87 | 2.50 |
+| hints wide join (families) | 125–2,000 | 1.00 | — | 15.79 | 4.48 | 0.61 |
+| hints wide fan (families) | 125–2,000 | 1.00 | — | 16.14 | 4.23 | 0.61 |
+| hints wide skip (families) | 125–2,000 | 1.00 | — | 16.57 | 4.28 | 0.61 |
 | hints wide zigzag (families) | 256–8,192 | 1.04 | — | 82.78 | 18.92 | 2.56 |
-| hints wide diamond (families) | 256–8,192 | 1.01 | — | 88.54 | 20.28 | 2.56 |
-| hints wide shuffled_chains (families) | 256–8,192 | 1.04 | — | 85.44 | 19.05 | 2.56 |
-| hints wide shuffled_three (families) | 256–65,536 | 1.03 | — | 719.84 | 158.90 | 19.92 |
-| hints wide shuffled_five (families) | 256–65,536 | 1.03 | — | 774.26 | 161.93 | 20.46 |
-| hints wide shuffled_twelve (families) | 256–65,536 | 1.04 | — | 743.21 | 160.55 | 20.46 |
-| hints wide shuffled_thirty_two (families) | 256–65,536 | 1.03 | — | 761.34 | 160.57 | 20.46 |
-| hints wide shuffled_sixty_four (families) | 256–65,536 | 1.04 | — | 778.28 | 164.59 | 20.46 |
+| hints wide diamond (families) | 256–8,192 | 1.01 | — | 88.13 | 20.28 | 2.56 |
+| hints wide shuffled_chains (families) | 256–8,192 | 1.04 | — | 85.20 | 19.05 | 2.56 |
+| hints wide shuffled_three (families) | 256–65,536 | 1.03 | — | 712.16 | 158.90 | 19.92 |
+| hints wide shuffled_five (families) | 256–65,536 | 1.03 | — | 766.49 | 161.93 | 20.46 |
+| hints wide shuffled_twelve (families) | 256–65,536 | 1.03 | — | 737.99 | 160.55 | 20.46 |
+| hints wide shuffled_thirty_two (families) | 256–65,536 | 1.03 | — | 753.65 | 160.57 | 20.46 |
+| hints wide shuffled_sixty_four (families) | 256–65,536 | 1.04 | — | 770.81 | 164.59 | 20.46 |
 | hints edgeless reverse (families) | 125–2,000 | 0.96 | — | 4.65 | 3.05 | 0.42 |
-| hints wide aligned_tree (families) | 256–65,536 | 1.03 | — | 521.07 | 127.03 | 15.73 |
-| hints wide opposed_tree (families) | 256–65,536 | 1.03 | — | 637.24 | 150.18 | 20.46 |
-| hints wide shuffled_tree (families) | 256–8,192 | 1.06 | — | 95.78 | 20.10 | 2.56 |
+| hints wide aligned_tree (families) | 256–65,536 | 1.03 | — | 521.11 | 127.03 | 15.73 |
+| hints wide opposed_tree (families) | 256–65,536 | 1.03 | — | 633.58 | 150.18 | 20.46 |
+| hints wide shuffled_tree (families) | 256–65,536 | 1.04 | — | 791.11 | 166.16 | 20.46 |
 | exact gap parallel (families) | 128–16,384 | 0.97 | — | 39.22 | 5.30 | 1.33 |
 | exact gap parallel zero effort (families) | 128–16,384 | 0.97 | — | 32.95 | 5.30 | 1.33 |
 | exact gap deep (families) | 128–16,384 | 1.00 | — | 80.79 | 12.11 | 3.42 |
@@ -96,65 +104,73 @@ concurrently, so prefer instructions to elapsed time for comparisons.
 | layer rules reverse (families) | 125–8,000 | 1.00 | — | 7.69 | 1.98 | 0.64 |
 | layer rules same (families) | 125–8,000 | 0.99 | — | 2.56 | 0.64 | 0.26 |
 | layer rules extremes (families) | 125–8,000 | 0.98 | — | 2.55 | 0.64 | 0.26 |
-| validate separations path (families) | 250–8,000 | 1.01 | — | 3.41 | 2.59 | 0.96 |
-| validate separations zero (families) | 250–8,000 | 1.01 | — | 2.97 | 2.59 | 0.96 |
-| validate separations cycle (families) | 250–8,000 | 1.01 | — | 6.54 | 3.12 | 1.22 |
-| validate separations reverse (families) | 250–8,000 | 1.01 | — | 6.54 | 3.12 | 1.22 |
-| validate separations tail (families) | 250–8,000 | 1.00 | — | 6.26 | 3.06 | 1.21 |
-| validate separations signed (families) | 250–8,000 | 1.00 | — | 7.49 | 3.12 | 1.22 |
-| validate separations zigzag_ring (families) | 250–8,000 | 1.01 | — | 7.89 | 3.38 | 1.22 |
-| validate separations zigzag_repeat (families) | 250–8,000 | 1.01 | — | 10.12 | 4.22 | 1.72 |
-| validate separations zigzag_conflict (families) | 250–8,000 | 1.01 | — | 9.86 | 3.97 | 1.72 |
-| validate separations zigzag_tight (families) | 250–8,000 | 1.00 | — | 13.38 | 6.37 | 2.63 |
-| validate separations zigzag_slack (families) | 250–8,000 | 1.00 | — | 13.39 | 6.37 | 2.63 |
-| validate separations zigzag_returns (families) | 250–8,000 | 1.01 | — | 14.66 | 6.43 | 2.63 |
-| validate separations zigzag_shuffle (families) | 250–8,000 | 1.00 | — | 14.59 | 6.43 | 2.63 |
-| validate separations repeat (families) | 250–8,000 | 1.01 | — | 9.86 | 3.97 | 1.72 |
-| validate separations back (families) | 250–8,000 | 1.01 | — | 9.93 | 3.97 | 1.72 |
-| validate separations forward (families) | 250–8,000 | 1.01 | — | 13.45 | 6.37 | 2.63 |
-| validate separations tight (families) | 250–8,000 | 1.01 | — | 13.43 | 6.37 | 2.63 |
-| validate separations loose (families) | 250–8,000 | 1.00 | — | 13.38 | 6.37 | 2.63 |
-| validate separations fraction (families) | 250–8,000 | 1.00 | — | 8.16 | 3.12 | 1.22 |
-| validate separations fits (families) | 250–8,000 | 1.04 | — | 6.64 | 3.94 | 1.22 |
-| validate separations conflict (families) | 250–8,000 | 1.02 | — | 13.47 | 3.30 | 1.02 |
-| validate separations hub_descending (families) | 250–8,000 | 1.02 | — | 8.61 | 3.43 | 1.15 |
-| validate separations hub_rising (families) | 250–8,000 | 1.01 | — | 9.79 | 3.43 | 1.15 |
-| validate separations hub_early (families) | 250–8,000 | 1.02 | — | 7.15 | 3.43 | 1.15 |
-| project ordered rules (families) | 125–2,000 | 0.99 | — | 1.43 | 0.92 | 0.23 |
-| project reversed rules (families) | 125–2,000 | 0.99 | — | 1.48 | 0.97 | 0.24 |
-| project backward rules (families) | 125–64,000 | 1.00 | — | 46.37 | 27.28 | 7.64 |
-| project fractional rules (families) | 125–64,000 | 1.00 | — | 46.68 | 27.28 | 7.64 |
-| project inward rules (families) | 125–64,000 | 1.00 | — | 48.27 | 28.31 | 7.64 |
-| project forward_varied rules (families) | 125–64,000 | 1.00 | — | 46.36 | 27.28 | 7.64 |
-| project backward_varied rules (families) | 125–64,000 | 1.00 | — | 53.31 | 28.31 | 7.68 |
-| project backward_irregular rules (families) | 125–64,000 | 1.07 | — | 163.19 | 29.33 | 8.70 |
-| project inward_fractional rules (families) | 125–64,000 | 1.00 | — | 47.31 | 28.31 | 7.64 |
-| project inward_varied rules (families) | 125–64,000 | 1.00 | — | 47.71 | 28.31 | 7.64 |
-| project backward_aligned rules (families) | 125–64,000 | 1.00 | — | 46.16 | 27.28 | 7.64 |
-| project backward_zigzag rules (families) | 125–64,000 | 0.99 | — | 46.40 | 27.35 | 7.64 |
-| project inward_aligned rules (families) | 125–64,000 | 1.00 | — | 47.02 | 28.31 | 7.64 |
-| project inward_zigzag rules (families) | 125–64,000 | 1.00 | — | 47.53 | 28.37 | 7.64 |
-| project inward_reverse rules (families) | 125–64,000 | 1.00 | — | 47.64 | 28.37 | 7.64 |
-| project inward_turns rules (families) | 125–64,000 | 0.99 | — | 54.45 | 28.82 | 7.68 |
-| project inward_binary rules (families) | 125–64,000 | 1.00 | — | 53.40 | 29.84 | 8.19 |
-| project inward_decimals rules (families) | 125–64,000 | 1.05 | — | 360.64 | 31.41 | 9.49 |
-| project inward_fine rules (families) | 125–64,000 | 1.06 | — | 301.44 | 31.02 | 9.31 |
-| project inward_ulps rules (families) | 125–64,000 | 1.03 | — | 290.73 | 30.91 | 9.26 |
-| project inward_micro rules (families) | 125–64,000 | 1.03 | — | 356.24 | 32.08 | 10.06 |
-| project inward_mixed rules (families) | 125–64,000 | 1.05 | — | 220.61 | 33.94 | 9.22 |
-| project inward_extreme rules (families) | 125–64,000 | 1.05 | — | 220.56 | 33.94 | 9.22 |
-| project inward_band rules (families) | 125–64,000 | 1.02 | — | 2,636.75 | 34.31 | 11.54 |
-| project inward_range rules (families) | 125–64,000 | 1.03 | — | 714.67 | 39.17 | 10.28 |
-| project inward_scatter rules (families) | 125–64,000 | 1.05 | — | 800.13 | 40.57 | 10.57 |
-| project inward_tail rules (families) | 125–64,000 | 1.04 | — | 100.33 | 33.94 | 9.22 |
-| project inward_tail_control rules (families) | 125–64,000 | 1.05 | — | 102.60 | 33.94 | 9.22 |
-| project inward_rising rules (families) | 125–64,000 | 1.04 | — | 92.69 | 29.84 | 8.70 |
-| project inward_falling rules (families) | 125–64,000 | 1.00 | — | 45.99 | 28.31 | 7.64 |
-| project inward_irregular rules (families) | 125–64,000 | 1.00 | — | 46.05 | 28.31 | 7.64 |
-| project cascade rules (families) | 250–8,000 | 1.01 | — | 10.44 | 4.58 | 1.54 |
-| project cascade_head rules (families) | 250–8,000 | 1.03 | — | 27.11 | 5.15 | 1.73 |
+| validate separations path (families) | 250–8,000 | 1.01 | — | 3.42 | 2.59 | 0.96 |
+| validate separations zero (families) | 250–8,000 | 1.00 | — | 3.00 | 2.59 | 0.96 |
+| validate separations cycle (families) | 250–8,000 | 1.01 | — | 6.48 | 3.12 | 1.22 |
+| validate separations reverse (families) | 250–8,000 | 1.01 | — | 6.48 | 3.12 | 1.22 |
+| validate separations tail (families) | 250–8,000 | 1.00 | — | 6.21 | 3.06 | 1.21 |
+| validate separations signed (families) | 250–8,000 | 1.00 | — | 7.43 | 3.12 | 1.22 |
+| validate separations zigzag_ring (families) | 250–8,000 | 1.01 | — | 7.84 | 3.38 | 1.22 |
+| validate separations zigzag_repeat (families) | 250–8,000 | 1.01 | — | 10.05 | 4.22 | 1.72 |
+| validate separations zigzag_conflict (families) | 250–8,000 | 1.01 | — | 9.78 | 3.97 | 1.72 |
+| validate separations zigzag_tight (families) | 250–8,000 | 1.00 | — | 13.32 | 6.37 | 2.63 |
+| validate separations zigzag_slack (families) | 250–8,000 | 1.00 | — | 13.31 | 6.37 | 2.63 |
+| validate separations zigzag_returns (families) | 250–8,000 | 1.00 | — | 14.55 | 6.43 | 2.63 |
+| validate separations zigzag_shuffle (families) | 250–8,000 | 1.00 | — | 14.54 | 6.43 | 2.63 |
+| validate separations zigzag_chord (families) | 250–8,000 | 1.02 | — | 22.19 | 5.87 | 2.15 |
+| validate separations zigzag_tight_chord (families) | 250–8,000 | 1.01 | — | 11.17 | 4.29 | 1.72 |
+| validate separations zigzag_links (families) | 250–8,000 | 1.02 | — | 30.12 | 8.54 | 3.49 |
+| validate separations zigzag_shuffled_links (families) | 250–8,000 | 1.02 | — | 29.97 | 8.54 | 3.49 |
+| validate separations zigzag_parallel (families) | 250–8,000 | 1.03 | — | 27.57 | 7.83 | 3.01 |
+| validate separations repeat (families) | 250–8,000 | 1.01 | — | 9.78 | 3.97 | 1.72 |
+| validate separations back (families) | 250–8,000 | 1.01 | — | 9.79 | 3.97 | 1.72 |
+| validate separations forward (families) | 250–8,000 | 1.00 | — | 13.32 | 6.37 | 2.63 |
+| validate separations tight (families) | 250–8,000 | 1.00 | — | 13.31 | 6.37 | 2.63 |
+| validate separations loose (families) | 250–8,000 | 1.00 | — | 13.31 | 6.37 | 2.63 |
+| validate separations fraction (families) | 250–8,000 | 1.00 | — | 8.09 | 3.12 | 1.22 |
+| validate separations fits (families) | 250–8,000 | 1.04 | — | 5.86 | 3.42 | 1.02 |
+| validate separations conflict (families) | 250–8,000 | 1.02 | — | 12.92 | 2.85 | 1.02 |
+| validate separations hub_descending (families) | 250–8,000 | 1.01 | — | 7.94 | 2.98 | 1.15 |
+| validate separations hub_rising (families) | 250–8,000 | 1.01 | — | 9.15 | 2.98 | 1.15 |
+| validate separations hub_early (families) | 250–8,000 | 1.01 | — | 6.55 | 2.98 | 1.15 |
+| project ordered rules (families) | 125–2,000 | 0.99 | — | 1.44 | 0.92 | 0.23 |
+| project reversed rules (families) | 125–2,000 | 0.99 | — | 1.49 | 0.97 | 0.24 |
+| project backward rules (families) | 125–64,000 | 1.00 | — | 46.47 | 27.28 | 7.64 |
+| project fractional rules (families) | 125–64,000 | 1.00 | — | 46.45 | 27.28 | 7.64 |
+| project inward rules (families) | 125–64,000 | 1.00 | — | 47.29 | 28.31 | 7.64 |
+| project forward_varied rules (families) | 125–64,000 | 1.00 | — | 46.46 | 27.28 | 7.64 |
+| project backward_varied rules (families) | 125–64,000 | 1.00 | — | 53.37 | 28.31 | 7.68 |
+| project backward_irregular rules (families) | 125–64,000 | 1.07 | — | 163.44 | 29.33 | 8.70 |
+| project inward_fractional rules (families) | 125–64,000 | 1.00 | — | 47.30 | 28.31 | 7.64 |
+| project inward_varied rules (families) | 125–64,000 | 1.00 | — | 46.48 | 28.31 | 7.64 |
+| project backward_aligned rules (families) | 125–64,000 | 1.00 | — | 46.27 | 27.28 | 7.64 |
+| project backward_zigzag rules (families) | 125–64,000 | 1.00 | — | 46.59 | 27.35 | 7.64 |
+| project inward_aligned rules (families) | 125–64,000 | 1.00 | — | 47.11 | 28.31 | 7.64 |
+| project inward_zigzag rules (families) | 125–64,000 | 1.00 | — | 47.66 | 28.37 | 7.64 |
+| project inward_reverse rules (families) | 125–64,000 | 1.00 | — | 47.68 | 28.37 | 7.64 |
+| project inward_turns rules (families) | 125–64,000 | 1.00 | — | 54.57 | 28.82 | 7.68 |
+| project inward_binary rules (families) | 125–64,000 | 1.00 | — | 52.53 | 29.84 | 8.19 |
+| project inward_decimals rules (families) | 125–64,000 | 1.05 | — | 360.84 | 31.41 | 9.49 |
+| project inward_fine rules (families) | 125–64,000 | 1.06 | — | 301.53 | 31.02 | 9.31 |
+| project inward_ulps rules (families) | 125–64,000 | 1.03 | — | 290.99 | 30.91 | 9.26 |
+| project inward_micro rules (families) | 125–64,000 | 1.03 | — | 356.23 | 32.08 | 10.06 |
+| project inward_mixed rules (families) | 125–64,000 | 1.05 | — | 221.80 | 33.94 | 9.22 |
+| project inward_extreme rules (families) | 125–64,000 | 1.05 | — | 220.77 | 33.94 | 9.22 |
+| project inward_band rules (families) | 125–64,000 | 1.02 | — | 2,633.45 | 34.31 | 11.54 |
+| project inward_range rules (families) | 125–64,000 | 1.04 | — | 714.79 | 39.17 | 10.28 |
+| project inward_scatter rules (families) | 125–64,000 | 1.05 | — | 797.09 | 40.57 | 10.57 |
+| project inward_tail rules (families) | 125–64,000 | 1.04 | — | 100.40 | 33.94 | 9.22 |
+| project inward_tail_control rules (families) | 125–64,000 | 1.04 | — | 100.33 | 33.94 | 9.22 |
+| project inward_tail_one rules (families) | 125–64,000 | 1.04 | — | 360.88 | 35.66 | 9.54 |
+| project inward_tail_two rules (families) | 125–64,000 | 1.05 | — | 362.43 | 39.59 | 9.22 |
+| project inward_tail_runs rules (families) | 125–64,000 | 1.04 | — | 216.77 | 38.11 | 9.22 |
+| project inward_rising rules (families) | 125–64,000 | 1.04 | — | 91.59 | 29.84 | 8.70 |
+| project inward_falling rules (families) | 125–64,000 | 1.00 | — | 46.07 | 28.31 | 7.64 |
+| project inward_irregular rules (families) | 125–64,000 | 1.00 | — | 46.10 | 28.31 | 7.64 |
+| project cascade rules (families) | 250–8,000 | 1.01 | — | 10.45 | 4.58 | 1.54 |
+| project cascade_head rules (families) | 250–8,000 | 1.02 | — | 27.11 | 5.15 | 1.73 |
 | project cascade_tail rules (families) | 250–8,000 | 1.03 | — | 22.07 | 4.77 | 1.54 |
-| project cascade_dual rules (families) | 250–8,000 | 1.02 | — | 19.10 | 4.77 | 1.54 |
+| project cascade_dual rules (families) | 250–8,000 | 1.02 | — | 19.12 | 4.77 | 1.54 |
 | constrained exact disconnected, one iteration (families) | 125–2,000 | 1.00 | — | 2.28 | 0.62 | 0.22 |
 | constrained exact edgeless, one iteration (families) | 125–2,000 | 0.94 | — | 0.36 | 0.26 | 0.09 |
 | constrained exact path, zero iterations (families) | 125–2,000 | 1.00 | — | 0.86 | 0.38 | 0.24 |
@@ -259,68 +275,71 @@ concurrently, so prefer instructions to elapsed time for comparisons.
 | overlap pairs_horizontal (families) | 125–8,000 | 0.99 | — | 3.95 | 0.96 | 0.32 |
 | overlap pairs_vertical (families) | 125–8,000 | 0.99 | — | 4.15 | 0.96 | 0.24 |
 | overlap column_pairs (families) | 64–1,024 | 0.97 | — | 0.32 | 0.05 | 0.02 |
-| overlap column_groups (families) | 64–1,024 | 0.99 | — | 1.37 | 0.07 | 0.03 |
+| overlap column_groups (families) | 64–1,024 | 0.99 | — | 1.36 | 0.07 | 0.03 |
 | overlap column_shuffled (families) | 64–1,024 | 0.97 | — | 2.49 | 0.53 | 0.23 |
-| overlap column_chain (families) | 64–1,024 | 0.99 | — | 1.46 | 0.07 | 0.03 |
-| overlap columns_adjacent (families) | 512–16,384 | 1.00 | — | 55.55 | 12.93 | 5.20 |
-| overlap columns_apart (families) | 512–16,384 | 0.99 | — | 41.11 | 11.14 | 4.80 |
-| overlap columns_four (families) | 512–16,384 | 1.00 | — | 51.90 | 13.22 | 5.06 |
-| overlap columns_shuffled (families) | 512–16,384 | 1.04 | — | 67.89 | 13.84 | 5.20 |
-| overlap columns_mixed (families) | 512–16,384 | 1.00 | — | 55.46 | 12.93 | 5.20 |
-| overlap columns_alternating (families) | 512–16,384 | 1.00 | — | 55.54 | 12.93 | 5.20 |
-| overlap columns_decimal (families) | 512–16,384 | 1.00 | — | 55.53 | 12.93 | 5.20 |
-| overlap columns_staggered (families) | 512–16,384 | 1.01 | — | 61.57 | 17.80 | 9.60 |
-| overlap columns_shuffled_mixed (families) | 512–16,384 | 1.04 | — | 79.08 | 13.84 | 5.20 |
-| overlap columns_shuffled_wide (families) | 512–16,384 | 1.02 | — | 93.24 | 19.31 | 5.20 |
+| overlap column_chain (families) | 64–1,024 | 0.99 | — | 1.45 | 0.07 | 0.03 |
+| overlap columns_adjacent (families) | 512–16,384 | 1.00 | — | 55.36 | 12.93 | 5.20 |
+| overlap columns_apart (families) | 512–16,384 | 0.99 | — | 40.96 | 11.14 | 4.80 |
+| overlap columns_four (families) | 512–16,384 | 1.00 | — | 51.74 | 13.22 | 5.06 |
+| overlap columns_shuffled (families) | 512–16,384 | 1.04 | — | 67.67 | 13.84 | 5.20 |
+| overlap columns_mixed (families) | 512–16,384 | 1.00 | — | 55.28 | 12.93 | 5.20 |
+| overlap columns_alternating (families) | 512–16,384 | 1.00 | — | 55.40 | 12.93 | 5.20 |
+| overlap columns_decimal (families) | 512–16,384 | 1.00 | — | 55.38 | 12.93 | 5.20 |
+| overlap columns_staggered (families) | 512–16,384 | 1.00 | — | 61.94 | 17.80 | 9.60 |
+| overlap columns_shuffled_mixed (families) | 512–16,384 | 1.04 | — | 78.97 | 13.84 | 5.20 |
+| overlap columns_shuffled_wide (families) | 512–16,384 | 1.02 | — | 93.19 | 19.31 | 5.20 |
 | overlap columns_shuffled_variable (families) | 512–16,384 | 1.04 | — | 77.60 | 14.37 | 5.20 |
-| overlap columns_shuffled_decimal (families) | 512–16,384 | 1.04 | — | 78.22 | 13.84 | 5.20 |
-| overlap columns_shuffled_apart (families) | 512–16,384 | 1.03 | — | 76.86 | 12.32 | 4.93 |
-| overlap columns_three (families) | 512–16,384 | 1.01 | — | 48.24 | 12.80 | 5.06 |
-| overlap columns_five (families) | 512–16,384 | 1.02 | — | 51.47 | 12.84 | 5.06 |
-| overlap columns_six (families) | 512–16,384 | 1.01 | — | 47.67 | 13.48 | 5.06 |
-| overlap columns_seven (families) | 512–16,384 | 1.01 | — | 47.10 | 13.49 | 5.06 |
-| overlap columns_nine (families) | 512–16,384 | 0.98 | — | 46.11 | 13.49 | 5.06 |
-| overlap columns_ten (families) | 512–16,384 | 1.00 | — | 45.82 | 13.50 | 5.06 |
-| overlap columns_sixteen (families) | 264–16,392 | 1.00 | — | 47.88 | 13.57 | 5.06 |
+| overlap columns_shuffled_decimal (families) | 512–16,384 | 1.04 | — | 78.24 | 13.84 | 5.20 |
+| overlap columns_shuffled_apart (families) | 512–16,384 | 1.03 | — | 76.80 | 12.32 | 4.93 |
+| overlap columns_three (families) | 512–16,384 | 1.01 | — | 48.04 | 12.80 | 5.06 |
+| overlap columns_five (families) | 512–16,384 | 1.01 | — | 51.31 | 12.84 | 5.06 |
+| overlap columns_six (families) | 512–16,384 | 1.01 | — | 47.65 | 13.48 | 5.06 |
+| overlap columns_seven (families) | 512–16,384 | 1.01 | — | 47.07 | 13.49 | 5.06 |
+| overlap columns_nine (families) | 512–16,384 | 0.98 | — | 46.08 | 13.49 | 5.06 |
+| overlap columns_ten (families) | 512–16,384 | 1.00 | — | 45.81 | 13.50 | 5.06 |
+| overlap columns_sixteen (families) | 264–16,392 | 1.00 | — | 47.89 | 13.57 | 5.06 |
 | overlap columns_seventeen (families) | 264–16,392 | 0.99 | — | 45.83 | 13.56 | 5.06 |
 | overlap columns_thirty_two (families) | 272–16,400 | 1.00 | — | 47.85 | 13.58 | 5.07 |
 | overlap columns_wider (families) | 288–18,432 | 1.01 | — | 49.70 | 12.79 | 2.97 |
-| overlap bands_four (families) | 128–16,384 | 1.01 | — | 25.15 | 7.19 | 3.44 |
-| overlap bands_eight (families) | 128–16,384 | 1.00 | — | 61.35 | 15.50 | 4.21 |
+| overlap bands_four (families) | 128–16,384 | 1.01 | — | 25.14 | 7.19 | 3.44 |
+| overlap bands_eight (families) | 128–16,384 | 1.00 | — | 60.90 | 15.50 | 4.21 |
 | overlap bands_mixed (families) | 128–16,384 | 1.01 | — | 46.08 | 8.62 | 4.21 |
-| overlap bands_shuffled (families) | 128–16,384 | 0.98 | — | 68.65 | 17.91 | 5.24 |
-| overlap bands_reversed (families) | 128–16,384 | 1.01 | — | 82.16 | 25.90 | 5.24 |
-| overlap bands_sixteen (families) | 128–16,384 | 1.00 | — | 94.29 | 22.12 | 7.10 |
+| overlap bands_shuffled (families) | 128–16,384 | 0.98 | — | 68.59 | 17.91 | 5.24 |
+| overlap bands_reversed (families) | 128–16,384 | 1.01 | — | 82.15 | 25.90 | 5.24 |
+| overlap bands_sixteen (families) | 128–16,384 | 1.00 | — | 93.83 | 22.12 | 7.10 |
+| overlap bands_long (families) | 128–16,384 | 1.00 | — | 44.02 | 10.92 | 4.80 |
+| overlap bands_long_four (families) | 128–16,384 | 1.00 | — | 49.42 | 10.50 | 4.80 |
+| overlap bands_long_loose (families) | 128–16,384 | 0.99 | — | 44.88 | 10.58 | 4.49 |
 | overlap mixed_row (families) | 125–2,000 | 0.98 | — | 0.47 | 0.06 | 0.05 |
 | overlap mixed_column (families) | 125–2,000 | 0.98 | — | 0.47 | 0.06 | 0.05 |
 | overlap row_outlier (families) | 125–8,000 | 1.00 | — | 4.79 | 0.51 | 0.19 |
 | overlap column_outlier (families) | 125–8,000 | 1.00 | — | 4.79 | 0.51 | 0.19 |
 | overlap row_moved (families) | 125–8,000 | 1.00 | — | 6.66 | 1.04 | 0.32 |
-| overlap column_moved (families) | 125–8,000 | 1.00 | — | 9.20 | 0.83 | 0.26 |
-| overlap grid_fraction (families) | 125–8,000 | 0.99 | — | 8.57 | 1.02 | 0.26 |
+| overlap column_moved (families) | 125–8,000 | 1.00 | — | 11.25 | 0.83 | 0.26 |
+| overlap grid_fraction (families) | 125–8,000 | 0.99 | — | 8.56 | 1.02 | 0.26 |
 | overlap pile_fixed (families) | 64–16,384 | 0.99 | — | 1.61 | 0.26 | 0.26 |
 | overlap pile_width (families) | 64–16,384 | 0.99 | — | 1.61 | 0.26 | 0.26 |
 | overlap pile_height (families) | 64–16,384 | 0.99 | — | 1.54 | 0.26 | 0.26 |
-| overlap pile_saw (families) | 512–16,384 | 1.01 | — | 17.70 | 1.97 | 1.57 |
-| overlap pile_decimal_height (families) | 64–16,384 | 0.94 | — | 25.80 | 2.10 | 1.57 |
+| overlap pile_saw (families) | 512–16,384 | 1.00 | — | 17.70 | 1.97 | 1.57 |
+| overlap pile_decimal_height (families) | 64–16,384 | 0.94 | — | 25.81 | 2.10 | 1.57 |
 | overlap pile_decimal_gap (families) | 64–16,384 | 0.94 | — | 30.27 | 2.10 | 1.57 |
-| overlap pile_irregular (families) | 512–16,384 | 0.69 | — | 21.07 | 2.07 | 1.57 |
-| overlap pile_outlier (families) | 512–16,384 | 0.98 | — | 20.96 | 2.01 | 1.57 |
+| overlap pile_irregular (families) | 512–16,384 | 0.69 | — | 21.06 | 2.07 | 1.57 |
+| overlap pile_outlier (families) | 512–16,384 | 0.97 | — | 20.96 | 2.01 | 1.57 |
 | overlap pile_outlier_first (families) | 512–16,384 | 0.99 | — | 1.61 | 0.26 | 0.26 |
 | overlap pile_mixed (families) | 64–16,384 | 1.00 | — | 56.92 | 15.15 | 3.64 |
-| overlap pile_mixed_nine (families) | 128–4,096 | 1.00 | — | 16.28 | 4.22 | 0.94 |
-| overlap pile_mixed_fifteen (families) | 128–4,096 | 1.01 | — | 19.87 | 5.17 | 1.14 |
+| overlap pile_mixed_nine (families) | 128–4,096 | 1.00 | — | 16.29 | 4.22 | 0.94 |
+| overlap pile_mixed_fifteen (families) | 128–4,096 | 1.01 | — | 19.88 | 5.17 | 1.14 |
 | overlap pile_alternating (families) | 64–16,384 | 0.97 | — | 11.16 | 1.31 | 0.92 |
 | overlap pile_ordered (families) | 64–16,384 | 0.99 | — | 1.61 | 0.26 | 0.26 |
-| overlap pile_unordered (families) | 64–16,384 | 1.00 | — | 20.25 | 0.66 | 0.39 |
-| overlap pile_ascending (families) | 64–16,384 | 1.00 | — | 21.56 | 0.66 | 0.39 |
-| overlap pile_fractional (families) | 64–16,384 | 1.02 | — | 21.42 | 0.66 | 0.39 |
+| overlap pile_unordered (families) | 64–16,384 | 1.00 | — | 20.24 | 0.66 | 0.39 |
+| overlap pile_ascending (families) | 64–16,384 | 1.00 | — | 21.54 | 0.66 | 0.39 |
+| overlap pile_fractional (families) | 64–16,384 | 1.02 | — | 21.44 | 0.66 | 0.39 |
 | overlap pile_unordered_two (families) | 64–16,384 | 0.99 | — | 46.73 | 3.94 | 0.85 |
-| overlap pile_horizontal (families) | 64–16,384 | 1.01 | — | 32.70 | 4.31 | 1.14 |
+| overlap pile_horizontal (families) | 64–16,384 | 1.01 | — | 32.72 | 4.31 | 1.14 |
 | overlap pile_square (families) | 64–16,384 | 1.01 | — | 30.45 | 3.65 | 1.14 |
 | overlap pile_wider (families) | 64–16,384 | 1.00 | — | 20.41 | 0.66 | 0.39 |
 | overlap pile_two (families) | 64–16,384 | 0.99 | — | 40.70 | 4.34 | 0.79 |
-| overlap pile_many (families) | 64–16,384 | 0.99 | — | 32.61 | 8.61 | 4.21 |
+| overlap pile_many (families) | 64–16,384 | 0.99 | — | 32.41 | 8.61 | 4.21 |
 | metrics mixed endpoints (families) | 1,000–16,000 | 0.82 | 16.63 | 2.17 | 0.03 | 0.03 |
 | metrics mixed endpoints spaced (families) | 1,000–16,000 | 0.88 | — | 3.33 | 0.03 | 0.03 |
 | metrics orthogonal (families) | 125–16,000 | 1.00 | — | 19.97 | 1.54 | 1.54 |
@@ -449,76 +468,76 @@ concurrently, so prefer instructions to elapsed time for comparisons.
 | port order incoming (flow) | 128–16,384 | 1.02 | — | 119.58 | 11.54 | 10.22 |
 | port order reverse (flow) | 128–16,384 | 1.00 | — | 104.25 | 11.60 | 10.29 |
 | port order parallel (flow) | 128–16,384 | 1.01 | — | 110.03 | 11.47 | 10.29 |
-| lane dependencies ordered (flow) | 64–2,048 | 1.00 | — | 0.16 | 0.07 | 0.07 |
-| lane dependencies reverse (flow) | 64–2,048 | 0.97 | — | 3.28 | 0.31 | 0.08 |
-| lane dependencies ties (flow) | 64–2,048 | 1.00 | — | 2.61 | 0.31 | 0.08 |
-| lane dependencies mixed (flow) | 64–2,048 | 1.00 | — | 3.58 | 0.36 | 0.15 |
+| lane dependencies ordered (flow) | 64–16,384 | 0.98 | — | 1.29 | 0.52 | 0.52 |
+| lane dependencies reverse (flow) | 64–16,384 | 0.98 | — | 25.44 | 2.49 | 0.66 |
+| lane dependencies ties (flow) | 64–16,384 | 1.00 | — | 20.09 | 2.49 | 0.66 |
+| lane dependencies mixed (flow) | 64–2,048 | 0.99 | — | 3.57 | 0.36 | 0.15 |
 | lane dependencies ports (flow) | 64–2,048 | 1.00 | — | 3.27 | 0.31 | 0.08 |
 | lane dependencies disjoint (flow) | 64–2,048 | 0.99 | — | 0.14 | 0.07 | 0.07 |
-| lane dependencies nested (flow) | 64–2,048 | 0.89 | — | 1.93 | 0.65 | 0.13 |
+| lane dependencies nested (flow) | 64–2,048 | 0.89 | — | 1.94 | 0.65 | 0.13 |
 | lane dependencies shuffled (flow) | 64–2,048 | 0.92 | — | 2.10 | 0.63 | 0.13 |
-| lane dependencies opposed (flow) | 64–2,048 | 0.91 | — | 2.57 | 0.62 | 0.10 |
+| lane dependencies opposed (flow) | 64–2,048 | 0.91 | — | 2.58 | 0.62 | 0.10 |
 | lane dependencies alternating (flow) | 64–2,048 | 0.93 | — | 2.74 | 0.60 | 0.10 |
-| lane dependencies crossing (flow) | 64–2,048 | 0.96 | — | 2.79 | 0.61 | 0.12 |
-| lane dependencies irregular (flow) | 64–2,048 | 0.97 | — | 4.62 | 1.11 | 0.32 |
+| lane dependencies crossing (flow) | 64–2,048 | 0.96 | — | 2.81 | 0.61 | 0.12 |
+| lane dependencies irregular (flow) | 64–2,048 | 0.97 | — | 4.63 | 1.11 | 0.32 |
 | lane dependencies interleaved (flow) | 64–2,048 | 0.96 | — | 5.39 | 1.17 | 0.28 |
 | lane dependencies clusters (flow) | 64–2,048 | 0.93 | — | 5.47 | 1.20 | 0.18 |
 | lane dependencies islands (flow) | 64–2,048 | 1.00 | — | 6.65 | 1.49 | 0.13 |
 | lane dependencies crowded (flow) | 64–2,048 | 0.98 | — | 2.32 | 0.46 | 0.11 |
-| lane dependencies bundles (flow) | 64–2,048 | 0.97 | — | 6.73 | 1.31 | 0.28 |
+| lane dependencies bundles (flow) | 64–2,048 | 0.97 | — | 6.72 | 1.31 | 0.28 |
 | lane dependencies conflict (flow) | 64–2,048 | 0.98 | — | 7.35 | 1.36 | 0.28 |
 | lane dependencies branches (flow) | 64–2,048 | 0.99 | — | 3.48 | 0.56 | 0.18 |
-| lane dependencies advancing mixed (flow) | 256–16,384 | 1.00 | — | 25.41 | 3.67 | 0.92 |
+| lane dependencies advancing mixed (flow) | 256–16,384 | 1.00 | — | 25.40 | 3.67 | 0.92 |
 | lane dependencies advancing reverse (flow) | 256–16,384 | 1.00 | — | 25.55 | 3.80 | 0.92 |
 | lane dependencies advancing partial (flow) | 256–16,384 | 1.00 | — | 25.41 | 3.67 | 0.92 |
-| lane dependencies advancing partial reverse (flow) | 256–16,384 | 1.00 | — | 25.79 | 3.80 | 0.92 |
-| lane dependencies advancing balanced (flow) | 256–16,384 | 1.00 | — | 17.76 | 3.67 | 0.92 |
+| lane dependencies advancing partial reverse (flow) | 256–16,384 | 1.00 | — | 25.61 | 3.80 | 0.92 |
+| lane dependencies advancing balanced (flow) | 256–16,384 | 1.00 | — | 17.75 | 3.67 | 0.92 |
 | lane dependencies partial (flow) | 64–16,384 | 1.00 | — | 84.64 | 5.36 | 1.48 |
-| lane dependencies touch (flow) | 64–16,384 | 1.00 | — | 84.67 | 5.36 | 1.48 |
-| lane dependencies unequal (flow) | 64–16,384 | 0.99 | — | 65.66 | 5.91 | 0.93 |
-| lane dependencies unbalanced (flow) | 64–16,384 | 1.00 | — | 88.29 | 6.05 | 1.44 |
-| lane dependencies critical (flow) | 64–16,384 | 1.00 | — | 62.39 | 5.91 | 0.93 |
-| lane dependencies dense (flow) | 64–16,384 | 0.99 | — | 64.75 | 5.91 | 0.93 |
-| lane dependencies dense bundles (flow) | 64–16,384 | 1.03 | — | 122.55 | 6.05 | 1.44 |
-| lane dependencies mixed bands (flow) | 512–16,384 | 1.06 | — | 111.56 | 6.98 | 2.04 |
-| lane dependencies mixed opposing (flow) | 512–16,384 | 1.07 | — | 192.01 | 8.95 | 3.69 |
+| lane dependencies touch (flow) | 64–16,384 | 1.00 | — | 84.64 | 5.36 | 1.48 |
+| lane dependencies unequal (flow) | 64–16,384 | 0.99 | — | 65.67 | 5.91 | 0.93 |
+| lane dependencies unbalanced (flow) | 64–16,384 | 1.00 | — | 88.35 | 6.05 | 1.44 |
+| lane dependencies critical (flow) | 64–16,384 | 1.00 | — | 62.37 | 5.91 | 0.93 |
+| lane dependencies dense (flow) | 64–16,384 | 0.99 | — | 64.74 | 5.91 | 0.93 |
+| lane dependencies dense bundles (flow) | 64–16,384 | 1.03 | — | 122.62 | 6.05 | 1.44 |
+| lane dependencies mixed bands (flow) | 512–16,384 | 1.06 | — | 111.57 | 6.98 | 2.04 |
+| lane dependencies mixed opposing (flow) | 512–16,384 | 1.07 | — | 192.20 | 8.95 | 3.69 |
 | lane dependencies mixed asymmetric (flow) | 512–16,384 | 1.00 | — | 34.20 | 4.94 | 0.92 |
-| lane dependencies mixed separate (flow) | 512–16,384 | 1.07 | — | 203.08 | 9.44 | 3.69 |
+| lane dependencies mixed separate (flow) | 512–16,384 | 1.07 | — | 203.27 | 9.44 | 3.69 |
 | lane dependencies mixed staggered (flow) | 512–16,384 | 1.00 | — | 38.97 | 4.94 | 0.92 |
 | lane dependencies mixed reversed (flow) | 512–16,384 | 1.00 | — | 34.94 | 10.46 | 2.46 |
-| lane dependencies mixed shuffle branches (flow) | 512–16,384 | 1.09 | — | 207.46 | 12.32 | 5.52 |
-| lane dependencies mixed shuffle bands (flow) | 512–16,384 | 1.06 | — | 176.93 | 12.95 | 6.18 |
-| lane dependencies mixed shuffle opposing (flow) | 512–16,384 | 1.08 | — | 235.49 | 17.51 | 9.45 |
-| lane dependencies mixed shuffle separate (flow) | 512–16,384 | 1.07 | — | 232.30 | 17.56 | 9.45 |
-| lane dependencies mixed shuffle staggered (flow) | 512–16,384 | 1.07 | — | 193.33 | 11.50 | 4.74 |
-| lane dependencies tied cycle (flow) | 384–24,576 | 1.01 | — | 78.52 | 11.86 | 3.15 |
+| lane dependencies mixed shuffle branches (flow) | 512–16,384 | 1.09 | — | 207.41 | 12.32 | 5.52 |
+| lane dependencies mixed shuffle bands (flow) | 512–16,384 | 1.06 | — | 176.86 | 12.95 | 6.18 |
+| lane dependencies mixed shuffle opposing (flow) | 512–16,384 | 1.08 | — | 235.62 | 17.51 | 9.45 |
+| lane dependencies mixed shuffle separate (flow) | 512–16,384 | 1.07 | — | 232.00 | 17.56 | 9.45 |
+| lane dependencies mixed shuffle staggered (flow) | 512–16,384 | 1.07 | — | 193.25 | 11.50 | 4.74 |
+| lane dependencies tied cycle (flow) | 384–24,576 | 1.01 | — | 78.48 | 11.86 | 3.15 |
 | lane dependencies tied interleaved (flow) | 384–24,576 | 1.02 | — | 87.67 | 12.06 | 3.18 |
-| lane dependencies tied acyclic (flow) | 384–24,576 | 1.01 | — | 66.79 | 15.70 | 3.58 |
-| lane dependencies varied equal (flow) | 512–16,384 | 1.06 | — | 207.02 | 14.79 | 7.06 |
-| lane dependencies varied asymmetric (flow) | 512–16,384 | 1.06 | — | 198.04 | 15.04 | 7.06 |
-| lane dependencies varied many (flow) | 512–16,384 | 1.06 | — | 201.66 | 15.60 | 7.50 |
-| lane dependencies varied separate (flow) | 512–16,384 | 1.06 | — | 198.15 | 14.97 | 7.06 |
-| lane dependencies varied shuffle equal (flow) | 512–16,384 | 1.02 | — | 374.80 | 17.09 | 8.50 |
-| lane dependencies varied shuffle asymmetric (flow) | 512–16,384 | 1.06 | — | 353.00 | 16.94 | 8.50 |
-| lane dependencies varied shuffle many (flow) | 512–16,384 | 1.06 | — | 357.21 | 17.49 | 8.94 |
-| lane dependencies varied shuffle separate (flow) | 512–16,384 | 1.05 | — | 347.35 | 16.93 | 8.50 |
-| lane dependencies close bands (flow) | 512–16,384 | 1.07 | — | 292.32 | 11.70 | 5.26 |
-| lane dependencies close shuffle bands (flow) | 512–16,384 | 1.07 | — | 283.21 | 24.45 | 13.12 |
-| lane dependencies close varied (flow) | 512–16,384 | 1.06 | — | 224.69 | 15.57 | 7.06 |
-| lane dependencies close shuffle varied (flow) | 512–16,384 | 1.01 | — | 391.43 | 18.01 | 8.50 |
-| lane dependencies close nested (flow) | 512–16,384 | 1.00 | — | 53.47 | 11.38 | 2.46 |
-| lane dependencies close unequal (flow) | 512–16,384 | 1.05 | — | 218.71 | 18.69 | 8.42 |
-| lane dependencies close shuffle unequal (flow) | 512–16,384 | 1.06 | — | 376.06 | 21.60 | 9.86 |
-| lane dependencies close nested unequal (flow) | 512–16,384 | 1.05 | — | 304.32 | 22.42 | 9.85 |
-| lane dependencies close same direction (flow) | 512–16,384 | 1.06 | — | 225.89 | 16.05 | 7.06 |
-| lane dependencies close separated (flow) | 512–16,384 | 1.06 | — | 206.98 | 14.79 | 7.06 |
-| lane dependencies sparse both (flow) | 128–16,384 | 1.03 | — | 204.06 | 16.42 | 6.09 |
-| lane dependencies sparse shuffle (flow) | 128–16,384 | 1.04 | — | 290.08 | 19.84 | 9.09 |
-| lane dependencies sparse lower (flow) | 128–16,384 | 1.03 | — | 199.63 | 18.90 | 7.67 |
-| lane dependencies sparse upper (flow) | 128–16,384 | 1.03 | — | 211.40 | 19.81 | 7.67 |
-| lane dependencies sparse wide (flow) | 128–16,384 | 1.05 | — | 188.59 | 19.71 | 8.70 |
-| lane dependencies sparse reverse (flow) | 128–16,384 | 1.03 | — | 180.56 | 15.31 | 6.09 |
-| lane dependencies sparse separated (flow) | 128–16,384 | 1.00 | — | 49.74 | 11.07 | 2.28 |
+| lane dependencies tied acyclic (flow) | 384–24,576 | 1.01 | — | 66.75 | 15.70 | 3.58 |
+| lane dependencies varied equal (flow) | 512–16,384 | 1.06 | — | 206.91 | 14.79 | 7.06 |
+| lane dependencies varied asymmetric (flow) | 512–16,384 | 1.06 | — | 198.00 | 15.04 | 7.06 |
+| lane dependencies varied many (flow) | 512–16,384 | 1.06 | — | 201.63 | 15.60 | 7.50 |
+| lane dependencies varied separate (flow) | 512–16,384 | 1.06 | — | 198.13 | 14.97 | 7.06 |
+| lane dependencies varied shuffle equal (flow) | 512–16,384 | 1.02 | — | 373.64 | 17.09 | 8.50 |
+| lane dependencies varied shuffle asymmetric (flow) | 512–16,384 | 1.06 | — | 352.97 | 16.94 | 8.50 |
+| lane dependencies varied shuffle many (flow) | 512–16,384 | 1.06 | — | 357.04 | 17.49 | 8.94 |
+| lane dependencies varied shuffle separate (flow) | 512–16,384 | 1.05 | — | 347.17 | 16.93 | 8.50 |
+| lane dependencies close bands (flow) | 512–16,384 | 1.07 | — | 292.05 | 11.70 | 5.26 |
+| lane dependencies close shuffle bands (flow) | 512–16,384 | 1.06 | — | 281.34 | 24.45 | 13.12 |
+| lane dependencies close varied (flow) | 512–16,384 | 1.06 | — | 224.48 | 15.57 | 7.06 |
+| lane dependencies close shuffle varied (flow) | 512–16,384 | 1.01 | — | 391.23 | 18.01 | 8.50 |
+| lane dependencies close nested (flow) | 512–16,384 | 1.00 | — | 53.49 | 11.38 | 2.46 |
+| lane dependencies close unequal (flow) | 512–16,384 | 1.05 | — | 218.66 | 18.69 | 8.42 |
+| lane dependencies close shuffle unequal (flow) | 512–16,384 | 1.06 | — | 377.06 | 21.60 | 9.86 |
+| lane dependencies close nested unequal (flow) | 512–16,384 | 1.05 | — | 304.29 | 22.42 | 9.85 |
+| lane dependencies close same direction (flow) | 512–16,384 | 1.06 | — | 225.82 | 16.05 | 7.06 |
+| lane dependencies close separated (flow) | 512–16,384 | 1.06 | — | 206.90 | 14.79 | 7.06 |
+| lane dependencies sparse both (flow) | 128–16,384 | 1.03 | — | 203.31 | 16.42 | 6.09 |
+| lane dependencies sparse shuffle (flow) | 128–16,384 | 1.04 | — | 289.60 | 19.84 | 9.09 |
+| lane dependencies sparse lower (flow) | 128–16,384 | 1.03 | — | 199.05 | 18.90 | 7.67 |
+| lane dependencies sparse upper (flow) | 128–16,384 | 1.03 | — | 211.29 | 19.81 | 7.67 |
+| lane dependencies sparse wide (flow) | 128–16,384 | 1.05 | — | 188.53 | 19.71 | 8.70 |
+| lane dependencies sparse reverse (flow) | 128–16,384 | 1.03 | — | 180.39 | 15.31 | 6.09 |
+| lane dependencies sparse separated (flow) | 128–16,384 | 1.00 | — | 49.66 | 11.07 | 2.28 |
 | port positions ordered (flow) | 8,192–65,536 | 1.00 | — | 2.04 | 2.10 | 2.10 |
 | port positions reverse (flow) | 8,192–65,536 | 1.00 | — | 2.18 | 2.10 | 2.10 |
 | port positions ties (flow) | 8,192–65,536 | 1.00 | — | 1.94 | 2.10 | 2.10 |
@@ -565,29 +584,33 @@ concurrently, so prefer instructions to elapsed time for comparisons.
 | rank grid corner (layered) | 125–16,000 | 1.02 | — | 12.99 | 1.14 | 0.76 |
 | rank grid diagonals (layered) | 125–16,000 | 1.03 | — | 20.52 | 1.27 | 0.89 |
 | rank grid tail span (layered) | 125–16,000 | 1.02 | — | 9.91 | 1.14 | 0.76 |
-| rank grid first span (layered) | 256–4,096 | 1.06 | — | 12.27 | 1.77 | 0.98 |
+| rank grid first span (layered) | 256–4,096 | 1.06 | — | 12.31 | 1.77 | 0.98 |
+| rank grid half first span (layered) | 256–16,384 | 1.03 | — | 48.87 | 7.09 | 3.94 |
+| rank grid alternating first span (layered) | 256–16,384 | 1.02 | — | 48.97 | 7.09 | 3.94 |
+| rank grid tenths first span (layered) | 256–16,384 | 1.03 | — | 54.79 | 6.97 | 3.95 |
+| rank grid tiny first span (layered) | 256–16,384 | 1.02 | — | 54.83 | 6.97 | 3.95 |
 | rank grid row span (layered) | 256–4,096 | 1.00 | — | 0.44 | 0.03 | 0.03 |
-| rank grid mixed span (layered) | 256–4,096 | 1.10 | — | 12.42 | 1.77 | 0.98 |
-| rank grid corner first span (layered) | 256–4,096 | 1.04 | — | 19.83 | 2.26 | 0.98 |
-| rank grid corner mixed span (layered) | 256–4,096 | 1.07 | — | 19.99 | 2.26 | 0.98 |
-| rank grid diagonals first span (layered) | 256–4,096 | 1.06 | — | 17.05 | 2.60 | 1.46 |
-| rank grid diagonals mixed span (layered) | 256–4,096 | 1.09 | — | 16.64 | 2.60 | 1.46 |
-| rank grid pair contiguous first span (layered) | 512–8,192 | 1.07 | — | 44.41 | 4.10 | 1.95 |
-| rank grid pair interleaved first span (layered) | 512–8,192 | 1.07 | — | 44.70 | 4.10 | 1.95 |
-| rank grid pair contiguous mixed span (layered) | 512–8,192 | 1.11 | — | 48.53 | 4.20 | 1.95 |
-| rank grid pair interleaved mixed span (layered) | 512–8,192 | 1.11 | — | 48.80 | 4.20 | 1.95 |
-| rank grid serpentine first span (layered) | 256–4,096 | 1.04 | — | 18.38 | 2.29 | 0.98 |
-| rank grid serpentine mixed span (layered) | 256–4,096 | 1.06 | — | 18.53 | 2.29 | 0.98 |
-| rank grid shuffled first span (layered) | 256–4,096 | 1.03 | — | 17.30 | 1.99 | 0.98 |
-| rank grid shuffled mixed span (layered) | 256–4,096 | 1.05 | — | 17.49 | 1.99 | 0.98 |
+| rank grid mixed span (layered) | 256–4,096 | 1.10 | — | 12.38 | 1.77 | 0.98 |
+| rank grid corner first span (layered) | 256–4,096 | 1.05 | — | 19.88 | 2.26 | 0.98 |
+| rank grid corner mixed span (layered) | 256–4,096 | 1.07 | — | 19.95 | 2.26 | 0.98 |
+| rank grid diagonals first span (layered) | 256–4,096 | 1.06 | — | 16.99 | 2.60 | 1.46 |
+| rank grid diagonals mixed span (layered) | 256–4,096 | 1.09 | — | 16.48 | 2.60 | 1.46 |
+| rank grid pair contiguous first span (layered) | 512–8,192 | 1.07 | — | 44.51 | 4.10 | 1.95 |
+| rank grid pair interleaved first span (layered) | 512–8,192 | 1.07 | — | 44.79 | 4.10 | 1.95 |
+| rank grid pair contiguous mixed span (layered) | 512–8,192 | 1.11 | — | 48.44 | 4.20 | 1.95 |
+| rank grid pair interleaved mixed span (layered) | 512–8,192 | 1.11 | — | 48.70 | 4.20 | 1.95 |
+| rank grid serpentine first span (layered) | 256–4,096 | 1.04 | — | 18.44 | 2.29 | 0.98 |
+| rank grid serpentine mixed span (layered) | 256–4,096 | 1.06 | — | 18.50 | 2.29 | 0.98 |
+| rank grid shuffled first span (layered) | 256–4,096 | 1.03 | — | 17.34 | 1.99 | 0.98 |
+| rank grid shuffled mixed span (layered) | 256–4,096 | 1.06 | — | 17.45 | 1.99 | 0.98 |
 | rank grid corner tenths (layered) | 125–16,000 | 1.02 | — | 13.02 | 1.14 | 0.76 |
-| rank dag (layered) | 125–16,000 | 1.00 | — | 27.82 | 5.98 | 3.79 |
-| rank dag tenths (layered) | 125–16,000 | 1.01 | — | 29.44 | 5.99 | 3.79 |
-| rank dag mixed tenths (layered) | 125–16,000 | 1.02 | — | 34.25 | 9.01 | 6.82 |
+| rank dag (layered) | 125–16,000 | 1.00 | — | 27.01 | 5.98 | 3.79 |
+| rank dag tenths (layered) | 125–16,000 | 1.01 | — | 29.15 | 5.99 | 3.79 |
+| rank dag mixed tenths (layered) | 125–16,000 | 1.02 | — | 33.89 | 9.01 | 6.82 |
 | rank dense (layered) | 125–2,000 | 1.01 | 49.42 | 2.58 | 0.21 | 0.19 |
-| rank longspan (layered) | 125–16,000 | 1.00 | — | 7.55 | 1.02 | 0.70 |
-| rank longspan tenths (layered) | 125–16,000 | 1.00 | — | 8.31 | 1.02 | 0.70 |
-| rank longspan mixed tenths (layered) | 125–16,000 | 1.00 | — | 8.76 | 1.15 | 0.77 |
+| rank longspan (layered) | 125–16,000 | 1.00 | — | 7.56 | 1.02 | 0.70 |
+| rank longspan tenths (layered) | 125–16,000 | 1.00 | — | 8.00 | 1.02 | 0.70 |
+| rank longspan mixed tenths (layered) | 125–16,000 | 1.00 | — | 8.44 | 1.15 | 0.77 |
 | place chain (layered) | 125–16,000 | 1.00 | — | 37.33 | 4.99 | 2.30 |
 | place longspan per expanded edge (layered) | 255–65,535 | 0.98 | — | 310.38 | 61.95 | 10.51 |
 | virtual chains chain (layered) | 125–2,000 | 1.00 | — | 0.30 | 0.11 | 0.11 |
@@ -694,6 +717,34 @@ nodes with every seventh span doubled, this cut 1.46 billion instructions
 to 37.83 million and 79.40 ms to 2.80 ms against `d5d7d42`. Calls fell
 from 87 to 55, requests from 3.63 to 2.93 MB and peak memory from 2.31
 to 1.65 MB. At 45 × 45 the cost fell from 277 to 23 million instructions.
+
+To isolate the cost of weights, double the first minimum span and
+keep all remaining spans at one. Test squares of widths 16, 32, 64
+and 128. At 16,384 nodes, compare with `4f29679`. Times are in ms
+and memory is in MiB. The 8.10 s reference is a single run.
+
+| Weights | Million instructions | Time | Calls | Requested | Peak |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| One | 50.20 → 51.30 | 3.08 → 3.30 | 31 | 6.8 | 3.8 |
+| One half | 588.83 → 51.13 | 29.68 → 3.25 | 32 → 31 | 6.6 → 6.8 | 3.8 |
+| Alternating halves and ones | 451.52 → 51.24 | 25.64 → 3.30 | 32 → 31 | 6.6 → 6.8 | 3.8 |
+| One tenth | 589.09 → 56.53 | 29.77 → 3.89 | 32 | 6.6 | 3.8 |
+| 10⁻²⁹⁹ | 165,440 → 56.56 | 8,100 → 3.65 | 48 → 32 | 4.7 → 6.6 | 1.9 → 3.8 |
+
+If the sum of absolute weights fits in 53 bits of the smallest
+weight unit, every cut sum is exact. Otherwise a scaled sum can
+still resolve the sign. These two changes alone brought the tiny
+case down to 589 million instructions. Tenths still cost about as
+much. When the sign remains uncertain, follow the two paths between
+faces to find the crossing edges. Add their weights in input order.
+Both compilers matched all ranks on 20,000 generated meshes each,
+including partial searches, missing edges and subnormal weights.
+
+The [grid alignment check](benchmarks/README.md#check-grid-alignment)
+still exceeded the linear limit for three mixed patterns. The fits
+were 1.14, 1.46 and 1.25. At width 353, mixed spans cost 4.12 billion
+instructions, up from 3.96 billion on `4f29679`. The first-span
+control rose from 391 to 393 million.
 
 For a corner shortcut or a diagonal in each grid cell, include the
 extra directions in the cyclic order around each node. Use the index
@@ -2436,6 +2487,25 @@ the ordered sweep. Calls rose from 27 to 39, requests from 816 kB to
 1.20 MB and peak memory from 496 to 720 kB. General signed graphs can
 still need one sweep per variable.
 
+To test overlapping signed paths, reverse the order of a chain of
+alternating +1 and −1 gaps. Add a shortcut, then close the chain with
+a conflicting rule. After the first sweep, queue outgoing rules only
+when their source changes. Reuse open predecessor paths until a rule
+replaces a predecessor. At 4,096 variables the queue alone still took
+154 million instructions. Reusing paths brought that down to 12 million.
+
+Compare 8,192 variables with `4f29679`. Times are in ms and memory
+is in MiB. On both compilers, all 100,000 generated comparisons gave
+the same decision and source index. Repeated changes to predecessors
+can still invalidate the saved paths on every sweep.
+
+| Closing rule | Million instructions | Time | Calls | Requested | Peak |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Conflict | 853.14 → 22.22 | 51.08 → 1.58 | 111 → 119 | 5.1 → 5.7 | 2.1 |
+| With extra return paths | 1,490 → 29.95 | 72.85 → 2.10 | 95 → 103 | 7.5 → 8.3 | 3.4 |
+| With shuffled steps | 1,490 → 29.73 | 150.66 → 2.20 | 95 → 103 | 7.5 → 8.3 | 3.4 |
+| Feasible control | 11.42 → 11.25 | 0.91 → 0.89 | 84 | 4.1 | 1.7 |
+
 Use alternating positive and negative gaps to test signed cycles.
 Cycles sharing vertices can be checked independently when no edge
 belongs to two cycles. For overlapping paths, two sweeps can propose a
@@ -2700,6 +2770,17 @@ that already scaled linearly. Its time fell from 19.30 to 0.42 ms.
 Both fitted exponents were 1.04 through 64,000 nodes. Mixed signs
 outside the local grid can still require the quadratic solver.
 
+After cancellation, split the remaining steps again when the smaller
+scale lies at least 55 binary exponents below the current bound.
+At 4,000 variables, switching once from 10⁻¹⁰⁰ to 10⁻²⁰⁰ cut 1.17
+billion instructions to 18.67 million and 77.95 to 1.31 ms against
+`4f29679`. Calls fell from 71 to 26, requests from 4.3 MiB to 862 KiB
+and peak memory from 1 MiB to 228 KiB. Repeated switches fell from
+80.19 to 0.71 ms. The single-scale control took 1.32 ms, up from 1.31.
+The repeated switches exceeded the linear limit from 500 to 4,000
+but met it over the full range from 125 to 64,000. Both compilers
+matched 7,970,200 offsets and 15,001 projected inputs each.
+
 Compare a cascade with a satisfied rule at either end and a pair of
 independent cascades. At 4,000 variables the first extra rule raised the
 reference time from 174 µs to 21.49 ms. After switching to the boundary
@@ -2747,6 +2828,22 @@ the bands and verify that their final positions stay separate. At
 to 949 KiB and peak memory from 31.4 MiB to 248 KiB. Four-box bands
 stayed at 1.43 million instructions. Uncertain cuts or large groups
 can still require quadratic storage for constraints.
+
+To test one long band, cycle through three columns with 10.1 units
+between rows. Skip boxes with no vertical rule between them. When
+the origin moves, shift each member separately to preserve rounding.
+Limit the number of visits and use the general solver if the scan
+cannot prove clearance. Both compilers matched 46,000 drawings each.
+
+Compare 1,024 boxes against `4f29679`. Times are in ms and memory
+is in MiB. The last row splits the input into bands of 16 boxes.
+
+| Band | Million instructions | Time | Calls | Requested | Peak |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Three columns | 419.13 → 2.55 | 29.34 → 0.19 | 169 → 53 | 142.4 → 0.82 | 31.4 → 0.32 |
+| Four columns | 349.15 → 3.08 | 25.57 → 0.27 | 167 → 57 | 118.4 → 0.81 | 27.2 → 0.32 |
+| Rows 13.1 units apart | 432.06 → 2.79 | 32.98 → 0.24 | 167 → 57 | 142.2 → 0.81 | 31.4 → 0.30 |
+| Separate bands | 5.77 → 5.75 | 0.45 → 0.46 | 87 | 1.6 | 0.42 |
 
 For coincident boxes, the solver can project the pile directly if
 all pairs move along one axis and their sizes along
