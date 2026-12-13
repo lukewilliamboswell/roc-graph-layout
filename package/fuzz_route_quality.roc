@@ -17,6 +17,7 @@ import RouteUncross
 target = Fuzz.target_with({
 	examples: [
 		Fuzz.example({ name: "reconsider a short jog after a blocked turn", revision: "1", make: || [5, 13, 19, 4, 2, 28, 16, 11, 6] }),
+		Fuzz.example({ name: "two turns with only their existing gap available", revision: "1", make: || [6, 2, 2, 0] }),
 		Fuzz.example({ name: "two crossings between staggered turns", revision: "1", make: || [6, 0, 80, 0] }),
 		Fuzz.example({ name: "three tight gaps sharing the room after an arrow request", revision: "1", make: || [7, 0, 0, 0, 2] }),
 		Fuzz.example({ name: "approaches pushing in opposite directions", revision: "1", make: || [15, 24, 0, 1, 2, 3, 4, 5, 6, 7] }),
@@ -99,6 +100,7 @@ test = |bytes| {
 		check_staircase(a, b, bytes.drop_first(3))
 	}
 	if (bytes.first() ?? 0) % 16 == 6 {
+		check_exchange({ left: 3 + a % 4, right: 3 + b % 4, gap: 1 + (bytes.get(3) ?? 0) % 3 })
 		check_uncross({ flags: a, extra: b, offset: bytes.get(3) ?? 0 })
 	}
 	if (bytes.first() ?? 0) % 16 == 7 {
@@ -524,6 +526,62 @@ check_uncross = |{ flags, extra, offset }| {
 expect {
 	for flags in 0.U8..<16 {
 		check_uncross({ flags, extra: 80, offset: 0 })
+	}
+	True
+}
+
+# Two interleaved turns can exchange their order only if both
+# terminal legs keep their lengths up to the requested approach
+# and the two tracks keep their old gap up to the requested gap.
+# Rounding both coordinates down preserves every integer bound
+# and difference, so enumerating whole units decides feasibility.
+check_exchange : { left : U8, right : U8, gap : U8 } -> {}
+check_exchange = |{ left, right, gap }| {
+	width = left + gap + right
+	w = width.to_f64()
+	a = left.to_f64()
+	b = a + gap.to_f64()
+	fits = |old, new| new >= old.min(5) and w - new >= (w - old).min(5)
+	allowed = |x, y| fits(a, x) and fits(b, y) and x - y >= (b - a).min(2)
+	var $best_gap = 0.F64
+	for i in 3.U8..=(width - 3) {
+		for j in 3.U8..<i {
+			if allowed(i.to_f64(), j.to_f64()) {
+				$best_gap = $best_gap.max((i - j).to_f64().min(2))
+			}
+		}
+	}
+	p = Geom.point
+	path = |row, x| Polyline([p(0, row), p(x, row), p(x, row + 16), p(w, row + 16)])
+	before = [path(0, a), path(8, b)]
+	after = RouteUncross.place(
+		before,
+		{
+			positions: [p(-1, 4), p(w + 1, 20)],
+			nodes: List.repeat({ width: 2, height: 12 }, 2),
+			spacing: { obstacle_gap: 3, edge_gap: 2 },
+		},
+	)
+	if $best_gap > 0 {
+		track = |i| (points_of(after.get(i) ?? crash "missing route").get(1) ?? crash "missing turn").x
+		x = track(0)
+		y = track(1)
+		if !allowed(x, y) or x - y < $best_gap or after != [path(0, x), path(8, y)] or Metrics.crossings(after) != 0 {
+			crash "missed a feasible exchange in ${Str.inspect({ before, after })}"
+		}
+	} else if after != before {
+		crash "moved turns without enough room to exchange"
+	}
+	{}
+}
+
+expect {
+	for left in 3.U8..=6 {
+		for right in 3.U8..=6 {
+			for gap in 1.U8..=3 {
+				check_exchange({ left, right, gap })
+			}
+		}
 	}
 	True
 }

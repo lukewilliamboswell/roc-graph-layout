@@ -1489,6 +1489,38 @@ met the linear instruction budget from 16 to 512 steps. A dense cell
 can still contain many other edges. Paths that reverse direction still
 use the general scan.
 
+### Exchanging turns in tight openings
+
+For two sliding turns, compare the solver with enumeration in 48
+integer corridors. Nineteen fit the requested spacing and five can
+keep only the previous gap. The remaining 24 cannot exchange turns.
+Asking for the full gap everywhere missed those five cases. Using
+only the minimum distances reduced a six-unit gap to five on seed
+1583 with Crossing search. Solving first with the preferred distances
+keeps that gap and matches all 48 reference answers.
+
+On 375 the first turn of A to D moves from 112.5 to 124.5. It clears
+both crossings with A to K and keeps the old gap of six. A gap of
+twelve with A to K fixed would leave 32 units to C where 38 are
+required. Seeds 1202, 2101 and 3688 also lose two crossings each.
+Both orderings change only these four drawings compared with
+`2be02d8`. All 2,048 sparse controls match byte for byte.
+
+Compare the three native workloads at 8,192 pairs on Apple silicon
+with Roc 0.1.0 and speed optimization. All met the linear instruction
+budget from 256 through 8,192. Timings include concurrent builds.
+
+| Opening | Instructions | Time | Allocations | Requested | Peak live |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Staggered, before | 127.08 M | 10.46 ms | 8,221 | 24.1 MiB | 10.1 MiB |
+| Staggered, preferred spacing fits | 102.70 M | 8.80 ms | 8,221 | 24.1 MiB | 10.5 MiB |
+| Tight, original spacing fits | 171.07 M | 14.12 ms | 16.4 k | 37.9 MiB | 12.9 MiB |
+| Trapped, neither fits | 138.80 M | 17.99 ms | 47 | 35.8 MiB | 12.9 MiB |
+
+Both tight and trapped openings need the second sweep. Trapped
+openings leave the original paths in place and avoid rebuilding
+the output. Their median time had 12% relative deviation.
+
 ### Ordering nested detours
 
 Do the repeated crossings at a shared node come from port order?

@@ -44,6 +44,8 @@ target = Star.suite([
 	uncross(Staggered),
 	uncross(Reverse),
 	uncross(Tied),
+	uncross(Tight),
+	uncross(Trapped),
 	nested(True),
 	nested(False),
 ])
@@ -379,7 +381,7 @@ expect {
 # Two paths in each independent opening. Ordered has the same
 # spans without crossings. Tied repeats the same x coordinates
 # on distinct rows. Reverse supplies the openings in reverse order.
-Turns : [Ordered, Staggered, Reverse, Tied]
+Turns : [Ordered, Staggered, Reverse, Tied, Tight, Trapped]
 
 uncross : Turns -> Target
 uncross = |shape| Bench.workload({
@@ -388,17 +390,27 @@ uncross = |shape| Bench.workload({
 		Staggered => "uncross staggered"
 		Reverse => "uncross reverse"
 		Tied => "uncross equal coordinates"
+		Tight => "uncross tight"
+		Trapped => "uncross trapped"
 	},
 	max_growth: Linear,
 	cases: [256.U64, 512, 1024, 2048, 4096, 8192],
 	setup: |n| {
 		var $routes = List.with_capacity(2 * n)
+		# A fourteen-unit approach at each end leaves either
+		# three or two units for a pair originally three apart.
+		(width, first, second) = match shape {
+			Tight => (31.F64, 14.F64, 17.F64)
+			Trapped => (30, 13, 16)
+			Ordered => (100, 70, 30)
+			_ => (100, 30, 70)
+		}
 		for i in 0..<n {
 			x = if (shape == Tied) 0.F64 else i.to_f64() * 160
 			y = if (shape == Tied) i.to_f64() * 100 else 0.F64
-			turn = |{ row, offset }| Polyline([Geom.point(x, row), Geom.point(x + offset, row), Geom.point(x + offset, row + 40), Geom.point(x + 100, row + 40)])
-			$routes = $routes.append(turn({ row: y, offset: if (shape == Ordered) 70 else 30 }))
-			$routes = $routes.append(turn({ row: y + 20, offset: if (shape == Ordered) 30 else 70 }))
+			turn = |row, offset| Polyline([Geom.point(x, row), Geom.point(x + offset, row), Geom.point(x + offset, row + 40), Geom.point(x + width, row + 40)])
+			$routes = $routes.append(turn(y, first))
+			$routes = $routes.append(turn(y + 20, second))
 		}
 		if (shape == Reverse) $routes.rev() else $routes
 	},
@@ -410,6 +422,8 @@ uncross = |shape| Bench.workload({
 		first = if (shape == Reverse) result.len() - 1 else 0
 		second = if (shape == Reverse) result.len() - 2 else 1
 		match (result.get(first), result.get(second)) {
+			(Ok(Polyline([_, a, _, _])), Ok(Polyline([_, b, _, _]))) if shape == Tight and a.x - b.x == 3 => 3
+			(Ok(Polyline([_, a, _, _])), Ok(Polyline([_, b, _, _]))) if shape == Trapped and a.x == 13 and b.x == 16 => 0
 			(Ok(Polyline([_, a, _, _])), Ok(Polyline([_, b, _, _]))) if a.x - b.x >= 6 => a.x - b.x
 			_ => crash "missing separated tracks"
 		}

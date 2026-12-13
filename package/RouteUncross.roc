@@ -32,7 +32,7 @@ Scene : { positions : List(Geom.Point), nodes : List({ width : F64, height : F64
 
 Axis : [X, Y]
 
-Track : { x : F64, low : F64, high : F64, motion : [Pinned, Slide(Turn), Detour({ edge : U64, near : F64 })] }
+Track : { x : F64, low : F64, high : F64, motion : [Wall, Pinned, Slide(Turn), Detour({ edge : U64, near : F64 })] }
 
 Turn : { edge : U64, left : F64, right : F64, enter : F64, exit : F64 }
 
@@ -85,7 +85,7 @@ place_axis = |routes, { scene, axis, capacity }| {
 		node = scene.nodes.get(i) ?? crash "missing box"
 		w = (if (axis == X) node.width else node.height) / 2
 		h = (if (axis == X) node.height else node.width) / 2
-		side = { x: x(p) - w, low: y(p) - h, high: y(p) + h, motion: Pinned }
+		side = { x: x(p) - w, low: y(p) - h, high: y(p) + h, motion: Wall }
 		$tracks = $tracks.append(side).append({ ..side, x: x(p) + w })
 	}
 	tracks = $tracks
@@ -175,11 +175,53 @@ resolve = |tracks, { obstacle_gap, edge_gap }| {
 	if $partner.is_empty() {
 		return []
 	}
+	# Prefer clearance even between tracks whose spans only come
+	# close. If it cannot fit, retain clearance where spans meet
+	# and preserve only order between disjoint spans.
+	constraints = { tracks, spans, pairs, partners: $partner, edge_gap, margin, approach }
+	full = project(constraints, Preferred)
+	if !full.is_empty() {
+		return full
+	}
+	# Include a wall's clearance on both ends. A segment just
+	# beyond a corner can still run into the padded box.
+	closed = tracks.map_with_index(
+		|t, line| {
+			match t.motion {
+				Wall => { line, low: Geom.saturate(t.low - obstacle_gap), high: Geom.saturate(t.high + obstacle_gap) }
+				_ => { line, low: t.low, high: t.high }
+			}
+		},
+	)
+	clearance = RouteNeighbors.pairs(closed, { count: n, gap: 0 })
+	project(constraints, Required(clearance))
+}
+
+Constraints : {
+	tracks : List(Track),
+	spans : List(RouteNeighbors.Span),
+	pairs : List(RouteNeighbors.Pair),
+	partners : List(U64),
+	edge_gap : F64,
+	margin : F64,
+	approach : F64,
+}
+
+project : Constraints, [Preferred, Required(List(RouteNeighbors.Pair))] -> List(F64)
+project = |{ tracks, spans, pairs, partners, edge_gap, margin, approach }, level| {
+	n = tracks.len()
+	at = |i| tracks.get(i) ?? crash "missing constraint track"
 	# Reverse inside each pair. External links enter the new first
 	# member and leave the new last, preserving all old paths between
 	# different pairs, including constraints omitted by the sweep.
-	partner = |i| $partner.get(i) ?? crash "missing partner"
-	links = pairs.map(
+	partner = |i| partners.get(i) ?? crash "missing partner"
+	# Keep the clearance links first. The remaining links carry
+	# order only, even when they duplicate a clearance link.
+	(clearance_count, constraints) = match level {
+		Preferred => (pairs.len(), pairs)
+		Required(clearance) => (clearance.len(), clearance.concat(pairs))
+	}
+	links = constraints.map(
 		|{ a, b }| {
 			if partner(a) == b {
 				{ from: b, to: a }
@@ -195,25 +237,27 @@ resolve = |tracks, { obstacle_gap, edge_gap }| {
 	}
 	# The old span between redirected endpoints includes the original
 	# gap. Capping each gap preserves the same cap on every path.
-	gap = |e| if e.from < e.to {
+	gap = |slot, e| if e.from > e.to {
+		match (level, at(e.from).motion) {
+			(Preferred, Slide(_)) => edge_gap
+			_ => (at(e.from).x - at(e.to).x).min(edge_gap)
+		}
+	} else if slot < clearance_count {
 		(at(e.to).x - at(e.from).x).min(margin)
-	} else match at(e.from).motion {
-		Detour(_) => (at(e.from).x - at(e.to).x).min(edge_gap)
-		_ => edge_gap
-	}
+	} else 0.F64
 	# A detour can only exchange its coordinate with its partner.
 	# Other moves could increase total length.
 	exchange = |i| at(if (partner(i) == n) i else partner(i)).x
 	var $high = tracks.map_with_index(
 		|t, i| match t.motion {
-			Pinned => t.x
+			Pinned | Wall => t.x
 			Slide(turn) => t.x.max(turn.right - approach)
 			Detour(_) => exchange(i)
 		},
 	)
 	var $low = tracks.map_with_index(
 		|t, i| match t.motion {
-			Pinned => t.x
+			Pinned | Wall => t.x
 			Slide(turn) => t.x.min(turn.left + approach)
 			Detour(_) => exchange(i)
 		},
@@ -222,7 +266,7 @@ resolve = |tracks, { obstacle_gap, edge_gap }| {
 		var $limit = $high.get(i) ?? crash "missing upper limit"
 		for slot in EdgeIndex.items(out, i) {
 			e = links.get(slot) ?? crash "missing constraint"
-			$limit = $limit.min(($high.get(e.to) ?? crash "missing limit") - gap(e))
+			$limit = $limit.min(($high.get(e.to) ?? crash "missing limit") - gap(slot, e))
 		}
 		$high = $high.set(i, $limit) ?? []
 	}
@@ -240,7 +284,7 @@ resolve = |tracks, { obstacle_gap, edge_gap }| {
 		for slot in EdgeIndex.items(out, i) {
 			e = links.get(slot) ?? crash "missing constraint"
 			prior = $low.get(e.to) ?? crash "missing limit"
-			$low = $low.set(e.to, prior.max(value + gap(e))) ?? []
+			$low = $low.set(e.to, prior.max(value + gap(slot, e))) ?? []
 		}
 	}
 	values = $low
@@ -250,7 +294,7 @@ resolve = |tracks, { obstacle_gap, edge_gap }| {
 	for i in 0..<n {
 		t = at(i)
 		match t.motion {
-			Pinned => {}
+			Pinned | Wall => {}
 			Detour(turn) => {
 				if (v(i) - turn.near).abs() < (t.x - turn.near).abs().min(approach) {
 					return []
@@ -263,8 +307,9 @@ resolve = |tracks, { obstacle_gap, edge_gap }| {
 			}
 		}
 	}
-	for e in links {
-		if v(e.to) - v(e.from) < gap(e) {
+	for slot in 0..<links.len() {
+		e = links.get(slot) ?? crash "missing constraint"
+		if v(e.to) - v(e.from) < gap(slot, e) {
 			return []
 		}
 	}
@@ -315,7 +360,7 @@ clear_ties = |tracks, { spans, values, edge_gap }| {
 							y = if (side == 0) turn.enter else turn.exit
 							{ line: $ids.len(), low: y, high: y }
 						}
-						Pinned | Detour(_) => { line: $ids.len(), low: t.low, high: t.high }
+						Pinned | Wall | Detour(_) => { line: $ids.len(), low: t.low, high: t.high }
 					}
 					$ends = $ends.append(span)
 					$ids = $ids.append(j)
@@ -344,6 +389,20 @@ expect {
 	fixed = [a, c, b]
 	wall = { positions: [p(50, 30)], nodes: [{ width: 10, height: 10 }], spacing: { edge_gap: 6, obstacle_gap: 8 } }
 	RouteUncross.place(fixed, { ..wall, positions: [], nodes: [] }) == fixed and RouteUncross.place([a, b], wall) == [a, b]
+}
+
+## Two disjoint legs may share a column. A box ending two units
+## above the same bend still needs three units of clearance.
+expect {
+	p = Geom.point
+	turn = |row, x| Polyline([p(0, row), p(x, row), p(x, row + 16), p(11, row + 16)])
+	nearby = Polyline([p(6, -8), p(6, -1)])
+	before = [turn(0, 5), turn(8, 6), nearby]
+	after = [turn(0, 6), turn(8, 5), nearby]
+	scene = { positions: [], nodes: [], spacing: { obstacle_gap: 3, edge_gap: 2 } }
+	box = { ..scene, positions: [p(9, -4)], nodes: [{ width: 2, height: 4 }] }
+	pair = before.take_first(2)
+	RouteUncross.place(before, scene) == after and RouteUncross.place(pair, box) == pair
 }
 
 ## If two legs have the same coordinate, a third track can hide a

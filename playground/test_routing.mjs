@@ -205,7 +205,7 @@ try {
     ]);
     // Improvements on one drawing cannot pay for a new double crossing
     // elsewhere. Seed 471 has three different edges between A and B.
-    const doubleCrossings = new Map([[375, 1], [471, 2]]);
+    const doubleCrossings = new Map([[471, 2]]);
     let short = 0;
     let repeated = 0;
     for (const [i, card] of batch.entries()) {
@@ -228,7 +228,7 @@ try {
     const gaps = checkParallel('Routing v1 seeds 1–512', parallel, 44, 522);
     console.log('Routing v1 seeds 1–512 parallel pairs below each gap', gaps);
     // Allow improvements without updating a screenshot or blessing new totals.
-    for (const [key, limit] of Object.entries({ crossings: 40, shared: 0, bends: 6721 })) {
+    for (const [key, limit] of Object.entries({ crossings: 38, shared: 0, bends: 6721 })) {
       const total = batch.reduce((sum, card) => sum + card[key], 0);
       console.log('Routing v1 seeds 1–512', key, total);
       assert.ok(total <= limit, key + ' exceeded ' + limit + ' across seeds 1–512');
@@ -264,7 +264,10 @@ try {
     }
     // Crossing counts alone miss T-junctions and collinear overlaps.
     // Check every pair of segments in the reported graphs, fans and a feedback loop.
-    const searchLimits = new Map([[83, 3], [107, 1], [1302, 1], [2862, 1], [3351, 1], [3975, 1]]);
+    const searchLimits = new Map([
+      [83, 3], [107, 1], [375, 2], [1202, 0], [1302, 1], [2101, 0],
+      [2862, 1], [3351, 1], [3688, 0], [3975, 1],
+    ]);
     for (const [seed, budget, maxCrossings = 0, minGap = 0] of [
       [3, 20],
       [7, 19],
@@ -291,13 +294,17 @@ try {
       [206, 12],
       [223, 12],
       [257, 18, 2],
+      [375, 20, 2],
       [416, 20, 1],
       [417, 16],
       [534, 12, 1],
       [1180, 23, 1],
+      [1202, 18],
       [1302, 26, 2],
+      [2101, 21],
       [2862, 28, 2],
       [3351, 33, 2],
+      [3688, 20],
       [3975, 31, 2],
       [1494, 30, 3],
       [2373, 21, 1],

@@ -498,9 +498,34 @@ omitted pair within range has an increasing path through these
 links. Reverse the link inside a selected pair and treat the pair
 as a block. All links from outside enter its new first member and
 all links to the outside leave its new last member. Each redirected
-link spans at least its old distance before placement. Preserve
-that distance up to the clearance margin. Adding distances along
-a path preserves the same lower bound for omitted pairs.
+link spans at least its old distance before placement. Adding
+minimum distances along a path gives a lower bound for omitted
+pairs.
+
+#### Required and preferred gaps
+
+Use the distinction between required and preferred constraints in
+[Constraint Hierarchies](https://constraints.cs.washington.edu/theory/hierarchies-92.html).
+The order stays fixed during both solves. First request the full
+edge gap between exchanged turns. Preserve each neighboring distance
+up to the clearance margin, even when the spans only come close.
+
+If that fails, keep all the order constraints. Sweep the closed
+spans again to find which tracks need clearance. Extend each wall
+by the obstacle gap at both ends so a turn cannot cut a corner.
+Preserve the distances on this second set of links up to the margin.
+Exchanged turns must keep at least the smaller of their previous
+gap and the requested gap. Disjoint spans can share a column when
+they stay in order. The second sweep matters because a disjoint
+span can hide two overlapping spans in the first sweep.
+
+For example, take an opening eleven units wide with two five-unit
+approaches. Tracks at five and six can trade places. Requiring two
+units between them leaves no solution. Keeping the original one
+unit removes both crossings. The [small reference](package/fuzz_route_quality.roc)
+enumerates integer positions and checks both feasibility and the
+preferred gap. Rounding both positions down preserves every integer
+bound on their difference.
 
 Propagate upper limits backwards through the graph. Visit tracks
 in topological order, keeping each as close as possible to its
@@ -510,8 +535,9 @@ an order alone cannot distinguish touching from crossing. Keep
 the original placement on that axis if a track belongs to two
 candidate pairs, a cycle forms or the constraints fail.
 
-This solves spacing for one proposed order. It can miss a feasible
-subset of swaps or a path around another box. Each sweep emits at
+The preference applies to the whole axis. This solves spacing for
+one proposed order. It can miss a feasible subset of swaps or a
+path around another box. Each sweep emits at
 most two links per span. With fixed-width coordinate sorting and
 slot indices, time and space for this step grow linearly with the
 number of route points and boxes. The [playground test](playground/test_routing.mjs)
