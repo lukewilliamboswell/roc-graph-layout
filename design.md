@@ -835,16 +835,31 @@ to 14 also moves the second to 20. A port limiting the second to
 16 stops the first at 10. Reflect the axis to compute the requests
 to the left using the same links.
 
-Together the requests give a lower and upper position at every
-track. Keep the original position if it lies between them, otherwise
-take the nearer bound. When the requests conflict, take their
-midpoint. Each of the two bounds and the original position respect
-the gaps along every link. The combining rule is nondecreasing in
-all three arguments and shifts by the same amount when all three
-shift together. It therefore preserves each link's lower bound in
-real arithmetic. Check the result after rounding before applying
-the move. This allocation makes no claim to minimize the total
-number of short approaches.
+The constraint graph follows [Hegemann and Wolff](https://arxiv.org/pdf/2309.01671#page=8).
+Their constrained nudging method uses a linear program. Here we
+choose a priority for the two requests that can compete for space.
+In each direction, propagate the arrow request twice in the same scan.
+The required position uses the smaller of the original gap and
+`edge_gap`. The preferred position uses the full `edge_gap`. Both
+stop at the same feasible limit. For example, suppose two tracks
+start at 0 and 3 and the first needs to move to 6. Place the second
+at 12 if possible. If it must stop at 9, keep the first at 6.
+
+Use one rule to combine two directional bounds. Keep the candidate
+if it lies between them, otherwise take the nearer bound. When the
+bounds conflict, take their midpoint. Apply this rule to the original
+position with the preferred bounds, then to the result with the
+required bounds. The second application reserves room for the arrow.
+
+Both sets of bounds respect the minimum gaps. Propagation adds at
+least the minimum on each link, and the reverse scan ensures that
+even the cap leaves that minimum. The combining rule is nondecreasing
+in all three arguments and shifts by the same amount when they shift
+together. If all three inputs at the next track increase by at least
+the minimum gap, so does the result. This holds for both applications
+in real arithmetic. Check the result after rounding before applying
+the move. The rule does not minimize the number of short approaches
+or close pairs in the drawing.
 
 At each perpendicular segment, both ends keep their order relative
 to every parallel segment they could meet. This preserves crossings

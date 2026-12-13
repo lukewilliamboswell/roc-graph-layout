@@ -5,12 +5,16 @@ import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+// Subtracting SVG coordinates can turn an exact six-unit gap into 5.999999999999993.
+const tolerance = 1e-6;
+
 // A small, independent check of the rendered polylines. Exhaustive segment
 // pairs belong in this test only. A corner shared by two bends can produce
 // four segment contacts but represents one ambiguous junction.
 function inspectRoutes(seed, paths, minGap = 0) {
   assert.ok(paths.length, seed + ' has no edges');
   const segments = [];
+  const parallel = [];
   const junctions = new Map();
   let crossings = 0;
   let bends = 0;
@@ -40,8 +44,11 @@ function inspectRoutes(seed, paths, minGap = 0) {
         const dx = Math.min(s.x2, box.x2) - x, dy = Math.min(s.y2, box.y2) - y;
         const pair = seed + ' edges ' + s.edge + ' and ' + edge;
         if (dx < 0 || dy < 0) {
-          if (dx > 0 || dy > 0)
-            assert.ok(-Math.min(dx, dy) >= minGap - 1e-6, pair + ' too close');
+          // Positive overlap on one axis and separation on the other
+          // identify parallel segments. Ignore brief passes at corners.
+          const overlap = Math.max(dx, dy), gap = -Math.min(dx, dy);
+          if (overlap > 0) assert.ok(gap >= minGap - tolerance, pair + ' too close');
+          if (overlap >= 2 - tolerance) parallel.push({ pair, gap, overlap });
           continue;
         }
         assert.ok(dx === 0 && dy === 0, pair + ' share a track');
@@ -52,7 +59,25 @@ function inspectRoutes(seed, paths, minGap = 0) {
       segments.push(box);
     }
   }
-  return { crossings, bends, short, junctions: [...junctions.values()] };
+  return { crossings, bends, short, parallel, junctions: [...junctions.values()] };
+}
+
+// Count pairs of segments, including multiple runs between the same
+// edges. The six-unit limit includes pairs below three units.
+function checkParallel(label, parallel, underThree, underSix) {
+  const counts = {};
+  for (const [gap, limit] of [[3, underThree], [6, underSix]]) {
+    const close = parallel.filter((p) => p.gap < gap - tolerance);
+    counts[gap] = close.length;
+    if (close.length > limit) {
+      const examples = close.sort((a, b) => a.gap - b.gap).slice(0, 10);
+      assert.fail(
+        label + ' has ' + close.length + ' parallel pairs under ' + gap +
+          ' units, limit ' + limit + '. Closest pairs ' + JSON.stringify(examples),
+      );
+    }
+  }
+  return counts;
 }
 
 const { chromium } = process.env.PLAYWRIGHT_MODULE
@@ -157,17 +182,29 @@ try {
     );
     for (const [i, card] of batch.entries()) assert.equal(card.seed, '#case/v1/' + (i + 1));
     const junctions = [];
+    const parallel = [];
+    // Keep improvements elsewhere in the batch from masking regressions
+    // in the reported drawings. None of them needs a gap below three.
+    const reportedUnderSix = new Map([
+      [3, 3], [7, 0], [9, 0], [20, 10], [23, 0], [29, 1], [53, 0],
+      [61, 3], [65, 1], [75, 0], [79, 4], [83, 3], [107, 0],
+    ]);
     let short = 0;
-    for (const card of batch) {
+    for (const [i, card] of batch.entries()) {
       const actual = inspectRoutes(card.seed, card.paths);
       assert.equal(actual.crossings, card.crossings, card.seed + ' crossing count');
       assert.equal(actual.bends, card.bends, card.seed + ' bend count');
       junctions.push(...actual.junctions);
+      parallel.push(...actual.parallel);
+      const limit = reportedUnderSix.get(i + 1);
+      if (limit !== undefined) checkParallel(card.seed, actual.parallel, 0, limit);
       short += actual.short;
     }
     console.log('Routing v1 seeds 1–512 short approaches', short, 'junctions', junctions);
     assert.ok(short <= 259, 'more short approaches across seeds 1–512');
     assert.deepEqual(junctions, []);
+    const gaps = checkParallel('Routing v1 seeds 1–512', parallel, 44, 523);
+    console.log('Routing v1 seeds 1–512 parallel pairs below each gap', gaps);
     // Allow improvements without updating a screenshot or blessing new totals.
     for (const [key, limit] of Object.entries({ crossings: 46, shared: 0, bends: 6721 })) {
       const total = batch.reduce((sum, card) => sum + card[key], 0);

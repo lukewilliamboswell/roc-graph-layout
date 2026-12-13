@@ -85,7 +85,6 @@ RouteApproach :: {}.{
 		coord = |p| if (horizontal) p.x else p.y
 		across = |p| if (horizontal) p.y else p.x
 		var $marks = List.with_capacity(count)
-		var $needed = may_touch
 
 		for i in 0..<positions.len() {
 			center = coord(positions.get(i) ?? crash "missing center")
@@ -107,7 +106,6 @@ RouteApproach :: {}.{
 						if last >= 3 and (i == 1 or i + 1 == last) {
 							port = coord(points.get(if (i == 1) 0 else last) ?? crash "missing port")
 							if port != value and (port - value).abs() < gap {
-								$needed = True
 								$goal = if (port < value) port + gap else port - gap
 							}
 						}
@@ -122,7 +120,7 @@ RouteApproach :: {}.{
 			}
 		}
 		marks = $marks
-		if !$needed or marks.any(|m| !m.value.is_finite() or !m.goal.is_finite()) {
+		if marks.any(|m| !m.value.is_finite() or !m.goal.is_finite()) {
 			return routes
 		}
 		result = RouteApproach.project(marks, { walls: 2 * positions.len(), spacing, may_touch })
@@ -134,10 +132,16 @@ RouteApproach :: {}.{
 		for route in routes {
 			match route {
 				Polyline(points) => {
-					var $placed = List.with_capacity(points.len())
-					for point in points {
+					# Share unchanged polylines. Each coordinate corresponds
+					# to one point in the input, in source order.
+					var $placed = points
+					for i in 0..<points.len() {
+						point = points.get(i) ?? crash "missing point"
 						v = result.get($offset) ?? crash "missing projected approach"
-						$placed = $placed.append(if (horizontal) { ..point, x: v } else { ..point, y: v })
+						if v.to_bits() != coord(point).to_bits() {
+							next = if (horizontal) { ..point, x: v } else { ..point, y: v }
+							$placed = $placed.set(i, next) ?? []
+						}
 						$offset = $offset + 1
 					}
 					$out = $out.append(Polyline($placed))
@@ -153,26 +157,39 @@ RouteApproach :: {}.{
 	space : List(Geom.Route), { positions : List(Geom.Point), nodes : List({ width : F64, height : F64 }), spacing : Spacing, ties : { x : Bool, y : Bool } } -> List(Geom.Route)
 	space = |routes, { positions, nodes, spacing, ties }| {
 		gap = spacing.obstacle_gap + spacing.edge_gap
-		short = |a, b| (a.x - b.x).abs() + (a.y - b.y).abs() < gap
-		needs_space = |route| match route {
-			Polyline(ps) if ps.len() >= 4 => {
-				at = |i| ps.get(i) ?? crash "missing turn"
-				short(at(0), at(1)) or short(at(ps.len() - 1), at(ps.len() - 2))
-			}
-			_ => False
-		}
-		if !gap.is_finite() or (!ties.x and !ties.y and !routes.any(needs_space)) {
+		if !gap.is_finite() {
 			return routes
 		}
-		count = routes.fold(
-			2 * positions.len(),
-			|n, route| match route {
-				Polyline(ps) => n + ps.len()
-				_ => n
-			},
-		)
-		xs = RouteApproach.axis(routes, { positions, nodes, spacing, horizontal: True, count, may_touch: ties.x })
-		RouteApproach.axis(xs, { positions, nodes, spacing, horizontal: False, count, may_touch: ties.y })
+		# A terminal leg can request room only on its own axis.
+		# Moving x leaves all y coordinates unchanged.
+		short = |a, b| a != b and (a - b).abs() < gap
+		var $x = ties.x
+		var $y = ties.y
+		var $count = 2 * positions.len()
+		for route in routes {
+			match route {
+				Polyline(ps) => {
+					n = ps.len()
+					$count = $count + n
+					if n >= 4 and (!$x or !$y) {
+						at = |i| ps.get(i) ?? crash "missing turn"
+						a = at(0)
+						b = at(1)
+						c = at(n - 2)
+						d = at(n - 1)
+						$x = $x or short(a.x, b.x) or short(c.x, d.x)
+						$y = $y or short(a.y, b.y) or short(c.y, d.y)
+					}
+				}
+				_ => return routes
+			}
+		}
+		xs = if $x {
+			RouteApproach.axis(routes, { positions, nodes, spacing, horizontal: True, count: $count, may_touch: ties.x })
+		} else routes
+		if $y {
+			RouteApproach.axis(xs, { positions, nodes, spacing, horizontal: False, count: $count, may_touch: ties.y })
+		} else xs
 	}
 }
 

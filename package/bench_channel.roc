@@ -10,7 +10,7 @@ import RouteSeparation
 import Geom
 
 ## Measure track assignment with fixed ports, independently of path finding.
-target = Star.suite([channel(Separate), channel(Connected), channel(Dense), channel(Exchanged), channel(Chain), channel(Interleaved), channel(Cycle), channel(Joined), channel(Mirrored), channel(Enclosed), channel(Mixed), channel(Blocked), channel(Offset), approach(Contact), approach(Apart), approach(Remote), approach(Aligned), approach(Clear), approach(Reverse), neighbors(Dense), neighbors(Staggered), neighbors(Apart), push(False), push(True)])
+target = Star.suite([channel(Separate), channel(Connected), channel(Dense), channel(Exchanged), channel(Chain), channel(Interleaved), channel(Cycle), channel(Joined), channel(Mirrored), channel(Enclosed), channel(Mixed), channel(Blocked), channel(Offset), approach(Contact), approach(Apart), approach(Remote), approach(Aligned), approach(Clear), approach(Reverse), staircase, neighbors(Dense), neighbors(Staggered), neighbors(Apart), push(False), push(True)])
 
 Shape : [Separate, Connected, Dense, Exchanged, Chain, Interleaved, Cycle, Joined, Mirrored, Enclosed, Mixed, Blocked, Offset]
 
@@ -157,6 +157,31 @@ approach = |shape| Bench.workload({
 	},
 	run: |{ routes, positions, nodes }| {
 		result = RouteApproach.space(routes, { positions, nodes, ties: { x: False, y: shape != Apart and shape != Remote }, spacing: { obstacle_gap: 8, edge_gap: 6 } })
+		result.len()
+	},
+})
+
+# Every short leg moves one row of a single long polyline too.
+# Replacing all its interior points must copy the list at most once.
+staircase : Target
+staircase = Bench.workload({
+	name: "approach staircase",
+	max_growth: Linear,
+	cases: [256.U64, 512, 1024, 2048, 4096, 8192],
+	setup: |n| {
+		var $routes = List.with_capacity(n + 1)
+		var $steps = List.with_capacity(2 * n + 2)
+		$steps = $steps.append(Geom.point(0, -80))
+		for i in 0..<n {
+			v = i.to_f64() * 120
+			$steps = $steps.append(Geom.point(v, v)).append(Geom.point(v + 120, v))
+			$routes = $routes.append(Polyline([Geom.point(-80, v - 8), Geom.point(-80, v), Geom.point(-40, v), Geom.point(-40, v + 40)]))
+		}
+		end = n.to_f64() * 120
+		$routes.append(Polyline($steps.append(Geom.point(end, end))))
+	},
+	run: |routes| {
+		result = RouteApproach.space(routes, { positions: [], nodes: [], ties: { x: False, y: True }, spacing: { obstacle_gap: 8, edge_gap: 6 } })
 		result.len()
 	},
 })

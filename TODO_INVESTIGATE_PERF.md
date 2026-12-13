@@ -1514,6 +1514,52 @@ sizes. At 2,048, 4,096 and 8,192 separate pairs the medians were
 and 15.8 MiB. Elapsed time grew faster at 0.97, 2.22 and 4.58 ms.
 The instruction bound does not guarantee linear wall time.
 
+### Keeping room for arrows and lanes
+
+Compare [two spacing requests per track](design.md#moving-a-chain-of-tracks)
+with `b19333f` on the same optimized Roc 0.1.0 driver. Count parallel
+segments on different edges with at least two units of overlap.
+The six-unit count includes pairs below three units.
+
+| Routing v1, 4,096 drawings | Below 3 | Below 6 | Short approaches |
+| --- | ---: | ---: | ---: |
+| Before | 460 | 4,396 | 1,728 |
+| Share space from both initial positions | 446 | 4,378 | 1,728 |
+| Reserve room for arrows first | 445 | 4,364 | 1,728 |
+
+Requiring full gaps throughout the chain saved 41 close pairs but
+cost five drawings an approach. Keeping separate bounds changed
+243 drawings. No drawing gained a short approach or a pair below
+three units. Seeds 2981, 3380, 3407 and 3748 each gained one pair
+below six units. Extending a segment can increase its overlap with
+a parallel segment. Endpoints, bend counts and intersecting segment
+pairs held steady. Each route kept its length within 0.0000001 units.
+All 2,048 sparse drawings matched byte for byte.
+
+All 25 roc-star channel workloads passed the linear instruction
+limit at six sizes with five samples per size on Apple Silicon.
+Skip axes without a request or a possible tie and reuse unchanged
+polylines. The staircase moves every interior point on one long
+polyline. Doubling its length doubled allocator traffic, ruling out
+a full copy for every update at these sizes.
+
+| Workload | Instructions (M) | Time (ms) | Allocations | Requested (MiB) | Peak (MiB) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Staircase, 2,048 steps | 7.66 | 0.45 | 2,068 | 1.3 | 0.82 |
+| Staircase, 4,096 steps | 15.24 | 0.88 | 4,117 | 2.4 | 1.6 |
+| Staircase, 8,192 steps | 30.39 | 1.76 | 8,215 | 4.9 | 3.3 |
+| Touching, 8,192 pairs | 206.98 | 18.40 | 8,241 | 28.0 | 14.3 |
+| Separate, 8,192 pairs | 98.31 | 7.81 | 16.4k | 17.2 | 11.1 |
+| Remote, 8,192 pairs | 188.48 | 16.77 | 16.4k | 26.7 | 13.3 |
+| Open, 32,768 tracks | 29.22 | 3.62 | 7 | 3.0 | 2.0 |
+| Pinned, 32,768 tracks | 32.33 | 4.36 | 7 | 3.0 | 2.0 |
+
+Compared with the [previous measurements](#moving-nearby-tracks-together),
+the second bound costs 0.5 MiB of peak space on the open chain.
+At 8,192 touching pairs, sharing unchanged polylines roughly halved
+the number of allocations. The separate control made the same number
+of allocations and took 0.90 ms longer.
+
 ### Moving nearby tracks together
 
 Compare [track propagation](design.md#moving-a-chain-of-tracks)

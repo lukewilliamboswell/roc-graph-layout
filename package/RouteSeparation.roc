@@ -34,14 +34,12 @@ RouteSeparation :: {}.{
 		var $out = List.with_capacity(tracks.len())
 		for i in 0..<tracks.len() {
 			old = at(i).value
-			lower = right.get(i) ?? crash "missing lower bound"
-			upper = -(left.get(i) ?? crash "missing upper bound")
-			# Keep the closest feasible position. If requests conflict,
-			# split their overlap equally. Both rules are monotone in
-			# all three coordinates and commute with translation.
-			value = if lower <= upper {
-				old.max(lower).min(upper)
-			} else lower / 2 + upper / 2
+			r = right.get(i) ?? crash "missing lower bound"
+			l = left.get(i) ?? crash "missing upper bound"
+			# Reserve the terminal requests first. Split a conflict
+			# evenly. With the remaining freedom prefer full lane
+			# spacing, moving as little as possible.
+			value = choose(choose(old, r.preferred, -l.preferred), r.required, -l.required)
 			if !value.is_finite() or value < at(i).low or value > at(i).high {
 				return []
 			}
@@ -62,23 +60,34 @@ RouteSeparation :: {}.{
 	}
 }
 
+# This rule is monotone in all three coordinates and commutes
+# with translation. It therefore preserves every separation bound.
+choose : F64, F64, F64 -> F64
+choose = |old, lower, upper| {
+	if (lower <= upper) old.max(lower).min(upper) else lower / 2 + upper / 2
+}
+
 # Bucket by the first endpoint. Every link points to a higher
 # index, so both forward and reverse scans are topological.
 ordered : List(RouteNeighbors.Pair), U64 -> List(RouteNeighbors.Pair)
 ordered = |pairs, count| {
-	var $head = List.repeat(pairs.len(), count)
-	var $next = List.with_capacity(pairs.len())
+	# Count by source, then consume each bucket from the end. All
+	# endpoints are track indices and each link fills one reserved slot.
+	var $ends = List.repeat(0.U64, count)
 	for p in pairs {
-		$next = $next.append($head.get(p.a) ?? crash "missing bucket")
-		$head = $head.set(p.a, $next.len() - 1) ?? []
+		n = $ends.get(p.a) ?? crash "missing bucket"
+		$ends = $ends.set(p.a, n + 1) ?? []
 	}
-	var $out = List.with_capacity(pairs.len())
-	for first in $head {
-		var $i = first
-		while $i < pairs.len() {
-			$out = $out.append(pairs.get($i) ?? crash "missing constraint")
-			$i = $next.get($i) ?? crash "missing link"
-		}
+	var $end = 0.U64
+	for i in 0..<count {
+		$end = $end + ($ends.get(i) ?? crash "missing count")
+		$ends = $ends.set(i, $end) ?? []
+	}
+	var $out = List.repeat({ a: 0.U64, b: 0.U64 }, pairs.len())
+	for p in pairs {
+		slot = ($ends.get(p.a) ?? crash "missing bucket end") - 1
+		$ends = $ends.set(p.a, slot) ?? []
+		$out = $out.set(slot, p) ?? []
 	}
 	$out
 }
@@ -87,7 +96,7 @@ ordered = |pairs, count| {
 # First compute the farthest feasible position of every track.
 # The nearest reachable wall protects a box even if a track hides it.
 # Then push requests forward only as far as that bound permits.
-push : List(RouteSeparation.Track), { links : List(RouteNeighbors.Pair), spacing : { obstacle_gap : F64, edge_gap : F64 } }, Bool -> List(F64)
+push : List(RouteSeparation.Track), { links : List(RouteNeighbors.Pair), spacing : { obstacle_gap : F64, edge_gap : F64 } }, Bool -> List({ required : F64, preferred : F64 })
 push = |tracks, { links, spacing }, forward| {
 	sign = if (forward) 1.F64 else -1.F64
 	at = |i| tracks.get(i) ?? crash "missing track"
@@ -119,17 +128,21 @@ push = |tracks, { links, spacing }, forward| {
 		|t, i| {
 			floor = if (forward) t.low else -t.high
 			goal = sign * t.goal
-			if goal > value(i) {
+			start = if goal > value(i) {
 				goal.min((limits.get(i) ?? crash "missing bound").cap)
 			} else floor
+			{ required: start, preferred: start }
 		},
 	)
 	for k in 0..<links.len() {
 		{ a, b } = link(k)
 		before = $out.get(a) ?? crash "missing request"
 		after = $out.get(b) ?? crash "missing request"
+		cap = (limits.get(b) ?? crash "missing limit").cap
 		gap = (value(b) - value(a)).min(spacing.edge_gap)
-		$out = $out.set(b, after.max(before + gap).min((limits.get(b) ?? crash "missing limit").cap)) ?? []
+		required = after.required.max(before.required + gap).min(cap)
+		preferred = after.preferred.max(before.preferred + spacing.edge_gap).min(cap)
+		$out = $out.set(b, { required, preferred }) ?? []
 	}
 	$out
 }
@@ -142,6 +155,33 @@ expect {
 	settings = { edge_gap: 6.F64, obstacle_gap: 8.F64 }
 	RouteSeparation.solve(tracks, links, settings) == [4, 10, 16]
 		and RouteSeparation.solve(tracks, links.rev(), settings) == [4, 10, 16]
+}
+
+# The first track needs six more units for the arrow. A free chain
+# has space for full gaps. If the last track can only move six units,
+# the original gaps use the entire remaining opening.
+expect {
+	for n in 2.U64..<17 {
+		links = List.repeat({}, n - 1).map_with_index(|_, i| { a: i, b: i + 1 })
+		settings = { edge_gap: 6.F64, obstacle_gap: 8.F64 }
+		for step in 2.U64..<7 {
+			tracks = List.repeat({}, n).map_with_index(
+				|_, i| {
+					value = (step * i).to_f64()
+					{ value, low: -256.F64, high: 256.F64, goal: if (i == 0) 6.F64 else value, wall: False }
+				},
+			)
+			open = tracks.map_with_index(|_, i| (6 * (i + 1)).to_f64())
+			if RouteSeparation.solve(tracks, links, settings) != open {
+				crash "free chain left a narrow gap"
+			}
+			limited = tracks.map_with_index(|t, i| if (i + 1 == n) { ..t, high: t.value + 6 } else t)
+			if RouteSeparation.solve(limited, links, settings) != tracks.map(|t| t.value + 6) {
+				crash "lane spacing took room from the arrow"
+			}
+		}
+	}
+	True
 }
 
 # At this scale the subtraction rounds to the stop itself.

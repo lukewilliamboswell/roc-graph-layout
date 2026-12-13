@@ -88,6 +88,13 @@ A point where a route ends or turns on another line looks like a junction.
 The test reports the seed, both zero-based edge indices and the coordinates
 of each such contact. Two corners meeting at one point count once.
 
+To check crowded lanes, the test counts parallel segments on different
+edges that run alongside each other for at least two units. It reports
+gaps below three and six units. The larger count includes the smaller
+one. Each of the 13 reported seeds also has an individual limit so an
+improvement elsewhere cannot hide a regression. Replay the seed from
+the failure message and inspect the two edge indices it names.
+
 The first 512 drawings must have no junctions between different edges.
 On [seed 7](https://lukewilliamboswell.github.io/roc-graph-layout/playground/#case/v1/7),
 the first arrow has 13.5 units after its bend. The next box limits
