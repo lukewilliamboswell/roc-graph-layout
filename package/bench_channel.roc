@@ -402,7 +402,11 @@ uncross = |shape| Bench.workload({
 		Trapped => "uncross trapped"
 	},
 	max_growth: Linear,
-	cases: [256.U64, 512, 1024, 2048, 4096, 8192],
+	# Measure the two early returns beyond the jump at 4,096.
+	cases: match shape {
+		Ordered | Trapped => [256.U64, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536]
+		_ => [256.U64, 512, 1024, 2048, 4096, 8192]
+	},
 	setup: |n| {
 		var $routes = List.with_capacity(2 * n)
 		# A fourteen-unit approach at each end leaves either

@@ -86,6 +86,25 @@ test = |bytes| {
 		limit = 2 + (byte_at(bytes, 3) % 21).to_f64()
 		check_distances(tree_graph, F64.highest / limit)
 	}
+	# Shuffle a proper interval order. Its rightmost neighbors
+	# never move left. An additional long edge tests rejection.
+	if byte_at(bytes, 1) >= 208 and byte_at(bytes, 1) < 224 {
+		node = |i| (i * 31 + byte_at(bytes, 2).to_u64()) % 53
+		var $right = 0.U64
+		var $edges = []
+		for i in 0.U64..<53 {
+			$right = $right.max(i + 5 + byte_at(bytes, 3 + i).to_u64() % 8).min(52)
+			for j in (i + 1)..<($right + 1) {
+				$edges = $edges.append({ from: node(j), to: node(i) })
+			}
+		}
+		if byte_at(bytes, 1) % 2 == 1 {
+			$edges = $edges.append({ from: node(0), to: node(52) })
+		}
+		wide = { nodes: List.repeat({}, 53), edges: $edges }
+		check_distances(wide, 0.25)
+		check_distances(wide, F64.highest / (2 + (byte_at(bytes, 0) % 10).to_f64()))
+	}
 	# Compare both sides of the two-hop threshold, sometimes
 	# repeating edges to make raw degrees misleading.
 	if byte_at(bytes, 1) >= 160 and byte_at(bytes, 1) < 192 {
@@ -218,6 +237,8 @@ test = |bytes| {
 
 target = Fuzz.target_with({
 	examples: [
+		Fuzz.example({ name: "shuffled interval order", revision: "1", make: || [1, 208, 4, 2, 3, 7] }),
+		Fuzz.example({ name: "interval order with an outside chord", revision: "1", make: || [2, 209, 9] }),
 		Fuzz.example({ name: "tree with shortcuts", revision: "1", make: || [32, 248, 7, 1, 0, 3, 4, 1, 6, 4] }),
 		Fuzz.example({ name: "dense with repeated neighbors", revision: "1", make: || [8, 162, 0, 0, 1, 1, 2, 3, 1, 0] }),
 		Fuzz.example({ name: "branching tree", revision: "1", make: || [6, 224, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 2, 2] }),

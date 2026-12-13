@@ -111,6 +111,12 @@ target = Star.suite([
 	partial_stress("path"),
 	partial_stress("folded_path"),
 	partial_stress("binary"),
+	label_span("labels_from"),
+	label_span("labels_to"),
+	label_span("labels_center"),
+	label_span("labels_single"),
+	reject_order(False),
+	reject_order(True),
 	layer_rules("plain"),
 	layer_rules("forward"),
 	layer_rules("reverse"),
@@ -255,6 +261,9 @@ target = Star.suite([
 	prepare_exact("double_star"),
 	prepare_exact("binary"),
 	prepare_exact("binary_chord"),
+	prepare_exact("dense"),
+	prepare_exact("dense_shuffled"),
+	place_exact("dense", 1),
 	prepare_exact("comb"),
 	prepare_exact("clique_edges"),
 	prepare_exact("bipartite_edges"),
@@ -599,6 +608,8 @@ target = Star.suite([
 	route("guided_staircase_long_neighbor", [16, 32, 64, 128, 256, 512]),
 	route("guided_staircase_zigzag", [16, 32, 64, 128, 256, 512]),
 	route("guided_staircase_zigzag_long", [16, 32, 64, 128, 256, 512]),
+	route("guided_staircase_narrow", [16, 32, 64, 128, 256, 512]),
+	route("guided_staircase_narrow_long", [16, 32, 64, 128, 256, 512]),
 	route("guided_staircase_cancel", [16, 32, 64, 128, 256, 512]),
 	route("jog_blocked", [32, 64, 128, 256]),
 	route("jog_clear", [32, 64, 128, 256]),
@@ -1181,6 +1192,27 @@ force_hints = |fixture, operation| Bench.workload({
 })
 
 ## An edgeless graph isolates layer relationships from edge ranking.
+label_span : Str -> Target
+label_span = |mode| Bench.workload({
+	name: "long edge ${mode}",
+	max_growth: Linear,
+	cases: [128.U64, 256, 512, 1024, 2048, 4096],
+	setup: |n| Generators.label_span(Generators.graph("label_span", n, 0), n, mode),
+	run: |input| match Layered.layout(input, { ..Layered.default_settings, routing: Straight, node_gap: 0 }, Layered.default_run) {
+		Ok(result) => result.label_anchors.len()
+		Err(_) => crash "invalid long edge labels"
+	},
+})
+
+reject_order : Bool -> Target
+reject_order = |use_exact| Bench.workload({
+	name: if (use_exact) "long edge reject exact" else "long edge reject order",
+	max_growth: Linear,
+	cases: [128.U64, 256, 512, 1024, 2048, 4096],
+	setup: |n| { ..Layered.default_input, graph: Generators.graph("order_span", n, 0), order_constraints: [{ before: 0, after: 1 }] },
+	run: |input| Generators.reject_order(input, use_exact),
+})
+
 layer_rules : Str -> Target
 layer_rules = |name| Bench.workload({
 	name: "layer rules ${name}",

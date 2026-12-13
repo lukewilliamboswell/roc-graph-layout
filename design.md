@@ -326,8 +326,30 @@ Count all pairs directly when the longest possible distance is finite.
 When only one hop fits, count distinct links. Otherwise count finite
 distances in a separate pass.
 
-Small or denser components can store one distance per reachable pair
-for reuse across iterations.
+For other components, compare the space for a table of unordered
+pairs with the adjacency entries and two words per node. When the
+table costs more, try a proper interval order. In this order each
+node and its neighbors occupy consecutive positions. Search from
+a farthest vertex of minimum degree, then sort each level by the
+number of neighbors in the next level minus those in the previous
+level. Verify every neighborhood against the proposed order. The
+first and last positions must span exactly the distinct neighbors
+and the node itself. A failed check leaves the pair table in use.
+
+For a verified order, use the [distance tree of He and colleagues](https://arxiv.org/pdf/2005.07644#page=12).
+Make the earliest neighbor of each node its parent. Each level is
+a clique and successive nodes have nondecreasing parent positions.
+Record depth and postorder, visiting children from left to right.
+For nodes at different depths, climb from the deeper one to the
+shallower level. The earliest reachable ancestor lies to the right
+of the shallower node exactly when the deeper node comes later in
+postorder. In that case add one hop to the difference in depths.
+Distinct nodes in the same level need one hop.
+
+The two numbers per node give constant-time distances in the original
+input order. When only some distances fit, keep a cursor at the first
+unreachable position for each start in interval order. Because the
+rightmost neighbor never moves left, neither does the cursor.
 
 Each exact step visits unordered pairs once to compute both endpoint
 updates and the current error. Keep each node's sums in source order.
@@ -1117,27 +1139,29 @@ When a path alternates horizontal and vertical legs and never reverses
 either coordinate, a shortcut can only extend the two surviving legs.
 It preserves the port directions and cannot introduce a self-crossing.
 A zigzag can also use local checks. Take a path that advances to
-the right and steps up and down. Require a horizontal leg at each
-port and an interior horizontal run at least as long as the jog
-limit between every two vertical steps. Only vertical steps can
-then trigger an edit. Joining horizontal runs increases their length,
-so the same condition holds after each edit. Each remaining column
-contains at most one vertical step. A shortcut cannot cross a
-distant leg. The argument also holds after reflection or rotation.
+the right and steps up and down, with horizontal legs at both ports.
+A shortcut combines two horizontal runs and two vertical steps.
+The horizontal distances add. The vertical steps may retrace each
+other, but their column stays strictly between its neighbors. The
+same argument works after reflection or rotation.
 
-If a path has a short interior leg, check that it clears the boxes
-and meets its ports. Then check only the two replacement segments
-for obstacles and, if the original path had enough clearance, for
-nearby edges. Opposite steps of equal height cancel. In that case
-three horizontal runs join into one and four bends disappear.
+Check the original path against boxes and port escapes, then check
+only the replacement segments. If the original path kept the requested
+distance from other edges, preserve that clearance on each edit.
 
-[RouteStaircase](package/RouteStaircase.roc) keeps the same first
-acceptable shortcut as a scan from the start. Each decision reads at
-most five consecutive points. After removing two or four bends,
-back up at most four positions to reconsider windows touching the edit.
-This takes a linear number of local queries. Their cost depends on
-the spatial index and on nearby geometry. Keep the full check when
-a shortcut can double back along a leg or cross a distant segment.
+[RouteStaircase](package/RouteStaircase.roc) stores the scanned prefix
+and the remaining suffix in one array. Each edit removes at least
+two bends. Reconsider the windows of five points touching each edit.
+When a short horizontal run joins opposite steps of equal height,
+the full scan leaves a point splitting the resulting horizontal run.
+Moving just half that run would introduce a diagonal. Record the split
+until the next edit, then reconsider its neighbors too. Restore the
+point if the scan finishes first.
+
+Without these splits the scan makes a linear number of local queries.
+Revisiting an earlier split can require a longer scan. Query cost
+depends on nearby geometry and the spatial index. Paths that reverse
+on both axes still need a full check for distant intersections.
 
 ## Determinism and numerics
 

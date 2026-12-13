@@ -8,14 +8,15 @@ import RouteSort
 StressKernel :: {}.{
 
 	# Members of each component in input order occupy [start, stop).
-	# Offset holds a walk position, hub code or tree preorder index. For a
-	# general component it starts the distances to all later members.
-	Shape : [Path, Cycle, Hubs, Tree, Corridor, Stream, General]
+	# Offset holds a walk position, hub code, tree preorder index or
+	# interval label index. For a general component it starts the
+	# distances to all later members.
+	Shape : [Path, Cycle, Hubs, Tree, Corridor, Stream, Interval, General]
 	Row : { start : U64, here : U64, stop : U64, offset : U64, shape : Shape }
 	# left and right locate junction rows. forward and back give the
 	# number of hops to the corresponding exits along this path.
 	CorridorPosition : { leader : U64, left : U64, right : U64, forward : F64, back : F64 }
-	ExactTable : { corridors : List(CorridorPosition), junction_hops : List(F64), rows : List(Row), members : List(U64), values : List(F64), sparse : Paths.Adjacency, forest : Forest, unit : F64, terms : F64 }
+	ExactTable : { intervals : List(IntervalLabel), corridors : List(CorridorPosition), junction_hops : List(F64), rows : List(Row), members : List(U64), values : List(F64), sparse : Paths.Adjacency, forest : Forest, unit : F64, terms : F64 }
 
 	## `AllPairs` represents all distances within each component.
 	## Each node's update visits its component in global source order.
@@ -87,7 +88,7 @@ StressKernel :: {}.{
 
 	## No distances are needed if the objective is constant and finite.
 	empty_table : ExactTable
-	empty_table = { corridors: [], junction_hops: [], rows: [], members: [], values: [], sparse: { offsets: [], neighbors: [] }, forest: empty_forest, unit: 0, terms: 0 }
+	empty_table = { intervals: [], corridors: [], junction_hops: [], rows: [], members: [], values: [], sparse: { offsets: [], neighbors: [] }, forest: empty_forest, unit: 0, terms: 0 }
 
 	# A connected undirected graph with maximum degree two is a
 	# path (including one isolated vertex) or a cycle. Parallel
@@ -458,6 +459,11 @@ StressKernel :: {}.{
 		if row.shape == Corridor {
 			return StressKernel.corridor_hops(data.corridors, data.junction_hops, row, k) * data.unit
 		}
+		if row.shape == Interval {
+			a = data.intervals.get(row.offset) ?? crash "missing first label"
+			b = data.intervals.get(j) ?? crash "missing second label"
+			return StressKernel.interval_hops(a, b).to_f64() * data.unit
+		}
 		if row.shape != General {
 			other = (data.rows.get(j) ?? crash "missing component position").offset
 			if row.shape == Tree {
@@ -552,6 +558,164 @@ StressKernel :: {}.{
 		$pairs
 	}
 
+	# In a proper interval order every closed neighborhood is a block.
+	# BFS from an end then gives successive cliques. Within each clique
+	# the previous level loses neighbors and the next level gains them,
+	# so sorting by their difference recovers the order up to twins.
+	interval_order : Paths.Adjacency, Workspace -> List(U64)
+	interval_order = |adj, work| {
+		level = |i| (work.visits.get(i) ?? crash "missing level").hops
+		var $keys = List.with_capacity(work.found)
+		for k in 0..<work.found {
+			i = work.queue.get(k) ?? crash "missing BFS member"
+			depth = level(i)
+			var $key = 0.F64
+			for slot in (adj.offsets.get(i) ?? 0)..<(adj.offsets.get(i + 1) ?? 0) {
+				j = adj.neighbors.get(slot) ?? crash "missing neighbor"
+				$key = $key + (level(j) - depth)
+			}
+			$keys = $keys.append($key)
+		}
+		order = RouteSort.by_value($keys).map(|k| work.queue.get(k) ?? crash "missing member")
+		RouteSort.by_value(order.map(level)).map(|k| order.get(k) ?? crash "missing rank")
+	}
+
+	IntervalLabel : { depth : U64, post : U64 }
+
+	# For a lower level a and higher level b, repeatedly taking the
+	# first neighbor reaches the leftmost possible ancestor in a's level.
+	# The difference in levels suffices iff that ancestor lies at or
+	# before a. Otherwise use one more step in the clique. Postorder
+	# gives exactly this comparison.
+	interval_hops : IntervalLabel, IntervalLabel -> U64
+	interval_hops = |a, b| {
+		if a.depth == b.depth {
+			return 1
+		}
+		if a.depth < b.depth {
+			b.depth - a.depth + (if (b.post > a.post) 1 else 0)
+		} else {
+			a.depth - b.depth + (if (a.post > b.post) 1 else 0)
+		}
+	}
+
+	# When only some lengths overflow, count finite pairs in the same
+	# order. A rightmost neighbor never moves left as we advance, and
+	# the same holds after any fixed number of hops.
+	interval_terms : List(U64), List(IntervalLabel), F64 -> F64
+	interval_terms = |order, labels, unit| {
+		at = |k| labels.get(order.get(k) ?? crash "missing interval member") ?? crash "missing interval label"
+		var $end = 0.U64
+		var $total = 0.F64
+		for k in 0..<order.len() {
+			a = at(k)
+			$end = $end.max(k + 1)
+			while $end < order.len() and F64.is_finite(StressKernel.interval_hops(a, at($end)).to_f64() * unit) {
+				$end = $end + 1
+			}
+			$total = $total + ($end - k - 1).to_f64()
+		}
+		$total.min(9007199254740992)
+	}
+
+	# Only try the compact index if the explicit pair table would take
+	# more words per vertex than the adjacency list and two label words.
+	index_intervals : Paths.Adjacency, List(Component), List(U64), F64 -> { parts : List(Component), intervals : List(IntervalLabel), partial_terms : F64 }
+	index_intervals = |adj, parts, ends, unit| {
+		n = Paths.node_count_of(adj)
+		var $work = StressKernel.workspace({ offsets: [], neighbors: [] })
+		var $labels = []
+		var $out = parts
+		var $partial_terms = 0.F64
+		var $found = False
+		for c in 0..<$out.len() {
+			part = $out.get(c) ?? crash "missing component"
+			count = (ends.get(c + 1) ?? 0) - (ends.get(c) ?? 0)
+			if part.shape == General and part.degree_sum // count + 2 < (count - 1) // 2 {
+				if $labels.is_empty() {
+					$labels = List.repeat({ depth: 0.U64, post: 0.U64 }, n)
+					$work = StressKernel.workspace(adj)
+				}
+				# The farthest members lie at the ends of the order.
+				# On either end the outermost member has minimum degree.
+				$work = StressKernel.search(adj, $work, part.first, count, count)
+				var $root = $work.queue.get(count - 1) ?? crash "missing farthest vertex"
+				depth = ($work.visits.get($root) ?? crash "missing distance").hops
+				var $k = count
+				while $k > 0 {
+					$k = $k - 1
+					v = $work.queue.get($k) ?? crash "missing farthest vertex"
+					if ($work.visits.get(v) ?? crash "missing distance").hops != depth {
+						break
+					}
+					if StressKernel.degree(adj, v) < StressKernel.degree(adj, $root) {
+						$root = v
+					}
+				}
+				$work = StressKernel.search(adj, $work, $root, count, count)
+				order = StressKernel.interval_order(adj, $work)
+				# Temporarily use post as an inverse map. All nodes in
+				# order are source indices, including on a failed attempt.
+				for k in 0..<count {
+					i = order.get(k) ?? crash "missing interval member"
+					d = ($work.visits.get(i) ?? crash "missing level").hops
+					$labels = $labels.set(i, { depth: d.to_u64_wrap(), post: k }) ?? []
+				}
+				# Check the certificate before using it. In a connected
+				# valid order every non-root has an earlier neighbor.
+				# The first such neighbor is its parent, one level back.
+				var $valid = True
+				var $children = List.repeat(0.U64, count + 1)
+				for k in 0..<count {
+					i = order.get(k) ?? crash "missing member"
+					var $lo = k
+					var $hi = k
+					for slot in (adj.offsets.get(i) ?? 0)..<(adj.offsets.get(i + 1) ?? 0) {
+						j = adj.neighbors.get(slot) ?? crash "missing interval neighbor"
+						pos = ($labels.get(j) ?? crash "missing neighbor rank").post
+						$lo = $lo.min(pos)
+						$hi = $hi.max(pos)
+					}
+					if $hi - $lo != StressKernel.degree(adj, i) {
+						$valid = False
+						break
+					}
+					if k > 0 {
+						$children = $children.set($lo + 1, ($children.get($lo + 1) ?? 0) + 1) ?? []
+					}
+				}
+				if $valid {
+					# Parents are nondecreasing, so child ranges begin
+					# immediately after the root. Traverse right to left
+					# and number in reverse to obtain left-first postorder.
+					$children = $children.set(0, 1) ?? []
+					for k in 0..<count {
+						$children = $children.set(k + 1, ($children.get(k) ?? 0) + ($children.get(k + 1) ?? 0)) ?? []
+					}
+					var $stack = List.repeat(0.U64, count)
+					var $top = 1.U64
+					for step in 0..<count {
+						$top = $top - 1
+						k = $stack.get($top) ?? crash "missing tree rank"
+						i = order.get(k) ?? crash "missing tree member"
+						item = $labels.get(i) ?? crash "missing label"
+						$labels = $labels.set(i, { ..item, post: count - step - 1 }) ?? []
+						for child in ($children.get(k) ?? 0)..<($children.get(k + 1) ?? 0) {
+							$stack = $stack.set($top, child) ?? []
+							$top = $top + 1
+						}
+					}
+					$found = True
+					if !F64.is_finite((count - 1).to_f64() * unit) and F64.is_finite(2 * unit) {
+						$partial_terms = $partial_terms + StressKernel.interval_terms(order, $labels, unit)
+					}
+					$out = $out.set(c, { ..part, shape: Interval }) ?? []
+				}
+			}
+		}
+		{ parts: $out, intervals: if ($found) $labels else [], partial_terms: $partial_terms }
+	}
+
 	## Group members once, preserving source order within each component.
 	## Rows stay indexed by source even when components are interleaved.
 	exact_table : Paths.Adjacency, F64, { labels : List(U64), count : U64 } -> ExactTable
@@ -574,11 +738,12 @@ StressKernel :: {}.{
 		} else {
 			raw
 		}
-		parts = if adj.neighbors.len() == raw.neighbors.len() {
+		distinct = if adj.neighbors.len() == raw.neighbors.len() {
 			original
 		} else {
 			StressKernel.classify(adj, components, ends)
 		}
+		{ parts, intervals, partial_terms } = StressKernel.index_intervals(adj, distinct, ends, unit)
 		sparse = if parts.any(|part| part.shape == Stream) {
 			adj
 		} else {
@@ -601,7 +766,9 @@ StressKernel :: {}.{
 			$members = $members.set(here, i) ?? []
 			part = parts.get(c) ?? crash "missing component description"
 			shape = part.shape
-			offset = if shape == Hubs {
+			offset = if shape == Interval {
+				i
+			} else if shape == Hubs {
 				StressKernel.hub_code(adj, part, i)
 			} else {
 				$pairs
@@ -651,7 +818,7 @@ StressKernel :: {}.{
 				} else {
 					$partial = $partial.append({ base, count })
 				}
-			} else if first.shape == Stream or first.shape == Corridor {
+			} else if first.shape == Stream or first.shape == Corridor or first.shape == Interval {
 				count = (ends.get(c + 1) ?? 0) - (ends.get(c) ?? 0)
 				if first.shape == Corridor {
 					$hop_count = $hop_count + first.branches * count
@@ -661,7 +828,7 @@ StressKernel :: {}.{
 				} else if !F64.is_finite(2 * unit) {
 					# Only immediate neighbors contribute.
 					$terms = $terms + (first.degree_sum // 2).to_f64()
-				} else {
+				} else if first.shape != Interval {
 					$count_stream = True
 				}
 			} else if first.shape == Hubs {
@@ -704,11 +871,14 @@ StressKernel :: {}.{
 				$terms = ($terms + StressKernel.tree_terms(depths, tree.base, tree.count, unit)).min(9007199254740992)
 			}
 		}
+		if partial_terms > 0 {
+			$terms = ($terms + partial_terms).min(9007199254740992)
+		}
 		forest = StressKernel.index_forest(depths)
 		rows = $rows
 		members = $members
 		if $pairs == 0 and !$count_stream {
-			return { corridors, junction_hops, rows, members, unit, forest, sparse, values: [], terms: $terms }
+			return { intervals, corridors, junction_hops, rows, members, unit, forest, sparse, values: [], terms: $terms }
 		}
 		bounds = Paths.hop_bounds(adj, components)
 		var $work = StressKernel.workspace(adj)
@@ -741,7 +911,7 @@ StressKernel :: {}.{
 				}
 			}
 		}
-		{ corridors, junction_hops, rows, members, unit, forest, sparse, values: $values, terms: $terms }
+		{ intervals, corridors, junction_hops, rows, members, unit, forest, sparse, values: $values, terms: $terms }
 	}
 
 	# Reuse the list when sorting short runs. A long path may have
@@ -1543,4 +1713,51 @@ expect {
 		and !StressKernel.fixed_pairs(edges, 1, [pin, Free, pin])
 		and !StressKernel.fixed_pairs(edges, F64.highest, [pin, pin, Free])
 		and !StressKernel.fixed_pairs(edges, 1, [pin, Pin(Geom.point(F64.highest, 0)), Free])
+}
+
+## Two shuffled, interleaved proper interval graphs with different
+## widths. Compare every ordered pair with BFS, including duplicates,
+## reversed arcs and a gap where only the first two hops contribute.
+expect {
+	indices = Paths.indices_up_to(64)
+	node = |i, parity| 2 * ((i * 31 + 19) % 64) + parity
+	edges = indices.join_map(
+		|i| {
+			width = 7 + i % 2
+			Paths.indices_up_to((8.U64).min(63 - i)).join_map(
+				|j| {
+					link = { from: node(i, 0), to: node(i + j + 1, 0) }
+					if j < width {
+						[link, { from: node(i + j + 1, 1), to: node(i, 1) }]
+					} else {
+						[link]
+					}
+				},
+			)
+		},
+	)
+	adj = Paths.adjacency(129, edges.rev().concat(edges))
+	comps = Paths.components(adj)
+	table = StressKernel.exact_table(adj, 0.25, comps)
+	limit = F64.highest / 2
+	large = StressKernel.exact_table(adj, limit, comps)
+	work = StressKernel.workspace(table.sparse)
+	var $same = True
+	var $terms = 0.F64
+	for i in 0..<128 {
+		row = table.rows.get(i) ?? crash "missing row"
+		d = Paths.bfs_distances(adj, i)
+		$same = $same and row.shape == Interval
+		for k in row.start..<row.stop {
+			if k != row.here {
+				j = table.members.get(k) ?? crash "missing member"
+				hops = d.get(j) ?? F64.infinity
+				$same = $same and StressKernel.distance(table, work, row, k, j) == 0.25 * hops
+				if i < j and F64.is_finite(limit * hops) {
+					$terms = $terms + 1
+				}
+			}
+		}
+	}
+	$same and table.values.is_empty() and table.terms == 64 * 63 and large.terms == $terms
 }

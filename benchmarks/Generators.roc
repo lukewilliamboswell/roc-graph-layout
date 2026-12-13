@@ -48,6 +48,12 @@ Generators := [].{
 
 	graph : Str, U64, U64 -> { nodes : List({ width : F64, height : F64 }), edges : List({ from : U64, to : U64 }) }
 	graph = |name, n, seed| {
+		if name == "label_span" {
+			return { nodes: List.repeat({ width: 1, height: 2 }, 2), edges: [{ from: 0, to: 1 }] }
+		}
+		if name == "order_span" {
+			return Generators.branches(n // 2)
+		}
 		if name == "exact_gap_repeated" {
 			# Each gap is a complete two-by-two graph. All orders
 			# have one crossing per gap, so proving the bound matters.
@@ -132,9 +138,7 @@ Generators := [].{
 			if h < 3 or h * h - 1 != n {
 				crash "longspan requires a unit-edge count one below a square"
 			}
-			chain = Generators.indices(h - 1).map(|i| { from: i, to: i + 1 })
-			sides = Generators.indices(h).join_map(|i| [{ from: 0, to: h + i }, { from: h + i, to: h - 1 }])
-			return { nodes: List.repeat({ width: 24, height: 16 }, 2 * h), edges: chain.concat(sides) }
+			return Generators.branches(h)
 		}
 		nodes = if name == "model_order" {
 			Generators.indices(n).map(|i| { width: ([10.0, 3.0, 8.0].get(i % 3) ?? 10), height: ([10.0, 3.0, 8.0].get(i % 3) ?? 10) })
@@ -325,6 +329,10 @@ Generators := [].{
 		} else if name == "wide" {
 			# One root fanning out to every other node, which all join one sink.
 			Generators.indices(n - 2).map(|i| { from: 0, to: i + 1 }).concat(Generators.indices(n - 2).map(|i| { from: i + 1, to: n - 1 }))
+		} else if name == "dense_shuffled" {
+			# Interleave the two halves and reverse the edges.
+			renumber = |i| if (i % 2 == 0) i // 2 else n - 1 - i // 2
+			Generators.graph("dense", n, seed).edges.rev().map(|edge| { from: renumber(edge.to), to: renumber(edge.from) })
 		} else if name == "dense" {
 			# Every node points at its next eight successors.
 			Generators.indices(n).fold(
@@ -342,6 +350,45 @@ Generators := [].{
 			Generators.indices(n - 1).map(|i| { from: i, to: i + 1 })
 		}
 		{ nodes, edges }
+	}
+
+	branches = |h| {
+		if h < 3 {
+			crash "need at least three layers"
+		}
+		chain = Generators.indices(h - 1).map(|i| { from: i, to: i + 1 })
+		sides = Generators.indices(h).join_map(|i| [{ from: 0, to: h + i }, { from: h + i, to: h - 1 }])
+		{ nodes: List.repeat({ width: 24, height: 16 }, 2 * h), edges: chain.concat(sides) }
+	}
+
+	# The same route grows with the label count. A single label
+	# isolates the cost of placing the intervening layers.
+	label_span = |g, n, mode| {
+		placement = match mode {
+			"labels_to" | "labels_single" => Near(To)
+			"labels_from" => Near(From)
+			"labels_center" => Center
+			_ => crash "unknown label placement"
+		}
+		count = if (mode == "labels_single") 1 else n
+		edge_labels = List.repeat({ edge: 0, width: 5, height: 1, placement }, count)
+		{ ..Layered.default_input, graph: g, min_spans: [{ edge: 0, span: n }], edge_labels }
+	}
+
+	# Reject an order rule between the first two layers before
+	# constructing any of the long branches' intermediate points.
+	reject_order = |input, exact| {
+		if exact {
+			match Layered.prepare_exact(input, Layered.default_exact_settings) {
+				Err([OrderConstraintAcrossLayers(0)]) => 1.U64
+				_ => crash "expected a cross-layer order problem"
+			}
+		} else {
+			match Layered.prepare(input, { ..Layered.default_settings, routing: Straight, node_gap: 0 }) {
+				Err([OrderConstraintAcrossLayers(0)]) => 1.U64
+				_ => crash "expected a cross-layer order problem"
+			}
+		}
 	}
 
 	## A deterministic pseudo-random value for fixture index `i`.

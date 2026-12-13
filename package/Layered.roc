@@ -360,6 +360,17 @@ LayeredInternals :: {}.{
 
 	explicit_precedences = |rules| rules.map(|rule| { before: rule.before, after: rule.after })
 
+	# Check every explicit order rule once real ranks are known.
+	# Rejected input needs no waypoints, even when edges span many layers.
+	cross_layer_problems = |ranks, rules| rules.fold_with_index(
+		[],
+		|acc, rule, i| if ranks.get(rule.before) != ranks.get(rule.after) {
+			acc.append(OrderConstraintAcrossLayers(i))
+		} else {
+			acc
+		},
+	)
+
 	## Public ordering follows the displayed cross-axis, which is the canonical
 	## x axis for every direction transform.
 	canonical_precedences = |rules, direction| match direction {
@@ -1599,24 +1610,44 @@ LayeredInternals :: {}.{
 				}
 			},
 		)
-		anchors = spec.edge_labels.map(
-			|label| {
-				route = routes.get(label.edge) ?? Polyline([])
-				count = (layer_points.get(label.edge) ?? crash "missing label edge").len() + 2
-				middle = count // 2
-				match label.placement {
-					Center if count >= 3 => {
-						k = if spec.reversed_flags.get(label.edge) ?? False {
-							count - 2 - middle
-						} else {
-							middle - 1
-						}
-						(layer_points.get(label.edge) ?? []).get(k) ?? CompoundRouting.route_anchor(route, Center)
+		# For straight routes each end has one anchor regardless of label
+		# size. Remember its first result index so repeated labels never
+		# rescan a long polyline. Lines take constant time without a table.
+		var $first = []
+		var $anchors = List.with_capacity(spec.edge_labels.len())
+		for label in spec.edge_labels {
+			route = routes.get(label.edge) ?? crash "validated label edge"
+			points = layer_points.get(label.edge) ?? crash "missing label edge"
+			anchor = match label.placement {
+				Center if !points.is_empty() => {
+					count = points.len() + 2
+					middle = count // 2
+					k = if spec.reversed_flags.get(label.edge) ?? False {
+						count - 2 - middle
+					} else {
+						middle - 1
 					}
-					placement => CompoundRouting.route_anchor(route, placement)
+					points.get(k) ?? crash "missing middle waypoint"
 				}
-			},
-		)
+				Near(end) if !points.is_empty() and spec.edge_labels.len() > 1 => {
+					none = spec.edge_labels.len()
+					if $first.is_empty() {
+						$first = List.repeat(none, 2 * routes.len())
+					}
+					key = 2 * label.edge + (if (end == From) 0 else 1)
+					index = $first.get(key) ?? crash "validated label end"
+					if index == none {
+						$first = $first.set(key, $anchors.len()) ?? []
+						CompoundRouting.route_anchor(route, Near(end))
+					} else {
+						$anchors.get(index) ?? crash "missing earlier anchor"
+					}
+				}
+				placement => CompoundRouting.route_anchor(route, placement)
+			}
+			$anchors = $anchors.append(anchor)
+		}
+		anchors = $anchors
 		grow = |box, min_x, min_y, max_x, max_y| match box {
 			None => Some({ min_x, min_y, max_x, max_y })
 			Some(b) => Some({ min_x: b.min_x.min(min_x), min_y: b.min_y.min(min_y), max_x: b.max_x.max(max_x), max_y: b.max_y.max(max_y) })
@@ -2048,21 +2079,15 @@ Prepared := {
 				Some(values) => values
 				None => return Err([ConflictingLayerConstraints])
 			}
+			order_problems = LayeredInternals.cross_layer_problems(real_ranks, spec.order_constraints)
+			if !order_problems.is_empty() {
+				return Err(order_problems)
+			}
 			extended = LayeredInternals.insert_virtual_chains(real_ranks, oriented_edges)
 			ordered_layers = LayeredInternals.order_layers_by(LayeredInternals.group_by_rank(extended.ranks), extended.unit_edges, config.max_sweeps, config.ordering)
 			precedences = LayeredInternals.canonical_precedences(LayeredInternals.attachment_precedences(spec.graph, spec.attachments).concat(LayeredInternals.explicit_precedences(spec.order_constraints)), config.direction)
-			order_problems = spec.order_constraints.fold_with_index(
-				[],
-				|acc, rule, i| if (real_ranks.get(rule.before) ?? 0) != (real_ranks.get(rule.after) ?? 0) {
-					acc.append(OrderConstraintAcrossLayers(i))
-				} else {
-					acc
-				},
-			)
 			legal_layers = LayeredInternals.enforce_precedences(ordered_layers, precedences)
-			if !order_problems.is_empty() {
-				Err(order_problems)
-			} else if !LayeredInternals.precedences_hold(legal_layers, precedences) {
+			if !LayeredInternals.precedences_hold(legal_layers, precedences) {
 				Err([ConflictingOrderConstraints])
 			} else {
 				candidate = {
@@ -2331,20 +2356,14 @@ ExactPrepared := {
 				Some(values) => values
 				None => return Err([ConflictingLayerConstraints])
 			}
+			order_problems = LayeredInternals.cross_layer_problems(real_ranks, spec.order_constraints)
+			if !order_problems.is_empty() {
+				return Err(order_problems)
+			}
 			extended = LayeredInternals.insert_virtual_chains(real_ranks, oriented_edges)
 			precedences = LayeredInternals.canonical_precedences(LayeredInternals.attachment_precedences(spec.graph, spec.attachments).concat(LayeredInternals.explicit_precedences(spec.order_constraints)), config.direction)
-			order_problems = spec.order_constraints.fold_with_index(
-				[],
-				|acc, rule, i| if (real_ranks.get(rule.before) ?? 0) != (real_ranks.get(rule.after) ?? 0) {
-					acc.append(OrderConstraintAcrossLayers(i))
-				} else {
-					acc
-				},
-			)
 			legal_layers = LayeredInternals.enforce_precedences(LayeredInternals.group_by_rank(extended.ranks), precedences)
-			if !order_problems.is_empty() {
-				Err(order_problems)
-			} else if !LayeredInternals.precedences_hold(legal_layers, precedences) {
+			if !LayeredInternals.precedences_hold(legal_layers, precedences) {
 				Err([ConflictingOrderConstraints])
 			} else {
 				constrained_layers = legal_layers
@@ -3207,6 +3226,21 @@ expect {
 	Layered.layout(input, Layered.default_settings, Layered.default_run) == Layered.layout(input, Layered.default_settings, Layered.default_run)
 }
 
+## Report every order rule that crosses layers, in input order. These
+## problems take priority over a cycle among the same-layer rules.
+expect {
+	input = {
+		..Layered.default_input,
+		graph: { nodes: List.repeat({ width: 10, height: 6 }, 3), edges: [{ from: 0, to: 1 }] },
+		min_spans: [{ edge: 0, span: 128 }],
+		order_constraints: [{ before: 0, after: 2 }, { before: 0, after: 1 }, { before: 2, after: 0 }, { before: 1, after: 2 }],
+	}
+	match (Layered.prepare(input, Layered.default_settings), Layered.prepare_exact(input, Layered.default_exact_settings)) {
+		(Err(a), Err(b)) => a == [OrderConstraintAcrossLayers(1), OrderConstraintAcrossLayers(3)] and b == a
+		_ => False
+	}
+}
+
 ## Both ordering modes must keep equal nodes together while propagating
 ## spans through a mixture of graph edges and reverse-ordered rules.
 expect {
@@ -3356,6 +3390,28 @@ expect {
 	}
 	match Layered.layout(input, Layered.default_settings, Layered.default_run) {
 		Ok(result) => result.layers == [0, 2] and result.label_anchors.len() == 2
+		Err(_) => False
+	}
+}
+
+## Repeated endpoint labels on long straight routes reuse only the
+## matching edge and end. Dimensions affect bounds but never the anchor.
+expect {
+	from = { edge: 0.U64, width: 5.F64, height: 1.F64, placement: Near(From) }
+	to = { ..from, placement: Near(To) }
+	other = { ..to, edge: 1 }
+	labels = [to, from, other, { ..to, width: 91 }, { ..other, height: 12 }, from]
+	input = {
+		..Layered.default_input,
+		graph: { nodes: List.repeat({ width: 10, height: 6 }, 3), edges: [{ from: 0, to: 1 }, { from: 0, to: 2 }] },
+		min_spans: [{ edge: 0, span: 5 }, { edge: 1, span: 5 }],
+		edge_labels: labels,
+	}
+	match Layered.layout(input, { ..Layered.default_settings, routing: Straight }, Layered.default_run) {
+		Ok(result) => {
+			expected = labels.map(|label| CompoundRouting.route_anchor(result.layout.routes.get(label.edge) ?? crash "expected route", label.placement))
+			result.label_anchors == expected and expected.get(0) != expected.get(1) and expected.get(0) != expected.get(2)
+		}
 		Err(_) => False
 	}
 }

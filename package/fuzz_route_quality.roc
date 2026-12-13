@@ -19,6 +19,7 @@ target = Fuzz.target_with({
 	examples: [
 		Fuzz.example({ name: "wall starting inside a track and wall covering its lower end", revision: "1", make: || [6, 5, 0, 8, 12, 8, 2, 3, 4, 4, 7, 6, 12] }),
 		Fuzz.example({ name: "reconsider a short jog after a blocked turn", revision: "1", make: || [5, 13, 19, 4, 2, 28, 16, 11, 6] }),
+		Fuzz.example({ name: "short runs between opposite steps", revision: "1", make: || [5, 96, 3, 31, 19, 7, 51, 10, 19, 7, 51, 10, 19, 7] }),
 		Fuzz.example({ name: "zigzag with cancelling steps", revision: "1", make: || [5, 32, 6, 1, 3, 2, 35, 4, 7, 5, 39, 6] }),
 		Fuzz.example({ name: "two turns with only their existing gap available", revision: "1", make: || [6, 2, 2, 0] }),
 		Fuzz.example({ name: "three interleaved turns between facing ports", revision: "1", make: || [6, 0, 0, 0] }),
@@ -420,13 +421,14 @@ check_staircase : U8, U8, List(U8) -> {}
 check_staircase = |flags, size, lengths| {
 	var $points = [Geom.point(0, 0)]
 	zigzag = flags % 64 >= 32
+	narrow = zigzag and flags % 128 >= 64
 	count = if (zigzag) 5 + 2 * (size % 12).to_u64() else 4 + (size % 24).to_u64()
 	for i in 0..<count {
 		last = $points.last() ?? crash "missing starting point"
 		code = lengths.get(i) ?? flags
 		magnitude = 1 + code.to_f64() % 32
 		step = if zigzag and i % 2 == 0 {
-			17 + magnitude
+			if (narrow) magnitude else 17 + magnitude
 		} else if zigzag and code % 64 >= 32 {
 			-magnitude
 		} else magnitude
@@ -436,7 +438,10 @@ check_staircase = |flags, size, lengths| {
 		$points = $points.append(if (horizontal) Geom.point(last.x + dx, last.y) else Geom.point(last.x, last.y + dy))
 	}
 	points = $points
-	clear = |a, turn, b| (a.x + turn.y + b.x).abs() % 5 != (flags % 5).to_f64()
+	clear = |a, turn, b| {
+		key = if (narrow) turn.x + turn.y else a.x + turn.y + b.x
+		key.abs() % 5 != (flags % 5).to_f64()
+	}
 	var $expected = points
 	for _ in 0..<points.len() {
 		ps = $expected
@@ -446,12 +451,20 @@ check_staircase = |flags, size, lengths| {
 			if (at(j).x - at(j + 1).x).abs() + (at(j).y - at(j + 1).y).abs() < 18 {
 				for start in [j - 1, if (j > 1) j - 2 else ps.len()] {
 					if start + 4 < ps.len() {
+						# A split in any of these four legs would either
+						# break the jog or turn the moved leg diagonal.
+						vertical = |k| at(k).x == at(k + 1).x
+						alternating = vertical(start) != vertical(start + 1) and vertical(start + 1) != vertical(start + 2) and vertical(start + 2) != vertical(start + 3)
 						a = at(start)
 						b = at(start + 4)
 						turn = if (at(start + 1).x == a.x) Geom.point(a.x, b.y) else Geom.point(b.x, a.y)
-						if clear(a, turn, b) {
+						if alternating and clear(a, turn, b) {
 							# Rebuild and simplify independently of the scan.
-							raw = ps.take_first(start + 1).append(turn).concat(ps.drop_first(start + 4))
+							raw = if start == j - 1 {
+								ps.take_first(j + 1).append(turn).concat(ps.drop_first(j + 3))
+							} else {
+								ps.take_first(j - 1).append(turn).concat(ps.drop_first(j + 1))
+							}
 							$expected = simplify_steps(raw)
 							$changed = True
 							break
@@ -467,7 +480,7 @@ check_staircase = |flags, size, lengths| {
 			break
 		}
 	}
-	if !RouteStaircase.eligible(points, 18) or RouteStaircase.reduce(points, 18, clear) != $expected {
+	if !RouteStaircase.eligible(points) or RouteStaircase.reduce(points, 18, clear) != $expected {
 		crash "local jog scan differs from restarting the scan"
 	}
 	{}
@@ -476,6 +489,7 @@ check_staircase = |flags, size, lengths| {
 expect {
 	for flags in 0.U8..<32 {
 		check_staircase(flags, 19, [4, 2, 28, 16, 11, 6])
+		check_staircase(flags + 96, 3, [31, 19, 7, 51, 10, 19, 7, 51, 10, 19, 7])
 		check_staircase(flags + 32, 6, [1, 3, 2, 35, 4, 7, 5, 39, 6])
 	}
 	True

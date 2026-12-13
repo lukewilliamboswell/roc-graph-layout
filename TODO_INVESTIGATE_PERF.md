@@ -890,6 +890,24 @@ calls fell from 109 to eight, requests from 3.2 MiB to 281 KiB and
 peak memory from 1.9 MiB to 172 KiB. With weight 0.1 throughout, time
 fell from 10.32 ms to 144 µs. These figures cover ranking only.
 
+Two costs can be avoided before considering the size of the returned
+paths. Check cross-layer order rules as soon as the ranks are known.
+On 512 nodes with long branches, rejecting an invalid rule before
+expansion cut preparation from 3.33 to 0.054 ms and exact preparation
+from 0.670 to 0.061 ms. Allocation calls fell from 292 to 24 and
+37 to 28 respectively. Requests fell from 6.13 and 3.14 MiB to
+132 KiB each. Both peaks fell below 60 KiB from 4.51 and 3.01 MiB.
+
+For a straight route, keep the first label index for each end of
+each long edge. The other labels use that anchor in constant time.
+With 4,096 labels on an edge spanning 4,096 layers, time fell from
+37.31 to 0.46 ms near the target and 21.89 to 0.45 ms near the source.
+The one-label control took 0.40 ms and centered labels took 0.45 ms.
+The cache added one allocation and 24 requested bytes. Peak live
+memory held at 416 KiB. These medians compare optimized native builds
+with `3ca1254`. All 32,512 anchor coordinates across 512 layouts
+matched bit for bit.
+
 For long edges, compare the number of source nodes with the number of
 unit edges produced by splitting. The long-span fixture produces
 quadratically many unit edges. The separate `virtual chains per expanded
@@ -1514,11 +1532,26 @@ With equal and opposite steps the same change reduced the 512-step
 case from 464.79 to 7.42 million instructions and from 30.97 to
 0.427 ms. Checking for a short interior leg before validating the
 path kept the long-step control at 5.53 million instructions.
-The [local scan](design.md#straightening-a-monotone-path) needs
-forward runs that cannot themselves trigger a shortcut on a zigzag.
-Other paths can still require repeated full checks.
+
+With only eight units between steps the forward run can itself
+trigger a shortcut. The [local scan](design.md#straightening-a-monotone-path)
+preserves the order of edits even when two steps cancel. These
+optimized Roc 0.1.0 measurements compare with `3ca1254`. The
+zero-gap control held at 4.84 million instructions at 512 steps.
+
+| Steps | Instructions before → after | Time (ms) | Allocations | Requested | Peak live |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 128 | 54.27 → 1.93 M | 3.73 → 0.123 | 5,743 → 266 | 4.8 MiB → 198 KiB | 73.5 → 70.7 KiB |
+| 256 | 211.08 → 3.72 M | 14.11 → 0.223 | 12,500 → 393 | 19.6 MiB → 384 KiB | 134.8 → 125.1 KiB |
+| 512 | 841.41 → 7.52 M | 56.97 → 0.468 | 27,000 → 640 | 81.4 MiB → 851 KiB | 282.9 → 271.3 KiB |
 
 ### Moving turns beside different walls
+
+Keep the ordered and trapped controls through 65,536 pairs.
+The six original sizes through 8,192 sometimes fit n log n after
+a jump at 4,096. With the next three doublings, instructions rose
+from 33.87 to 248.02 million for ordered pairs and from 49.56 to
+406.03 million for trapped pairs. Both met the original linear limit.
 
 Compare [joint ordering](design.md#ordering-several-turns-together)
 with `1881bbf` on Routing v1. Each layer order lost 18 crossings
@@ -3143,6 +3176,25 @@ memory from 1.6 to 2.0 MiB. The paired control fell from 99.63 to
 quadratic time.
 
 ## Graph indexing and exact distances
+
+### Proper interval components
+
+Compare `3ca1254` with the [distance index](package/StressKernel.roc)
+using optimized nightly `baadc6a`. Connect each node to its next
+eight successors. At 2,048 nodes, exact preparation fell from
+1.16 billion to 9.84 million instructions and 56.20 to 0.92 ms.
+Allocation calls rose from 16 to 23. Requests fell from 16.5 MiB
+to 672 KiB and peak memory from 16.4 MiB to 432 KiB. Shuffling
+the same graph took 0.92 ms. Limiting distances to two finite hops
+took 1.03 ms. The pinned control skips the index entirely.
+
+At 1,000 nodes, preparation and one step fell from 18.62 to 7.10 ms.
+Five steps fell from 31.10 to 22.98 ms. Each step still visits all
+reachable pairs. Adding a link from the first node to the last breaks
+the interval order. Preparation then used the pair table and rose
+from 57.59 to 60.13 ms, with peak memory unchanged at 16.4 MiB.
+
+### Pinned and partially finite distances
 
 Measure preparation separately from repeated solves. If every reachable
 pair has fixed endpoints and the objective stays finite, the result needs

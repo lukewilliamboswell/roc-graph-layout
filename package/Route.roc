@@ -3470,7 +3470,7 @@ RouteInternals :: {}.{
 		if limit == 0 or !RouteInternals.has_jog(points, limit) {
 			return route
 		}
-		if RouteStaircase.eligible(points, limit) and RouteInternals.view_visible(ctx, body, points.drop_first(1).drop_last(1)) and RouteInternals.terminal_path_valid(ctx, points, edge, a, b) {
+		if RouteStaircase.eligible(points) and RouteInternals.view_visible(ctx, body, points.drop_first(1).drop_last(1)) and RouteInternals.terminal_path_valid(ctx, points, edge, a, b) {
 			# The two terminal runs can only extend. Check the
 			# replacement segments beyond the required port escapes.
 			skip = RouteInternals.skips(ctx, body)
@@ -5882,13 +5882,19 @@ expect {
 		var $y = 0.F64
 		var $bits = bits
 		for i in 0..<6 {
-			$x = $x + (if (shape != Staircase or i < 2 or $bits % 4 < 2) 32 else 8)
+			$x = $x + match shape {
+				Narrow | Retrace if i > 0 => 8
+				Staircase if i >= 2 and $bits % 4 >= 2 => 8
+				_ => 32
+			}
 			$ps = $ps.append(p($x, $y))
 			step = if (i == 0) 12.F64 else if ($bits % 2 == 0) 4 else 24
 			$y = $y + match shape {
 				Staircase => step
 				Zigzag => if (i % 2 == 0) step else -step / 2
 				Cancel => if (i % 2 == 0) 12 else -12
+				Narrow => if (i % 2 == 0) 22 else -20
+				Retrace => if (i % 2 == 0) 20 else -20
 			}
 			$ps = $ps.append(p($x, $y))
 			$bits = $bits // 2
@@ -5909,11 +5915,14 @@ expect {
 		others = RouteIndex.set_route(RouteIndex.segments(2), 1, [p(42, row), p(52, row)])
 		expected = RouteInternals.straighten_general(ctx, ps, 0, edge, others, a, b)
 		actual = RouteInternals.straighten(ctx, Polyline(ps), 0, edge, others)
-		RouteStaircase.eligible(ps, Route.default_settings.edge_gap * 3) and expected == actual and actual != Polyline(ps)
+		# A box can obstruct the narrow staircase itself. In
+		# the clear control every shape must take a shortcut.
+		blocked = (shape == Narrow or shape == Retrace) and (flags < 8 or flags >= 16)
+		RouteStaircase.eligible(ps) and expected == actual and (blocked or actual != Polyline(ps))
 	}
 	for flags in 0.U64..<32 {
 		for bits in [0.U64, 1, 5, 11, 20, 26, 31] {
-			for shape in [Staircase, Zigzag, Cancel] {
+			for shape in [Staircase, Zigzag, Cancel, Narrow, Retrace] {
 				if !check(flags, bits, shape) {
 					crash "different shortcut at ${Str.inspect({ flags, bits, shape })}"
 				}

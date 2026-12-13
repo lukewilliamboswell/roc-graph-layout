@@ -61,7 +61,19 @@ run_case! = |family, operation, source, fixture, n, seed| {
 		GroupedBench.run!(graph, fixture, operation, seed)
 	} else if family == "layered" {
 		input = { ..Layered.default_input, graph }
-		if operation == "unguided" {
+		if fixture == "label_span" {
+			labeled = Generators.label_span(graph, n, operation)
+			settings = { ..Layered.default_settings, routing: Straight, node_gap: 0 }
+			_ = Measure.start!()
+			match Layered.layout(labeled, settings, Layered.default_run) {
+				Ok(result) => GeometryHash.points(Measure.finish!(result.label_anchors.len()), result.label_anchors)
+				Err(_) => crash "invalid label input"
+			}
+		} else if fixture == "order_span" {
+			invalid = { ..input, order_constraints: [{ before: 0, after: 1 }] }
+			_ = Measure.start!()
+			Measure.finish!(Generators.reject_order(invalid, operation == "reject_exact"))
+		} else if operation == "unguided" {
 			# Reuse the straight layout's positions without its layer guides.
 			placed = match Layered.layout(input, { ..Layered.default_settings, routing: Straight }, Layered.default_run) {
 				Ok(result) => result.layout.positions

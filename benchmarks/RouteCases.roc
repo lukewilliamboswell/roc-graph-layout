@@ -679,8 +679,8 @@ RouteCases := [].{
 	staircase_row = |fixture, n, i| match fixture {
 		"guided_staircase_short" | "guided_staircase_neighbor" => 4 * i.to_f64()
 		"guided_staircase_long" | "guided_staircase_long_neighbor" => 20 * i.to_f64()
-		"guided_staircase_zigzag" | "guided_staircase_zigzag_long" => {
-			pair = if (fixture == "guided_staircase_zigzag") 2.F64 else 20
+		"guided_staircase_zigzag" | "guided_staircase_zigzag_long" | "guided_staircase_narrow" | "guided_staircase_narrow_long" => {
+			pair = if (fixture.ends_with("_long")) 20.F64 else 2
 			pair * ((i // 2).to_f64() + 2 * (i % 2).to_f64())
 		}
 		"guided_staircase_cancel" => {
@@ -691,15 +691,25 @@ RouteCases := [].{
 		_ => crash "unknown guided staircase"
 	}
 
+	# Interior runs can be shorter than the jog limit even
+	# when neither vertical step is short. Keep the two port
+	# approaches long so the first and last turns stay clear.
+	staircase_x = |fixture, i| {
+		pitch = if (fixture.starts_with("guided_staircase_narrow")) 8.F64 else 40
+		40 + pitch * i.to_f64()
+	}
+
+	staircase_end = |fixture, n| if (n == 0) 40.F64 else RouteCases.staircase_x(fixture, n - 1) + 40
+
 	## Size counts steps on one path. The optional second edge stays
 	## clear so adding it changes only which segments must be checked.
 	staircase : Str, U64 -> Route.Input
 	staircase = |fixture, n| {
 		row = |i| RouteCases.staircase_row(fixture, n, i)
-		end = Geom.point(40 * (n + 1).to_f64(), row(n))
+		end = Geom.point(RouteCases.staircase_end(fixture, n), row(n))
 		var $points = List.with_capacity(2 * n)
 		for i in 0..<n {
-			x = 40 * (i + 1).to_f64()
+			x = RouteCases.staircase_x(fixture, i)
 			$points = $points.append(Geom.point(x, row(i))).append(Geom.point(x, row(i + 1)))
 		}
 		neighbor = fixture.ends_with("_neighbor")
@@ -715,7 +725,7 @@ RouteCases := [].{
 		}
 	}
 
-	## Long rises and zero spacing retain every guide. Short rises
+	## Long runs and zero spacing retain every guide. Short runs
 	## can merge but the path must still move forward between its ports.
 	check_staircase : Str, U64, Route.Settings, List(Geom.Route) -> {}
 	check_staircase = |fixture, n, settings, routes| {
@@ -732,13 +742,40 @@ RouteCases := [].{
 			_ => crash "missing guided staircase"
 		}
 		row = |i| RouteCases.staircase_row(fixture, n, i)
-		end = Geom.point(40 * (n + 1).to_f64() - 5, row(n))
+		end = Geom.point(RouteCases.staircase_end(fixture, n) - 5, row(n))
 		if points.first() != Ok(Geom.point(5, 0)) or points.last() != Ok(end) {
 			crash "guided staircase moved a port"
 		}
 		limit = settings.edge_gap * 3
-		merge = n > 1 and row(1).min((row(2) - row(1)).abs()) < limit
+		merge = n > 1 and row(1).min((row(2) - row(1)).abs()).min(RouteCases.staircase_x(fixture, 1) - 40) < limit
 		original = 2 * n + 2
+		if merge and fixture.starts_with("guided_staircase_narrow") {
+			# The final cancellation can leave one extra point on a
+			# forward run. Check the geometry without assuming parity.
+			if points.len() >= original {
+				crash "short horizontal jogs survived"
+			}
+			var $forward = False
+			var $splits = 0.U64
+			for i in 1..<points.len() {
+				a = points.get(i - 1) ?? crash "missing turn"
+				b = points.get(i) ?? crash "missing turn"
+				if a.x < b.x and a.y == b.y {
+					if $forward {
+						$splits = $splits + 1
+					}
+					$forward = True
+				} else if $forward and a.x == b.x and a.y != b.y {
+					$forward = False
+				} else {
+					crash "invalid narrow staircase"
+				}
+			}
+			if !$forward or $splits > 1 {
+				crash "unexpected split or terminal direction"
+			}
+			return {}
+		}
 		if (merge and points.len() >= original) or (!merge and points.len() != original) or points.len() % 2 != 0 {
 			crash "unexpected guided staircase bend count"
 		}
@@ -761,7 +798,7 @@ RouteCases := [].{
 					crash "expected a vertical staircase step"
 				}
 				step = i // 2
-				if !merge and b != Geom.point(40 * step.to_f64(), row(step)) {
+				if !merge and b != Geom.point(RouteCases.staircase_x(fixture, step - 1), row(step)) {
 					crash "moved a staircase guide"
 				}
 				if merge and (b.y < a.y or (points.len() > 4 and b.y - a.y < limit)) {
@@ -1182,7 +1219,7 @@ expect {
 
 expect {
 	for n in [0.U64, 1, 2, 3, 5, 6, 15, 16, 17, 32, 64] {
-		for fixture in ["guided_staircase_short", "guided_staircase_long", "guided_staircase_neighbor", "guided_staircase_long_neighbor", "guided_staircase_zigzag", "guided_staircase_zigzag_long", "guided_staircase_cancel"] {
+		for fixture in ["guided_staircase_short", "guided_staircase_long", "guided_staircase_neighbor", "guided_staircase_long_neighbor", "guided_staircase_zigzag", "guided_staircase_zigzag_long", "guided_staircase_narrow", "guided_staircase_narrow_long", "guided_staircase_cancel"] {
 			input = RouteCases.make(fixture, n)
 			for settings in [Route.default_settings, { ..Route.default_settings, edge_gap: 0 }] {
 				match Route.layout(input, settings) {
