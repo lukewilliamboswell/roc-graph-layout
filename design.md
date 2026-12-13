@@ -228,6 +228,23 @@ angle controls when that approximation applies. Matching nodes into
 coarser graphs lets the solver find a broad arrangement before refining
 individual positions. A full set of finite hints can supply the start.
 
+On a row or column, two reflected queries can share one
+[Barnes–Hut traversal](https://www.nature.com/articles/324446a0).
+First check that paired coordinates sum to twice the root mean, with
+zero rounding error. Subtract the operand of larger magnitude from
+the rounded sum and compare with the other operand, as in
+[FastTwoSum](https://www.tuhh.de/ti3/paper/rump/OgRuOi05.pdf#page=2).
+Repeat the check for the stored centers of mass in opposite subtrees.
+A split can put ties on one side, and running means can round differently.
+
+Matching masses, widths and reflected centers at every split give
+identical opening decisions and opposite displacements. Each split
+adds two terms starting at positive zero. Reversing the two terms
+preserves their rounded sum. Subtract each finite result from positive
+zero to get its partner, including exact cancellations. Query nonfinite
+results separately. The check costs one pass over the points and cells.
+Spring forces and position updates still follow input order.
+
 `Graph.layout_stress` reduces weighted error between drawn distances and
 scaled graph distances. The simultaneous update reads the same previous
 positions for every node. In exact mode a node's position along a path

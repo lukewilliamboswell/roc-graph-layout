@@ -26,6 +26,16 @@ test = |bytes| {
 	tree = Quadtree.build(points)
 	full = Quadtree.build_tree(points, False)
 	bits = |p| (p.x.to_bits(), p.y.to_bits())
+	if tree.line != Plane and count >= 2 {
+		# Vary the query permutation independently of insertion order.
+		# The result must still be in the original point order.
+		order = if (byte(6) % 2 == 0) [] else points.map_with_index(|_, i| count - 1 - i)
+		theta = (byte(7) % 33).to_f64() / 32
+		forces = Quadtree.line_repulsions(tree, points, order, theta)
+		if forces.map(bits) != points.map(|p| bits(Quadtree.repulsion_at(tree, p, theta))) {
+			crash "batched line forces disagree with individual queries"
+		}
+	}
 	for query in [point(offset), point(offset + byte(6).to_f64() * step), { x: 3.F64, y: 1.25.F64 }] {
 		for theta in [0.F64, 0.9, byte(7).to_f64() / 32] {
 			if bits(Quadtree.repulsion_at(tree, query, theta)) != bits(Quadtree.repulsion_at(full, query, theta)) {
@@ -42,6 +52,8 @@ target = Fuzz.target_with({
 	test,
 	show: Str.inspect,
 	examples: [
+		Fuzz.example({ name: "mirrored row", revision: "1", make: || [128, 3, 128, 0, 0, 0, 0, 29] }),
+		Fuzz.example({ name: "mirrored column in reverse order", revision: "1", make: || [130, 1, 78, 1, 0, 0, 1, 32] }),
 		Fuzz.example({ name: "uneven halves", revision: "1", make: || [129, 1, 8] }),
 		Fuzz.example({ name: "reversed column", revision: "1", make: || [191, 3, 125, 1, 1] }),
 		Fuzz.example({ name: "off-grid interior point", revision: "1", make: || [128, 4, 24, 0, 0, 64] }),

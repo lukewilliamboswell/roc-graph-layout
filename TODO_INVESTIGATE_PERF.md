@@ -2191,9 +2191,28 @@ and 0.47 ms, down from 47.12 million and 4.50 ms with insertion.
 Calls fell from 20 to 2, requested space from 8.4 to 6.8 MiB and peak
 space from 7.5 to 6.8 MiB. Reversed rows and columns also passed the
 linear limit at six sizes from 2,000 to 64,000. Irregular spacing and
-inexact prefix sums still require insertion. The full step still has
-to visit the tree for each query. The [force comparison](package/fuzz_quadtree.roc)
-checks the result bits against uncompressed insertion.
+inexact prefix sums still require insertion. The [force comparison](package/fuzz_quadtree.roc)
+checks batched force bits against individual queries and compares
+individual queries with uncompressed insertion.
+
+On an evenly spaced row, [checking reflection](design.md#the-graph-class)
+lets the solver visit the tree for half the points. Compare one step
+with `0e29450` using optimized nightly `baadc6a` and roc-star 0.10.0.
+The last three columns were unchanged.
+
+| Starting positions | Nodes | Million instructions | Time (ms) | Calls | Requested (MiB) | Peak (MiB) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Row | 16,000 | 36.72 → 23.96 | 2.13 → 1.40 | 9 | 3.5 | 3.3 |
+| Row | 32,000 | 77.65 → 50.02 | 4.42 → 2.86 | 9 | 7.1 | 6.6 |
+| Row | 64,000 | 163.76 → 104.24 | 9.28 → 5.96 | 9 | 14.2 | 13.2 |
+| Close pairs | 64,000 | 214.16 → 215.10 | 16.73 → 16.73 | 27 | 15.7 | 13.2 |
+| Seeded star | 64,000 | 436.80 → 436.69 | 53.59 → 53.46 | 72 | 30.9 | 17.3 |
+
+With opening angle zero the same 2,000 distinct points went from
+216.08 to 108.73 million instructions and 9.71 to 4.66 ms. Both runs
+made nine calls, requested 453.3 KiB and peaked at 421.9 KiB. Halving
+the queries leaves quadratic work at angle zero and the usual n log n
+estimate for well-spread points at a fixed positive angle.
 
 Compare the following single steps on 64,000-node stars with `6c39a3a`.
 A fixed component needs no simulation. A point far outside a cloud can

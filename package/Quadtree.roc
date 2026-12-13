@@ -540,6 +540,52 @@ Quadtree :: {}.{
 		{ x: $x, y: $y }
 	}
 
+	# The rounded sum alone can hide a small displacement. FastTwoSum
+	# recovers the exact residual by subtracting the larger operand.
+	reflected : F64, F64, F64 -> Bool
+	reflected = |a, b, sum| a + b == sum and (if (a.abs() >= b.abs()) sum - a == b else sum - b == a)
+
+	# A line has only two children per split. Pair each left child
+	# with the opposite right child, down to the same depth cap as
+	# line_force. Equal widths and reflected centers give both queries
+	# the same opening decision. Ignore the centers of empty cells.
+	mirrored_cells : List(Cell), U64, U64, F64 -> Bool
+	mirrored_cells = |cells, i, j, sum| {
+		a = cells.get(i) ?? crash "missing left cell"
+		b = cells.get(j) ?? crash "missing right cell"
+		if a.mass != b.mass or a.half != b.half {
+			return False
+		}
+		if a.mass == 0 {
+			return True
+		}
+		if !Quadtree.reflected(a.com_x, b.com_x, sum) {
+			return False
+		}
+		left = a.first_child
+		right = b.first_child
+		if left == Quadtree.no_index or right == Quadtree.no_index {
+			return left == right
+		}
+		Quadtree.mirrored_cells(cells, left, right + 1, sum) and Quadtree.mirrored_cells(cells, left + 1, right, sum)
+	}
+
+	# Symmetric points alone do not suffice. The running means can
+	# round differently and ties at a split always go to the right.
+	mirrored_line : List(Cell), Cell, U64, (U64 -> F64) -> Bool
+	mirrored_line = |cells, root, n, value| {
+		sum = 2 * root.com_x
+		if n % 2 != 0 or !sum.is_finite() or root.first_child == Quadtree.no_index {
+			return False
+		}
+		for i in 0..<(n // 2) {
+			if !Quadtree.reflected(value(i), value(n - 1 - i), sum) {
+				return False
+			}
+		}
+		Quadtree.mirrored_cells(cells, root.first_child, root.first_child + 1, sum)
+	}
+
 	# On the line only x varies. As in children_force, keep each
 	# pair's sum separate and start at positive zero.
 	line_force : List(Cell), F64, F64, U64 -> { x : F64, y : F64 }
@@ -567,6 +613,123 @@ Quadtree :: {}.{
 			}
 		}
 		{ x: $x, y: $y }
+	}
+
+	# Two queries on a row or column often open the same cells. Read
+	# each shared cell once, switching to the single-query walk as soon
+	# as only one query needs its children. Each force still adds its
+	# own terms in child order, starting fresh at every split. Keep the
+	# zero products because a tiny distance can overflow the scale.
+	ForcePair : { ax : F64, ay : F64, bx : F64, by : F64 }
+
+	line_pair : List(Cell), F64, F64, F64, U64 -> ForcePair
+	line_pair = |cells, a, b, theta, start| {
+		var $ax = 0.F64
+		var $ay = 0.F64
+		var $bx = 0.F64
+		var $by = 0.F64
+		for i in 0..<2 {
+			cell = cells.get(start + i) ?? crash "missing quadtree cell"
+			if cell.mass > 0 {
+				da = a - cell.com_x
+				db = b - cell.com_x
+				ra = da.abs().min(F64.highest)
+				rb = db.abs().min(F64.highest)
+				take_a = Quadtree.use_mass(cell, ra, theta)
+				take_b = Quadtree.use_mass(cell, rb, theta)
+				if !take_a and !take_b {
+					sub = Quadtree.line_pair(cells, a, b, theta, cell.first_child)
+					$ax = $ax + sub.ax
+					$ay = $ay + sub.ay
+					$bx = $bx + sub.bx
+					$by = $by + sub.by
+				} else {
+					if take_a {
+						if ra > 0 {
+							scale = cell.mass / (ra * ra)
+							$ax = $ax + da * scale
+							$ay = $ay + 0 * scale
+						}
+					} else {
+						sub = Quadtree.line_force(cells, a, theta, cell.first_child)
+						$ax = $ax + sub.x
+						$ay = $ay + sub.y
+					}
+					if take_b {
+						if rb > 0 {
+							scale = cell.mass / (rb * rb)
+							$bx = $bx + db * scale
+							$by = $by + 0 * scale
+						}
+					} else {
+						sub = Quadtree.line_force(cells, b, theta, cell.first_child)
+						$bx = $bx + sub.x
+						$by = $by + sub.y
+					}
+				}
+			}
+		}
+		{ ax: $ax, ay: $ay, bx: $bx, by: $by }
+	}
+
+	# Pair consecutive runs of identical coordinates. The quadtree
+	# stores columns transposed, so exchange the axes at both ends.
+	# Pass a permutation of all indices or [] for input order. Return
+	# [] if a root contribution requires individual queries.
+	line_repulsions : Tree, List(Geom.Point), List(U64), F64 -> List(Geom.Point)
+	line_repulsions = |tree, positions, order, theta| {
+		root = tree.cells.first() ?? crash "missing root"
+		n = positions.len()
+		takes_root = |q| Quadtree.use_mass(root, (q - root.com_x).abs().min(F64.highest), theta)
+		row = tree.line == Row
+		id = |i| if (order.is_empty()) i else order.get(i) ?? crash "missing point index"
+		value = |i| {
+			p = positions.get(id(i)) ?? crash "missing point"
+			if (row) p.x else p.y
+		}
+		mirrored = Quadtree.mirrored_line(tree.cells, root, n, value)
+		limit = if (mirrored) n // 2 else n
+		run_end = |i, x| {
+			var $j = i + 1
+			while $j < limit and value($j) == x {
+				$j = $j + 1
+			}
+			$j
+		}
+		xy = |x, y| if (row) { x, y } else { x: y, y: x }
+		var $forces = List.repeat({ x: 0.F64, y: 0.F64 }, n)
+		var $i = 0.U64
+		while $i < limit {
+			a = value($i)
+			middle = run_end($i, a)
+			b = if (middle < limit) value(middle) else a
+			next = if (middle < limit) run_end(middle, b) else limit
+			# A direct root contribution can distinguish signed zeros.
+			# Only the child sums can safely share a numeric tie.
+			if takes_root(a) or takes_root(b) {
+				return []
+			}
+			pair = Quadtree.line_pair(tree.cells, a, b, theta, root.first_child)
+			# The optional permutation covers every output slot once.
+			for k in $i..<next {
+				f = if (k < middle) xy(pair.ax, pair.ay) else xy(pair.bx, pair.by)
+				$forces = $forces.set(id(k), f) ?? []
+				if mirrored {
+					other = id(n - 1 - k)
+					# Every split adds two terms starting at +0. Reversing
+					# those terms preserves the rounded sum. Subtract from
+					# +0 to preserve exact cancellations and signed zeros.
+					opposite = if f.x.is_finite() and f.y.is_finite() {
+						{ x: 0 - f.x, y: 0 - f.y }
+					} else {
+						Quadtree.repulsion_at(tree, positions.get(other) ?? crash "missing reflected point", theta)
+					}
+					$forces = $forces.set(other, opposite) ?? []
+				}
+			}
+			$i = next
+		}
+		$forces
 	}
 
 	## Approximate the total inverse-distance repulsion of every inserted
@@ -920,4 +1083,22 @@ expect {
 			Quadtree.regular_line(points, root, Row).is_empty()
 		},
 	)
+}
+
+# The low bit disappears in the sum. Both operand orders must detect it.
+expect {
+	next = F64.from_bits((1.F64).to_bits() + 1)
+	next + 3 == 4 and !Quadtree.reflected(next, 3, 4) and !Quadtree.reflected(3, next, 4)
+}
+
+# Matching query pairs do not guarantee a mirrored tree. Ties at
+# the splitting coordinate all enter the right child.
+expect {
+	check = |xs| {
+		points = xs.map(|x| { x, y: 0.F64 })
+		tree = Quadtree.build(points)
+		root = tree.cells.first() ?? crash "missing root"
+		Quadtree.mirrored_line(tree.cells, root, xs.len(), |i| xs.get(i) ?? crash "missing point")
+	}
+	check([-3.F64, -1, 1, 3]) and !check([-3.F64, 0, 0, 3])
 }

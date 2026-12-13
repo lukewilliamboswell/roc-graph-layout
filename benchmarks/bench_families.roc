@@ -1133,7 +1133,7 @@ force_hints = |fixture, operation| Bench.workload({
 	},
 	cases: if fixture == "edgeless" {
 		[500, 1000, 2000, 4000, 8000]
-	} else if long_force_series(operation) or operation == "hinted_close_pairs" {
+	} else if long_force_series(operation) or operation == "hinted_close_pairs" or operation == "hinted_distinct" {
 		[2000, 4000, 8000, 16000, 32000, 64000]
 	} else {
 		[2000, 4000, 8000, 16000]

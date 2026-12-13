@@ -470,108 +470,6 @@ ForceInternals :: {}.{
 	same_position : { x : F64, y : F64 }, { x : F64, y : F64 } -> Bool
 	same_position = |a, b| a.x.to_bits() == b.x.to_bits() and a.y.to_bits() == b.y.to_bits()
 
-	# Two queries on a row or column often open the same cells. Read
-	# each shared cell once, switching to the single-query walk as soon
-	# as only one query needs its children. Each force still adds its
-	# own terms in child order, starting fresh at every split. Keep the
-	# zero products because a tiny distance can overflow the scale.
-	ForcePair : { ax : F64, ay : F64, bx : F64, by : F64 }
-
-	line_pair : List(Quadtree.Cell), F64, F64, F64, U64 -> ForcePair
-	line_pair = |cells, a, b, theta, start| {
-		var $ax = 0.F64
-		var $ay = 0.F64
-		var $bx = 0.F64
-		var $by = 0.F64
-		for i in 0..<2 {
-			cell = cells.get(start + i) ?? crash "missing quadtree cell"
-			if cell.mass > 0 {
-				da = a - cell.com_x
-				db = b - cell.com_x
-				ra = da.abs().min(F64.highest)
-				rb = db.abs().min(F64.highest)
-				take_a = Quadtree.use_mass(cell, ra, theta)
-				take_b = Quadtree.use_mass(cell, rb, theta)
-				if !take_a and !take_b {
-					sub = ForceInternals.line_pair(cells, a, b, theta, cell.first_child)
-					$ax = $ax + sub.ax
-					$ay = $ay + sub.ay
-					$bx = $bx + sub.bx
-					$by = $by + sub.by
-				} else {
-					if take_a {
-						if ra > 0 {
-							scale = cell.mass / (ra * ra)
-							$ax = $ax + da * scale
-							$ay = $ay + 0 * scale
-						}
-					} else {
-						sub = Quadtree.line_force(cells, a, theta, cell.first_child)
-						$ax = $ax + sub.x
-						$ay = $ay + sub.y
-					}
-					if take_b {
-						if rb > 0 {
-							scale = cell.mass / (rb * rb)
-							$bx = $bx + db * scale
-							$by = $by + 0 * scale
-						}
-					} else {
-						sub = Quadtree.line_force(cells, b, theta, cell.first_child)
-						$bx = $bx + sub.x
-						$by = $by + sub.y
-					}
-				}
-			}
-		}
-		{ ax: $ax, ay: $ay, bx: $bx, by: $by }
-	}
-
-	# Pair consecutive runs of identical coordinates. The quadtree
-	# stores columns transposed, so exchange the axes at both ends.
-	# When every position is distinct we can use input order directly.
-	line_repulsions : Quadtree.Tree, List({ x : F64, y : F64 }), List(U64), F64 -> List({ x : F64, y : F64 })
-	line_repulsions = |tree, positions, order, theta| {
-		root = tree.cells.first() ?? crash "missing root"
-		n = positions.len()
-		takes_root = |q| Quadtree.use_mass(root, (q - root.com_x).abs().min(F64.highest), theta)
-		row = tree.line == Row
-		id = |i| if (order.is_empty()) i else order.get(i) ?? crash "missing point index"
-		value = |i| {
-			p = positions.get(id(i)) ?? crash "missing point"
-			if (row) p.x else p.y
-		}
-		run_end = |i, x| {
-			var $j = i + 1
-			while $j < n and value($j) == x {
-				$j = $j + 1
-			}
-			$j
-		}
-		xy = |x, y| if (row) { x, y } else { x: y, y: x }
-		var $forces = List.repeat({ x: 0.F64, y: 0.F64 }, n)
-		var $i = 0.U64
-		while $i < n {
-			a = value($i)
-			middle = run_end($i, a)
-			b = if (middle < n) value(middle) else a
-			next = if (middle < n) run_end(middle, b) else n
-			# A direct root contribution can distinguish signed zeros.
-			# Only the child sums can safely share a numeric tie.
-			if takes_root(a) or takes_root(b) {
-				return []
-			}
-			pair = ForceInternals.line_pair(tree.cells, a, b, theta, root.first_child)
-			# The optional permutation covers every output slot once.
-			for k in $i..<next {
-				f = if (k < middle) xy(pair.ax, pair.ay) else xy(pair.bx, pair.by)
-				$forces = $forces.set(id(k), f) ?? []
-			}
-			$i = next
-		}
-		$forces
-	}
-
 	## The tree and opening angle are fixed throughout one iteration. Free
 	## nodes at identical coordinates therefore see the same repulsion.
 	## Evaluate those queries together, then restore source order before
@@ -593,7 +491,7 @@ ForceInternals :: {}.{
 				Free => False
 			},
 		) {
-			pairs = ForceInternals.line_repulsions(tree, positions, order, theta)
+			pairs = Quadtree.line_repulsions(tree, positions, order, theta)
 			if !pairs.is_empty() {
 				return pairs
 			}
@@ -2106,7 +2004,10 @@ expect {
 	row = ids.map(|i| { x: i.to_f64(), y: 0.F64 })
 	column = ids.map(|i| { x: 8.F64, y: i.to_f64() * 1e-200 })
 	ties = row.concat(ids.map(|i| { x: if (i == 0) minus else i.to_f64(), y: minus }))
-	check(row) and check(column.rev()) and check(ties)
+	even = row.drop_last(1)
+	odd_half = ForceInternals.indices_up_to(130).map(|i| { x: 4.F64, y: i.to_f64() * 0.375 })
+	tiny = even.map(|p| { x: p.x * F64.from_bits(1), y: 0.F64 })
+	[row, column.rev(), ties, even, even.rev(), odd_half.rev(), even.concat(even), tiny].all(check)
 }
 
 ## The component is fixed. Duplicate pins use the last position.
