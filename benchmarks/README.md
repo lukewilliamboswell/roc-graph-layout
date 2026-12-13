@@ -228,3 +228,27 @@ measurements and profiles. `--agent` compares medians with the preceding
 run in the same output directory. If hardware counters are unavailable,
 use wall time and allocator measurements. Growth fits describe the sampled
 sizes and shapes. They do not prove a bound on other inputs.
+
+### Check grid alignment
+
+Doubling every seventh minimum span gives seven different patterns
+as the grid width changes. To see whether the linear limit holds for
+each one, use the layered benchmark built above. The first-span control
+changes just one edge. The loop runs all seven comparisons and returns
+a failure if any command fails. Check for unjudged limits on machines
+without instruction counters.
+
+```sh
+failed=0
+for remainder in 0 1 2 3 4 5 6; do
+  sizes=
+  for base in 21 35 56 84 126 175; do
+    width=$((base + remainder))
+    sizes="${sizes:+$sizes,}$((width * width))"
+  done
+  ./layered-bench bench 'rank grid mixed span' 'rank grid first span' \
+    --sizes="$sizes" --min-runs=3 --max-runs=3 --no-cpu --no-allocs \
+    --output=".roc-star/grid-$remainder" || failed=1
+done
+test "$failed" -eq 0
+```
