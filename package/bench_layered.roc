@@ -90,6 +90,10 @@ target = Star.suite([
 	renumbered_grid("shuffled", "first"),
 	renumbered_grid("shuffled", "mixed"),
 	weighted_rank("grid corner", "tenths"),
+	weighted_grid("half"),
+	weighted_grid("alternating"),
+	weighted_grid("tenths"),
+	weighted_grid("tiny"),
 	rank("dag", large),
 	weighted_rank("dag", "tenths"),
 	weighted_rank("dag", "mixed tenths"),
@@ -514,6 +518,29 @@ expect {
 		},
 	)
 }
+
+## Keep the first edge long. Halves sum exactly, but a cut
+## with tenths can require checking every crossing in edge order.
+weighted_grid : Str -> Target
+weighted_grid = |kind| Bench.workload({
+	name: "rank grid ${kind} first span",
+	max_growth: Linear,
+	cases: [256, 1024, 4096, 16384],
+	setup: |n| {
+		{ g, spans } = grid_input("grid", "first", n)
+		weights = g.edges.map_with_index(
+			|_, i| match kind {
+				"half" => 0.5.F64
+				"alternating" => if (i % 2 == 0) 0.5 else 1
+				"tenths" => 0.1
+				"tiny" => 1.0e-299
+				_ => crash "unknown grid weights"
+			},
+		)
+		{ g, weights, spans }
+	},
+	run: |s| LayeredRank.rank(s.g.count, s.g.edges, s.weights, s.spans).last() ?? 0,
+})
 
 ## A tenth cannot be represented exactly in binary. Hold the DAG
 ## fixed and vary how its edge weights accumulate across a cut.

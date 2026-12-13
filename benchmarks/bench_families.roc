@@ -109,6 +109,11 @@ target = Star.suite([
 	validation("zigzag_slack"),
 	validation("zigzag_returns"),
 	validation("zigzag_shuffle"),
+	validation("zigzag_chord"),
+	validation("zigzag_tight_chord"),
+	validation("zigzag_links"),
+	validation("zigzag_shuffled_links"),
+	validation("zigzag_parallel"),
 	validation("repeat"),
 	validation("back"),
 	validation("forward"),
@@ -148,6 +153,9 @@ target = Star.suite([
 	projection("inward_scatter"),
 	projection("inward_tail"),
 	projection("inward_tail_control"),
+	projection("inward_tail_one"),
+	projection("inward_tail_two"),
+	projection("inward_tail_runs"),
 	projection("inward_rising"),
 	projection("inward_falling"),
 	projection("inward_irregular"),
@@ -381,6 +389,9 @@ target = Star.suite([
 	mixed_overlap("bands_shuffled"),
 	mixed_overlap("bands_reversed"),
 	mixed_overlap("bands_sixteen"),
+	mixed_overlap("bands_long"),
+	mixed_overlap("bands_long_four"),
+	mixed_overlap("bands_long_loose"),
 	mixed_overlap("mixed_row"),
 	mixed_overlap("mixed_column"),
 	mixed_overlap("row_outlier"),
@@ -1141,9 +1152,9 @@ layout_hints = |fixture, mode| Bench.workload({
 	cases: if mode == "pairs" {
 		small.concat([4000, 8000])
 	} else if mode == "aligned_tree" or mode == "opposed_tree"
-		or (mode.starts_with("shuffled_") and mode != "shuffled_tree" and mode != "shuffled_chains") {
+		or (mode.starts_with("shuffled_") and mode != "shuffled_chains") {
 		[256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536]
-	} else if mode == "zigzag" or mode == "diamond" or mode.starts_with("shuffled_") {
+	} else if mode == "zigzag" or mode == "diamond" or mode == "shuffled_chains" {
 		[256, 512, 1024, 2048, 4096, 8192]
 	} else {
 		small

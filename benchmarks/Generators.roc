@@ -428,6 +428,21 @@ Generators := [].{
 				min_spans = selected.map(|edge| { edge, span: 2 })
 				{ input: { ..base, min_spans }, settings: straight }
 			}
+			"prepare_grid_half" | "prepare_grid_alternating" | "prepare_grid_tenths" | "prepare_grid_tiny" => {
+				edge_weights = ids.map(
+					|edge| {
+						weight = match operation {
+							"prepare_grid_tiny" => 1.0e-299.F64
+							"prepare_grid_tenths" => 0.1
+							"prepare_grid_alternating" if edge % 2 == 1 => 1
+							_ => 0.5
+						}
+						{ edge, weight }
+					},
+				)
+				min_spans = ids.take_first(1).map(|edge| { edge, span: 2 })
+				{ input: { ..base, min_spans, edge_weights }, settings: straight }
+			}
 			"prepare_tenths" | "prepare_mixed_tenths" => {
 				edge_weights = ids.map(
 					|edge| {
@@ -656,11 +671,14 @@ Generators := [].{
 		{ input, settings, shape }
 	}
 
-	# Each pair of forward steps gains one unit. Supply them in
-	# reverse order, then close the ring or add the return paths.
+	# With a chord, each pair of steps cancels and only the
+	# closing edge can make the cycle infeasible. Without the
+	# chord, each pair gains one unit.
 	zigzag_validation = |n, shape| {
+		links = shape == "zigzag_links" or shape == "zigzag_shuffled_links"
+		chord = links or shape == "zigzag_chord" or shape == "zigzag_tight_chord" or shape == "zigzag_parallel"
 		ids = Generators.indices(n - 1).map(
-			|i| if shape == "zigzag_shuffle" and n % 2 == 0 {
+			|i| if (shape == "zigzag_shuffle" or shape == "zigzag_shuffled_links") and n % 2 == 0 {
 				# Odd moduli keep the stride coprime.
 				(32 * i) % (n - 1)
 			} else {
@@ -668,12 +686,29 @@ Generators := [].{
 			},
 		)
 		gap = |i| if i % 2 == 0 {
-			2.F64
+			if (chord) 1.F64 else 2
 		} else {
 			-1.F64
 		}
 		chain = ids.map(|i| Separate({ axis: X, first: i, second: i + 1, gap: gap(i) }))
-		constraints = if shape == "zigzag_returns" or shape == "zigzag_shuffle" {
+		constraints = if chord {
+			path = if shape == "zigzag_parallel" {
+				ids.join_map(
+					|i| {
+						step = Separate({ axis: X, first: i, second: i + 1, gap: gap(i) })
+						if i % 2 == 0 {
+							[Separate({ axis: X, first: i, second: i + 1, gap: 0.5.F64 }), step]
+						} else [step]
+					},
+				)
+			} else chain
+			crossed = path.append(Separate({ axis: X, first: 0, second: n - 2, gap: -1.F64 }))
+			rows = if links {
+				crossed.concat(Generators.indices(n - 1).map(|j| Separate({ axis: X, first: j + 1, second: (j + 1) // 2, gap: -3.F64 })))
+			} else crossed
+			close = (n % 2).to_f64() - (if (shape == "zigzag_tight_chord") 1 else 0)
+			rows.append(Separate({ axis: X, first: n - 1, second: 0, gap: close }))
+		} else if shape == "zigzag_returns" or shape == "zigzag_shuffle" {
 			chain.concat(ids.map(|i| Separate({ axis: X, first: i + 1, second: i // 2, gap: 0.F64 - n.to_f64() })))
 		} else if shape == "zigzag_tight" or shape == "zigzag_slack" {
 			chain.concat(
@@ -791,11 +826,12 @@ Generators := [].{
 
 	validate = |sample| {
 		shape = sample.shape
-		valid = (shape.starts_with("zigzag_") and shape != "zigzag_conflict") or shape == "path" or shape == "fits" or shape == "zero" or shape == "forward" or shape == "tight" or shape == "loose"
+		closing = shape == "zigzag_chord" or shape == "zigzag_links" or shape == "zigzag_shuffled_links" or shape == "zigzag_parallel"
+		valid = (shape.starts_with("zigzag_") and shape != "zigzag_conflict" and !closing) or shape == "path" or shape == "fits" or shape == "zero" or shape == "forward" or shape == "tight" or shape == "loose"
 		match Constrained.prepare(sample.input, sample.settings) {
 			Ok(_) if valid => 0.U64
 			Err([UnsatisfiableSeparation(index)]) if !valid => {
-				if shape == "tail" and index != 1 {
+				if (shape == "tail" and index != 1) or (closing and index + 1 != sample.input.constraints.len()) {
 					crash "diagnostic outside cycle"
 				}
 				index + 1
@@ -842,6 +878,13 @@ Generators := [].{
 					} else {
 						(j.min(n - 2) - 1).to_f64() * 1.0e-100
 					}
+				} else if shape.starts_with("inward_tail_") {
+					# The last two gaps agree so the base cancels. Compare
+					# one scale with a single transition and repeated changes.
+					k = j.min(n - 2)
+					small = (shape == "inward_tail_two" and k > n // 2) or (shape == "inward_tail_runs" and k % 7 < 4)
+					value = (k.times_wrap(11400714819323198485) % 523 + 1).to_f64() / 100
+					if (j == 1) 1.F64 else value * (if (small) 1.0e-200 else 1.0e-100)
 				} else if shape == "inward_rising" {
 					j.to_f64() / 10
 				} else if shape == "inward_falling" {
@@ -906,13 +949,13 @@ Generators := [].{
 		}
 		hints = ids.map(
 			|i| Geom.point(
-				if shape == "inward_tail" or shape == "inward_tail_control" {
+				if shape.starts_with("inward_tail") {
 					# Move the final base one unit to hide the tiny offsets in the control.
 					if i == 0 {
 						0 - n.to_f64() * 4
 					}
 					else if i + 1 == n {
-						n.to_f64() * 2 + (if (shape == "inward_tail") 3 else 4)
+						n.to_f64() * 2 + (if (shape == "inward_tail_control") 4 else 3)
 					}
 					else 2
 				} else if move_all {
@@ -1070,6 +1113,7 @@ Generators := [].{
 			count = match name {
 				"bands_four" => 4.U64
 				"bands_sixteen" => 16
+				"bands_long" | "bands_long_four" | "bands_long_loose" => n.max(1)
 				_ => 8
 			}
 			ids = Generators.indices(n).map(
@@ -1079,7 +1123,9 @@ Generators := [].{
 					_ => i
 				},
 			)
-			centers = ids.map(|i| Geom.point((i % 3).to_f64() * 15, (i // count).to_f64() * 512 + (i % count).to_f64() * 10.1))
+			columns = if (name == "bands_long_four") 4.U64 else 3
+			step = if (name == "bands_long_loose") 13.1.F64 else 10.1
+			centers = ids.map(|i| Geom.point((i % columns).to_f64() * 15, (i // count).to_f64() * 512 + (i % count).to_f64() * step))
 			sizes = ids.map(
 				|i| {
 					width: 24.F64,
