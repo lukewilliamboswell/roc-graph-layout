@@ -22,6 +22,7 @@ target = Fuzz.target_with({
 		Fuzz.example({ name: "blocked corridor", revision: "1", make: || [0, 32, 32, 16] }),
 		Fuzz.example({ name: "parallel crossings", revision: "1", make: || [1, 1, 0] }),
 		Fuzz.example({ name: "three tracks in an off-center opening", revision: "1", make: || [9, 0, 1, 2] }),
+		Fuzz.example({ name: "two openings with only one wide enough", revision: "1", make: || [9, 24, 195, 0] }),
 		Fuzz.example({ name: "parallel overlap", revision: "1", make: || [1, 1, 4] }),
 		Fuzz.example({ name: "coincident ports", revision: "1", make: || [2, 0, 20] }),
 		Fuzz.example({ name: "compact loop", revision: "1", make: || [2, 4, 20] }),
@@ -722,15 +723,19 @@ check_parallel = |count, orientation, attachments| {
 	{}
 }
 
-## One wall cuts the departure and another cuts the approach. The
-## two inside faces bound every legal two-bend track. Generate enough
-## room for the requested spacing and check the finished routes.
+## The walls on the port rows bound the range of two-bend tracks.
+## An optional middle wall leaves a second opening narrower than
+## one gap. The whole bundle fits at full spacing in [low, high].
 check_opening : U8, U8, U8 -> {}
 check_opening = |offset, flags, extra| {
 	count = 2 + (flags % 4).to_u64()
 	gap = Route.default_settings.edge_gap
 	padding = 10 + Route.default_settings.obstacle_gap
-	low = 48 + (offset % 50).to_f64()
+	split = flags // 64 % 2 == 1
+	before = flags >= 128
+	room = if (split) 2 * padding + gap / 2 else 0.F64
+	end = 200 + room
+	low = 48 + (offset % 50).to_f64() + (if (before) room else 0)
 	high = low + gap * (count - 1).to_f64() + (extra % 21).to_f64()
 	horizontal = flags // 4 % 2 == 0
 	sign = if (flags // 8 % 2 == 0) 1.F64 else -1.F64
@@ -740,20 +745,32 @@ check_opening = |offset, flags, extra| {
 		if (horizontal) Geom.point(x, y) else Geom.point(y, x)
 	}
 	edge = if (flags // 32 % 2 == 0) { from: 0.U64, to: 1.U64 } else { from: 1, to: 0 }
+	left = low - padding - (if (before) room else 0)
+	right = high + padding + (if (before) 0 else room)
+	walls = [point(right, 0), point(left, 100)]
+	obstacles = if split {
+		walls.append(point(if (before) low - padding else high + padding, 50))
+	} else walls
 	routes = routes_for({
 		..Route.default_input,
-		graph: { nodes: List.repeat({ width: 20, height: 20 }, 4), edges: List.repeat(edge, count) },
-		positions: [point(0, 0), point(200, 100), point(high + padding, 0), point(low - padding, 100)],
+		graph: { nodes: List.repeat({ width: 20, height: 20 }, 2 + obstacles.len()), edges: List.repeat(edge, count) },
+		positions: [point(0, 0), point(end, 100)].concat(obstacles),
 	})
 	if Metrics.crossings(routes) != 0 {
 		crash "tracks cross in an open channel"
 	}
+	along = |p| sign * (if (horizontal) p.x else p.y)
+	across = |p| if (horizontal) p.y else p.x
 	var $turns = []
 	for route in routes {
 		match points_of(route) {
-			[_, a, b, _] => {
-				turn = sign * (if (horizontal) a.x else a.y)
-				other = sign * (if (horizontal) b.x else b.y)
+			[first, a, b, last] => {
+				(start, finish) = if (edge.from == 0) (first, last) else (last, first)
+				if along(start) != 10 or along(finish) != end - 10 or across(start).abs() > 10 or (across(finish) - across(point(end, 100))).abs() > 10 {
+					crash "parallel route missed a facing side"
+				}
+				turn = along(a)
+				other = along(b)
 				if turn != other or turn < low or turn > high or $turns.any(|v| (turn - v).abs() < gap) {
 					crash "parallel tracks missed the available opening in ${Str.inspect(routes)}"
 				}
@@ -763,6 +780,16 @@ check_opening = |offset, flags, extra| {
 		}
 	}
 	{}
+}
+
+## Put the narrower opening on each side of the tracks. Reflect and
+## transpose the drawing and reverse the edges in every orientation.
+expect {
+	for flags in 0.U64..<64 {
+		check_opening(0, (64 + flags).to_u8_wrap(), 0)
+		check_opening(49, (192 + flags).to_u8_wrap(), 0)
+	}
+	True
 }
 
 check_reversed_ports : F64 -> {}
