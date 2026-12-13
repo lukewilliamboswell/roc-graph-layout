@@ -217,43 +217,55 @@ Quadtree :: {}.{
 	can_group_queries = |tree|
 		tree.cells.len() > 5 and tree.cells.any(|c| c.first_child == Quadtree.no_index and c.mass > 1)
 
-	## The repulsion the subtree at `cell_idx` exerts on `query`: the sum
-	## over contained points p of (query - p) / |query - p|^2, approximated
-	## by Barnes-Hut. A cell whose side-to-distance ratio is below `theta`
-	## acts as one point mass at its center of mass; otherwise its children
-	## are visited. Exactly-coincident contributions (distance 0) are
-	## skipped — the caller adds seeded jitter — so the result is always
-	## finite. Recursion is bounded by the tree depth, itself bounded by
-	## `depth_cap`.
-	force_from : { cells : List(Cell), query : { x : F64, y : F64 }, theta : F64 }, U64 -> { x : F64, y : F64 }
-	force_from = |ctx, cell_idx| {
-		{ cells, query, theta } = ctx
-		cell = cells.get(cell_idx) ?? crash "missing quadtree cell"
-		if cell.mass == 0 {
-			{ x: 0, y: 0 }
+	# When either component is zero, the scaled norm is exactly the
+	# magnitude of the other. Preserve Geom.hypot's overflow bound.
+	distance : F64, F64 -> F64
+	distance = |dx, dy| if dx == 0 or dy == 0 {
+		m = dx.abs().max(dy.abs())
+		if F64.is_finite(m) {
+			m
 		} else {
-			dx = query.x - cell.com_x
-			dy = query.y - cell.com_y
-			dist = Geom.hypot(dx, dy)
-			first_child = cell.first_child
-			is_leaf = first_child == Quadtree.no_index
-			# Opening test: side / dist < theta. A cell at distance 0 can
-			# never be approximated (and a coincident leaf is skipped).
-			if is_leaf or (dist > 0 and cell.half * 2 < theta * dist) {
-				if dist == 0 {
-					{ x: 0, y: 0 }
+			F64.highest
+		}
+	} else {
+		Geom.hypot(dx, dy)
+	}
+
+	# The opening test is side / distance < theta. A coincident
+	# internal cell must always open, even when theta is large.
+	use_mass : Cell, F64, F64 -> Bool
+	use_mass = |cell, dist, theta|
+		cell.first_child == Quadtree.no_index or (dist > 0 and cell.half * 2 < theta * dist)
+
+	# Visit four siblings in quadrant order. Recurse only when a cell
+	# opens. Each quartet has its own sum starting at positive zero,
+	# preserving the grouping of floating-point additions. Recursion
+	# cannot go deeper than the tree's depth cap.
+	children_force : { cells : List(Cell), query : { x : F64, y : F64 }, theta : F64 }, U64 -> { x : F64, y : F64 }
+	children_force = |ctx, start| {
+		{ cells, query, theta } = ctx
+		var $x = 0.F64
+		var $y = 0.F64
+		for i in start..<(start + 4) {
+			cell = cells.get(i) ?? crash "missing quadtree cell"
+			if cell.mass > 0 {
+				dx = query.x - cell.com_x
+				dy = query.y - cell.com_y
+				dist = Quadtree.distance(dx, dy)
+				if Quadtree.use_mass(cell, dist, theta) {
+					if dist > 0 {
+						scale = cell.mass / (dist * dist)
+						$x = $x + dx * scale
+						$y = $y + dy * scale
+					}
 				} else {
-					scale = cell.mass / (dist * dist)
-					{ x: dx * scale, y: dy * scale }
+					sub = Quadtree.children_force(ctx, cell.first_child)
+					$x = $x + sub.x
+					$y = $y + sub.y
 				}
-			} else {
-				a = Quadtree.force_from(ctx, first_child)
-				b = Quadtree.force_from(ctx, first_child + 1)
-				c = Quadtree.force_from(ctx, first_child + 2)
-				d = Quadtree.force_from(ctx, first_child + 3)
-				{ x: 0.0 + a.x + b.x + c.x + d.x, y: 0.0 + a.y + b.y + c.y + d.y }
 			}
 		}
+		{ x: $x, y: $y }
 	}
 
 	## Approximate the total inverse-distance repulsion of every inserted
@@ -265,10 +277,19 @@ Quadtree :: {}.{
 	## cellmates') contribution.
 	repulsion_at : Tree, { x : F64, y : F64 }, F64 -> { x : F64, y : F64 }
 	repulsion_at = |tree, query, theta| {
-		if tree.cells.is_empty() {
+		root = tree.cells.first() ?? return { x: 0, y: 0 }
+		dx = query.x - root.com_x
+		dy = query.y - root.com_y
+		dist = Quadtree.distance(dx, dy)
+		if !Quadtree.use_mass(root, dist, theta) {
+			Quadtree.children_force({ cells: tree.cells, query, theta }, root.first_child)
+		} else if dist == 0 {
 			{ x: 0, y: 0 }
 		} else {
-			Quadtree.force_from({ cells: tree.cells, query, theta }, 0)
+			# A root contribution has no siblings. Adding zero here would
+			# lose the sign of a negative zero.
+			scale = root.mass / (dist * dist)
+			{ x: dx * scale, y: dy * scale }
 		}
 	}
 }
@@ -324,6 +345,21 @@ expect {
 	f0 = Quadtree.repulsion_at(tree, { x: 0.0, y: 0.0 }, 0.5)
 	f1 = Quadtree.repulsion_at(tree, { x: 2.0, y: 1.0 }, 0.5)
 	(f0.x + f1.x).abs() < 1e-12 and (f0.y + f1.y).abs() < 1e-12 and (Geom.hypot(f0.x, f0.y) - Geom.hypot(f1.x, f1.y)).abs() < 1e-12
+}
+
+## The horizontal forces at the midpoint cancel by subtree. Adding all
+## four leaves to a single running sum would leave a rounding error.
+expect {
+	points = [-3.F64, -2, 2, 3].map(|x| { x, y: 0.F64 })
+	f = Quadtree.repulsion_at(Quadtree.build(points), { x: 0, y: 0 }, 0)
+	f.x.to_bits() == 0 and f.y.to_bits() == 0
+}
+
+## A single point preserves the sign of the query's zero component.
+expect {
+	tree = Quadtree.build([{ x: 0, y: 0 }])
+	f = Quadtree.repulsion_at(tree, { x: -0.F64, y: 2 }, 0.9)
+	f.x.to_bits() == (-0.F64).to_bits() and f.y == 0.5
 }
 
 ## At the shared position the two coincident points exert no force.
