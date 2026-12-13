@@ -97,6 +97,18 @@ target = Star.suite([
 	chains("chain", doubling, False),
 	chains("longspan", small, False),
 	chains("longspan", small, True),
+	place("chain", large),
+	Bench.workload({
+		name: "place longspan per expanded edge",
+		max_growth: Linear,
+		cases: small,
+		measure: Bench.input(|s| { unit_edges: s.count }),
+		setup: |n| {
+			g = graph("longspan", n)
+			{ count: stage(g).unit_edges.len(), value: prepared(g, straight) }
+		},
+		run: |s| summary(Ok(Layered.layout_prepared(s.value, Layered.default_run))),
+	}),
 	order("chain", doubling),
 	order("grid", doubling),
 	# The smallest DAG stops after two rounds. Keep it in the

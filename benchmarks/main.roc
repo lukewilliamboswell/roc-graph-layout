@@ -151,7 +151,7 @@ run_case! = |family, operation, source, fixture, n, seed| {
 		}
 		settings = {
 			..ForceLayout.force_defaults,
-			opening_angle: if operation == "hinted_repeated_exact" or operation == "hinted_signed_exact" {
+			opening_angle: if operation.ends_with("_exact") {
 				0
 			} else {
 				ForceLayout.force_defaults.opening_angle
@@ -187,16 +187,8 @@ run_case! = |family, operation, source, fixture, n, seed| {
 			}
 		}
 	} else if family == "stress" {
-		settings = {
-			..StressLayout.stress_defaults,
-			mode: Generators.stress_mode(operation, n),
-			max_iterations: if operation == "exact_five" {
-				5
-			} else {
-				1
-			},
-		}
-		if operation == "prepare_exact" {
+		settings = Generators.stress_settings(operation, n)
+		if operation == "prepare_exact" or operation == "prepare_extreme" {
 			_ = Measure.start!()
 			match StressLayout.prepare_stress(graph, settings) {
 				Ok(_) => Measure.finish!(1)
@@ -211,13 +203,24 @@ run_case! = |family, operation, source, fixture, n, seed| {
 				}
 				Err(_) => crash "invalid stress input"
 			}
-		} else if operation == "place_prepared" {
+		} else if operation == "place_prepared" or operation == "exact_pinned" {
 			match StressLayout.prepare_stress(graph, settings) {
 				Err(_) => crash "valid benchmark input failed preparation"
 				Ok(prepared) => {
 					_ = Measure.start!()
 					result = StressLayout.place_stress(prepared, { ..StressLayout.stress_default_run, seed: seed.to_u32_wrap() })
-					GeometryHash.points(Measure.finish!(result.positions.len() + result.components.len() + result.convergence.iterations), result.positions)
+					sample = Measure.finish!(result.positions.len() + result.components.len() + result.convergence.iterations)
+					if operation == "exact_pinned" {
+						if result.convergence != { iterations: 1, converged: True } or result.positions.len() != n {
+							crash "fixed layout did not settle in one step"
+						}
+						for pin in settings.pins {
+							if result.positions.get(pin.node) != Ok({ x: pin.x, y: pin.y }) {
+								crash "a pinned node moved"
+							}
+						}
+					}
+					GeometryHash.points(sample, result.positions)
 				}
 			}
 		} else {

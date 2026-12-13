@@ -1,6 +1,7 @@
 import layout.Constrained
 import layout.Geom
 import layout.Layered
+import layout.StressLayout
 import layout.Tree
 
 Generators := [].{
@@ -537,6 +538,26 @@ Generators := [].{
 		{ input: { graph: g, constraints }, settings: { ..Constrained.default_settings, pins, max_iterations: 0 } }
 	}
 
+	stress_settings = |operation, n| {
+		defaults = StressLayout.stress_defaults
+		match operation {
+			"exact_pinned" => {
+				pins = Generators.indices(n).map(|i| { node: i, x: (i * 173 % 709).to_f64(), y: (i * 101 % 1301).to_f64() })
+				{ ..defaults, mode: Exact, pins, max_iterations: 5 }
+			}
+			"prepare_extreme" => { ..defaults, mode: Exact, node_gap: F64.highest, max_iterations: 1 }
+			_ => {
+				..defaults,
+				mode: Generators.stress_mode(operation, n),
+				max_iterations: if operation == "exact_five" {
+					5
+				} else {
+					1
+				},
+			}
+		}
+	}
+
 	stress_mode : Str, U64 -> [Exact, Pivots(U64)]
 	stress_mode = |operation, n| match operation {
 		"exact_placement" | "exact_five" | "exact" | "prepare_exact" => Exact
@@ -548,6 +569,9 @@ Generators := [].{
 	## Repeated positions can be adjacent in the input or a half-list apart.
 	## Signed cases alternate the sign of zero at each return to a position.
 	force_hints = |n, operation| {
+		if operation == "hinted_plane" or operation == "hinted_plane_exact" {
+			return Generators.indices(n).map(|i| Geom.point((i * 77177 % n).to_f64(), ((i * 874407 + i * i) % n).to_f64()))
+		}
 		width = n.to_f64().sqrt().to_u64_wrap().max(1)
 		Generators.indices(n).map(
 			|i| Geom.point(

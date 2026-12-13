@@ -187,6 +187,26 @@ target = Star.suite([
 	disconnected_stress("disconnected_interleaved", "pivots"),
 	disconnected_stress("disconnected_interleaved", "pivots_half"),
 	disconnected_stress("disconnected_interleaved", "pivots_every"),
+	Bench.workload({
+		name: "stress path fully pinned",
+		max_growth: Linear,
+		cases: [128.U64, 256, 512, 1024, 2048, 4096],
+		setup: |n| match StressLayout.prepare_stress(Generators.graph("path", n, 0), Generators.stress_settings("exact_pinned", n)) {
+			Ok(p) => p
+			Err(_) => crash "invalid pinned path"
+		},
+		run: |p| StressLayout.place_stress(p, StressLayout.stress_default_run).positions.len(),
+	}),
+	Bench.workload({
+		name: "prepare exact binary extreme gap",
+		max_growth: Linear,
+		cases: [256.U64, 512, 1024, 2048, 4096, 8192],
+		setup: |n| { graph: Generators.graph("binary", n, 0), settings: Generators.stress_settings("prepare_extreme", n) },
+		run: |s| match StressLayout.prepare_stress(s.graph, s.settings) {
+			Ok(_) => 1
+			Err(_) => crash "invalid extreme gap"
+		},
+	}),
 	prepare_exact("path"),
 	prepare_exact("folded_path"),
 	prepare_exact("cycle"),
@@ -1035,7 +1055,7 @@ force_hints = |fixture, operation| Bench.workload({
 		} else {
 			1.U64
 		}
-		angle = if operation == "hinted_repeated_exact" or operation == "hinted_signed_exact" {
+		angle = if operation.ends_with("_exact") {
 			0
 		} else {
 			ForceLayout.force_defaults.opening_angle
