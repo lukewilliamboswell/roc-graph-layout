@@ -1352,9 +1352,12 @@ LayeredRank :: {}.{
 		n = parent.len()
 		var $parent = parent
 		var $pending = pending
-		var $trail = trail.append(start)
-		while !$trail.is_empty() {
-			v = $trail.last() ?? crash "expanding vertex"
+		# A single split needs no stack. Save a midpoint only when
+		# another fold at one of its endpoints must be opened first.
+		var $trail = trail
+		var $current = start
+		while True {
+			v = $current
 			fold = $parent.get(v) ?? crash "folded link"
 			low = fold.up - n - 1
 			piece = parts.get(v) ?? crash "folded midpoint"
@@ -1362,9 +1365,11 @@ LayeredRank :: {}.{
 			a = $parent.get(low) ?? crash "lower endpoint"
 			b = $parent.get(high) ?? crash "upper endpoint"
 			if a.up > n {
-				$trail = $trail.append(low)
+				$trail = $trail.append(v)
+				$current = low
 			} else if b.up > n {
-				$trail = $trail.append(high)
+				$trail = $trail.append(v)
+				$current = high
 			} else {
 				reverse = a.up != high
 				child = if reverse {
@@ -1396,6 +1401,7 @@ LayeredRank :: {}.{
 				if index != U32.highest.to_u64() {
 					$pending = SlotSet.toggle($pending, { base: first, slot: index })
 				}
+				$current = $trail.last() ?? break
 				$trail = $trail.drop_last(1)
 			}
 		}
@@ -1627,7 +1633,40 @@ LayeredRank :: {}.{
 						# Repeated exchanges near the entering edge can
 						# split a fold as soon as it forms. Keep a short
 						# prefix explicit on each side of the cycle.
+						prefix = 8.U64
 						var $hops = 0.U64
+						if compact {
+							# Most arms end in this prefix. Keep the sign
+							# changes and reversals inline, then resume the
+							# general walk for longer arms or a hidden midpoint.
+							while $v != meet and $hops < prefix {
+								link = $parent.get($v) ?? crash "short link"
+								if link.up > count {
+									break
+								}
+								before = link.cut
+								after = if link.outgoing == (dir == 0) {
+									before + delta
+								} else {
+									before - delta
+								}
+								if link.edge != out and (before < 0) != (after < 0) {
+									$pending = SlotSet.toggle($pending, { base: first, slot: link.edge })
+								}
+								if link.other != U32.highest and (before > 0) != (after > 0) {
+									$pending = SlotSet.toggle($pending, { base: first, slot: link.other.to_u64() })
+								}
+								if $reverse {
+									$parent = $parent.set($v, $previous) ?? []
+									$previous = { ..link, up: $v, outgoing: !link.outgoing, cut: after }
+									$reverse = link.edge != out
+								} else {
+									$parent = $parent.set($v, { ..link, cut: after }) ?? []
+								}
+								$v = link.up
+								$hops = $hops + 1
+							}
+						}
 						while $v != meet {
 							$hops = $hops + 1
 							# The skipped climb can enter a folded run from a
@@ -1648,7 +1687,7 @@ LayeredRank :: {}.{
 							# a single long path cannot build a chain
 							# of nested folds in one exchange. Keep the
 							# leaving edge separate in both directions.
-							if compact and $hops > 8 and $edge != out and $next != meet {
+							if compact and $hops > prefix and $edge != out and $next != meet {
 								following = $parent.get($next) ?? crash "next link"
 								opposite = following.outgoing != link.outgoing
 								aligned = if opposite {
@@ -2460,6 +2499,23 @@ expect {
 	split.pending == SlotSet.insert(pending, base, 7)
 		and split.seen == [0, 9, 9]
 		and split.parent == [root, { ..reversed, edge: 8, other: 7 }, { up: 1, edge: 3, other: 1, outgoing: True, cut: -5 }]
+}
+
+## Splitting an inner fold must resume at the saved midpoint after
+## opening either endpoint. Both nesting orders restore the same path.
+expect {
+	root : LayeredRank.Link
+	root = { up: 4, edge: 3, other: U32.highest, outgoing: False, cut: 0 }
+	link = |edge, up| { ..root, edge, up, cut: -5 }
+	piece = |high, edge| { high, edge, other: U32.highest }
+	{ base, words } = SlotSet.empty(3)
+	pending = SlotSet.insert(words, base, 0)
+	seen = [9.U64, 0, 0, 0]
+	low = LayeredRank.expand([link(0, 3), link(0, 5), link(1, 6), root], [piece(0, 0), piece(3, 1), piece(3, 2), piece(0, 0)], pending, base, [], 2, seen)
+	high = LayeredRank.expand([link(0, 3), link(0, 5), link(0, 5), root], [piece(0, 0), piece(2, 1), piece(3, 2), piece(0, 0)], pending, base, [], 1, seen)
+	low == high and low.parent == [link(0, 1), link(1, 2), link(2, 3), root]
+		and low.trail == [] and low.seen == [9, 9, 9, 0]
+		and low.pending == SlotSet.insert(SlotSet.insert(pending, base, 1), base, 2)
 }
 
 ## The nearest shared parent wins even when the left climb has
