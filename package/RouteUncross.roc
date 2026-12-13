@@ -32,7 +32,7 @@ Scene : { positions : List(Geom.Point), nodes : List({ width : F64, height : F64
 
 Axis : [X, Y]
 
-Track : { x : F64, low : F64, high : F64, motion : [Pinned, Slide(Turn)] }
+Track : { x : F64, low : F64, high : F64, motion : [Pinned, Slide(Turn), Detour({ edge : U64, near : F64 })] }
 
 Turn : { edge : U64, left : F64, right : F64, enter : F64, exit : F64 }
 
@@ -66,8 +66,12 @@ place_axis = |routes, { scene, axis, capacity }| {
 				r = x(ps.get($end + 1) ?? crash "missing departure")
 				if l.min(r) < x(a) and x(a) < l.max(r) {
 					$motion = Slide({ edge: i, left: l.min(r), right: l.max(r), enter: if (l < r) y(a) else y(b), exit: if (l < r) y(b) else y(a) })
-					$movable = $movable + 1
+				} else {
+					# Both legs return to the same side. The nearer end
+					# limits how far the detour can shrink.
+					$motion = Detour({ edge: i, near: if (l < x(a)) l.max(r) else l.min(r) })
 				}
+				$movable = $movable + 1
 			}
 			$tracks = $tracks.append({ x: x(a), low: y(a).min(y(b)), high: y(a).max(y(b)), motion: $motion })
 			$start = $end + 1
@@ -135,6 +139,12 @@ lens = |{ a, b, gap }| match (a.motion, b.motion) {
 		falling = u.enter > v.enter and v.enter > u.exit and u.exit > v.exit
 		(rising or falling) and (u.enter - v.exit).abs() >= gap
 	}
+	# For nested detours the two crossings lie on the longer span.
+	# Exchanging their coordinates trades equal amounts of length.
+	(Detour(u), Detour(v)) if u.edge != v.edge and a.x < b.x => {
+		(u.near < a.x and v.near < a.x and a.low < b.low and b.high < a.high)
+			or (u.near > b.x and v.near > b.x and b.low < a.low and a.high < b.high)
+	}
 	_ => False
 }
 
@@ -185,17 +195,27 @@ resolve = |tracks, { obstacle_gap, edge_gap }| {
 	}
 	# The old span between redirected endpoints includes the original
 	# gap. Capping each gap preserves the same cap on every path.
-	gap = |e| if (e.from > e.to) edge_gap else (at(e.to).x - at(e.from).x).min(margin)
-	var $high = tracks.map(
-		|t| match t.motion {
+	gap = |e| if e.from < e.to {
+		(at(e.to).x - at(e.from).x).min(margin)
+	} else match at(e.from).motion {
+		Detour(_) => (at(e.from).x - at(e.to).x).min(edge_gap)
+		_ => edge_gap
+	}
+	# A detour can only exchange its coordinate with its partner.
+	# Other moves could increase total length.
+	exchange = |i| at(if (partner(i) == n) i else partner(i)).x
+	var $high = tracks.map_with_index(
+		|t, i| match t.motion {
 			Pinned => t.x
 			Slide(turn) => t.x.max(turn.right - approach)
+			Detour(_) => exchange(i)
 		},
 	)
-	var $low = tracks.map(
-		|t| match t.motion {
+	var $low = tracks.map_with_index(
+		|t, i| match t.motion {
 			Pinned => t.x
 			Slide(turn) => t.x.min(turn.left + approach)
+			Detour(_) => exchange(i)
 		},
 	)
 	for i in order.rev() {
@@ -231,6 +251,11 @@ resolve = |tracks, { obstacle_gap, edge_gap }| {
 		t = at(i)
 		match t.motion {
 			Pinned => {}
+			Detour(turn) => {
+				if (v(i) - turn.near).abs() < (t.x - turn.near).abs().min(approach) {
+					return []
+				}
+			}
 			Slide(turn) => {
 				if v(i) - turn.left < (t.x - turn.left).min(approach) or turn.right - v(i) < (turn.right - t.x).min(approach) {
 					return []
@@ -290,7 +315,7 @@ clear_ties = |tracks, { spans, values, edge_gap }| {
 							y = if (side == 0) turn.enter else turn.exit
 							{ line: $ids.len(), low: y, high: y }
 						}
-						Pinned => { line: $ids.len(), low: t.low, high: t.high }
+						Pinned | Detour(_) => { line: $ids.len(), low: t.low, high: t.high }
 					}
 					$ends = $ends.append(span)
 					$ids = $ids.append(j)

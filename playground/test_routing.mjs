@@ -205,7 +205,7 @@ try {
     ]);
     // Improvements on one drawing cannot pay for a new double crossing
     // elsewhere. Seed 471 has three different edges between A and B.
-    const doubleCrossings = new Map([[257, 1], [375, 1], [471, 2]]);
+    const doubleCrossings = new Map([[375, 1], [471, 2]]);
     let short = 0;
     let repeated = 0;
     for (const [i, card] of batch.entries()) {
@@ -228,7 +228,7 @@ try {
     const gaps = checkParallel('Routing v1 seeds 1–512', parallel, 44, 522);
     console.log('Routing v1 seeds 1–512 parallel pairs below each gap', gaps);
     // Allow improvements without updating a screenshot or blessing new totals.
-    for (const [key, limit] of Object.entries({ crossings: 42, shared: 0, bends: 6721 })) {
+    for (const [key, limit] of Object.entries({ crossings: 40, shared: 0, bends: 6721 })) {
       const total = batch.reduce((sum, card) => sum + card[key], 0);
       console.log('Routing v1 seeds 1–512', key, total);
       assert.ok(total <= limit, key + ' exceeded ' + limit + ' across seeds 1–512');
@@ -290,6 +290,7 @@ try {
       [185, 12],
       [206, 12],
       [223, 12],
+      [257, 18, 2],
       [416, 20, 1],
       [417, 16],
       [534, 12, 1],

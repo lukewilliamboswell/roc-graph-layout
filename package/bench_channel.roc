@@ -44,6 +44,8 @@ target = Star.suite([
 	uncross(Staggered),
 	uncross(Reverse),
 	uncross(Tied),
+	nested(True),
+	nested(False),
 ])
 
 Shape : [Separate, Connected, Dense, Exchanged, Chain, Interleaved, Cycle, Joined, Mirrored, Enclosed, Mixed, Blocked, Offset]
@@ -410,6 +412,35 @@ uncross = |shape| Bench.workload({
 		match (result.get(first), result.get(second)) {
 			(Ok(Polyline([_, a, _, _])), Ok(Polyline([_, b, _, _]))) if a.x - b.x >= 6 => a.x - b.x
 			_ => crash "missing separated tracks"
+		}
+	},
+})
+
+# Both paths turn back towards their ports. In the wrong order,
+# the two ends of the inner span cut through the outer span.
+nested : Bool -> Target
+nested = |ordered| Bench.workload({
+	name: if (ordered) "nested ordered" else "nested reversed",
+	max_growth: Linear,
+	cases: [256.U64, 512, 1024, 2048, 4096, 8192],
+	setup: |n| {
+		var $routes = List.with_capacity(2 * n)
+		for i in 0..<n {
+			x = i.to_f64() * 160
+			detour = |{ low, high, offset }| Polyline([Geom.point(x, low), Geom.point(x + offset, low), Geom.point(x + offset, high), Geom.point(x, high)])
+			$routes = $routes.append(detour({ low: 0, high: 60, offset: if (ordered) 66 else 60 }))
+			$routes = $routes.append(detour({ low: 20, high: 40, offset: if (ordered) 60 else 66 }))
+		}
+		$routes
+	},
+	run: |routes| {
+		result = RouteUncross.place(routes, { nodes: [], positions: [], spacing: { edge_gap: 12, obstacle_gap: 38 } })
+		if result.is_empty() {
+			return 0.F64
+		}
+		match (result.get(0), result.get(1)) {
+			(Ok(Polyline([_, a, _, _])), Ok(Polyline([_, b, _, _]))) if a.x - b.x == 6 => a.x - b.x
+			_ => crash "missing nested tracks"
 		}
 	},
 })

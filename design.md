@@ -484,6 +484,14 @@ horizontal legs, keeping its ports, total length and bend count.
 Reflect the rows for the opposite slope and exchange axes for
 horizontal tracks.
 
+When both paths turn back to the same side, check for nested spans
+instead. If both ends of the shorter span cross the longer one,
+exchange the two track coordinates. The longer span belongs outside.
+For tracks separated by `d`, one path gains `2d` and the other loses
+`2d`. This preserves their combined length and the existing gap.
+Keep both coordinates fixed during spacing and check the entire
+outer span against walls, including the parts beyond the inner span.
+
 Keep the walls and ports fixed. Link nearby tracks in coordinate
 order using [the span sweep](package/RouteNeighbors.roc). Each
 omitted pair within range has an increasing path through these

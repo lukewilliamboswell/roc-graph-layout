@@ -1458,6 +1458,31 @@ at 17.5 MiB. Without refinement the control stayed near 370 million
 instructions and 61.9 MiB requested. A shared segment alone can
 trigger the sweep even when no turns can exchange places.
 
+### Ordering nested detours
+
+Do the repeated crossings at a shared node come from port order?
+Of the 42 pairs on `0936a73` with Sweeps, 29 already had the same
+order at the ports and the first transverse legs. Three left different
+faces. The other ten pairs turned back to the same side. Each longer
+detour ran six units inside its shorter neighbor. Exchanging their
+tracks removed 20 crossings in each ordering, leaving 361 with Sweeps
+and 301 with Crossing search. The same ten seeds changed in both
+runs. The 2,048 sparse controls matched byte for byte.
+
+Compare `nested ordered` and `nested reversed` at six sizes from
+256 to 8,192 pairs. Both passed the linear instruction budget.
+The earlier solver treated these tracks as fixed and returned
+immediately. At 8,192 reversed pairs that took 0.69 ms and left
+every crossing in place. Checking the order now takes 4.81 ms for
+already ordered pairs. Exchanging all pairs takes 11.79 ms and
+132.51 million instructions, with 16,400 allocations, 24.6 MiB
+requested and 10.1 MiB peak live.
+
+Preserving a smaller gap also for turns that continue across the
+opening left an extra close pair on 939 with Sweeps and 1583 with
+Crossing search. It cleared no additional crossings. Only nested
+detours exchange the existing coordinates.
+
 ### Separating path choice from approach spacing
 
 Compare the playground's second attempt at wider clearance with the

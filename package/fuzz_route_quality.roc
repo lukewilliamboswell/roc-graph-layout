@@ -431,6 +431,30 @@ check_uncross = |{ flags, extra, offset }| {
 	if turn(0) - turn(step) < 6 {
 		crash "uncrossing left the staggered turns too close"
 	}
+	# Two paths leave and return to the same side. The pair has
+	# less than the requested spacing. Trading the existing tracks
+	# preserves the gap and the sum of the two path lengths.
+	detour = |{ row, x }| {
+		end = 3 * step - row
+		Polyline([point({ x: 0, y: row }), point({ x, y: row }), point({ x, y: end }), point({ x: 0, y: end })])
+	}
+	pair = |outer, inner| {
+		u = detour({ row: 0, x: outer })
+		v = detour({ row: step, x: inner })
+		if (swap) [v, u] else [u, v]
+	}
+	nested = pair(track, track + 6)
+	expected = pair(track + 6, track)
+	space = { positions: [], nodes: [], spacing: { obstacle_gap: 8, edge_gap: 12 } }
+	if Metrics.crossings(nested) != 2 or Metrics.crossings(expected) != 0 or RouteUncross.place(nested, space) != expected or RouteUncross.place(expected, space) != expected {
+		crash "the longer span belongs outside the shorter one"
+	}
+	# A wall near an end of the outer leg can block the exchange
+	# without meeting the shorter span.
+	wall = { ..space, positions: [point({ x: track + 6, y: 0 })], nodes: [{ width: 4, height: 4 }] }
+	if RouteUncross.place(nested, wall) != nested {
+		crash "the outer detour crossed a wall"
+	}
 	{}
 }
 

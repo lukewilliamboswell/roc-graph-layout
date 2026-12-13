@@ -94,6 +94,11 @@ edge 5 crosses edges 0 and 4 twice each. The test counts two pairs.
 It reports the seed, edge indices and crossing coordinates if another
 pair starts crossing twice or any pair crosses a third time.
 
+On [seed 257](https://lukewilliamboswell.github.io/roc-graph-layout/playground/#case/v1/257),
+follow the two paths around the right edge of the drawing. The
+longer detour from A to J stays outside the one from B to J.
+Exchanging their positions would introduce two extra crossings.
+
 To see how ordering affects finished paths, try **Crossing search** on
 seeds 1302, 2862, 3351 and 3975. Each drawing has two crossings
 with **Sweeps** and one with **Crossing search**. Check both orderings.
