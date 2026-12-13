@@ -2734,6 +2734,7 @@ Sparse :: {}.{
 		# components, check the combined size, at most eight.
 		# More distant pairs are always safe.
 		var $kept = rules
+		var $sums = []
 		for rule in outer {
 			a = Sparse.root($parents, rule.left)
 			b = Sparse.root($parents, rule.right)
@@ -2743,7 +2744,29 @@ Sparse :: {}.{
 			if a == b {
 				$kept = $kept.append(rule)
 			} else if q.y - p.y <= count.to_f64() * dy / 2 + slack {
-				return General
+				# Refine a close call with the component means. A proper
+				# subset moves at most (k-2)*dy/2. Once all k sites join,
+				# their mean is fixed and each site lies within (k-1)*dy/2
+				# of it. Each merge adds one link of length at most dy.
+				# The sum of path lengths from a site in the resulting
+				# tree is at most dy*k*(k-1)/2.
+				if $sums.is_empty() {
+					$sums = List.repeat(0.F64, n)
+					for i in 0..<n {
+						component = Sparse.root($parents, i)
+						site = points.get(i) ?? crash "missing component site"
+						$sums = $sums.set(component, ($sums.get(component) ?? 0) + site.y) ?? []
+					}
+				}
+				left_mean = ($sums.get(a) ?? 0) / ($counts.get(a) ?? 1).to_f64()
+				right_mean = ($sums.get(b) ?? 0) / ($counts.get(b) ?? 1).to_f64()
+				# Keep the original bound. Tighten it by at most half
+				# a gap so it also covers every proper subset.
+				left = p.y.min(left_mean.max(p.y - dy / 2))
+				right = q.y.max(right_mean.min(q.y + dy / 2))
+				if right - left <= count.to_f64() * dy / 2 + slack {
+					return General
+				}
 			}
 		}
 		result = Nearby.vertical(with_x, $kept, order)
@@ -3526,6 +3549,29 @@ expect {
 		Projected(result) => bits(result) == expected and bits(Overlap.remove(points, sizes, 1)) == expected
 		General => False
 	}
+}
+
+## Four heights separate the two nearest centers in each column.
+## The means give enough space to separate the groups independently.
+expect {
+	points = [0.F64, 80].join_map(|x| [0.F64, 1, 2, 3, 67, 68, 69, 70].map(|y| { x, y }))
+	sizes = List.repeat({ width: 24.F64, height: 16.F64 }, 16)
+	[points, points.rev()].all(
+		|input| {
+			order = RouteSort.by_value(input.map(|p| p.y))
+			var $rules = []
+			for k in 0..<order.len() {
+				i = order.get(k) ?? crash "column index"
+				for j in order.drop_first(k + 1) {
+					if i // 8 == j // 8 {
+						$rules = $rules.append({ left: i, right: j, gap: 16.F64 })
+					}
+				}
+			}
+			expected = Nearby.vertical(input, $rules, order)
+			Sparse.project(input, sizes, 0, 1e-9, True) == Projected(expected)
+		},
+	)
 }
 
 ## Each column contains two groups of four boxes. At five heights
