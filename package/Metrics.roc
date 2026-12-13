@@ -789,6 +789,15 @@ MetricsInternals :: {}.{
 		Count($total)
 	}
 
+	forward : Segment -> Segment
+	forward = |s| {
+		if s.a.x < s.b.x {
+			s
+		} else {
+			{ route: s.route, a: s.b, b: s.a }
+		}
+	}
+
 	# Rows can still determine the crossing count when different node
 	# widths stagger the ports. Trim each line to the common strip.
 	# Lines from adjacent ports must stay on opposite sides of
@@ -799,21 +808,7 @@ MetricsInternals :: {}.{
 		if left >= right {
 			return General
 		}
-		var $previous = (segments.first() ?? crash "nonempty strip").route
-		for s in segments.drop_first(1) {
-			if s.route == $previous {
-				return General
-			}
-			$previous = s.route
-		}
-		forward = |s| {
-			if s.a.x < s.b.x {
-				s
-			} else {
-				{ route: s.route, a: s.b, b: s.a }
-			}
-		}
-		at = |i| forward(segments.get(i) ?? crash "missing strip segment")
+		at = |i| MetricsInternals.forward(segments.get(i) ?? crash "missing strip segment")
 		separated = |order, x, endpoint| {
 			var $prior = at(order.first() ?? crash "nonempty strip")
 			var $shared = False
@@ -859,12 +854,12 @@ MetricsInternals :: {}.{
 				Distinct
 			}
 		}
-		by_start = RouteSort.by_value(segments.map(|s| forward(s).a.y))
+		by_start = RouteSort.by_value(segments.map(|s| MetricsInternals.forward(s).a.y))
 		ports = separated(by_start, left, |s| s.a)
 		if ports == General {
 			return General
 		}
-		finishes = RouteSort.by_value(segments.map(|s| forward(s).b.y))
+		finishes = RouteSort.by_value(segments.map(|s| MetricsInternals.forward(s).b.y))
 		if separated(finishes, right, |s| s.b) == General {
 			return General
 		}
@@ -880,13 +875,111 @@ MetricsInternals :: {}.{
 		Count(MetricsInternals.inversions(starts, finishes, |i| at(i).b.y))
 	}
 
+	# Order the segments where they enter a common strip. As we move
+	# outwards from the strip, the shorter tails end first. Check every
+	# pair that can become neighbors where the shorter tail ends. If
+	# they have stayed in order there, they were in order throughout
+	# their overlap by linearity. Each tail enters and leaves once.
+	ordered_tails : List(Segment), List(U64), List(F64), F64, Bool -> Bool
+	ordered_tails = |segments, order, heights, x, left| {
+		endpoint = |s| if left {
+			s.a
+		} else {
+			s.b
+		}
+		at = |i| MetricsInternals.forward(segments.get(i) ?? crash "missing tail")
+		height = |i| heights.get(i) ?? crash "missing projected height"
+		var $stack = List.with_capacity(order.len())
+		for i in order {
+			s = at(i)
+			p = endpoint(s)
+			y = height(i)
+			while !$stack.is_empty() {
+				j = $stack.last() ?? crash "nonempty stack"
+				t = at(j)
+				q = endpoint(t)
+				pop = if left {
+					q.x >= p.x
+				} else {
+					q.x <= p.x
+				}
+				(shorter, longer) = if pop {
+					(t, s)
+				} else {
+					(s, t)
+				}
+				tip = endpoint(shorter)
+				side = MetricsInternals.orient(longer.a, longer.b, tip)
+				if y == height(j) {
+					# Division may round distinct heights to a tie. Accept
+					# only an exact endpoint contact or collinear lines.
+					other = if left {
+						shorter.b
+					} else {
+						shorter.a
+					}
+					if side != 0 or (tip.x != x and MetricsInternals.orient(longer.a, longer.b, other) != 0) {
+						return False
+					}
+				} else if (pop and side > 0) or (!pop and side < 0) {
+					return False
+				}
+				if !pop {
+					break
+				}
+				$stack = $stack.drop_last(1)
+			}
+			$stack = $stack.append(i)
+		}
+		True
+	}
+
+	# Different lengths can move the ports outside their endpoint
+	# rows even when all crossings lie in the common strip.
+	trimmed_crossings : List(Segment), F64, F64 -> [General, Count(U64)]
+	trimmed_crossings = |segments, left, right| {
+		if left >= right {
+			return General
+		}
+		# On the exact grid each product has at most 51 significant
+		# bits. Only the final division can round, so unequal results
+		# give the true order. Check ties before counting inversions.
+		heights = |x| segments.map(|s| (s.a.y * (s.b.x - x) + s.b.y * (x - s.a.x)) / (s.b.x - s.a.x))
+		ends = heights(right)
+		finishes = RouteSort.by_value(ends)
+		if !MetricsInternals.ordered_tails(segments, finishes, ends, right, False) {
+			return General
+		}
+		begins = heights(left)
+		# Break ties at entry by exit order. Touches at either
+		# boundary then contribute no inversion.
+		order = RouteSort.by_value(finishes.map(|i| begins.get(i) ?? crash "missing left height"))
+		starts = order.map(|j| finishes.get(j) ?? crash "missing end")
+		if !MetricsInternals.ordered_tails(segments, starts, begins, left, True) {
+			return General
+		}
+		Count(MetricsInternals.inversions(starts, finishes, |i| ends.get(i) ?? crash "missing right height"))
+	}
+
 	dense_crossings : List(Segment), RouteIndex.Bounds, F64 -> [General, Count(U64)]
 	dense_crossings = |segments, shared, span| {
 		match MetricsInternals.bundle_crossings(segments) {
 			Count(total) => return Count(total)
 			General => {}
 		}
+		# The remaining counts assume one segment per route.
+		var $previous = (segments.first() ?? crash "nonempty strip").route
+		for s in segments.drop_first(1) {
+			if s.route == $previous {
+				return General
+			}
+			$previous = s.route
+		}
 		match MetricsInternals.staggered_crossings(segments, shared.min_x, shared.max_x) {
+			Count(total) => return Count(total)
+			General => {}
+		}
+		match MetricsInternals.trimmed_crossings(segments, shared.min_x, shared.max_x) {
 			Count(total) => return Count(total)
 			General => {}
 		}
@@ -896,6 +989,10 @@ MetricsInternals :: {}.{
 			swap = |p| { x: p.y, y: p.x }
 			across = segments.map(|s| { route: s.route, a: swap(s.a), b: swap(s.b) })
 			match MetricsInternals.staggered_crossings(across, shared.min_y, shared.max_y) {
+				Count(total) => return Count(total)
+				General => {}
+			}
+			match MetricsInternals.trimmed_crossings(across, shared.min_y, shared.max_y) {
 				Count(total) => return Count(total)
 				General => {}
 			}
@@ -1614,6 +1711,10 @@ Metrics :: {}.{
 	## Segments in up to four directions also take at most O(n log n)
 	## on a 1/256-unit grid with coordinates below 131072 in magnitude.
 	## Opposite directions count as one.
+	## On the same grid, with one segment per route, the count can
+	## use the order along the two sides of a shared horizontal or
+	## vertical strip. This takes at most O(n log n) when the order
+	## is clear and no segments cross outside the strip.
 	## Other drawings use segment bounds to skip distant groups.
 	## Storage is linear. Overlapping bounds, nearly collinear routes
 	## and extreme coordinates can still require quadratic time.
@@ -2047,6 +2148,75 @@ expect {
 	expected = MetricsInternals.pair_crossings(segments)
 	MetricsInternals.staggered_crossings(segments, 2, 382) == Count(expected)
 		and Metrics.crossings(routes.rev()) == expected and Metrics.crossings(vertical) == expected
+}
+
+## Many directions cross inside a common strip. The endpoints need
+## not stay in their original rows. Reversing or transposing preserves
+## every crossing, and repeated segments remain separate routes.
+expect {
+	lines = List.repeat({}, 55).map_with_index(
+		|_, i| {
+			j = (37 * i) % 55
+			slope = (1 + j % 11).to_f64()
+			left = (16 + j % 5).to_f64()
+			right = (16 + j % 7).to_f64()
+			h = (j // 11).to_f64()
+			a = Geom.point(0 - left, h - left * slope)
+			b = Geom.point(right, h + right * slope)
+			if i % 2 == 0 {
+				Line(a, b)
+			} else {
+				Line(b, a)
+			}
+		},
+	)
+	routes = lines.concat(lines)
+	transposed = routes.map(
+		|r| match r {
+			Line(a, b) => Line(Geom.point(a.y, a.x), Geom.point(b.y, b.x))
+			_ => crash "expected a line"
+		},
+	)
+	segments = MetricsInternals.flatten(routes)
+	expected = MetricsInternals.pair_crossings(segments)
+	expected == 55 * 10 * 10 and MetricsInternals.trimmed_crossings(segments, -16, 16) == Count(expected)
+		and Metrics.crossings(routes.rev()) == expected and Metrics.crossings(transposed) == expected
+}
+
+## Two longer tails can cross after a shorter intervening one ends.
+## A line that starts at the strip boundary can also hide a crossing
+## exactly on it. Both require the general test.
+expect {
+	p = Geom.point
+	check = |routes, left| {
+		segments = MetricsInternals.flatten(routes)
+		MetricsInternals.pair_crossings(segments) == 1
+			and MetricsInternals.trimmed_crossings(segments, left, 4) == General
+	}
+	check([Line(p(-4, 4), p(4, -4)), Line(p(-1, 1.5), p(4, 1.5)), Line(p(-4, 0), p(4, 6))], -1)
+		and check([Line(p(-4, -4), p(4, 4)), Line(p(0, 0), p(4, 0)), Line(p(-4, 4), p(4, -4))], 0)
+}
+
+## Heights at x=0 differ by less than one rounding step. Only
+## verified contacts can share a rank in the inversion count.
+expect {
+	p = Geom.point
+	line = |x| Line(p(-1, 131070), p(x, 131070 + 1.F64 / 256))
+	contact = Line(p(0, 0), p(129999, 1))
+	a = line(130000)
+	b = line(129999)
+	ambiguous = MetricsInternals.flatten([a, b, contact])
+	repeated = MetricsInternals.flatten([a, a, contact])
+	MetricsInternals.trimmed_crossings(ambiguous, 0, 129999) == General
+		and MetricsInternals.trimmed_crossings(repeated, 0, 129999) == Count(0)
+}
+
+## Contacts on each edge of the common strip add no crossing.
+expect {
+	p = Geom.point
+	lines = [Line(p(-1, -1), p(5, 5)), Line(p(0, 0), p(4, 0)), Line(p(0, 4), p(4, 0)), Line(p(0, 4), p(4, 4))]
+	segments = MetricsInternals.flatten(lines)
+	MetricsInternals.pair_crossings(segments) == 1 and MetricsInternals.trimmed_crossings(segments, 0, 4) == Count(1)
 }
 
 ## Every line at a shared port must stay inside its row until
