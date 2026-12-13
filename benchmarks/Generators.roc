@@ -749,6 +749,23 @@ Generators := [].{
 			sizes = ids.map(
 				|i| match name {
 					"pile_width" => { width: 24 + (i % 7).to_f64(), height: 12.F64 }
+					"pile_saw" => { width: 200, height: 1 + (i % 137).to_f64() }
+					"pile_irregular" => { width: 200, height: 1 + ((37 * i) % 137).to_f64() }
+					"pile_outlier" | "pile_outlier_first" => {
+						tall = if name == "pile_outlier" {
+							i + 1 == n
+						} else {
+							i == 0
+						}
+						{
+							width: 1_000_000,
+							height: if tall {
+								100_000
+							} else {
+								12
+							},
+						}
+					}
 					"pile_mixed" => { width: 12 + (i % 7).to_f64(), height: 18 - (i % 7).to_f64() }
 					"pile_alternating" => if i % 2 == 0 {
 						{ width: 12, height: 18 }

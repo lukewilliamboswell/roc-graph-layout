@@ -247,6 +247,10 @@ target = Star.suite([
 	mixed_overlap("pile_fixed"),
 	mixed_overlap("pile_width"),
 	mixed_overlap("pile_height"),
+	mixed_overlap("pile_saw"),
+	mixed_overlap("pile_irregular"),
+	mixed_overlap("pile_outlier"),
+	mixed_overlap("pile_outlier_first"),
 	mixed_overlap("pile_mixed"),
 	mixed_overlap("pile_alternating"),
 	mixed_overlap("pile_ordered"),
@@ -518,7 +522,9 @@ mixed_overlap : Str -> Target
 mixed_overlap = |shape| Bench.workload({
 	name: "overlap ${shape}",
 	max_growth: Linear,
-	cases: if shape.ends_with("_outlier") or shape.ends_with("_moved") or shape == "grid_fraction" or shape.starts_with("pairs") {
+	cases: if shape == "pile_saw" or shape == "pile_irregular" or shape.starts_with("pile_outlier") {
+		[512, 1024, 2048, 4096, 8192, 16384]
+	} else if shape.ends_with("_outlier") or shape.ends_with("_moved") or shape == "grid_fraction" or shape.starts_with("pairs") {
 		[125, 250, 500, 1000, 2000, 4000, 8000]
 	} else if shape.starts_with("pile_") {
 		[64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384]
