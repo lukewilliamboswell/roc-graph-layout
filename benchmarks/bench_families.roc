@@ -248,6 +248,8 @@ target = Star.suite([
 	mixed_overlap("pile_width"),
 	mixed_overlap("pile_height"),
 	mixed_overlap("pile_saw"),
+	mixed_overlap("pile_decimal_height"),
+	mixed_overlap("pile_decimal_gap"),
 	mixed_overlap("pile_irregular"),
 	mixed_overlap("pile_outlier"),
 	mixed_overlap("pile_outlier_first"),

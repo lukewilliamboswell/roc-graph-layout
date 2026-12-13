@@ -167,7 +167,11 @@ check_mixed_pile = |bytes| {
 		|_, i| {
 			code = byte_at(bytes, 2 + i)
 			v = ((i + code.to_u64()) % 7).to_f64()
-			{ width: 12 + v, height: 18 - v }
+			match byte_at(bytes, 1) % 6 {
+				2 | 3 => { width: 200, height: 1 + code.to_f64() / 10 }
+				4 | 5 => { width: 1 + code.to_f64() / 10, height: 200 }
+				_ => { width: 12 + v, height: 18 - v }
+			}
 		},
 	)
 	isolated = Overlap.remove(points.append({ x: 4096, y: 4096 }), sizes.append({ width: 1, height: 1 }), gap)
@@ -266,6 +270,7 @@ test = |bytes| {
 
 target = Fuzz.target_with({
 	examples: [
+		Fuzz.example({ name: "rounded heights and gap", revision: "1", make: || [15, 3, 7, 61, 4, 66, 100, 3] }),
 		Fuzz.example({ name: "mixed axes at one center", revision: "1", make: || [11, 1] }),
 		Fuzz.example({ name: "alternating horizontal and vertical piles", revision: "1", make: || [15, 1, 9, 2, 8] }),
 		Fuzz.example({ name: "packed groups", revision: "1", make: || [0, 10, 25, 15, 65, 8, 130, 81] }),

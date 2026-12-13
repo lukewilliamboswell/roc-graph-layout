@@ -749,7 +749,8 @@ Generators := [].{
 			sizes = ids.map(
 				|i| match name {
 					"pile_width" => { width: 24 + (i % 7).to_f64(), height: 12.F64 }
-					"pile_saw" => { width: 200, height: 1 + (i % 137).to_f64() }
+					"pile_decimal_height" => { width: 200, height: 1 + (i % 137).to_f64() / 10 }
+					"pile_saw" | "pile_decimal_gap" => { width: 200, height: 1 + (i % 137).to_f64() }
 					"pile_irregular" => { width: 200, height: 1 + ((37 * i) % 137).to_f64() }
 					"pile_outlier" | "pile_outlier_first" => {
 						tall = if name == "pile_outlier" {
@@ -784,7 +785,15 @@ Generators := [].{
 					_ => crash "unknown pile fixture"
 				},
 			)
-			{ positions: centers, sizes, gap: 1.F64 }
+			{
+				positions: centers,
+				sizes,
+				gap: if name == "pile_decimal_gap" {
+					0.1.F64
+				} else {
+					1
+				},
+			}
 		} else if name == "column_groups" or name == "column_chain" or name == "column_shuffled" {
 			# The ladder uses powers of two. The odd stride permutes every box.
 			ids = if name == "column_shuffled" {
