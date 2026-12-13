@@ -1,6 +1,7 @@
 import EdgeIndex
 import RouteSort
 import Solver
+import SlotSet
 
 # When every pair separates along one axis, the solver visits
 # tied pairs by left index then right index. It merges a prefix of
@@ -1595,52 +1596,38 @@ Nearby :: {}.{
 		Projected($result)
 	}
 
-	# A group of k boxes can need at most k - 1 merges. At each
-	# merge one rule joins two offsets exactly its gap apart, so the
-	# span of all offsets is at most (k - 1) times the largest gap.
-	# Each position is the mean desired position plus its offset
-	# minus the mean offset. Apply that same span on both sides
-	# of the desired range to cover every intermediate position.
+	# A merge joins two blocks along a rule whose endpoints now
+	# differ by its gap. The chosen rules form a tree. From any
+	# member of a k-site tree, the sorted distances in edges are
+	# at most 0, 1, ..., k - 1. Thus its offset differs from the
+	# mean offset by at most (k - 1) / 2 times the largest gap.
+	# Add that radius to the range of desired positions to bound
+	# every intermediate projection, including smaller subtrees.
 	#
-	# On a fixed grid, allow up to 64 members. In units
-	# of 1/2048 the half sizes, positions and gaps are integers under
-	# 2^34. With at most 64 members the offsets stay under 2^40 and
-	# the unit-weight sums stay under 2^47, so both are exact. The
-	# division by weight and addition of an offset can round. Leave
-	# a full input unit of slack for them and the gap comparison.
-	#
-	# Off that grid limit each group to three merges. At the same
-	# input limit the offset span is below 2^25 and unit-weight sums
-	# below 2^27. Even a rounding error of 2^-25 at every operation
-	# leaves ample room in the same 1/1024 slack.
-	on_grid : F64 -> Bool
-	on_grid = |v| {
-		units = v.abs() * 1024
-		units < 4294967296 and units.to_u64_wrap().to_f64() == units
-	}
-
+	# Let scale bound desired positions and gaps. Even during a
+	# merge, offsets are below 2 k times scale and weighted sums
+	# below 8 k² times scale. Allow 128 ulps at that magnitude
+	# per merge for offset updates, sums, division and comparisons.
+	# When this margin spans the input range no cut is useful.
 	groups : List(Point), List(Size), List(U64), F64, F64 -> [Projected(List(Point)), General]
 	groups = |points, sizes, order, gap, tolerance| {
-		if points.len() != sizes.len() or gap >= 4194304 {
+		if points.len() != sizes.len() or gap > 1e9 {
 			return General
 		}
 		var $largest = 0.F64
-		var $exact = Nearby.on_grid(gap)
+		var $scale = 1.F64
+		var $budget = 32 * points.len()
 		for i in order {
 			s = sizes.get(i) ?? crash "column size"
 			p = points.get(i) ?? crash "column point"
-			if s.height < 0 or s.height >= 4194304 or p.y.abs() >= 4194304 {
+			if !(s.height >= 0 and s.height <= 1e9 and p.y.abs() <= 1e9) {
 				return General
 			}
-			$exact = $exact and Nearby.on_grid(s.height) and Nearby.on_grid(p.y)
 			$largest = $largest.max(s.height)
-		}
-		limit = if $exact {
-			64.U64
-		} else {
-			4
+			$scale = $scale.max(p.y.abs())
 		}
 		bound = $largest + gap
+		scale = $scale.max(bound)
 		at = |rank| order.get(rank) ?? crash "column rank"
 		position = |i| points.get(i) ?? crash "column center"
 		var $start = 0.U64
@@ -1652,10 +1639,16 @@ Nearby :: {}.{
 			while $end < order.len() and position(at($end)).y - position(at($end - 1)).y <= bound {
 				$end = $end + 1
 			}
-			if $end - $start > limit {
+			# Bound the total number of comparisons across all groups.
+			count = $end - $start
+			members = count.to_f64()
+			# 128 * 8 * 2^-52 = 2^-42.
+			margin = members * members * members * scale / 4_398_046_511_104
+			if margin >= 2 * scale or count * (count - 1) // 2 > $budget {
 				return General
 			}
-			radius = ($end - $start - 1).to_f64() * bound + 1.0 / 1024
+			$budget = $budget - count * (count - 1) // 2
+			radius = (members - 1) * bound / 2 + margin
 			if position(at($start)).y - radius - $prior <= bound {
 				return General
 			}
@@ -2115,7 +2108,6 @@ Sparse :: {}.{
 	last_row = |points, dx, step, tolerance| {
 		n = points.len()
 		at = |i| points.get(i) ?? crash "row member"
-		linked = |i, j| (at(i).x - at(j).x).abs() < dx
 		var $width = 1.U64
 		while $width < n and at($width).y == at(0).y {
 			$width = $width + 1
@@ -2128,25 +2120,55 @@ Sparse :: {}.{
 		end = $end
 		rows = end // width
 		tail = n - end
-		# Bound both the number of cross-column checks per box
-		# and the table of active blocks.
-		if width > 16 or tail > 16 or rows < 2 or end % width != 0 {
+		if rows < 2 or end % width != 0 {
 			return General
 		}
+		# A pair of separated rows can only link adjacent entries
+		# in their combined x order. Any point between them would
+		# be too close to the endpoint in its own row.
+		x = |i| if i < width {
+			at(i).x
+		} else {
+			at(end + (i - width)).x
+		}
+		count = width + tail
+		order = RouteSort.by_value(List.repeat(0, count).map_with_index(|_, i| x(i)))
+		var $previous = count
+		var $column = 0 - F64.infinity
+		var $last = 0 - F64.infinity
+		var $neighbors = List.repeat({ first: count, second: count }, width)
+		for i in order {
+			if i < width {
+				if x(i) - $column < dx {
+					return General
+				}
+				$column = x(i)
+			} else {
+				if x(i) - $last < dx {
+					return General
+				}
+				$last = x(i)
+			}
+			if $previous != count and x(i) - x($previous) < dx {
+				left = i.min($previous)
+				right = i.max($previous)
+				prior = ($neighbors.get(left) ?? crash "full column").first
+				$neighbors = $neighbors.set(left, { first: prior.min(right), second: prior.max(right) }) ?? []
+			}
+			$previous = i
+		}
+		# Preserve source order for both ends of every constraint.
+		var $links = List.with_capacity(2 * width)
 		for i in 0..<width {
-			for j in 0..<i {
-				if linked(i, j) {
-					return General
-				}
+			pair = $neighbors.get(i) ?? crash "column neighbors"
+			if pair.first < count {
+				$links = $links.append({ left: i, right: pair.first })
+			}
+			if pair.second < count {
+				$links = $links.append({ left: i, right: pair.second })
 			}
 		}
-		for i in end..<n {
-			for j in end..<i {
-				if linked(i, j) {
-					return General
-				}
-			}
-		}
+		links = $links
 		y = |k| at(k * width).y
 		for i in width..<end {
 			if at(i).x != at(i % width).x or at(i).y != y(i // width) {
@@ -2184,53 +2206,102 @@ Sparse :: {}.{
 		final = (offsets.last() ?? 0) + step
 		var $blocks = List.repeat({ sum: $sum, count: rows }, width).concat(List.repeat({ sum: at(end).y, count: 1 }, tail))
 		var $owner = List.repeat(0, width + tail).map_with_index(|_, i| i)
-		# One ordered row of links suffices for every full row.
-		var $links = List.with_capacity(width * tail)
-		for i in 0..<width {
-			for j in 0..<tail {
-				if linked(i, end + j) {
-					$links = $links.append({ left: i, right: width + j })
-				}
-			}
+		# In x order the links form disjoint paths. Merging on a
+		# link leaves at most one other link from each endpoint.
+		# Keep these two boundary links on the surviving block.
+		link_count = links.len()
+		var $boundary = List.repeat({ a: link_count, b: link_count }, count)
+		other = |ends, j| if ends.a == j {
+			ends.b
+		} else {
+			ends.a
 		}
-		links = $links
-		# Revisit earlier constraints after merges. Every pass except
-		# the last removes at least one of the at most 32 blocks.
-		var $changed = True
-		while $changed {
-			$changed = False
-			for k in $left..<rows {
-				offset = offsets.get(k) ?? crash "row offset"
-				for link in links {
-					a = $owner.get(link.left) ?? crash "column block"
-					b = $owner.get(link.right) ?? crash "end block"
-					if a != b {
-						p = $blocks.get(a) ?? crash "left block"
-						q = $blocks.get(b) ?? crash "right block"
-						lo = p.sum / p.count.to_f64() + offset
-						hi = if q.count == 1 {
-							q.sum
+		{ base, words } = SlotSet.empty(rows * link_count)
+		var $queue = words
+		var $later = []
+		for j in 0..<link_count {
+			link = links.get(j) ?? crash "column link"
+			for side in 0..<2 {
+				i = if side == 0 {
+					link.left
+				} else {
+					link.right
+				}
+				ends = $boundary.get(i) ?? crash "row boundary"
+				$boundary = $boundary.set(i, { a: j, b: ends.a }) ?? []
+			}
+			$queue = SlotSet.insert($queue, base, $left * link_count + j)
+		}
+		# Initially visit every link in solver order. After that,
+		# only a merge can activate a satisfied link. Revisit its
+		# neighbors in the current and following sweeps. Each of
+		# at most two links per column merges at most once, and
+		# each scheduling visits at most one copy per complete row.
+		while ($queue.first() ?? 0) != 0 {
+			slot = SlotSet.first_slot($queue, base)
+			$queue = SlotSet.toggle($queue, { base, slot })
+			k = slot // link_count
+			j = slot % link_count
+			link = links.get(j) ?? crash "column link"
+			a = Sparse.root($owner, link.left)
+			b = Sparse.root($owner, link.right)
+			if a != b {
+				p = $blocks.get(a) ?? crash "left block"
+				q = $blocks.get(b) ?? crash "right block"
+				lo = p.sum / p.count.to_f64() + (offsets.get(k) ?? crash "row offset")
+				hi = if q.count == 1 {
+					q.sum
+				} else {
+					q.sum / q.count.to_f64() + final
+				}
+				if hi - lo < step {
+					delta = if q.count == 1 {
+						final
+					} else {
+						0
+					}
+					# Choose the larger tree without changing arithmetic.
+					(parent, child) = if p.count >= q.count {
+						(a, b)
+					} else {
+						(b, a)
+					}
+					$blocks = $blocks.set(parent, { sum: p.sum + q.sum - delta, count: p.count + q.count }) ?? []
+					$owner = $owner.set(child, parent) ?? []
+					left = other($boundary.get(a) ?? crash "left boundary", j)
+					right = other($boundary.get(b) ?? crash "right boundary", j)
+					$boundary = $boundary.set(parent, { a: left, b: right }) ?? []
+					for side in 0..<2 {
+						edge = if side == 0 {
+							left
 						} else {
-							q.sum / q.count.to_f64() + final
+							right
 						}
-						if hi - lo < step {
-							$changed = True
-							delta = if q.count == 1 {
-								final
+						if edge < link_count {
+							row = if edge > j {
+								k
 							} else {
-								0
+								k + 1
 							}
-							$blocks = $blocks.set(a, { sum: p.sum + q.sum - delta, count: p.count + q.count }) ?? []
-							for t in 0..<(width + tail) {
-								if $owner.get(t) == Ok(b) {
-									$owner = $owner.set(t, a) ?? []
-								}
+							if row < rows {
+								$queue = SlotSet.insert($queue, base, row * link_count + edge)
 							}
+							$later = $later.append(edge)
 						}
 					}
+				} else if k + 1 < rows {
+					$queue = SlotSet.insert($queue, base, slot + link_count)
 				}
 			}
-			$left = 0
+			if $queue.first() == Ok(0) {
+				for edge in $later {
+					$queue = SlotSet.insert($queue, base, edge)
+				}
+				$later = []
+			}
+		}
+		for i in 0..<count {
+			$owner = $owner.set(i, Sparse.root($owner, i)) ?? []
 		}
 		owner = $owner
 		blocks = $blocks
@@ -2255,13 +2326,13 @@ Sparse :: {}.{
 			} else {
 				q.sum / q.count.to_f64() + final
 			}
-			var $placed = raw
-			for i in 0..<width {
-				if linked(i, end + j) {
-					$placed = $placed.max(($result.get(end - width + i) ?? crash "last row").y + step)
-				}
-			}
-			$result = $result.set(end + j, { ..p, y: $placed }) ?? []
+			$result = $result.set(end + j, { ..p, y: raw }) ?? []
+		}
+		for link in links {
+			i = end + (link.right - width)
+			p = $result.get(i) ?? crash "final center"
+			before = $result.get(end - width + link.left) ?? crash "last row"
+			$result = $result.set(i, { ..p, y: p.y.max(before.y + step) }) ?? []
 		}
 		Projected($result)
 	}
@@ -2486,8 +2557,7 @@ Sparse :: {}.{
 		}
 	}
 
-	# Keep at most four sites per connected component. Hence each
-	# chain of links ends at a root after at most three steps.
+	# Use bounded components or join smaller trees to larger ones.
 	root : List(U64), U64 -> U64
 	root = |parents, site| {
 		var $i = site
@@ -3432,6 +3502,32 @@ expect {
 	}
 }
 
+## Decimal spacing and mixed heights still permit separate groups.
+## Interleave their indices and compare against every vertical rule.
+expect {
+	rows = List.repeat(0, 32).map_with_index(|_, i| i * 13 % 32)
+	points = rows.map(|r| { x: (r % 3).to_f64() * 15, y: (r // 8).to_f64() * 260 + (r % 8).to_f64() * 10.1 })
+	sizes = rows.map(|r| { width: 24.F64, height: 14.F64 + (r % 3).to_f64() * 2 })
+	order = RouteSort.by_value(points.map(|p| p.y))
+	height = |i| (sizes.get(i) ?? crash "group size").height
+	x = |i| (points.get(i) ?? crash "group point").x
+	var $rules = []
+	for k in 0..<order.len() {
+		i = order.get(k) ?? crash "group rank"
+		for j in order.drop_first(k + 1) {
+			if (x(j) - x(i)).abs() < 25 - 1e-9 {
+				$rules = $rules.append({ left: i, right: j, gap: (height(i) + height(j)) / 2 + 1 })
+			}
+		}
+	}
+	bits = |ps| ps.map(|p| (p.x.to_bits(), p.y.to_bits()))
+	expected = bits(Nearby.vertical(points, $rules, order))
+	match Nearby.groups(points, sizes, order, 1, 1e-9) {
+		Projected(result) => bits(result) == expected and bits(Overlap.remove(points, sizes, 1)) == expected
+		General => False
+	}
+}
+
 ## Each column contains two groups of four boxes. At five heights
 ## apart they can move independently. Three heights leave too little
 ## room for the two inner boxes, so retain the cross-group rules.
@@ -3665,6 +3761,36 @@ expect {
 			}
 		},
 	)
+}
+
+## The x order of both rows differs from the solver's tie order.
+## Cross a slot word boundary when rechecking the two surviving links.
+expect {
+	width = 23.U64
+	end = 4 * width
+	tail = 19.U64
+	ids = List.repeat(0, end + tail).map_with_index(|_, i| i)
+	x = |i| if i < end {
+		(i * 11 % width).to_f64() * 25
+	} else {
+		((i - end) * 7 % tail).to_f64() * 25 + 12.5
+	}
+	points = ids.map(|i| { x: x(i), y: (i // width).to_f64() * 12.1 - 23.7 })
+	sizes = List.repeat({ width: 24.F64, height: 16.1.F64 }, ids.len())
+	var $rules = []
+	for i in ids {
+		for j in (i + 1)..<ids.len() {
+			if (x(i) - x(j)).abs() < 25 - 1e-9 {
+				$rules = $rules.append({ left: i, right: j, gap: 17.1.F64 })
+			}
+		}
+	}
+	bits = |ps| ps.map(|p| (p.x.to_bits(), p.y.to_bits()))
+	expected = bits(Nearby.vertical(points, $rules, ids))
+	match Sparse.columns(points, sizes, 1, 1e-9) {
+		Projected(result) => bits(result) == expected and bits(Overlap.remove(points, sizes, 1)) == expected
+		General => False
+	}
 }
 
 ## Starting a second block changes which rows must be revisited.
