@@ -30,12 +30,12 @@ Use `Layered.layout_grouped` if a child flow has its own direction or a group
 needs padding and a minimum size. See the
 https://github.com/lukewilliamboswell/roc-graph-layout/blob/main/examples/grouped_flow/main.roc[grouped example].
 
-On small graphs, `Layered.layout_exact` searches for an order within each
-layer that minimizes crossings between adjacent layers. `effort_cap` bounds
-the number of ordering choices. Check `proven_optimal` before claiming a
-minimum. The search can stop early, and the result also reports false if
-hard ordering rules apply after the search. This measure excludes crossings
-introduced later by routing.
+Use `Layered.layout_exact` to minimize crossings between adjacent layers.
+The search works well on long graphs with narrow layers. Wide layers can
+exhaust the `effort_cap` budget. Check `proven_optimal` before claiming a
+minimum. It is false if the search stops early without a proof or if hard
+ordering rules apply after the search. Use `Metrics.crossings` to count
+intersections along the final routes.
 
 [#hierarchies-tree]
 == Hierarchies with Tree

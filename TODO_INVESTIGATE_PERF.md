@@ -44,6 +44,43 @@ long edges into unit edges. Compare the corresponding
 costs per reachable pair and per expanded edge. Both are linear in
 the amount of work produced.
 
+## Repeated layers and partial stress scores
+
+These medians use five optimized runs on Apple Silicon with
+`nightly-2026-12-13-baadc6a`. The comparison starts at `6764924`.
+The 40 new scale cases also repeated their observations and allocation
+counters in four native runs each.
+
+| Work | Million instructions | ms | Allocation calls | Requested KiB | Peak KiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Prove the optimum on 14 two-node layers, depth-first | 43.06 | 2.684 | 77 | 22 | 5.3 |
+| Same proof, sharing suffixes | 0.20 | 0.013 | 50 | 15 | 5.9 |
+| Score 128 positions on a 16,384-node path, repeated searches | 121.21 | 6.72 | 8 | 1,025 | 769 |
+| Same path, indexed distances | 6.21 | 0.35 | 10 | 1,536 | 1,280 |
+| Same sizes on a binary tree, repeated searches | 121.21 | 6.99 | 8 | 1,025 | 769 |
+| Same tree, indexed distances | 8.21 | 0.47 | 14 | 2,688 | 2,048 |
+
+At 16, 20, 24 and 28 nodes, proving one unavoidable crossing per
+gap took 0.80, 2.83, 10.89 and 43.06 million instructions. Zero effort
+took only 0.21 million at 28. Sharing the optimum after each layer
+order reduced the series to 0.12, 0.15, 0.17 and 0.20 million. The
+search and zero-effort control both fit n^1.01 through 4,096 nodes.
+Both skip a redundant sweep when no hard order applies. The deep
+control at 16,384 nodes used 52 million instructions, down from 79
+million, while peak memory rose from 2,960 to 3,472 KiB.
+
+Centering unequal nodes on the same layer also applies to exact
+placement. Measuring placement alone at 4,096 nodes, this correction
+increased instructions from 36 to 42 million and time from 2.18 to
+2.55 ms. Peak memory fell from 896 to 704 KiB. Both fits were n^1.02.
+
+With √n positions, repeated searches grew as n^1.49 from 256 through
+16,384 nodes. The path, folded path and binary tree now fit linear
+growth. The folded path still uses unpositioned intermediate nodes.
+The fully positioned disconnected control retained its allocation
+counts. Dense graphs and cyclic components can still require repeated
+searches. A fully positioned tree still has quadratically many pairs.
+
 ## Growth checks
 
 The exponent is the instruction `exponent` in `bench.json`. A value near

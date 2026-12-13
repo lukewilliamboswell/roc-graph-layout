@@ -86,7 +86,7 @@ run_case! = |family, operation, source, fixture, n, seed| {
 			GeometryHash.layout(Measure.finish!(result.layout.positions.len() + result.layout.routes.len() + result.layers.len()), result.layout)
 		} else if operation == "exact_gap" or operation == "exact_gap_control" {
 			effort_cap = if operation == "exact_gap" {
-				graph.nodes.len() + 8
+				Generators.exact_effort(fixture, graph.nodes.len())
 			} else {
 				0
 			}
@@ -320,7 +320,9 @@ run_case! = |family, operation, source, fixture, n, seed| {
 		_ = Measure.start!()
 		Measure.finish!(Metrics.separation_violations(boxes.positions, boxes.sizes, 0))
 	} else if family == "metrics_stress" {
-		positions = if fixture.ends_with("_edges") {
+		positions = if operation == "partial" {
+			Generators.partial_positions(n)
+		} else if fixture.ends_with("_edges") {
 			Generators.positions("grid", graph.nodes.len())
 		} else {
 			Generators.positions(fixture, n)

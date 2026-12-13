@@ -86,6 +86,30 @@ target = Star.suite([
 	exact_gap("deep", False),
 	exact_gap("wide", True),
 	exact_gap("wide", False),
+	exact_gap("repeated", True),
+	exact_gap("repeated", False),
+	Bench.workload({
+		name: "exact repeated placement",
+		max_growth: Linear,
+		cases: [64.U64, 256, 1024, 4096],
+		setup: |n| {
+			graph = Generators.graph("exact_gap_repeated", n, 0)
+			match Layered.prepare_exact({ ..Layered.default_input, graph }, { ..Layered.default_exact_settings, routing: Straight }) {
+				Ok(prepared) => prepared
+				Err(_) => crash "invalid repeated layers"
+			}
+		},
+		run: |prepared| {
+			result = Layered.layout_exact_prepared(prepared)
+			if !result.proven_optimal {
+				crash "missing crossing proof"
+			}
+			result.layout.positions.len() + result.layout.routes.len()
+		},
+	}),
+	partial_stress("path"),
+	partial_stress("folded_path"),
+	partial_stress("binary"),
 	layer_rules("plain"),
 	layer_rules("forward"),
 	layer_rules("reverse"),
@@ -590,6 +614,15 @@ dense_graph = |shape, n| {
 	}
 	Generators.graph(shape, size, 0)
 }
+
+partial_stress : Str -> Target
+partial_stress = |kind| Bench.workload({
+	name: "metrics partial ${kind}",
+	max_growth: Linear,
+	cases: [256.U64, 1024, 4096, 16384],
+	setup: |n| { graph: Generators.graph(kind, n, 0), positions: Generators.partial_positions(n) },
+	run: |s| Metrics.stress(s.graph, s.positions, 40),
+})
 
 score_dense : Str -> Target
 score_dense = |shape| Bench.workload({
@@ -1207,11 +1240,11 @@ exact_gap = |kind, search| Bench.workload({
 		"exact gap ${kind} zero effort"
 	},
 	max_growth: Linear,
-	cases: [128.U64, 256, 512, 1024, 2048, 4096, 8192, 16384],
+	cases: if (kind == "repeated") [8.U64, 12, 16, 20, 24, 28, 32, 64, 128, 256, 512, 1024, 2048, 4096] else [128.U64, 256, 512, 1024, 2048, 4096, 8192, 16384],
 	setup: |n| {
 		graph = Generators.graph("exact_gap_${kind}", n, 0)
 		effort_cap = if search {
-			graph.nodes.len() + 8
+			Generators.exact_effort("exact_gap_${kind}", graph.nodes.len())
 		} else {
 			0
 		}

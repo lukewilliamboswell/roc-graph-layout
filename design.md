@@ -178,14 +178,37 @@ Use the general ranker if recognition, integer bounds or the final
 certificate fails. This result concerns ranks before layer rules.
 It gives no crossing guarantee.
 
-`Layered.layout_exact` changes the ordering phase. Branch and bound searches
-permutations for the fewest crossings between adjacent layers at fixed
-ranks. Search can grow exponentially with layer width. The effort cap
-limits ordering choices. A crossing-free order proves the minimum, as
-does finishing the search. If hard ordering rules apply afterward, the
-unconstrained search cannot certify the final order. Check
-`proven_optimal` before claiming an optimum. Final routed crossings are
-a different measurement.
+### Minimizing crossings at fixed ranks
+
+`Layered.layout_exact` counts pairs of edges whose endpoints switch
+order between adjacent layers. A long edge occupies a slot in each
+intermediate layer. Parallel copies contribute separately. Edges that
+share an endpoint in a gap cannot form a strict inversion there.
+
+For a given order of one layer, the best order of all later layers
+is independent of the earlier layers. Treat each permutation as a
+vertex in a layered graph, as in [Kostitsyna et al., Theorem 3](https://arxiv.org/pdf/1509.00442#page=5).
+Here layers can have different widths and the cost between two orders
+is the inversion count for the actual edges in their gap. Work backward
+from zero cost at the last layer. For each order, store the minimum of
+the gap cost plus the next order's cost and remember the winning successor.
+Keep the sweep on a tie, then prefer the first optimum in node-index order.
+
+With fixed maximum width, this uses linear work in the number of layers
+and edges. The constant can grow factorially with width. Before allocating
+the table, count the nonempty permutation prefixes of a row of width
+`w` using `p(0) = 0` and `p(w) = w * (1 + p(w - 1))`. Charge this many
+choices for each preceding order. If that exceeds the effort cap or
+the table needs more than six states per expanded node overall, use
+depth-first branch and bound. Six states per node accommodate every
+row through width four because `4! / 4 = 6`. This keeps auxiliary space
+linear even with a very large effort cap.
+
+Both searches start from four median sweeps. An order with zero
+crossings proves the minimum immediately. Check `proven_optimal` before
+claiming an optimum. Hard ordering rules applied afterward can invalidate
+the proof. Alignment, pins and routing share one implementation with
+`Layered.layout`. Count the final routes separately.
 
 ### The graph class
 

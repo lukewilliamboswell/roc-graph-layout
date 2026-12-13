@@ -3,6 +3,7 @@ import CompoundRouting
 import EdgeIndex
 import Geom
 import LayeredGroup
+import LayeredExact
 import LayeredGrouped
 import LayeredOrder
 import LayeredPlace
@@ -19,9 +20,8 @@ import Solver
 ## order layers by scored median sweeps with transpose polishing, assign
 ## coordinates by the Brandes-Kopf four-alignment median extended for node
 ## widths, and route edges as lines, polylines, or smooth curve chains whose
-## endpoints clip to the node boundaries. A branch-and-bound layer ordering
-## with lower-bound pruning under an explicit effort budget backs the exact
-## variant of the public API; every other phase is shared with the sweep.
+## endpoints clip to the node boundaries. The exact variant spends an
+## explicit effort budget on ordering and shares all other phases.
 ##
 ## The public API has a build/run witness and reports edges drawn against the
 ## flow. Each phase below is a pure helper with bounded iteration and
@@ -491,20 +491,11 @@ LayeredInternals :: {}.{
 	order_layers_by : List(List(U64)), List({ from : U64, to : U64 }), U64, [Median, Average] -> List(List(U64))
 	order_layers_by = |layers, unit_edges, rounds, method| LayeredOrder.order(layers, unit_edges, rounds, method)
 
-	## Exact crossing minimization by branch and bound: minimizes the total
-	## number of edge crossings between adjacent layers over every per-layer
-	## ordering. The scored sweep above provides the incumbent ordering and
-	## its crossing count; layers are then fixed top to bottom, each layer's
-	## permutations enumerated lexicographically over node indices, and a
-	## branch is pruned once the crossings among its fully fixed layer pairs
-	## reach the incumbent's count. Every permutation step tried spends one
-	## unit of `effort_cap`, so a cap of 0 returns the sweep's ordering
-	## unsearched. `proven_optimal` is `True` when the search space was
-	## exhausted within the cap or the best ordering reached zero crossings
-	## (trivially optimal), and `False` when the cap ended the search first —
-	## the best ordering seen, never worse than the sweep's, is still
-	## returned. Fixed enumeration order and no randomness keep the search
-	## deterministic.
+	## Minimize strict inversions on adjacent layers. When the table
+	## fits, solve each suffix once per order of its first layer.
+	## Otherwise explore prefixes in node-index order, pruning when
+	## the fixed gaps already cost as much as the incumbent. Both
+	## methods charge the same unit of effort per permutation step.
 	exact_order_layers : List(List(U64)), List({ from : U64, to : U64 }), U64 -> { layers : List(List(U64)), proven_optimal : Bool }
 	exact_order_layers = |layers, unit_edges, effort_cap| {
 		incumbent = LayeredInternals.order_layers(layers, unit_edges, 4)
@@ -515,6 +506,17 @@ LayeredInternals :: {}.{
 		var $least = LayeredOrder.total_flat(shape, initial.order, outgoing, unit_edges)
 		if $least == 0 or effort_cap == 0 {
 			return { layers: incumbent, proven_optimal: $least == 0 }
+		}
+
+		match LayeredExact.plan(layers, initial.order.flat.len(), effort_cap) {
+			Fit(table) => {
+				chosen = match LayeredExact.solve(table, layers, shape, outgoing, unit_edges, $least) {
+					Keep => incumbent
+					Improve(flat) => LayeredOrder.unflatten(shape, flat)
+				}
+				return { layers: chosen, proven_optimal: True }
+			}
+			TooLarge => {}
 		}
 
 		# Each layer has a circular list of unused nodes, with a sentinel
@@ -1537,6 +1539,20 @@ LayeredInternals :: {}.{
 		}
 	}
 
+	# Alignment also centers mixed-size nodes within each layer when
+	# there are no hints. Keep both orderings on the same geometry path.
+	draw_ordered = |prepared, rules, pins, hints| {
+		finished = LayeredInternals.finish_layout(prepared)
+		aligned = LayeredInternals.apply_hints(finished.layout.positions, prepared.ordered_layers, prepared.nodes, hints, prepared.direction, prepared.node_gap, prepared.layer_gap)
+		positions = LayeredInternals.apply_pins(aligned, prepared.real_ranks, pins, prepared.direction)
+		delivered = LayeredInternals.deliver(
+			{ nodes: prepared.nodes, edges: prepared.edges, reversed_flags: prepared.reversed_flags, attachments: rules.attachments, boundaries: rules.boundaries, edge_labels: prepared.edge_labels, direction: prepared.direction, routing: rules.routing },
+			finished.layout,
+			positions,
+		)
+		{ layout: delivered.layout, label_anchors: delivered.label_anchors, attachments: delivered.attachments, layer_points: delivered.layer_points, layers: finished.layers, backward_edges: finished.backward_edges }
+	}
+
 	## The finished drawing's edges: the points each edge passes on the layers
 	## between its ends (moved with any hinted or pinned nodes), then either
 	## straight routes through those points or orthogonal routes the router
@@ -2126,34 +2142,31 @@ Prepared := {
 			None if precedences.is_empty() => seeded
 			_ => LayeredInternals.enforce_precedences(LayeredInternals.order_layers_by(LayeredInternals.enforce_precedences(seeded, precedences), sweep.unit_edges, sweep.max_sweeps, sweep.ordering), precedences)
 		}
-		finished = LayeredInternals.finish_layout({
-			nodes: sweep.nodes,
-			edges: sweep.edges,
-			reversed: sweep.reversed,
-			reversed_flags: sweep.reversed_flags,
-			real_ranks: sweep.real_ranks,
-			extended_ranks: sweep.extended_ranks,
-			interiors: sweep.interiors,
-			unit_edges: sweep.unit_edges,
-			ordered_layers: ordered,
-			direction: sweep.direction,
-			edge_labels: sweep.edge_labels,
-			node_gap: sweep.node_gap,
-			layer_gap: sweep.layer_gap,
-			route_style: Straight,
-		})
 		by_node = match canonical {
 			Some(hints) => hints.by_node
 			None => []
 		}
-		hinted_positions = LayeredInternals.apply_hints(finished.layout.positions, ordered, sweep.nodes, by_node, sweep.direction, sweep.node_gap, sweep.layer_gap)
-		positions = LayeredInternals.apply_pins(hinted_positions, sweep.real_ranks, sweep.pins, sweep.direction)
-		delivered = LayeredInternals.deliver(
-			{ nodes: sweep.nodes, edges: sweep.edges, reversed_flags: sweep.reversed_flags, attachments: sweep.attachments, boundaries: sweep.boundaries, edge_labels: sweep.edge_labels, direction: sweep.direction, routing: sweep.routing },
-			finished.layout,
-			positions,
+		LayeredInternals.draw_ordered(
+			{
+				nodes: sweep.nodes,
+				edges: sweep.edges,
+				reversed: sweep.reversed,
+				reversed_flags: sweep.reversed_flags,
+				real_ranks: sweep.real_ranks,
+				extended_ranks: sweep.extended_ranks,
+				interiors: sweep.interiors,
+				unit_edges: sweep.unit_edges,
+				ordered_layers: ordered,
+				direction: sweep.direction,
+				edge_labels: sweep.edge_labels,
+				node_gap: sweep.node_gap,
+				layer_gap: sweep.layer_gap,
+				route_style: Straight,
+			},
+			{ attachments: sweep.attachments, boundaries: sweep.boundaries, routing: sweep.routing },
+			sweep.pins,
+			by_node,
 		)
-		{ layout: delivered.layout, layers: finished.layers, backward_edges: finished.backward_edges, label_anchors: delivered.label_anchors, attachments: delivered.attachments, layer_points: delivered.layer_points }
 	}
 
 	layout : Spec,
@@ -2336,14 +2349,16 @@ ExactPrepared := {
 			} else {
 				constrained_layers = legal_layers
 				searched = LayeredInternals.exact_order_layers(constrained_layers, extended.unit_edges, config.effort_cap)
-				exact_legal = LayeredInternals.enforce_precedences(searched.layers, precedences)
-				sweep_legal = LayeredInternals.enforce_precedences(LayeredInternals.order_layers(constrained_layers, extended.unit_edges, 4), precedences)
-				exact_cost = LayeredInternals.total_crossings(extended.ranks.len(), exact_legal, extended.unit_edges)
-				sweep_cost = LayeredInternals.total_crossings(extended.ranks.len(), sweep_legal, extended.unit_edges)
-				chosen = if exact_cost <= sweep_cost {
-					exact_legal
+				# Search starts with the same four sweeps. Compare again
+				# only if hard constraints can change either result.
+				chosen = if precedences.is_empty() {
+					searched.layers
 				} else {
-					sweep_legal
+					exact_legal = LayeredInternals.enforce_precedences(searched.layers, precedences)
+					sweep_legal = LayeredInternals.enforce_precedences(LayeredInternals.order_layers(constrained_layers, extended.unit_edges, 4), precedences)
+					exact_cost = LayeredInternals.total_crossings(extended.ranks.len(), exact_legal, extended.unit_edges)
+					sweep_cost = LayeredInternals.total_crossings(extended.ranks.len(), sweep_legal, extended.unit_edges)
+					if (exact_cost <= sweep_cost) exact_legal else sweep_legal
 				}
 
 				candidate = {
@@ -2393,38 +2408,28 @@ ExactPrepared := {
 		layer_points : List(List({ x : F64, y : F64 })),
 	}
 	run = |exact| {
-		finished = LayeredInternals.finish_layout({
-			nodes: exact.nodes,
-			edges: exact.edges,
-			reversed: exact.reversed,
-			reversed_flags: exact.reversed_flags,
-			real_ranks: exact.real_ranks,
-			extended_ranks: exact.extended_ranks,
-			interiors: exact.interiors,
-			unit_edges: exact.unit_edges,
-			ordered_layers: exact.ordered_layers,
-			direction: exact.direction,
-			edge_labels: exact.edge_labels,
-			node_gap: exact.node_gap,
-			layer_gap: exact.layer_gap,
-			route_style: Straight,
-		})
-
-		positions = LayeredInternals.apply_pins(finished.layout.positions, exact.real_ranks, exact.pins, exact.direction)
-		delivered = LayeredInternals.deliver(
-			{ nodes: exact.nodes, edges: exact.edges, reversed_flags: exact.reversed_flags, attachments: exact.attachments, boundaries: exact.boundaries, edge_labels: exact.edge_labels, direction: exact.direction, routing: exact.routing },
-			finished.layout,
-			positions,
+		result = LayeredInternals.draw_ordered(
+			{
+				nodes: exact.nodes,
+				edges: exact.edges,
+				reversed: exact.reversed,
+				reversed_flags: exact.reversed_flags,
+				real_ranks: exact.real_ranks,
+				extended_ranks: exact.extended_ranks,
+				interiors: exact.interiors,
+				unit_edges: exact.unit_edges,
+				ordered_layers: exact.ordered_layers,
+				direction: exact.direction,
+				edge_labels: exact.edge_labels,
+				node_gap: exact.node_gap,
+				layer_gap: exact.layer_gap,
+				route_style: Straight,
+			},
+			{ attachments: exact.attachments, boundaries: exact.boundaries, routing: exact.routing },
+			exact.pins,
+			[],
 		)
-		{
-			layout: delivered.layout,
-			layers: finished.layers,
-			backward_edges: finished.backward_edges,
-			proven_optimal: exact.proven_optimal,
-			label_anchors: delivered.label_anchors,
-			attachments: delivered.attachments,
-			layer_points: delivered.layer_points,
-		}
+		{ layout: result.layout, label_anchors: result.label_anchors, attachments: result.attachments, layer_points: result.layer_points, layers: result.layers, backward_edges: result.backward_edges, proven_optimal: exact.proven_optimal }
 	}
 
 	layout : Spec,
@@ -2733,21 +2738,18 @@ Layered := [].{
 	layout : Input, Settings, RunArgs -> [Ok(Result), Err(List(Problem))]
 	layout = |input, settings, args| Prepared.layout(input, settings, args)
 
-	## Settings for `layout_exact`: spacing and routing exactly as in
-	## `Settings`, plus `effort_cap` — the most ordering choices the crossing
-	## search may try before stopping with the best ordering found so far.
-	## Higher caps prove optimality on wider layers at higher cost; a cap of
-	## zero still returns a deterministic best-known order. Pins have the same
-	## exact-coordinate and preparation-conflict behavior as `Settings`.
-	## `0` skips the search entirely and keeps the ordering `layout` would
-	## produce.
+	## Set `effort_cap` to limit how many ordering choices the search
+	## may explore. A cap of zero keeps the order from four median sweeps.
+	## Higher caps can prove optimality for wider layers at higher cost.
+	## Spacing, routing, direction and pins work as in `Settings`.
 	ExactSettings : { node_gap : F64, layer_gap : F64, routing : Routing, effort_cap : U64, direction : [Down, Up, Left, Right], pins : List({ node : U64, x : F64, y : F64 }) }
 
-	## Everything `Result` reports, plus whether the crossing search proved
-	## its ordering has the fewest crossings any ordering can achieve:
-	## `True` when the search finished within the effort cap or the ordering
-	## is crossing-free, `False` when the cap stopped the search early or hard
-	## ordering rules were applied after the unconstrained search.
+	## `proven_optimal` certifies the fewest crossings between adjacent
+	## layers at the chosen ranks. A long edge has a slot in each layer
+	## it passes through. Two edges cross in this count when their slots
+	## switch order across a gap. The final routes can cross elsewhere.
+	## The flag is `False` if the search runs out of effort before proving
+	## a minimum or if hard ordering rules apply after the search.
 	ExactResult : {
 		layout : {
 			positions : List({ x : F64, y : F64 }),
@@ -2776,13 +2778,11 @@ Layered := [].{
 	layout_exact_prepared : ExactPrepared -> ExactResult
 	layout_exact_prepared = |prepared| prepared.run()
 
-	## Check and lay out input with the fewest edge crossings the effort cap
-	## allows, in one call. Direction handling, layer assignment, spacing,
-	## and routes are exactly as in `layout`; only the ordering of nodes
-	## within each layer differs, chosen by exhaustive search rather than
-	## heuristic sweeps. The search cost grows steeply with layer width, so
-	## the effort cap bounds it: at the cap the best ordering found — never
-	## worse than `layout`'s — is returned with `proven_optimal: False`.
+	## Use this when you want to minimize crossings between adjacent
+	## layers and check whether the minimum was proved. Narrow layers
+	## can share search results across many rows. Wide layers can take
+	## much longer. When the effort runs out, you still get the best
+	## order found. See `ExactResult` for what the proof covers.
 	layout_exact : Input, ExactSettings -> [Ok(ExactResult), Err(List(Problem))]
 	layout_exact = |input, settings| ExactPrepared.layout(input, settings)
 }
@@ -3561,6 +3561,43 @@ expect {
 	partial = LayeredInternals.exact_order_layers(layers, edges, 11)
 	full = LayeredInternals.exact_order_layers(layers, edges, 12)
 	!partial.proven_optimal and full.proven_optimal and partial.layers == full.layers and LayeredOrder.total_crossings(full.layers, edges) == 1024
+}
+
+## Complete two-by-two gaps have one crossing each. Sharing suffixes
+## charges four choices on the first layer and eight on every later
+## layer. One fewer choice leaves the depth-first proof unfinished.
+expect {
+	layers = LayeredInternals.indices_up_to(32).map(|i| [2 * i + 1, 2 * i])
+	edges = LayeredInternals.indices_up_to(31 * 4).map(
+		|i| {
+			start = 2 * (i // 4)
+			{ from: start + i % 2, to: start + 2 + i // 2 % 2 }
+		},
+	)
+	limited = LayeredInternals.exact_order_layers(layers, edges, 251)
+	full = LayeredInternals.exact_order_layers(layers, edges, 252)
+	full.proven_optimal and !limited.proven_optimal and full.layers == limited.layers and LayeredOrder.total_crossings(full.layers, edges) == 31
+}
+
+## With the same order both paths center unequal boxes on their layer,
+## even with no position hints. Test both axes and reflections.
+expect {
+	input = {
+		..Layered.default_input,
+		graph: {
+			nodes: [{ width: 54, height: 40 }, { width: 48, height: 40 }, { width: 80, height: 28 }],
+			edges: [{ from: 0, to: 1 }, { from: 0, to: 2 }],
+		},
+	}
+	[Down, Up, Left, Right].all(
+		|direction| match (
+			Layered.layout(input, { ..Layered.default_settings, direction }, Layered.default_run),
+			Layered.layout_exact(input, { ..Layered.default_exact_settings, direction }),
+		) {
+			(Ok(sweep), Ok(exact)) => exact.proven_optimal and exact.layout == sweep.layout and exact.attachments == sweep.attachments
+			_ => False
+		},
+	)
 }
 
 ## Exact and sweep share every phase but ordering: on a cycle both report the

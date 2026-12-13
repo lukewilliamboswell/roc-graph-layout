@@ -48,6 +48,22 @@ Generators := [].{
 
 	graph : Str, U64, U64 -> { nodes : List({ width : F64, height : F64 }), edges : List({ from : U64, to : U64 }) }
 	graph = |name, n, seed| {
+		if name == "exact_gap_repeated" {
+			# Each gap is a complete two-by-two graph. All orders
+			# have one crossing per gap, so proving the bound matters.
+			if n < 4 or n % 2 != 0 {
+				crash "repeated gaps require at least two complete pairs of nodes"
+			}
+			return {
+				nodes: List.repeat({ width: 24, height: 16 }, n),
+				edges: Generators.indices(4 * (n // 2 - 1)).map(
+					|i| {
+						start = i // 4 * 2
+						{ from: start + i % 2, to: start + 2 + i // 2 % 2 }
+					},
+				),
+			}
+		}
 		# A complete two-by-two gap always has a crossing. Grow its
 		# multiplicity, precede it with a chain or add isolated nodes.
 		if name.starts_with("exact_gap_") {
@@ -977,6 +993,12 @@ Generators := [].{
 		input = { graph: { nodes: List.repeat({ width: 24.F64, height: 16.F64 }, n), edges: [] }, constraints }
 		{ input, args: { seed: 0.U32, hints } }
 	}
+
+	exact_effort : Str, U64 -> U64
+	exact_effort = |name, n| if (name == "exact_gap_repeated") 100_000 else n + 8
+
+	# The number of positioned pairs grows linearly with graph size.
+	partial_positions = |n| Generators.positions("grid", n.to_f64().sqrt().to_u64_wrap())
 
 	positions : Str, U64 -> List({ x : F64, y : F64 })
 	positions = |name, n| Generators.indices(n).map(

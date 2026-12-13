@@ -4,6 +4,7 @@ import Paths
 import PrefixCounts
 import RouteSort
 import RouteIndex
+import StressKernel
 
 ## Geometry and graph traversals shared by the public metrics.
 MetricsInternals :: {}.{
@@ -975,6 +976,43 @@ MetricsInternals :: {}.{
 		$total
 	}
 
+	# Divide before squaring and saturate after each addition. The layout
+	# solver uses a different rounding order for its convergence test.
+	add_stress : F64, Geom.Point, Geom.Point, F64 -> F64
+	add_stress = |sum, a, b, ideal| {
+		drawn = Geom.hypot(b.x - a.x, b.y - a.y)
+		relative = (drawn - ideal) / ideal
+		Geom.saturate(sum + relative * relative)
+	}
+
+	# Every component is a tree. A path offset, hub code or tree index
+	# answers each distance query in constant time. Members are in source
+	# order within each component, so the first unpositioned node ends
+	# the row even when a path uses unpositioned intermediate nodes.
+	forest_stress : StressKernel.ExactTable, List(Geom.Point) -> F64
+	forest_stress = |data, positions| {
+		work = StressKernel.workspace(data.sparse)
+		var $sum = 0.F64
+		for source in 0..<positions.len() {
+			row = data.rows.get(source) ?? crash "missing stress row"
+			a = positions.get(source) ?? crash "missing stress source"
+			var $slot = row.here + 1
+			while $slot < row.stop {
+				target = data.members.get($slot) ?? crash "missing stress member"
+				if target >= positions.len() {
+					break
+				}
+				ideal = StressKernel.distance(data, work, row, $slot, target)
+				if F64.is_finite(ideal) and ideal > 0 {
+					b = positions.get(target) ?? crash "missing stress target"
+					$sum = MetricsInternals.add_stress($sum, a, b, ideal)
+				}
+				$slot = $slot + 1
+			}
+		}
+		$sum
+	}
+
 	# Thread the positioned nodes of each component in source order so the
 	# sum visits precisely the same pairs, in the same floating-point order.
 	successors : { labels : List(U64), count : U64 }, U64 -> List(U64)
@@ -1621,7 +1659,9 @@ Metrics :: {}.{
 	## `unit`. A score of zero means every measured pair has its ideal length.
 	## Missing positions, invalid edge references and nonpositive or nonfinite
 	## ideal lengths contribute nothing. Paths can pass through unpositioned
-	## nodes. The traversal uses linear space. Dense components can skip
+	## nodes. The traversal uses linear space. With partial positions
+	## on a forest, time is linear in the graph size plus the number
+	## of reachable pairs with both positions. Dense components can skip
 	## deeper searches when all remaining distances must be two hops.
 	## Worst-case time for a component with n nodes and m edges is
 	## O(n * (n + m)).
@@ -1632,17 +1672,25 @@ Metrics :: {}.{
 		if count < 2 or unit <= 0 or !F64.is_finite(unit) {
 			return 0
 		}
-		# Sparse inputs pay little for rescanning edges. With more
-		# edges than nodes, remove repeats and check whether one
-		# expansion from a source proves every remaining distance.
 		raw = Paths.adjacency(n, graph.edges)
+		if raw.neighbors.is_empty() {
+			return 0
+		}
+		# Remove repeats before counting distinct edges for the forest
+		# test or checking the two-hop bound on dense components.
 		index = raw.neighbors.len() > 2 * n
-		adj = if index {
+		adj = if index or count < n {
 			Paths.distinct_neighbors(raw)
 		} else {
 			raw
 		}
 		components = Paths.components(adj)
+		# Each component needs at least one fewer edge than vertices.
+		# Equality in the sum certifies every component is a tree. Only
+		# then is the solver's exact distance table always linear in size.
+		if count < n and adj.neighbors.len() // 2 == n - components.count {
+			return MetricsInternals.forest_stress(StressKernel.exact_table(adj, unit, components), positions)
+		}
 		next = MetricsInternals.successors(components, count)
 		labels = if index {
 			components.labels
@@ -1700,9 +1748,7 @@ Metrics :: {}.{
 					ideal = hops.to_f64() * unit
 					if F64.is_finite(ideal) and ideal > 0 {
 						b = positions.get($target) ?? crash "stress target is outside the positioned prefix"
-						drawn = Geom.hypot(b.x - a.x, b.y - a.y)
-						relative = (drawn - ideal) / ideal
-						$sum = Geom.saturate($sum + relative * relative)
+						$sum = MetricsInternals.add_stress($sum, a, b, ideal)
 					}
 					$target = next.get($target) ?? count
 				}
@@ -2132,6 +2178,61 @@ expect
 		10,
 	)
 		== 0
+
+## Interleave a path, a star and a branching tree. Their unpositioned
+## nodes carry paths between positioned nodes. Compare each prefix with
+## direct searches, including a cycle that needs the general traversal.
+expect {
+	nodes = List.repeat({ width: 1.F64, height: 1.F64 }, 21)
+	edges = [
+		{ from: 0.U64, to: 11.U64 },
+		{ from: 11, to: 12 },
+		{ from: 3, to: 12 },
+		{ from: 3, to: 13 },
+		{ from: 13, to: 6 },
+		{ from: 6, to: 9 },
+		{ from: 1, to: 14 },
+		{ from: 4, to: 14 },
+		{ from: 7, to: 14 },
+		{ from: 10, to: 14 },
+		{ from: 2, to: 15 },
+		{ from: 15, to: 16 },
+		{ from: 16, to: 17 },
+		{ from: 17, to: 5 },
+		{ from: 8, to: 15 },
+		{ from: 18, to: 16 },
+		{ from: 19, to: 17 },
+		{ from: 12, to: 3 },
+		{ from: 15, to: 15 },
+		{ from: 0, to: 21 },
+	]
+	check = |links| {
+		adj = Paths.adjacency(nodes.len(), links)
+		for count in [2.U64, 11, 14, 20, 21] {
+			points = List.repeat({}, count).map_with_index(|_, i| Geom.point(i.to_f64() / 7, (i % 5).to_f64() * 3))
+			for unit in [0.3.F64, F64.highest / 2, 1e-200] {
+				var $expected = 0.F64
+				for i in 0..<count {
+					hops = Paths.bfs_distances(adj, i)
+					a = points.get(i) ?? crash "missing source"
+					for j in (i + 1)..<count {
+						ideal = (hops.get(j) ?? F64.infinity) * unit
+						if F64.is_finite(ideal) {
+							b = points.get(j) ?? crash "missing target"
+							error = (Geom.hypot(b.x - a.x, b.y - a.y) - ideal) / ideal
+							$expected = Geom.saturate($expected + error * error)
+						}
+					}
+				}
+				if Metrics.stress({ nodes, edges: links }, points, unit).to_bits() != $expected.to_bits() {
+					return False
+				}
+			}
+		}
+		True
+	}
+	check(edges) and check(edges.rev()) and check(edges.append({ from: 11, to: 9 })) and Metrics.stress({ nodes, edges: [] }, [Geom.point(1, 0), Geom.point(2, 0)], 1) == 0
+}
 
 ## The same path compressed to half its ideal spacing has positive stress.
 expect

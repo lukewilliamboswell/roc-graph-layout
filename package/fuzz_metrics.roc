@@ -206,7 +206,12 @@ check_stress = |bytes| {
 	count = n - (byte_at(bytes, 1) % 4).to_u64()
 	nodes = List.repeat({ width: 1.F64, height: 1.F64 }, n)
 	positions = Paths.indices_up_to(count).map(|i| Geom.point(i.to_f64(), byte_at(bytes, i + 2).to_f64()))
-	edges = Paths.indices_up_to(n).join_map(|i| Paths.indices_up_to(i).keep_if(|j| byte_at(bytes, i * (i + 1) // 2 + j + 1) % 4 != 1).map(|j| { from: i, to: j }))
+	edges = if byte_at(bytes, 0) >= 128 {
+		# Later nodes are parents, so the root can be unpositioned.
+		Paths.indices_up_to(n - 1).map(|i| { from: n - 2 - i, to: n - 1 - byte_at(bytes, i + 2).to_u64() % (i + 1) })
+	} else {
+		Paths.indices_up_to(n).join_map(|i| Paths.indices_up_to(i).keep_if(|j| byte_at(bytes, i * (i + 1) // 2 + j + 1) % 4 != 1).map(|j| { from: i, to: j }))
+	}
 	all_edges = edges.concat(edges.keep_if(|e| e.from % 3 == 0)).append({ from: 0, to: n })
 	adj = Paths.adjacency(n, all_edges)
 	var $sum = 0.F64
