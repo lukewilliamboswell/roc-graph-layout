@@ -180,6 +180,27 @@ RouteCases := [].{
 		if kind == "groups_plain" {
 			return { ..Route.default_input, graph, positions }
 		}
+		# Rows run between two banks of tall rectangles. Alternating
+		# left and right boxes prevent a vertical range from skipping
+		# both sides. Concentric groups alternate between surrounding
+		# the rows and stopping to their left, with equal centers.
+		if kind == "groups_banks" or kind == "groups_concentric" or kind == "groups_offset" {
+			banks = kind == "groups_banks"
+			groups = ids.map(
+				|i| {
+					wide = i % 2 == 0
+					center = if (kind == "groups_concentric") 0.F64 else i.to_f64() * 128
+					width = if (banks or !wide) 96.F64 else 640
+					x = if banks {
+						if (wide) 140.F64 else -160
+					} else {
+						-144 - width / 2
+					}
+					{ rect: { x, y: center - n.to_f64() * 128 - 32, width, height: n.to_f64() * 256 + 64 }, parent: Root }
+				},
+			)
+			return { ..Route.default_input, graph, positions, groups }
+		}
 		row = |i| if kind == "groups_shuffled" {
 			i * 37 % n
 		} else {

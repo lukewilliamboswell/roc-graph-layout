@@ -423,6 +423,9 @@ target = Star.suite([
 	route("groups_crossed", [125, 250, 500, 1000, 2000, 4000, 8000, 16000]),
 	route("groups_wide", [125, 250, 500, 1000, 2000, 4000, 8000, 16000]),
 	route("groups_shuffled", [125, 250, 500, 1000, 2000, 4000, 8000, 16000]),
+	route("groups_banks", [125, 250, 500, 1000, 2000, 4000, 8000, 16000]),
+	route("groups_concentric", [125, 250, 500, 1000, 2000, 4000, 8000, 16000]),
+	route("groups_offset", [125, 250, 500, 1000, 2000, 4000, 8000, 16000]),
 	route("depth_roots", [64, 128, 256, 512, 1024, 2048, 4096, 8192]),
 	route("depth_sparse", [64, 128, 256, 512, 1024, 2048, 4096, 8192]),
 	route("depth_empty", [64, 128, 256, 512, 1024, 2048, 4096, 8192]),
@@ -992,7 +995,7 @@ expect {
 		and fingerprint("pile_height") != fingerprint("pile_fixed")
 }
 
-expect ["groups_plain", "groups_shared", "groups_deep", "groups_extra", "groups_distant", "groups_split", "groups_siblings", "groups_outside", "groups_crossed", "groups_wide", "groups_shuffled"].all(
+expect ["groups_plain", "groups_shared", "groups_deep", "groups_extra", "groups_distant", "groups_split", "groups_siblings", "groups_outside", "groups_crossed", "groups_wide", "groups_shuffled", "groups_banks", "groups_concentric", "groups_offset"].all(
 	|kind| {
 		input = RouteCases.make(kind, 32)
 		match Route.layout(input, Route.default_settings) {
