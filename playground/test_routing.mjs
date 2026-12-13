@@ -61,6 +61,7 @@ try {
     const batch = await page.locator('.tile').evaluateAll((tiles) =>
       tiles.map((tile) => ({
         seed: tile.querySelector('.preview').hash,
+        family: tile.querySelector('.caption span').textContent,
         crossings: Number(tile.dataset.crossings),
         shared: Number(tile.dataset.shared),
         bends: Number(tile.dataset.bends),
@@ -68,14 +69,14 @@ try {
     );
     for (const [i, card] of batch.entries()) assert.equal(card.seed, '#case/v1/' + (i + 1));
     // Allow improvements without updating a screenshot or blessing new totals.
-    for (const [key, limit] of Object.entries({ crossings: 72, shared: 21, bends: 6867 })) {
+    for (const [key, limit] of Object.entries({ crossings: 50, shared: 3, bends: 6845 })) {
       const total = batch.reduce((sum, card) => sum + card[key], 0);
       console.log('Routing v1 seeds 1–512', key, total);
       assert.ok(total <= limit, key + ' exceeded ' + limit + ' across seeds 1–512');
     }
     // The same totals can spread across more drawings. Check what a reviewer sees.
     const matches = {};
-    const limits = { cross: 42, shared: 19, tight: 225, risk: 246 };
+    const limits = { cross: 26, shared: 3, tight: 222, risk: 229 };
     for (const [filter, limit] of Object.entries(limits)) {
       await page.selectOption('#filter', filter);
       matches[filter] = await page
@@ -95,19 +96,12 @@ try {
       new Set([...matches.cross, ...matches.shared, ...matches.tight]),
     );
     await page.selectOption('#filter', 'all');
-    // A fixed group crossing can remain even after the three final
-    // approaches separate. Guard each drawing independently.
-    for (const [seed, crossings, bends, shared] of [
-      [39, 0, 20, 0],
-      [51, 0, 22, 0],
-      [146, 1, 18, 1],
-      [203, 1, 18, 1],
-      [402, 1, 18, 1],
-    ]) {
-      const card = batch[seed - 1];
-      assert.ok(card.crossings <= crossings, 'seed ' + seed + ' gained crossings');
-      assert.ok(card.bends <= bends, 'seed ' + seed + ' gained bends');
-      assert.ok(card.shared <= shared, 'seed ' + seed + ' gained shared tracks');
+    // The independent branches in these stage graphs fit side by side.
+    const stages = batch.filter((card) => card.family === 'Stages');
+    assert.ok(stages.length > 0);
+    for (const card of stages) {
+      assert.equal(card.crossings, 0, card.seed + ' crossed another branch');
+      assert.equal(card.shared, 0, card.seed + ' shared a track');
     }
     // Crossing counts alone miss T-junctions and collinear overlaps.
     // Check every pair of segments in the reported graphs, fans and a feedback loop.
@@ -118,7 +112,12 @@ try {
       [20, 12],
       [22, 12],
       [23, 12],
+      [39, 20],
+      [51, 18],
       [144, 12],
+      [146, 18],
+      [203, 18],
+      [402, 18],
       [163, 16],
       [185, 12],
       [206, 12],
