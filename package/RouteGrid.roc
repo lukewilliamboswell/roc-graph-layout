@@ -304,13 +304,21 @@ RouteGrid :: {}.{
 	# equally cheap subdivision cannot replace a direct predecessor.
 	aligned_detour : Point, Point, List(Bounds), F64, List(Bounds), Bounds, U64 -> List(Point)
 	aligned_detour = |start, finish, boxes, bend, shared, window, budget| {
+		RouteGrid.detour_in(start, finish, boxes.len(), |i| boxes.get(i) ?? crash "missing obstacle", |_, _| True, bend, shared, window, budget)
+	}
+
+	# A spatial index can supply an upper bound on candidate count
+	# without first listing every obstacle. Check membership only
+	# when a box could establish or disqualify a detour.
+	detour_in : Point, Point, U64, (U64 -> Bounds), (U64, Bounds -> Bool), F64, List(Bounds), Bounds, U64 -> List(Point)
+	detour_in = |start, finish, count, box_at, kept, bend, shared, window, budget| {
 		vertical = start.x.to_bits() == finish.x.to_bits()
 		if (!vertical and start.y.to_bits() != finish.y.to_bits()) or start == finish or bend <= 0 {
 			return []
 		}
 		# Only the center and the two detour rows can be expanded before
 		# the goal. Count both arrival directions at every possible column.
-		if budget <= (boxes.len() * 2 + 4) * 6 {
+		if budget <= (count * 2 + 4) * 6 {
 			return []
 		}
 		orient = |box| if vertical {
@@ -324,9 +332,10 @@ RouteGrid :: {}.{
 		limits = orient(window)
 		var $wall = limits
 		var $found = False
-		for rect in boxes {
+		for i in 0..<count {
+			rect = box_at(i)
 			box = orient(rect)
-			if box.min_y < y and y < box.max_y and box.min_x < hi and box.max_x > lo {
+			if box.min_y < y and y < box.max_y and box.min_x < hi and box.max_x > lo and kept(i, rect) {
 				$wall = box
 				$found = True
 				break
@@ -365,16 +374,16 @@ RouteGrid :: {}.{
 		if !exact(from) or !exact(to) or !exact(y) or !exact(bend) {
 			return []
 		}
-		for rect in boxes {
+		for i in 0..<count {
+			rect = box_at(i)
 			box = orient(rect)
-			if !exact(box.min_x) or !exact(box.max_x) or !exact(box.min_y) or !exact(box.max_y) {
-				return []
-			}
+			precise = exact(box.min_x) and exact(box.max_x) and exact(box.min_y) and exact(box.max_y)
 			same = box.min_y.to_bits() == wall.min_y.to_bits() and box.max_y.to_bits() == wall.max_y.to_bits()
 			# A different edge within reach could change the row order
 			# or the expansion count. A taller box might obstruct a turn.
 			far = y - box.max_y > allowance or box.min_y - y > allowance
-			if !same and !far and ((box.min_x < hi and box.max_x > lo) or y - box.min_y <= allowance or box.max_y - y <= allowance) {
+			conflict = !same and !far and ((box.min_x < hi and box.max_x > lo) or y - box.min_y <= allowance or box.max_y - y <= allowance)
+			if (!precise or conflict) and kept(i, rect) {
 				return []
 			}
 		}

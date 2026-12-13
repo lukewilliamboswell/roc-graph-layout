@@ -2122,6 +2122,41 @@ RouteInternals :: {}.{
 		}
 	}
 
+	# Test a centered detour before collecting and ordering every
+	# obstacle and shared segment. The slots between the first and
+	# last cells include every matching obstacle. Extra cells and
+	# repeated slots only raise the bound on the expansion count.
+	indexed_detour : RouteIndex.Boxes, (U64 -> Bool), Geom.Point, Geom.Point, F64, Prior, Bounds, U64 -> List(Geom.Point)
+	indexed_detour = |index, skip, start, finish, bend, prior, window, budget| {
+		if index.offsets.is_empty() or (start.x != finish.x and start.y != finish.y) or !(window.min_x <= window.max_x and window.min_y <= window.max_y) {
+			return []
+		}
+		grid = index.lookup
+		first_cell = RouteIndex.row_of(grid, window.min_y) * grid.columns + RouteIndex.column_of(grid, window.min_x)
+		last_cell = RouteIndex.row_of(grid, window.max_y) * grid.columns + RouteIndex.column_of(grid, window.max_x)
+		first = index.offsets.get(first_cell) ?? crash "missing first cell"
+		end = index.offsets.get(last_cell + 1) ?? crash "missing grid sentinel"
+		if first == end {
+			return []
+		}
+		id_at = |i| index.entries.get(first + i) ?? crash "missing obstacle slot"
+		box_at = |i| index.boxes.get(id_at(i)) ?? crash "missing obstacle"
+		inside = |point, box| point.x > box.min_x and point.x < box.max_x and point.y > box.min_y and point.y < box.max_y
+		kept = |i, box| RouteIndex.overlaps(box, window) and !skip(id_at(i)) and !inside(start, box) and !inside(finish, box)
+		path = RouteGrid.detour_in(start, finish, end - first, box_at, kept, bend, [], window, budget)
+		if path.is_empty() {
+			return []
+		}
+		# The first turn and the finish are opposite corners. If no
+		# track touches this rectangle, sharing cannot raise the cost
+		# of the winning path. Other paths can only cost more or tie.
+		turn = path.get(1) ?? crash "missing detour corner"
+		band = RouteIndex.segment_extent(turn, finish)
+		if RouteIndex.any_meeting(prior.segments, { query: band, excluded: prior.excluded, crossings_only: False }, |_| True) {
+			[]
+		} else path
+	}
+
 	## Find a clear orthogonal path near the two ends, or return an empty
 	## list, together with the area inspected. Try a wider window and
 	## then the whole drawing. Each attempt has its own expansion limit.
@@ -2153,6 +2188,10 @@ RouteInternals :: {}.{
 				},
 			)
 			nothing = { min_x: 0, min_y: 0, max_x: 0, max_y: 0 }
+			detour = RouteInternals.indexed_detour(ctx.obstacles, skip, start, finish, ctx.settings.bend_penalty, prior, window, budget)
+			if !detour.is_empty() {
+				return { points: detour, window }
+			}
 			boxes = RouteInternals.window_boxes(ctx, window).keep_if(|id| !skip(id)).map(|id| ctx.obstacles.boxes.get(id) ?? nothing)
 			shared = RouteIndex.segments_meeting(prior.segments, window, prior.excluded).map(|id| prior.segments.touch.get(id) ?? nothing)
 			{ points: RouteGrid.shortest_touching(start, finish, boxes, ctx.settings.bend_penalty, ctx.settings.shared_path_penalty, shared, window, budget), window }
@@ -2244,8 +2283,13 @@ RouteInternals :: {}.{
 		vh = { x: start.x, y: finish.y }
 		skip = RouteInternals.skips(ctx, view)
 		clear = |turn| !RouteInternals.segment_blocked(ctx, view, start, turn, skip) and !RouteInternals.segment_blocked(ctx, view, turn, finish, skip)
-		hv_clear = clear(hv)
-		vh_clear = clear(vh)
+		# On a straight leg the two elbows trace the same segment.
+		# A blocked endpoint already blocks that segment.
+		aligned = start.x == finish.x or start.y == finish.y
+		hv_clear = if aligned {
+			!RouteInternals.segment_blocked(ctx, view, start, finish, skip)
+		} else clear(hv)
+		vh_clear = if (aligned) hv_clear else clear(vh)
 		if hv_clear and vh_clear {
 			# Keep path_cost's addition order, even with fractional penalties.
 			# A zero-length leg can touch tracks. Like path_cost, treat it
@@ -2260,7 +2304,20 @@ RouteInternals :: {}.{
 			}
 			cost = |first, second, a, b| first + a.to_f64() * penalty + second + bend + b.to_f64() * penalty
 			total = |turn, first, second| cost(first, second, RouteInternals.hits(start, turn, prior, settings), RouteInternals.hits(turn, finish, prior, settings))
-			counts = if penalty != 0 and start.x != finish.x and start.y != finish.y {
+			if aligned {
+				# Both choices traverse the same track, but the zero-length
+				# piece and the addition order still determine ties.
+				along = RouteInternals.hits(start, finish, prior, settings)
+				at_start = RouteInternals.hits(start, start, prior, settings)
+				at_finish = RouteInternals.hits(finish, finish, prior, settings)
+				horizontal = if start.x == finish.x {
+					cost(dx, dy, at_start, along) <= cost(dy, dx, along, at_finish)
+				} else {
+					cost(dx, dy, along, at_finish) <= cost(dy, dx, at_start, along)
+				}
+				return Elbow(if (horizontal) hv else vh)
+			}
+			counts = if penalty != 0 {
 				RouteIndex.direct_hits(prior.segments, { from: start, to: finish, excluded: prior.excluded })
 			} else {
 				Scan
@@ -4233,6 +4290,36 @@ expect {
 		and RouteIndex.boxes_meeting(index, first) == [2047, 2046, 2045, 2044]
 		and RouteInternals.search_boxes(index, first) == [2046, 2047, 2044, 2045]
 		and RouteInternals.search_boxes(index, clipped) == [2046, 2044, 2045]
+}
+
+## A wall can occupy several cells. Check its detour against the
+## full grid with a shared track on the other side. A track on the
+## chosen side requires a search unless it belongs to this edge.
+expect {
+	p = Geom.point
+	start = p(0, 0)
+	finish = p(120, 0)
+	wall = { min_x: 20.F64, max_x: 100.F64, min_y: -12.F64, max_y: 12.F64 }
+	window = { min_x: -100.F64, max_x: 220.F64, min_y: -100.F64, max_y: 100.F64 }
+	far = List.repeat({}, 25).map_with_index(
+		|_, i| {
+			x = i.to_f64() * 4
+			{ min_x: x, max_x: x + 1, min_y: 64.F64, max_y: 80.F64 }
+		},
+	)
+	boxes = [wall, { ..wall, min_x: -2, max_x: 2, min_y: -24, max_y: 24 }].concat(far)
+	index = RouteIndex.boxes(boxes)
+	track = |y| RouteIndex.set_route(RouteIndex.segments(2), 0, [p(10, y), p(110, y)])
+	other = track(12)
+	chosen = track(-12)
+	via = |segments, excluded, skip| RouteInternals.indexed_detour(index, skip, start, finish, 16, { segments, excluded }, window, 4000)
+	full = RouteGrid.search(start, finish, boxes, 16, 4, other.touch, window, 4000, False)
+	index.entries.len() > boxes.len()
+		and full == [start, p(0, -12), p(120, -12), finish]
+		and via(other, 1, |_| False) == full
+		and via(chosen, 1, |_| False).is_empty()
+		and via(chosen, 0, |_| False) == full
+		and via(other, 1, |i| i == 0).is_empty()
 }
 
 ## Long, unrelated groups can crowd the grid. Preserve the original
