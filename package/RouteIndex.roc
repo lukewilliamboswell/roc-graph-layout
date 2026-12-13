@@ -1,5 +1,5 @@
 ## Internal spatial indices for the router. Fixed obstacle boxes use
-## a uniform grid. Dynamic segments use grid cells for local connections
+## a uniform grid or a hierarchy when boxes cover many cells. Dynamic segments use grid cells for local connections
 ## or a hierarchy of bounds for drawings dominated by long connections.
 RouteIndex :: {}.{
 	Point : { x : F64, y : F64 }
@@ -149,8 +149,15 @@ RouteIndex :: {}.{
 		grid = RouteIndex.grid_for(items, items.len())
 		cells = grid.columns * grid.rows
 		spans = items.map(|box| { c0: RouteIndex.column_of(grid, box.min_x), c1: RouteIndex.column_of(grid, box.max_x), r0: RouteIndex.row_of(grid, box.min_y), r1: RouteIndex.row_of(grid, box.max_y) })
+		# Bound grid storage even when every group spans every cell.
+		# Empty offsets select the bounds hierarchy for all queries.
+		var $visits = 0.U64
 		var $counts = List.repeat(0, cells)
 		for span in spans {
+			$visits = $visits + (span.c1 + 1 - span.c0) * (span.r1 + 1 - span.r0)
+			if $visits > 8 * items.len() {
+				return { grid, offsets: [], entries: [], boxes: items, ranges: RouteIndex.ranges_for(items) }
+			}
 			for row in span.r0..=span.r1 {
 				for column in span.c0..=span.c1 {
 					cell = row * grid.columns + column
@@ -202,6 +209,32 @@ RouteIndex :: {}.{
 		r0 = RouteIndex.row_of(grid, query.min_y)
 		r1 = RouteIndex.row_of(grid, query.max_y)
 		var $found = []
+		if index.offsets.is_empty() {
+			# Reproduce grid order without filling the grid. A matching
+			# box belongs to the first cell it shares with the query.
+			n = index.boxes.len()
+			var $heads = List.repeat(n, grid.columns * grid.rows)
+			var $next = List.repeat(n, n)
+			for k in 0..<n {
+				id = n - 1 - k
+				box = index.boxes.get(id) ?? crash "missing box"
+				if RouteIndex.overlaps(query, box) {
+					column = c0.max(RouteIndex.column_of(grid, box.min_x))
+					row = r0.max(RouteIndex.row_of(grid, box.min_y))
+					cell = row * grid.columns + column
+					$next = $next.set(id, $heads.get(cell) ?? n) ?? []
+					$heads = $heads.set(cell, id) ?? []
+				}
+			}
+			for first in $heads {
+				var $id = first
+				while $id < n {
+					$found = $found.append($id)
+					$id = $next.get($id) ?? n
+				}
+			}
+			return $found
+		}
 		for row in r0..=r1 {
 			for column in c0..=c1 {
 				cell = row * grid.columns + column
@@ -251,6 +284,10 @@ RouteIndex :: {}.{
 	## Matches `boxes.any(|box| segment_hits(a, b, box))` over the kept boxes.
 	segment_blocked : Boxes, Point, Point, (U64 -> Bool) -> Bool
 	segment_blocked = |index, a, b, skip| {
+		if index.offsets.is_empty() {
+			# The hierarchy has at most 2n - 1 nodes.
+			return RouteIndex.range_blocked(index.boxes, index.ranges, a, b, skip, index.boxes.len()) ?? crash "incomplete range query"
+		}
 		grid = index.grid
 		query = RouteIndex.segment_extent(a, b)
 		c0 = RouteIndex.column_of(grid, query.min_x)
@@ -292,6 +329,9 @@ RouteIndex :: {}.{
 	## Whether `point` lies strictly inside any box `skip` does not exclude.
 	point_blocked : Boxes, Point, (U64 -> Bool) -> Bool
 	point_blocked = |index, point, skip| {
+		if index.offsets.is_empty() {
+			return RouteIndex.segment_blocked(index, point, point, skip)
+		}
 		grid = index.grid
 		cell = RouteIndex.row_of(grid, point.y) * grid.columns + RouteIndex.column_of(grid, point.x)
 		var $hit = False
@@ -947,4 +987,19 @@ expect {
 	touches = RouteIndex.touching(index, origin, hub, 2) == 3 and RouteIndex.touching(index, origin, hub, 0) == 1
 	both_turns = crosses(index, leg(0.0000001)) and crosses(index, leg(-0.0000001))
 	touches and both_turns and !crosses(index, leg(0)) and !crosses(replaced, leg(0.0000001))
+}
+
+## Large overlapping boxes have a bounded index. A window reports
+## each box once in the same order as the grid would.
+expect {
+	wide = { min_x: 0.F64, min_y: 0.F64, max_x: 100.F64, max_y: 100.F64 }
+	items = [{ ..wide, min_y: 80 }, { ..wide, min_x: 75 }].concat(List.repeat(wide, 64))
+	index = RouteIndex.boxes(items)
+	middle = { x: 50.F64, y: 50.F64 }
+	top = { x: 50.F64, y: 0.F64 }
+	index.offsets.is_empty()
+		and RouteIndex.boxes_meeting(index, wide) == List.repeat({}, 64).map_with_index(|_, i| i + 2).concat([1, 0])
+		and RouteIndex.point_blocked(index, middle, |id| id != 65)
+		and !RouteIndex.point_blocked(index, top, |_| False)
+		and !RouteIndex.segment_blocked(index, middle, top, |id| id >= 2)
 }

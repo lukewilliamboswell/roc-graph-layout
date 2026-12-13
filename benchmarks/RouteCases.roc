@@ -72,8 +72,70 @@ RouteCases := [].{
 		}
 	}
 
+	# A distant node keeps the group rectangles in a single cell,
+	# isolating the effect of nesting from the cost of indexing boxes.
+	depth : Str, U64 -> Route.Input
+	depth = |kind, n| {
+		many = kind == "depth_members"
+		sparse = kind == "depth_sparse" or kind == "depth_roots" or many
+		count = if many {
+			n + 1
+		} else if sparse {
+			3
+		} else {
+			2
+		}
+		nodes = List.repeat({ width: 12.F64, height: 8.F64 }, count)
+		positions = nodes.map_with_index(
+			|_, i| {
+				x: if sparse and i + 1 == count {
+					1_000_000_000.F64
+				} else {
+					i.to_f64() * 64
+				},
+				y: 0.F64,
+			},
+		)
+		edges = if many or kind == "depth_empty" {
+			[]
+		} else {
+			[{ from: 0.U64, to: 1.U64 }]
+		}
+		groups = List.repeat({}, n).map_with_index(
+			|_, i| {
+				rect: {
+					x: -32.F64,
+					y: -24.F64,
+					width: if many {
+						64 * n.to_f64()
+					} else {
+						128.F64
+					},
+					height: 48.F64,
+				},
+				parent: if i == 0 or kind == "depth_roots" {
+					Root
+				} else {
+					Parent(i - 1)
+				},
+			},
+		)
+		memberships = List.repeat(
+			{},
+			if many {
+				n
+			} else {
+				2
+			},
+		).map_with_index(|_, node| { node, group: n - 1 })
+		{ ..Route.default_input, graph: { nodes, edges }, positions, groups, memberships }
+	}
+
 	make : Str, U64 -> Route.Input
 	make = |fixture, n| {
+		if fixture.starts_with("depth_") {
+			return RouteCases.depth(fixture, n)
+		}
 		if fixture.starts_with("jog_") {
 			ids = List.repeat(0, n).map_with_index(|_, i| i)
 			nodes = List.repeat({ width: 0, height: 7 }, 3 * n)

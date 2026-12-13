@@ -350,6 +350,12 @@ main! = |args| {
 	telemetry = run_case!(family, operation, source, fixture, n, seed)
 	m = if family == "metrics_separation" or (family == "constrained" and (operation == "project" or operation == "validate")) {
 		0
+	} else if family == "route" and fixture.starts_with("depth_") {
+		if fixture == "depth_members" or fixture == "depth_empty" {
+			0
+		} else {
+			1
+		}
 	} else if family == "route" {
 		n
 	} else if family == "tree_tidy" or family == "tree_radial" {

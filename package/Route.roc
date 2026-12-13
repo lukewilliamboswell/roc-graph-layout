@@ -18,7 +18,7 @@ RouteInternals :: {}.{
 		settings : Route.Settings,
 		from_terminals : List(Terminal),
 		to_terminals : List(Terminal),
-		chains : List(List(U64)),
+		ancestry : GroupIndex,
 		waypoints : List(List(Geom.Point)),
 		guides : List(List(Geom.Point)),
 		portals : List(List(Portal)),
@@ -176,7 +176,11 @@ RouteInternals :: {}.{
 				}
 			},
 		)
-		group_index = RouteInternals.index_groups(input)
+		group_index = if input.group_attachments.is_empty() and input.waypoints.is_empty() {
+			{ members: [], starts: [], sizes: [] }
+		} else {
+			RouteInternals.index_groups(input)
+		}
 		p5d = input.group_attachments.fold_with_index(
 			p5c,
 			|acc, rule, i| {
@@ -410,10 +414,15 @@ RouteInternals :: {}.{
 	index_groups = |input| {
 		groups = input.groups
 		empty = { members: [], starts: [], sizes: [] }
-		if groups.is_empty() or (input.group_attachments.is_empty() and input.waypoints.is_empty()) {
+		if groups.is_empty() {
 			return empty
 		}
-		members = RouteInternals.first_in_slot(input.graph.nodes.len(), input.memberships, |m| m.node)
+		members = RouteInternals.first_in_slot(input.graph.nodes.len(), input.memberships, |m| m.node).map(
+			|i| match input.memberships.get(i) {
+				Ok(m) => m.group
+				Err(_) => RouteInternals.no_edge
+			},
+		)
 		n = groups.len()
 		var $sizes = List.repeat(1.U64, n)
 		for k in 0..<n {
@@ -447,39 +456,31 @@ RouteInternals :: {}.{
 
 	node_in_group : U64, U64, Route.Input, GroupIndex -> Bool
 	node_in_group = |node, group, input, index| {
-		# Even an invalid node can have a membership. Keep all
-		# independent diagnostics for malformed inputs.
-		member = match index.members.get(node) {
-			Ok(i) => input.memberships.get(i)
-			Err(_) => input.memberships.find_first(|m| m.node == node)
+		if node < index.members.len() and !index.starts.is_empty() {
+			return RouteInternals.contains_node(index, group, node)
 		}
-		match member {
-			Ok(m) => {
-				if index.starts.is_empty() {
-					# Invalid parent references may form cycles.
-					var $at = m.group
-					for _ in 0..<(input.groups.len() + 1) {
-						if $at == group {
-							return True
-						}
-						match input.groups.get($at) {
-							Ok(g) => match g.parent {
-								Root => return False
-								Parent(p) => {
-									$at = p
-								}
-							}
-							Err(_) => return False
-						}
-					}
-					False
-				} else {
-					first = index.starts.get(group) ?? crash "unknown group"
-					start = index.starts.get(m.group) ?? input.groups.len()
-					start >= first and start < first + (index.sizes.get(group) ?? 0)
-				}
-			}
+		# Even invalid nodes can have memberships. Keep reporting
+		# independent problems when a parent cycle makes indexing unsafe.
+		match input.memberships.find_first(|m| m.node == node) {
 			Err(_) => False
+			Ok(m) => {
+				var $at = m.group
+				for _ in 0..<(input.groups.len() + 1) {
+					if $at == group {
+						return True
+					}
+					match input.groups.get($at) {
+						Ok(g) => match g.parent {
+							Root => return False
+							Parent(p) => {
+								$at = p
+							}
+						}
+						Err(_) => return False
+					}
+				}
+				False
+			}
 		}
 	}
 
@@ -649,19 +650,6 @@ RouteInternals :: {}.{
 			Right => { x: center.x + size.width / 2 + gap, y: selected.point.y }
 			Bottom => { x: selected.point.x, y: center.y + size.height / 2 + gap }
 			Left => { x: center.x - size.width / 2 - gap, y: selected.point.y }
-		}
-	}
-
-	group_chain = |group, groups, acc, fuel| if fuel == 0 {
-		acc
-	} else {
-		next = acc.append(group)
-		match groups.get(group) {
-			Ok(item) => match item.parent {
-				Root => next
-				Parent(parent) => RouteInternals.group_chain(parent, groups, next, fuel - 1)
-			}
-			Err(_) => next
 		}
 	}
 
@@ -948,10 +936,8 @@ RouteInternals :: {}.{
 	group_bounds : Route.Input, Route.Settings -> List(Bounds)
 	group_bounds = |input, settings| input.groups.map(|group| { min_x: group.rect.x - settings.obstacle_gap, min_y: group.rect.y - settings.obstacle_gap, max_x: group.rect.x + group.rect.width + settings.obstacle_gap, max_y: group.rect.y + group.rect.height + settings.obstacle_gap })
 
-	# Reuse one index across all waypoint rules. Large nested
-	# boxes can cover the entire grid. Limit cell entries to a
-	# linear budget and use a hierarchy of bounds in that case.
-	WaypointIndex : [Empty, Cells(RouteIndex.Boxes), Ranges(List(Bounds), List(Bounds))]
+	# Reuse one obstacle index across all waypoint rules.
+	WaypointIndex : [Empty, Indexed(RouteIndex.Boxes)]
 	waypoint_index : Route.Input, Route.Settings -> WaypointIndex
 	waypoint_index = |input, settings| {
 		if input.waypoints.is_empty() or !F64.is_finite(settings.obstacle_gap) or settings.obstacle_gap < 0 {
@@ -970,28 +956,13 @@ RouteInternals :: {}.{
 				{ min_x: 0, max_x: 0, min_y: 0, max_y: 0 }
 			},
 		)
-		grid = RouteIndex.grid_for(items, items.len())
-		var $entries = 0.U64
-		for box in items {
-			width = RouteIndex.column_of(grid, box.max_x) + 1 - RouteIndex.column_of(grid, box.min_x)
-			height = RouteIndex.row_of(grid, box.max_y) + 1 - RouteIndex.row_of(grid, box.min_y)
-			$entries = $entries + width * height
-			if $entries > 8 * items.len() {
-				return Ranges(items, RouteIndex.ranges_for(items))
-			}
-		}
-		Cells(RouteIndex.boxes(items))
+		Indexed(RouteIndex.boxes(items))
 	}
 
 	waypoint_blocked : WaypointIndex, Geom.Point, (U64 -> Bool) -> Bool
 	waypoint_blocked = |index, point, skip| match index {
 		Empty => False
-		Cells(grid) => RouteIndex.point_blocked(grid, point, skip)
-		Ranges(items, ranges) => {
-			# A point is a zero-length segment. A complete walk
-			# visits at most 2n - 1 nodes.
-			RouteIndex.range_blocked(items, ranges, point, point, skip, items.len()) ?? crash "incomplete point query"
-		}
+		Indexed(boxes) => RouteIndex.point_blocked(boxes, point, skip)
 	}
 
 	proper_segment_intersection = |a, b, c, d| {
@@ -1288,74 +1259,55 @@ RouteInternals :: {}.{
 		}
 	}
 
-	## Each node's containing groups, innermost first.
-	node_chains : Route.Input -> List(List(U64))
-	node_chains = |input| {
-		members = RouteInternals.first_in_slot(input.graph.nodes.len(), input.memberships, |membership| membership.node)
-		members.map(
-			|position| match input.memberships.get(position) {
-				Ok(membership) => RouteInternals.group_chain(membership.group, input.groups, [], input.groups.len() + 1)
-				Err(_) => []
-			},
-		)
+	# A valid node belongs to its innermost group and that group's
+	# ancestors. The subtree intervals also work for interleaved siblings.
+	contains_node : GroupIndex, U64, U64 -> Bool
+	contains_node = |index, group, node| {
+		member = index.members.get(node) ?? RouteInternals.no_edge
+		first = index.starts.get(group) ?? crash "unknown group"
+		start = index.starts.get(member) ?? RouteInternals.no_edge
+		start >= first and start < first + (index.sizes.get(group) ?? 0)
 	}
 
-	## The groups an edge leaves (innermost first) and then enters (outermost
-	## first).
-	chain_boundary = |from_chain, to_chain| {
-		from_only = from_chain.keep_if(|group| !to_chain.contains(group))
-		to_only = RouteInternals.reverse_items(to_chain.keep_if(|group| !from_chain.contains(group)))
-		from_only.concat(to_only)
-	}
-
-	## The first group attachment rule for `edge` and `group`.
-	group_rule : List(Route.GroupAttachmentRule), { offsets : List(U64), entries : List(U64) }, U64, U64 -> Try(Route.GroupAttachmentRule, [NoRule])
-	group_rule = |rules, by_edge, edge, group| {
-		var $slot = by_edge.offsets.get(edge) ?? 0
-		end = by_edge.offsets.get(edge + 1) ?? 0
-		var $found = Err(NoRule)
-		while $slot < end {
-			match rules.get(by_edge.entries.get($slot) ?? 0) {
-				Ok(rule) if rule.group == group => {
-					$found = Ok(rule)
-					$slot = end
-				}
-				_ => {
-					$slot = $slot + 1
-				}
+	# Visit only boundaries actually crossed, stopping at the
+	# first common ancestor. Parent indices strictly decrease.
+	exited_groups : List(Route.Group), GroupIndex, U64, U64 -> List(U64)
+	exited_groups = |groups, index, node, other| {
+		var $at = index.members.get(node) ?? RouteInternals.no_edge
+		var $path = []
+		while $at < groups.len() and !RouteInternals.contains_node(index, $at, other) {
+			$path = $path.append($at)
+			$at = match (groups.get($at) ?? crash "missing group").parent {
+				Root => RouteInternals.no_edge
+				Parent(p) => p
 			}
 		}
-		$found
+		$path
 	}
 
-	## Every edge's group portals in crossing order, from the group attachment
-	## rules.
-	all_portals : Route.Input, List(List(U64)) -> List(List(Portal))
-	all_portals = |input, chains| {
+	# Resolved rules follow the crossing order established in
+	# resolve_group_attachments. Each boundary belongs to one end.
+	all_portals : Route.Input, GroupIndex -> List(List(Portal))
+	all_portals = |input, index| {
 		edge_count = input.graph.edges.len()
 		by_edge = RouteInternals.slot_lists(edge_count, input.group_attachments, |rule| rule.edge)
 		input.graph.edges.map_with_index(
 			|edge, edge_index| {
-				rule_for = |group| RouteInternals.group_rule(input.group_attachments, by_edge, edge_index, group)
-				from_chain = chains.get(edge.from) ?? []
-				to_chain = RouteInternals.reverse_items(chains.get(edge.to) ?? [])
-				from_rules = from_chain.keep_oks(rule_for)
-				to_rules = to_chain.keep_oks(rule_for)
-				from_toward = input.positions.get(edge.to) ?? { x: 0, y: 0 }
-				to_toward = input.positions.get(edge.from) ?? { x: 0, y: 0 }
-				from_rules.map(
-					|rule| {
-						portal = RouteInternals.portal_on_group(rule, from_toward, input)
-						{ group: portal.group, point: portal.point, outward: portal.outward, side: portal.side, offset: portal.offset, leaving: True }
-					},
-				).concat(
-					to_rules.map(
-						|rule| {
-							portal = RouteInternals.portal_on_group(rule, to_toward, input)
-							{ group: portal.group, point: portal.point, outward: portal.outward, side: portal.side, offset: portal.offset, leaving: False }
+				var $portals = []
+				for slot in (by_edge.offsets.get(edge_index) ?? 0)..<(by_edge.offsets.get(edge_index + 1) ?? 0) {
+					rule = input.group_attachments.get(by_edge.entries.get(slot) ?? 0) ?? crash "missing group attachment"
+					exiting = RouteInternals.contains_node(index, rule.group, edge.from)
+					toward = input.positions.get(
+						if exiting {
+							edge.to
+						} else {
+							edge.from
 						},
-					),
-				)
+					) ?? crash "missing endpoint"
+					portal = RouteInternals.portal_on_group(rule, toward, input)
+					$portals = $portals.append({ group: portal.group, point: portal.point, outward: portal.outward, side: portal.side, offset: portal.offset, leaving: exiting })
+				}
+				$portals
 			},
 		)
 	}
@@ -1491,14 +1443,30 @@ RouteInternals :: {}.{
 
 	## Flexible group portals become fixed ones, spread along their side in
 	## order of the edges' endpoints.
-	resolve_group_attachments : Route.Input, Route.Settings, List(List(U64)) -> List(Route.GroupAttachmentRule)
-	resolve_group_attachments = |input, settings, chains| {
+	resolve_group_attachments : Route.Input, Route.Settings, GroupIndex -> List(Route.GroupAttachmentRule)
+	resolve_group_attachments = |input, settings, ancestry| {
+		if input.groups.is_empty() {
+			return []
+		}
+		# Rules for earlier edges may still occupy a slot. Check the
+		# edge as well as the group to reuse the table without clearing it.
+		var $authored = List.repeat(RouteInternals.no_edge, input.groups.len())
 		by_edge = RouteInternals.slot_lists(input.graph.edges.len(), input.group_attachments, |rule| rule.edge)
 		var $uses = []
 		for edge_index in 0..<input.graph.edges.len() {
 			edge = input.graph.edges.get(edge_index) ?? { from: 0, to: 0 }
-			for group in RouteInternals.chain_boundary(chains.get(edge.from) ?? [], chains.get(edge.to) ?? []) {
-				rule = RouteInternals.group_rule(input.group_attachments, by_edge, edge_index, group) ?? { edge: edge_index, group, attachment: Automatic }
+			for slot in (by_edge.offsets.get(edge_index) ?? 0)..<(by_edge.offsets.get(edge_index + 1) ?? 0) {
+				i = by_edge.entries.get(slot) ?? crash "missing rule index"
+				rule = input.group_attachments.get(i) ?? crash "missing group rule"
+				$authored = $authored.set(rule.group, i) ?? []
+			}
+			out = RouteInternals.exited_groups(input.groups, ancestry, edge.from, edge.to)
+			inside = RouteInternals.exited_groups(input.groups, ancestry, edge.to, edge.from)
+			for group in out.concat(RouteInternals.reverse_items(inside)) {
+				rule = match input.group_attachments.get($authored.get(group) ?? RouteInternals.no_edge) {
+					Ok(given) if given.edge == edge_index => given
+					_ => { edge: edge_index, group, attachment: Automatic }
+				}
 				toward = input.positions.get(edge.to) ?? { x: 0, y: 0 }
 				portal = RouteInternals.portal_on_group(rule, toward, input)
 				key = RouteInternals.edge_order_key(edge, portal.side, input)
@@ -1591,8 +1559,8 @@ RouteInternals :: {}.{
 	}
 
 	## Everything routing reads about the resolved input, computed once.
-	context : Route.Input, Route.Settings, List(List(U64)) -> Context
-	context = |input, settings, chains| {
+	context : Route.Input, Route.Settings, GroupIndex -> Context
+	context = |input, settings, ancestry| {
 		node_boxes = RouteInternals.node_bounds(input, settings)
 		group_boxes = RouteInternals.group_bounds(input, settings)
 		edge_count = input.graph.edges.len()
@@ -1604,7 +1572,7 @@ RouteInternals :: {}.{
 			settings,
 			from_terminals: selected.from,
 			to_terminals: selected.to,
-			chains,
+			ancestry,
 			waypoints: waypoint_rules.map(
 				|position| match input.waypoints.get(position) {
 					Ok(rule) => rule.points
@@ -1617,8 +1585,8 @@ RouteInternals :: {}.{
 					Err(_) => []
 				},
 			),
-			portals: RouteInternals.all_portals(input, chains),
-			crosses_boundary: input.graph.edges.map(|edge| !RouteInternals.chain_boundary(chains.get(edge.from) ?? [], chains.get(edge.to) ?? []).is_empty()),
+			portals: RouteInternals.all_portals(input, ancestry),
+			crosses_boundary: input.graph.edges.map(|edge| ancestry.members.get(edge.from) != ancestry.members.get(edge.to)),
 			node_boxes,
 			group_boxes,
 			obstacles: RouteIndex.boxes(node_boxes.concat(group_boxes)),
@@ -1627,7 +1595,7 @@ RouteInternals :: {}.{
 	}
 
 	## Whether `group` contains either end of an edge between `from` and `to`.
-	owns_end = |chains, group, from, to| (chains.get(from) ?? []).contains(group) or (chains.get(to) ?? []).contains(group)
+	owns_end = |ancestry, group, from, to| RouteInternals.contains_node(ancestry, group, from) or RouteInternals.contains_node(ancestry, group, to)
 
 	## The obstacles one edge must avoid: every node box except, when
 	## `endpoints` is false, its own two, and every group box that contains
@@ -1637,7 +1605,7 @@ RouteInternals :: {}.{
 		# This predicate runs inside the obstacle traversal. Capture only
 		# the two tables it reads, leaving the rest of the context outside.
 		groups = ctx.group_boxes
-		chains = ctx.chains
+		ancestry = ctx.ancestry
 		node_count = ctx.node_boxes.len()
 		from_center = ctx.input.positions.get(view.from) ?? { x: 0, y: 0 }
 		to_center = ctx.input.positions.get(view.to) ?? { x: 0, y: 0 }
@@ -1649,7 +1617,7 @@ RouteInternals :: {}.{
 			match view.leg {
 				# A group that holds an end, by membership or merely by
 				# position, cannot be avoided by this edge.
-				Whole => RouteInternals.owns_end(chains, id - node_count, view.from, view.to) or inside(from_center, box) or inside(to_center, box)
+				Whole => RouteInternals.owns_end(ancestry, id - node_count, view.from, view.to) or inside(from_center, box) or inside(to_center, box)
 				# Between group portals only the groups holding this leg's own
 				# ends may be crossed, so a route never re-enters a group it
 				# has left.
@@ -1671,7 +1639,7 @@ RouteInternals :: {}.{
 			}
 		}
 		for group in 0..<ctx.group_boxes.len() {
-			if !RouteInternals.owns_end(ctx.chains, group, view.from, view.to) {
+			if !RouteInternals.owns_end(ctx.ancestry, group, view.from, view.to) {
 				$boxes = $boxes.append(ctx.group_boxes.get(group) ?? nothing)
 			}
 		}
@@ -2273,8 +2241,8 @@ RouteInternals :: {}.{
 				},
 			}
 		}
-		common_chain = ctx.chains.get(common_node) ?? []
-		common_portals = (ctx.portals.get(first_index) ?? []).keep_if(|portal| common_chain.contains(portal.group))
+		common_ancestor = |group| RouteInternals.contains_node(ctx.ancestry, group, common_node)
+		common_portals = (ctx.portals.get(first_index) ?? []).keep_if(|portal| common_ancestor(portal.group))
 		ordered_common = match rule.endpoint {
 			From => RouteInternals.reverse_portals(common_portals)
 			To => common_portals
@@ -2298,7 +2266,7 @@ RouteInternals :: {}.{
 					From => ctx.to_terminals.get(edge_index) ?? nowhere
 					To => ctx.from_terminals.get(edge_index) ?? nowhere
 				}
-				forward_portals = (ctx.portals.get(edge_index) ?? []).keep_if(|portal| common_chain.contains(portal.group) == False)
+				forward_portals = (ctx.portals.get(edge_index) ?? []).keep_if(|portal| common_ancestor(portal.group) == False)
 				portals = match rule.endpoint {
 					From => RouteInternals.reverse_portals(forward_portals)
 					To => forward_portals
@@ -2753,7 +2721,7 @@ RouteInternals :: {}.{
 		)
 	}
 
-	nudge_routes = |routes, input, settings| RouteInternals.nudge_all(RouteInternals.context(input, settings, RouteInternals.node_chains(input)), routes)
+	nudge_routes = |routes, input, settings| RouteInternals.nudge_all(RouteInternals.context(input, settings, RouteInternals.index_groups(input)), routes)
 
 	## Lane separation followed by jog removal.
 	tidy : Context, List(Geom.Route) -> List(Geom.Route)
@@ -2821,14 +2789,14 @@ RouteInternals :: {}.{
 	## Fix flexible attachments, then build the routing context.
 	prepare : Route.Input, Route.Settings -> Context
 	prepare = |original, settings| {
-		chains = RouteInternals.node_chains(original)
+		ancestry = RouteInternals.index_groups(original)
 		selected = RouteInternals.terminals(original)
 		input = {
 			..original,
 			attachments: RouteInternals.resolve_node_attachments(original, settings, selected),
-			group_attachments: RouteInternals.resolve_group_attachments(original, settings, chains),
+			group_attachments: RouteInternals.resolve_group_attachments(original, settings, ancestry),
 		}
-		RouteInternals.context(input, settings, chains)
+		RouteInternals.context(input, settings, ancestry)
 	}
 
 	## The length from `low` to `high`, rounded up where needed so that
@@ -3557,7 +3525,7 @@ expect {
 				edge = input.graph.edges.get(i) ?? { from: 0, to: 1 }
 				a = RouteInternals.terminal(i, From, edge, input)
 				b = RouteInternals.terminal(i, To, edge, input)
-				RouteInternals.terminal_path_valid(RouteInternals.context(input, Route.default_settings, RouteInternals.node_chains(input)), RouteInternals.route_points(route), edge, a, b) and ok
+				RouteInternals.terminal_path_valid(RouteInternals.context(input, Route.default_settings, RouteInternals.index_groups(input)), RouteInternals.route_points(route), edge, a, b) and ok
 			},
 		)
 	}
