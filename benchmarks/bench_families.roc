@@ -263,6 +263,12 @@ target = Star.suite([
 	compound_case("tree_binary"),
 	compound_case("radial"),
 	compound_case("chain"),
+	compound_case("deep"),
+	compound_case("comb"),
+	compound_case("reverse"),
+	compound_case("fraction"),
+	compound_case("empty"),
+	compound_case("branches"),
 	force_case("disconnected", "disconnected", False, 1),
 	Bench.workload({
 		name: "force disconnected including preparation",
@@ -662,7 +668,11 @@ compound_case : Str -> Target
 compound_case = |kind| Bench.workload({
 	name: "compound ${kind}",
 	max_growth: Linear,
-	cases: small.concat([4000, 8000]),
+	cases: if CompoundCases.counts_groups(kind) {
+		[32, 64, 128, 256, 512]
+	} else {
+		small.concat([4000, 8000])
+	},
 	setup: |n| CompoundCases.make(kind, n),
 	run: |input| match Compound.layout(input, Compound.default_run) {
 		Ok(value) => value.layout.positions.len() + value.groups.len() + value.layout.routes.len()

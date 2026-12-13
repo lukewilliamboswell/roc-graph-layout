@@ -289,7 +289,18 @@ run_case! = |family, operation, source, fixture, n, seed| {
 		_ = Measure.start!({})
 		result = Compound.layout(input, Compound.default_run)
 		match result {
-			Ok(value) => GeometryHash.layout(Measure.finish!(value.layout.positions.len() + value.groups.len()), value.layout)
+			Ok(value) => {
+				sample = Measure.finish!(value.layout.positions.len() + value.groups.len())
+				if CompoundCases.counts_groups(fixture) {
+					# A chain can have no nodes. Include the outer and inner
+					# boxes in preorder so every level contributes to the hash.
+					rect_points = |r| [{ x: r.x, y: r.y }, { x: r.width, y: r.height }]
+					boxes = value.groups.join_map(|g| rect_points(g.rect).concat(rect_points(g.content)))
+					GeometryHash.layout(sample, { ..value.layout, positions: value.layout.positions.concat(boxes) })
+				} else {
+					GeometryHash.layout(sample, value.layout)
+				}
+			}
 			Err(_) => crash "valid layout benchmark input was rejected"
 		}
 	} else if family == "metrics_separation" {
