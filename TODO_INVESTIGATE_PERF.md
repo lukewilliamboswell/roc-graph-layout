@@ -1468,19 +1468,19 @@ factor in the [dependency search](design.md#finding-the-required-order).
 
 | Largest input | Time | Instructions (M) | Allocations | Requested (MiB) | Peak (MiB) |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Separate triples | 1.60 ms | 28.60 | 36,900 | 3.9 | 1.9 |
-| Triples joined by one enclosing span | 1.68 ms | 25.81 | 12,300 | 5.2 | 2.4 |
-| Dense control with no blocked pair | 575 µs | 9.87 | 12,300 | 2.6 | 1.5 |
-| Exchanged pairs | 1.12 ms | 18.94 | 18,400 | 3.3 | 2.0 |
-| Chain of touching spans | 892 µs | 14.02 | 12,300 | 3.6 | 2.0 |
-| Interleaved spans | 2.39 ms | 31.99 | 12,300 | 4.9 | 2.4 |
-| Cycle through all turns | 1.35 ms | 21.91 | 12,300 | 5.8 | 2.4 |
-| Joined exchanges | 1.13 ms | 17.66 | 12,300 | 4.2 | 2.9 |
-| Mirrored exchanges | 1.28 ms | 19.57 | 12,300 | 4.5 | 2.9 |
-| Enclosed disjoint spans | 941 µs | 14.83 | 12,300 | 2.7 | 2.0 |
-| Enclosed pairs with mixed directions | 1.57 ms | 23.76 | 12,300 | 4.5 | 2.3 |
-| Blocked by every inner turn | 2.35 ms | 31.54 | 12,300 | 4.9 | 2.4 |
-| Offset control for the blocked turn | 892 µs | 14.76 | 12,300 | 2.6 | 1.8 |
+| Separate triples | 1.64 ms | 28.82 | 36,900 | 3.9 | 1.9 |
+| Triples joined by one enclosing span | 1.68 ms | 26.43 | 12,300 | 5.2 | 2.4 |
+| Dense control with no blocked pair | 591 µs | 9.89 | 12,300 | 2.6 | 1.5 |
+| Exchanged pairs | 1.10 ms | 18.86 | 18,400 | 3.3 | 2.0 |
+| Chain of touching spans | 890 µs | 14.01 | 12,300 | 3.6 | 2.0 |
+| Interleaved spans | 2.46 ms | 33.48 | 12,300 | 5.1 | 2.4 |
+| Cycle through all turns | 1.18 ms | 19.28 | 12,300 | 4.4 | 2.4 |
+| Joined exchanges | 1.13 ms | 17.81 | 12,300 | 4.2 | 2.9 |
+| Mirrored exchanges | 1.28 ms | 19.71 | 12,300 | 4.5 | 2.9 |
+| Enclosed disjoint spans | 945 µs | 14.81 | 12,300 | 2.7 | 2.0 |
+| Enclosed pairs with mixed directions | 1.60 ms | 23.81 | 12,300 | 4.5 | 2.3 |
+| Blocked by every inner turn | 1.43 ms | 24.29 | 12,300 | 5.8 | 2.4 |
+| Offset control for the blocked turn | 906 µs | 14.78 | 12,300 | 2.6 | 1.8 |
 
 In `channel connected`, each direction has only disjoint or nested
 spans. Following the shared rows directly avoids the range index.
@@ -1493,15 +1493,29 @@ reproduced all 4,952,503 small arrangements and all 6,144 replayed
 drawings.
 
 In `channel blocked`, one turn requires all `n - 3` inner turns.
-Each query for that turn begins with the same range. At most two
+On `5232ba0` each query began with the same range. At most two
 tree nodes per level can supply a predecessor, so the first `h`
 levels can cover at most `2 * (2^h - 1)` starts. Each successful
-query removes a different turn. At least half the queries therefore
-visit a logarithmic number of levels. In `channel offset`, moving
+query removed a different turn. At least half the queries therefore
+visited a logarithmic number of levels. In `channel offset`, moving
 one port half a unit off its shared row lets the merge finish.
 Both inputs have the same port order, crossing count and bend count.
 
-For the public call, alternate the baseline and candidate at 500,
+Recording each alternating pair during the sweep makes the blocked
+case linear. The same turn requires all but three turns and the list
+fits the budget of one pair per turn on average. At 12,288 turns,
+time fell from 2.35 to 1.43 ms and instructions from 31.54 to 24.29
+million. Requests rose from 4.9 to 5.8 MiB. The offset control took
+906 µs. The cycle case has at most one such prerequisite per turn.
+Skipping the sort in this case reduced time from 1.35 to 1.18 ms.
+
+The interleaved case has quadratically many pairs. The sweep stops
+on the first pair over budget and builds the range index. At 12,288
+turns this raised time from 2.39 to 2.46 ms, instructions from 31.99
+to 33.48 million and requests from 4.9 to 5.1 MiB. All three cases
+retained 12,300 allocations and 2.4 MiB peak.
+
+For the public call, compare the baseline and candidate at 500,
 1,000, 2,000, 4,000 and 8,000 edges. The table gives the median of
 three samples after one warmup at 8,000 edges. All 200 runs reproduced
 the same geometry for each input. Check the fixed ports, crossings and
@@ -1509,18 +1523,17 @@ bends after timing.
 
 | Elbow fixture | Time on `a63a9ea` | Time | Allocations | Reallocations | Requested (MiB) | Peak (MiB) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `aligned` | 111.43 ms | 102.09 ms | 64,065 | 16,132 | 31.33 | 13.08 |
-| `linked_triples` | 86.40 ms | 86.49 ms | 48,075 | 16,132 | 30.88 | 13.39 |
-| `blocked` | 88.47 ms | 88.80 ms | 48,090 | 16,149 | 43.93 | 18.81 |
-| `offset` | 87.83 ms | 87.69 ms | 48,078 | 16,148 | 42.40 | 18.44 |
-| `separate` | 85.87 ms | 85.74 ms | 48,067 | 16,132 | 30.33 | 12.84 |
+| `aligned` | 111.43 ms | 102.93 ms | 64,065 | 16,132 | 31.33 | 13.08 |
+| `linked_triples` | 86.40 ms | 85.62 ms | 48,075 | 16,132 | 30.88 | 13.39 |
+| `blocked` | 88.47 ms | 88.46 ms | 48,097 | 16,164 | 44.44 | 18.81 |
+| `offset` | 87.83 ms | 87.60 ms | 48,078 | 16,148 | 42.40 | 18.44 |
+| `separate` | 85.87 ms | 85.37 ms | 48,067 | 16,132 | 30.33 | 12.84 |
 
 On `aligned`, allocations fell from 77,394 and requests from 32.57 MiB.
 Peak memory rose from 13.02 MiB. On `linked_triples`, requests fell
 from 32.10 MiB and peak memory from 13.75 MiB, with little change in
-elapsed time. The extra index lookup in `channel blocked` raised the
-instruction count from 30.65 to 31.54 million at 12,288 turns. The
-offset control stayed at 14.76 million.
+elapsed time. For `blocked`, the public call still took about 88 ms
+and requested 0.39 MiB more than the baseline.
 
 In `channel mixed`, 12,288 inner turns and one enclosing turn need
 only two gaps. The fixed order now fits the requested six units

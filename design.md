@@ -540,26 +540,49 @@ cycle of necessary constraints. With two bends per turning path and
 fixed ports, no track order can then meet both requirements.
 
 [RouteDependencies](package/RouteDependencies.roc) checks shared rows
-directly using the port index. A double crossing needs two turns in
-the same direction whose endpoints alternate. Test each direction
-in order of the lower endpoints, keeping a stack of upper endpoints.
-Pop every span that ends at or before the next start. If the new span
-extends past the top, the two spans alternate. Otherwise the new span
-nests inside every active span, since the stack ends in decreasing
-order. Each span enters and leaves the stack at most once.
+directly using the port index. Turns sharing a row belong to the same
+component, so one edge-to-turn mapping suffices for the drawing.
+A double crossing needs two turns in the same direction whose
+endpoints alternate. Sweep each direction in order of lower endpoints.
+Keep active spans in decreasing order of upper endpoint. Remove spans
+that end at or before the next start.
 
-If neither direction has alternating endpoints, shared rows give
-all the necessary dependencies. Each turn has at most one predecessor
-and the traversal takes O(k) time for the `k` turns left by the merge.
-The edge-to-turn mapping is allocated at most once per drawing and
-can be reused because turns sharing a row lie in the same component.
+Insert a new span by shifting smaller upper endpoints to the right.
+Every shift identifies one dependency. The shifted span starts earlier
+and ends strictly inside the new span. Conversely, every pair with
+alternating endpoints causes just such a shift. If the spans only
+nest, touch or stay separate, there are no shifts.
 
-With alternating endpoints the number of pairs can be quadratic.
-Index starts by row in a segment tree and store the minimum and maximum
-destination ranks in each range. After checking the shared row, query
-the open span for a destination beyond the exit. Keep a turn in the
-index until it takes a track. Each query discovers a turn, finishes
-one or proves a cycle. This takes O(k log k) time and O(k) space.
+For `k` turns left by the merge, reserve space for at most `k` such
+pairs. If they fit, the sweep and traversal take O(k) time and space.
+Each turn enters and leaves the active list once, and each stored pair
+is visited at most once during traversal. No sorting is needed when
+each turn has at most one such predecessor.
+
+The number of pairs can be quadratic. On the first shift beyond the
+storage budget, discard the list and index starts by row in a segment
+tree. Store the minimum and maximum destination ranks in each range.
+After checking the shared row, query the open span for a destination
+beyond the exit. Keep a turn in the index until it takes a track.
+Each query discovers a turn, finishes one or proves a cycle. This
+takes O(k log k) time and O(k) space.
+
+#### Keeping the same order with either representation
+
+The tree visits levels from the leaves up and breaks ties by the
+furthest destination in the direction of travel. Where a turn has
+several predecessors, the list must visit them in this same order.
+Number the leaves as in the tree. At level `h`, dividing a leaf
+index by `2^h` and rounding down gives its ancestor. A candidate
+belongs to the highest level where it still has a different ancestor
+from both excluded endpoints. For one endpoint this is the highest
+bit where its leaf index differs from the candidate's. Use the
+smaller of the two bit positions.
+
+Two bucket passes, first by destination rank and then by level,
+reproduce this order in linear time. There are only `2k` endpoint
+ranks and at most 64 bit positions. Whether the pairs fit in memory
+therefore has no effect on which path gets the first track.
 
 #### Breaking a cycle with one extra track
 
