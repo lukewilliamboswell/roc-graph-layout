@@ -6,6 +6,7 @@ import LayeredFlowLoops
 import LayeredFlowOrder
 import LayeredFlowPlace
 import LayeredFlowRandom
+import LayeredFlowScores
 import RouteSort
 import SlotSet
 
@@ -586,7 +587,10 @@ LayeredFlowRoute :: {}.{
 				Some(pair) => pair
 			}
 			high_clear = if (nested) separated(s.end, $first_high) else separated($last_high, f.high_start)
-			if !separated($last_low, s.start) or !high_clear {
+			if !high_clear {
+				return LayeredFlowRoute.shuffled_lanes(segs, order, critical, conflict, seed)
+			}
+			if !separated($last_low, s.start) {
 				return None
 			}
 			$last_low = f.low_end
@@ -597,13 +601,7 @@ LayeredFlowRoute :: {}.{
 				# ports. For i < j the net weight from i to j is
 				# high(i) + low(j). These are the two groups inside
 				# the opposite span, with sign set by port direction.
-				a = s.incoming.len().to_i64_wrap()
-				b = s.outgoing.len().to_i64_wrap()
-				group = if f.rising {
-					{ high: a, low: b }
-				} else {
-					{ high: 0 - b, low: 0 - a }
-				}
+				group = LayeredFlowRoute.signed_ports(s, f.rising)
 				var $id = 0.U64
 				while $id < $classes.len() and $classes.get($id) != Ok(group) {
 					$id = $id + 1
@@ -666,7 +664,85 @@ LayeredFlowRoute :: {}.{
 		}
 	}
 
-	Band : { high : I64, low : I64 }
+	Band : LayeredFlowScores.Band
+
+	signed_ports : Segment, Bool -> Band
+	signed_ports = |s, rising| {
+		a = s.incoming.len().to_i64_wrap()
+		b = s.outgoing.len().to_i64_wrap()
+		if rising {
+			{ high: a, low: b }
+		} else {
+			{ high: 0 - b, low: 0 - a }
+		}
+	}
+
+	# Recheck the upper groups in their own order when neither
+	# ascending nor descending endpoints describe the run.
+	shuffled_lanes : List(Segment), List(U64), F64, F64, LayeredFlowRandom.Random -> [Some({ gap : Gap, random : LayeredFlowRandom.Random }), None]
+	shuffled_lanes = |segs, order, critical, conflict, seed| {
+		n = order.len()
+		at = |i| segs.get(order.get(i) ?? crash "missing segment index") ?? crash "missing segment"
+		margin = critical.max(conflict)
+		separated = |x, y| x + margin < y and x < y - margin
+		var $classes = []
+		var $ids = List.with_capacity(n)
+		var $low = 0 - F64.infinity
+		var $max_ports = 0.U64
+		var $highs = List.with_capacity(n)
+		for k in 0..<n {
+			s = at(k)
+			f = match LayeredFlowRoute.fan_ends(s, margin) {
+				Some(p) => p
+				None => return None
+			}
+			if !separated($low, s.start) {
+				return None
+			}
+			$low = f.low_end
+			$highs = $highs.append(f.high_start)
+			$max_ports = $max_ports.max(s.incoming.len()).max(s.outgoing.len())
+			c = LayeredFlowRoute.signed_ports(s, f.rising)
+			var $id = 0.U64
+			while $id < $classes.len() and $classes.get($id) != Ok(c) {
+				$id = $id + 1
+			}
+			if $id == $classes.len() {
+				if $id >= 6 {
+					return None
+				}
+				$classes = $classes.append(c)
+			}
+			$ids = $ids.append($id)
+		}
+		# Reserve space for all signed sums, bounds and indices.
+		if $max_ports > I64.highest.to_u64_wrap() // 64 // n {
+			return None
+		}
+		# Verify both port orders and the shared gap. Every pair
+		# then has positive crossings or two opposite zero edges.
+		ends = RouteSort.by_value($highs)
+		var $ranks = List.repeat(0.U64, n)
+		var $last = $low
+		for y in 0..<n {
+			k = ends.get(y) ?? crash "end order"
+			if !separated($last, $highs.get(k) ?? crash "first upper port") {
+				return None
+			}
+			$ranks = $ranks.set(k, y) ?? []
+			$last = at(k).end
+		}
+		var $base = 1.U64
+		while $base < n {
+			$base = $base * 2
+		}
+		data = { order, ends, ranks: $ranks, classes: $classes, ids: $ids, base: $base }
+		match LayeredFlowScores.resolve(data, seed) {
+			None => None
+			Some(done) => Some({ gap: LayeredFlowRoute.lane_chain(segs, done.lanes, critical, conflict), random: done.random })
+		}
+	}
+
 	Score : { best : I64, count : U64, shift : I64 }
 
 	combine_scores : Score, Score, I64 -> Score

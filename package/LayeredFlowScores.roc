@@ -1,0 +1,362 @@
+import LayeredFlowRandom
+import RouteSort
+
+# The full lane pass scores every pair. For a set of overlapping
+# spans whose port groups are separated at both ends, the score
+# depends only on two orders and the signed counts at each end.
+# Reproduce its two FIFO queues and its random choices on ties.
+LayeredFlowScores :: {}.{
+	Band : { low : I64, high : I64 }
+	Extremes : { first : U64, last : U64 }
+	Lanes : { order : List(U64), ends : List(U64), ranks : List(U64), classes : List(Band), ids : List(U64), base : U64 }
+	Sum : { count : I64, weight : I64 }
+
+	# A radix-16 Fenwick tree favors frequent reads. Cell k stores
+	# the interval ending at k (exclusive) back to the prefix formed
+	# by clearing its lowest nonzero digit. A change touches each
+	# subsequent prefix within that digit, then the next digit.
+	change : List(Sum), U64, I64, I64 -> List(Sum)
+	change = |tree, id, weight, delta| {
+		var $tree = tree
+		length = tree.len()
+		var $unit = 1.U64
+		while $unit < length {
+			start = (id // $unit + 1) * $unit
+			limit = (id // (16 * $unit) + 1) * (16 * $unit)
+			var $slot = start
+			while $slot < limit and $slot < length {
+				old = $tree.get($slot) ?? crash "port sum"
+				$tree = $tree.set($slot, { count: old.count + delta, weight: old.weight + weight }) ?? []
+				$slot = $slot + $unit
+			}
+			$unit = $unit * 16
+		}
+		$tree
+	}
+
+	# The caller bounds n below 2^57, so clearing the digit shifts
+	# by at most 60 bits. Position zero has an empty prefix.
+	before : List(Sum), U64 -> Sum
+	before = |tree, id| {
+		var $slot = id
+		var $count = 0.I64
+		var $weight = 0.I64
+		while $slot > 0 {
+			s = tree.get($slot) ?? crash "port prefix"
+			$count = $count + s.count
+			$weight = $weight + s.weight
+			$slot = $slot.bitwise_and(U64.highest.shl_wrap((4 + 4 * ($slot.count_trailing_zero_bits() // 4)).to_u8_wrap()))
+		}
+		{ count: $count, weight: $weight }
+	}
+
+	# Each sibling on the path to the root covers earlier or later
+	# starts. Split again by end rank. Each quadrant has one weight
+	# for a fixed pair of bands. If the entire range supplies an
+	# incoming or outgoing edge, wait until its last member leaves.
+	# Otherwise watch one qualifying leaf. The sentinel means that
+	# no positive edge remains in the requested direction.
+	watch : Lanes, List(Extremes), U64, Bool -> U64
+	watch = |data, tree, i, outgoing| {
+		{ order, ends, ranks, ids, classes, base } = data
+		n = order.len()
+		c = classes.get(ids.get(i) ?? crash "band") ?? crash "port counts"
+		y = ranks.get(i) ?? crash "end"
+		var $pos = base + i
+		while $pos > 1 {
+			earlier = $pos % 2 == 1
+			row = $pos.bitwise_xor(1) * classes.len()
+			for id in 0..<classes.len() {
+				e = tree.get(row + id) ?? crash "missing range"
+				if e.first < n {
+					b = classes.get(id) ?? crash "missing band"
+					lo = if earlier {
+						0 - c.low - b.high
+					} else {
+						b.low - b.high
+					}
+					hi = if earlier {
+						c.high - c.low
+					} else {
+						c.high + b.low
+					}
+					left = e.first < y and lo != 0 and (lo > 0) == outgoing
+					right = e.last > y and hi != 0 and (hi > 0) == outgoing
+					if left or right {
+						if (left or e.first > y) and (right or e.last < y) {
+							return row + id
+						}
+						lane = ends.get(if (left) e.first else e.last) ?? crash "live lane"
+						return (base + lane) * classes.len() + id
+					}
+				}
+			}
+			$pos = $pos // 2
+		}
+		tree.len()
+	}
+
+	# The caller supplies one permutation of each endpoint order
+	# and at most six bands. All state is keyed by start rank.
+	resolve : Lanes, LayeredFlowRandom.Random -> [Some({ lanes : List(U64), random : LayeredFlowRandom.Random }), None]
+	resolve = |data, seed| {
+		{ order, classes, ids, base, ranks, .. } = data
+		n = order.len()
+		width = classes.len()
+		part = |i| ids.get(i) ?? crash "missing lane type"
+		band = |i| classes.get(part(i)) ?? crash "missing port counts"
+		rank = |i| ranks.get(i) ?? crash "missing lane end"
+		index = |i| order.get(i) ?? crash "missing lane start"
+		empty = { first: n, last: 0.U64 }
+		var $tree = List.repeat(empty, 2 * base * width)
+		zero = { count: 0.I64, weight: 0.I64 }
+		var $lo = List.repeat(zero, n + 1)
+		var $hi = List.repeat(zero, n + 1)
+		var $low_total = 0.I64
+		for i in 0..<n {
+			y = rank(i)
+			$tree = $tree.set((base + i) * width + part(i), { first: y, last: y }) ?? []
+			c = band(i)
+			$lo = LayeredFlowScores.change($lo, i, c.low, 1)
+			$hi = LayeredFlowScores.change($hi, y, c.high, 1)
+			$low_total = $low_total + c.low
+		}
+		for k in 1..<base {
+			row = (base - k) * width
+			for id in 0..<width {
+				l = $tree.get(2 * row + id) ?? empty
+				r = $tree.get(2 * row + width + id) ?? empty
+				$tree = $tree.set(row + id, { first: l.first.min(r.first), last: l.last.max(r.last) }) ?? []
+			}
+		}
+		# The even slot watches outgoing edges and the odd slot
+		# watches incoming edges. Each slot is linked into one
+		# range at a time. A queued lane ignores its other slot.
+		var $heads = List.repeat(2 * n, $tree.len())
+		var $links = List.repeat(2 * n, 2 * n)
+		var $state = List.repeat(Pending, n)
+		var $sinks = []
+		var $sources = []
+		var $sink_head = 0.U64
+		var $source_head = 0.U64
+		# Bound the total number of inspections, including stale
+		# entries and ties. Each costs at most logarithmic work.
+		# On exhaustion restart full scoring with the original seed.
+		var $budget = 128 * n
+		var $random = seed
+		# For lane c against b, the contribution of the start is
+		# b.low if c starts first, otherwise -c.low. The end adds
+		# c.high if c ends first, otherwise -b.high. Sum both maxima
+		# to bound every lane of c's class, including a nonnegative
+		# allowance for itself. Removing b subtracts both minima
+		# from the bound. Thus bound minus exact score never shrinks
+		# and never exceeds the sum of the two ranges over all b.
+		#
+		# Each list groups scores by this difference rounded down.
+		# Allow at most eight buckets per lane per class plus one.
+		# Even a very large port count then costs linear space.
+		var $rows = []
+		var $buckets = []
+		var $next = List.repeat(n, n)
+		var $checked = List.repeat(n, n)
+		for group in 0..<width {
+			c = classes.get(group) ?? crash "score band"
+			var $limit = 0.I64
+			var $range = 0.I64
+			var $first = n
+			for j in 0..<n {
+				b = band(j)
+				$limit = $limit + b.low.max(0 - c.low) + c.high.max(0 - b.high)
+				$range = $range + (c.low + b.low).abs() + (c.high + b.high).abs()
+				if part(j) == group {
+					$next = $next.set(j, $first) ?? []
+					$first = j
+				}
+			}
+			unit = 1 + $range // (8 * n.to_i64_wrap())
+			count = ($range // unit).to_u64_wrap() + 1
+			$rows = $rows.append({ base: $buckets.len(), limit: $limit, unit, first: 0.U64, count })
+			$buckets = $buckets.append($first).concat(List.repeat(n, count - 1))
+		}
+		var $slot = 0.U64
+		var $wake = []
+		for step in 0..<n {
+			# The first pass visits every slot. Later passes visit only
+			# the lists released by the preceding deletion.
+			var $ready = []
+			while $slot < 2 * n or !$wake.is_empty() {
+				if $slot >= 2 * n {
+					$slot = $wake.last() ?? crash "pending watch"
+					$wake = $wake.drop_last(1)
+				}
+				if $budget == 0 {
+					return None
+				}
+				$budget = $budget - 1
+				slot = $slot
+				i = slot // 2
+				$slot = if step == 0 {
+					slot + 1
+				} else {
+					$links.get(slot) ?? crash "watch list"
+				}
+				if $state.get(i) == Ok(Pending) {
+					other = LayeredFlowScores.watch(data, $tree, i, slot % 2 == 0)
+					if other == $tree.len() {
+						$state = $state.set(i, Queued) ?? []
+						$ready = $ready.append(slot)
+					} else {
+						$links = $links.set(slot, $heads.get(other) ?? crash "watch head") ?? []
+						$heads = $heads.set(other, slot) ?? []
+					}
+				}
+			}
+			# Full adjacency lists visit a batch in source order.
+			ready = $ready
+			if !ready.is_empty() {
+				item = |i| ready.get(i) ?? crash "ready slot"
+				for k in RouteSort.by(ready.len(), |i, j| index(item(i) // 2) < index(item(j) // 2)) {
+					s = item(k)
+					if s % 2 == 0 {
+						$sinks = $sinks.append(s // 2)
+					} else {
+						$sources = $sources.append(s // 2)
+					}
+				}
+			}
+			i = if $sink_head < $sinks.len() {
+				$sink_head = $sink_head + 1
+				$sinks.get($sink_head - 1) ?? crash "missing sink"
+			} else if $source_head < $sources.len() {
+				$source_head = $source_head + 1
+				$sources.get($source_head - 1) ?? crash "missing source"
+			} else {
+				# A cycle remains. Pair scores cancel in the sum, so
+				# at least one score is nonnegative. Refresh every
+				# bucket that can still attain or tie the maximum.
+				var $winners = []
+				var $winner = n
+				var $best = 0.I64
+				for group in 0..<width {
+					row = $rows.get(group) ?? crash "score row"
+					unit = row.unit
+					var $pos = row.first
+					while $pos < row.count and row.limit - $pos.to_i64_wrap() * unit >= $best {
+						var $at = $buckets.get(row.base + $pos) ?? crash "score bucket"
+						$buckets = $buckets.set(row.base + $pos, n) ?? []
+						while $at < n {
+							if $budget == 0 {
+								return None
+							}
+							$budget = $budget - 1
+							p = $at
+							$at = $next.get(p) ?? crash "score links"
+							# A refreshed entry may have moved to another
+							# bucket still reachable in this same search.
+							if $checked.get(p) == Ok(step) {
+								$next = $next.set(p, $buckets.get(row.base + $pos) ?? n) ?? []
+								$buckets = $buckets.set(row.base + $pos, p) ?? []
+							} else if $state.get(p) != Ok(Gone) {
+								c = band(p)
+								x = LayeredFlowScores.before($lo, p)
+								y = LayeredFlowScores.before($hi, rank(p))
+								# The two prefix sums omit the current lane.
+								# Subtract its low count from the suffix too.
+								score = $low_total - x.weight - (x.count + 1) * c.low + ((n - step - 1).to_i64_wrap() - y.count) * c.high - y.weight
+								place = ((row.limit - score) // unit).to_u64_wrap()
+								$next = $next.set(p, $buckets.get(row.base + place) ?? crash "new bucket") ?? []
+								$buckets = $buckets.set(row.base + place, p) ?? []
+								if place > $pos {
+									$checked = $checked.set(p, step) ?? []
+								}
+								if score >= $best {
+									if score > $best or $winner == n {
+										$winners = []
+										$winner = p
+									} else {
+										if $winners.is_empty() {
+											$winners = $winners.append($winner)
+										}
+										$winners = $winners.append(p)
+									}
+									$best = score
+								}
+							}
+						}
+						$pos = $pos + 1
+					}
+					var $first = row.first
+					while $first < row.count and $buckets.get(row.base + $first) == Ok(n) {
+						$first = $first + 1
+					}
+					$rows = $rows.set(group, { ..row, first: $first }) ?? []
+				}
+				# The full pass enumerates ties in reverse source
+				# order and draws even for a single winner.
+				winners = $winners
+				(random, pick) = LayeredFlowRandom.next_int($random, winners.len().max(1))
+				$random = random
+				candidate = |j| winners.get(j) ?? crash "missing winning lane"
+				chosen = if winners.is_empty() {
+					$winner
+				} else {
+					sorted = RouteSort.by(winners.len(), |a, b| index(candidate(a)) > index(candidate(b)))
+					candidate(sorted.get(pick) ?? crash "missing tied lane")
+				}
+				$sources = $sources.append(chosen)
+				$source_head = $source_head + 1
+				chosen
+			}
+			$state = $state.set(i, Gone) ?? []
+
+			c = band(i)
+			for g in 0..<width {
+				row = $rows.get(g) ?? crash "score shift"
+				b = classes.get(g) ?? crash "score band"
+				limit = row.limit + b.low.max(0 - c.low) + c.high.max(0 - b.high)
+				$rows = $rows.set(g, { ..row, limit }) ?? []
+			}
+			$low_total = $low_total - c.low
+			$lo = LayeredFlowScores.change($lo, i, 0 - c.low, -1)
+			$hi = LayeredFlowScores.change($hi, rank(i), 0 - c.high, -1)
+			id = part(i)
+			var $pos = base + i
+			$tree = $tree.set($pos * width + id, empty) ?? []
+			$slot = $heads.get($pos * width + id) ?? crash "leaf watches"
+			while $pos > 1 {
+				$pos = $pos // 2
+				l = $tree.get(2 * $pos * width + id) ?? empty
+				r = $tree.get((2 * $pos + 1) * width + id) ?? empty
+				$tree = $tree.set($pos * width + id, { first: l.first.min(r.first), last: l.last.max(r.last) }) ?? []
+				if l.first == n and r.first == n {
+					head = $heads.get($pos * width + id) ?? crash "range watches"
+					if head < 2 * n {
+						$wake = $wake.append(head)
+					}
+				}
+			}
+		}
+		Some({ lanes: $sources.concat($sinks.rev()).map(index), random: $random })
+	}
+}
+
+## Check the partial row and both radix boundaries after deletions.
+expect {
+	zero = { count: 0.I64, weight: 0.I64 }
+	var $tree = List.repeat(zero, 260)
+	for k in 0..<259 {
+		$tree = LayeredFlowScores.change($tree, k, if (k % 2 == 0) 2 else -3, 1)
+	}
+	for k in [0.U64, 15, 16, 255, 256] {
+		$tree = LayeredFlowScores.change($tree, k, if (k % 2 == 0) -2 else 3, -1)
+	}
+	var $expected = zero
+	var $matches = True
+	for k in 0..<260 {
+		$matches = $matches and LayeredFlowScores.before($tree, k) == $expected
+		if ![0.U64, 15, 16, 255, 256].contains(k) {
+			$expected = { count: $expected.count + 1, weight: $expected.weight + if (k % 2 == 0) 2 else -3 }
+		}
+	}
+	$matches
+}

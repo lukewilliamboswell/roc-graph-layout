@@ -5,6 +5,7 @@ import star.Star
 import LayeredFlowRandom
 import LayeredFlowRoute
 import RouteLanes
+import RouteSort
 
 ## Lane separation agrees with its definition: a movable segment moves by
 ## its rank among the movable segments it overlaps on the same line, centred
@@ -73,6 +74,14 @@ check_port_groups = |bytes| {
 	byte = |i| (bytes.get(i) ?? 0).to_u64()
 	n = 3 + byte(0) % 10
 	mode = byte(1) % 16
+	# A stable permutation keeps the upper ports distinct even on
+	# repeated input bytes. Reuse up to six signed port counts.
+	ends = if mode >= 14 {
+		RouteSort.by(n, |a, b| byte(42 + a) < byte(42 + b))
+	} else {
+		[]
+	}
+
 	segs = LayeredFlowRoute.upto(n).map(
 		|i| {
 			stride = if mode == 0 {
@@ -89,7 +98,9 @@ check_port_groups = |bytes| {
 			}
 			j = if mode == 13 {
 				n - 1 - i
-			} else if mode == 0 or (mode >= 5 and mode != 15) {
+			} else if mode >= 14 {
+				ends.get(i) ?? crash "missing far end"
+			} else if mode == 0 or mode >= 5 {
 				i
 			} else {
 				(i + byte(2 + i)) % n
@@ -104,14 +115,19 @@ check_port_groups = |bytes| {
 			} else {
 				1.F64
 			}
-			low = if mode >= 12 {
+			kind = byte(2 + i) % 6
+			low = if mode >= 14 {
+				List.repeat({}, 1 + kind % 3).map_with_index(|_, k| a + k.to_f64())
+			} else if mode >= 12 {
 				List.repeat({}, 1 + byte(2 + i) % 3).map_with_index(|_, k| a + k.to_f64())
 			} else if mode == 2 or (mode >= 5 and mode != 8 and mode != 11) {
 				[a]
 			} else {
 				[a, a + width]
 			}
-			high = if mode >= 12 {
+			high = if mode >= 14 {
+				List.repeat({}, 1 + byte(26 + kind) % 3).map_with_index(|_, k| b - k.to_f64()).rev()
+			} else if mode >= 12 {
 				List.repeat({}, 1 + byte(26 + i) % 3).map_with_index(|_, k| b - k.to_f64()).rev()
 			} else if mode == 3 or (mode >= 5 and mode != 8 and mode != 11) {
 				[b]
@@ -120,7 +136,13 @@ check_port_groups = |bytes| {
 			}
 			opposed = mode == 1 or (mode >= 4 and mode != 14)
 			LayeredFlowRoute.with_extent(
-				if opposed and byte(14 + i) % 2 == 1 {
+				if opposed and (
+					if mode == 15 {
+						kind % 2 == 1
+					} else {
+						byte(14 + i) % 2 == 1
+					}
+				) {
 					{ ..LayeredFlowRoute.no_segment, incoming: low, outgoing: high }
 				} else {
 					{ ..LayeredFlowRoute.no_segment, incoming: high, outgoing: low }
@@ -137,6 +159,7 @@ check_port_groups = |bytes| {
 	}
 	seed = LayeredFlowRandom.from_seed(byte(41).to_i64_wrap() - 127)
 	match LayeredFlowRoute.lane_dependencies(segs, 0.2, threshold, seed) {
+		None if mode >= 14 => crash "separated port groups fell back to pair scoring"
 		None => {}
 		Some(done) => {
 			full = LayeredFlowRoute.dependencies(segs, 0.2, threshold).gap
@@ -193,6 +216,7 @@ test! = |bytes| {
 
 target = Fuzz.target_with!({
 	examples: [
+		Fuzz.example({ name: "mixed directions with shuffled far ends", revision: "1", make: || [8, 15, 0, 1, 2, 3, 4, 5, 0, 3, 2, 1, 2].concat(List.repeat(0, 13)).concat([2, 1, 0, 0, 1, 2]).concat(List.repeat(0, 10)).concat([3, 7, 2, 9, 1, 5, 0, 6, 4, 10, 8]) }),
 		Fuzz.example({ name: "opposing mixed port counts", revision: "1", make: || [5, 12, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 1, 0, 1, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 1] }),
 		Fuzz.example({ name: "crowded groups on both sides", revision: "1", make: || [5, 0] }),
 		Fuzz.example({ name: "opposing multi-port lanes", revision: "1", make: || [3, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 1] }),

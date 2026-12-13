@@ -74,7 +74,7 @@ target = Star.suite(
 	).concat(
 		["partial", "touch", "unequal", "unbalanced", "critical", "dense", "dense bundles"].map(advancing_lanes),
 	).concat(
-		["bands", "opposing", "asymmetric", "separate", "staggered", "reversed"].map(mixed_lanes),
+		["bands", "opposing", "asymmetric", "separate", "staggered", "reversed", "shuffle branches", "shuffle bands", "shuffle opposing", "shuffle separate", "shuffle staggered"].map(mixed_lanes),
 	).concat(["ordered", "reverse", "ties", "equal", "mixed"].map(port_positions)).append(
 		Bench.workload({
 			name: "place and route independent copies",
@@ -361,7 +361,8 @@ lane_order = |kind| Bench.workload({
 })
 
 # Give opposite directions different counts at the two ends.
-# The 157 stride permutes each power-of-two ladder in source order.
+# Both strides permute each power-of-two ladder. The first
+# changes source order. The second changes only the far ends.
 mixed_lanes : Str -> Target
 mixed_lanes = |kind| Bench.workload({
 	name: "lane dependencies mixed ${kind}",
@@ -371,21 +372,25 @@ mixed_lanes = |kind| Bench.workload({
 		|i| {
 			x = 157 * i % n
 			a = (8 * x).to_f64()
-			y = if kind == "reversed" {
+			y = if kind.starts_with("shuffle ") {
+				53 * x % n
+			} else if kind == "reversed" {
 				n - 1 - x
 			} else {
 				x
 			}
 			b = (16 * n + 8 * y).to_f64()
-			rising = if kind == "separate" {
+			rising = if kind == "shuffle branches" {
+				False
+			} else if kind == "separate" or kind == "shuffle separate" {
 				x >= n // 2
 			} else {
 				x % 2 == 1
 			}
 			(left, right) = match kind {
-				"bands" => (x % 2 == 1, x % 2 == 1)
+				"bands" | "shuffle bands" => (x % 2 == 1, x % 2 == 1)
 				"asymmetric" => (False, True)
-				"staggered" => (x % 2 == 1, x % 2 == 0)
+				"staggered" | "shuffle staggered" | "shuffle branches" => (x % 2 == 1, x % 2 == 0)
 				_ => (x % 3 == 1, x % 3 == 1)
 			}
 			low = if left {
