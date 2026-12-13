@@ -76,6 +76,23 @@ test = |bytes| {
 	if bytes.len() >= 4 {
 		moving = List.repeat({}, 38 + n).map_with_index(|_, i| { position: 6 * i.to_f64(), weight: 1 + amount(i) })
 		check(moving, moving.map_with_index(|_, i| { left: i, right: 0.U64, gap: amount(i % bytes.len()) }).drop_first(1))
+		# Vary the length and scale of runs between ordinary gaps.
+		# An almost cancelled sum can still depend on the final run.
+		small = if (bytes.get(0) ?? 0) % 2 == 0 {
+			1.0e-20
+		} else 1.0e-100
+		check(
+			moving,
+			moving.map_with_index(
+				|_, i| {
+					j = i % bytes.len()
+					factor = if (bytes.get(j) ?? 0) < 128 {
+						small
+					} else 1
+					{ left: i, right: 0.U64, gap: amount(j) * factor }
+				},
+			).drop_first(1),
+		)
 		# Small changes between almost equal gaps need more precision
 		# than the larger changes between powers of two.
 		check(
@@ -98,6 +115,7 @@ target = Fuzz.target_with({
 	test,
 	show: Str.inspect,
 	examples: [
+		Fuzz.example({ name: "widely separated gap sizes", revision: "1", make: || [7, 98, 24, 3, 182, 205, 146, 4, 111, 55, 195] }),
 		Fuzz.example({ name: "nearly equal powers of two", revision: "1", make: || [0, 45, 12, 41, 8, 29, 18, 36, 4, 23, 69, 54, 67] }),
 		Fuzz.example({ name: "mixed shifts at every leaf", revision: "1", make: || [6, 8, 99, 17, 219, 11, 12, 58, 249, 101, 5] }),
 		Fuzz.example({ name: "reordered leaves", revision: "1", make: || [14, 40, 25, 90, 15, 35, 24, 42] }),

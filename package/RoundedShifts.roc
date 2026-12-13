@@ -1,6 +1,7 @@
 # Sum each suffix of the shifts at a hub, including every rounding
 # step. Work in units of a power of two so intermediate sums use the
-# same grid as F64. If any shift needs a finer grid, decline the job.
+# same grid as F64. If two scales are far apart, check whether the
+# smaller steps can affect the larger sums before separating them.
 RoundedShifts :: {}.{
 	# On one interval of integer inputs x, represent a whole sequence
 	# of additions by a staircase. Its value at zero (extrapolating
@@ -63,30 +64,140 @@ RoundedShifts :: {}.{
 
 	sums : List(F64), F64 -> [Some(List(F64)), None]
 	sums = |gaps, bound| {
-		n = gaps.len()
-		power = bound.to_bits().shr_zf_wrap(52)
-		if n == 0 or n >= 1099511627776 or power < 60 or power > 2044 {
+		if gaps.is_empty() or gaps.len() >= 1099511627776 or !(bound > 0) {
 			return None
 		}
-		# The exponent bias is 1023. Multiplying by 2^(59 + 1023 - power)
-		# puts the largest gap in [2^59, 2^60). If a shift needs
-		# finer units, try again with 51 extra bits. Both the scale
-		# and its reciprocal must be normal floating-point numbers.
-		narrow = RoundedShifts.evaluate(gaps, F64.from_bits((2105 - power).shl_wrap(52)), 256.I64, |v| v.to_i64_wrap())
+		match RoundedShifts.grid(gaps, bound) {
+			Some(values) => Some(values)
+			None => RoundedShifts.separated(gaps, bound)
+		}
+	}
+
+	grid : List(F64), F64 -> [Some(List(F64)), None]
+	grid = |gaps, bound| {
+		power = bound.to_bits().shr_zf_wrap(52)
+		if power > 2044 or bound == 0 {
+			return None
+		}
+		# One multiplication normalizes even the smallest subnormal
+		# (its biased exponent becomes 141). Sums remain multiples of
+		# the smallest input unit, so scaling back is exact.
+		if power < 123 {
+			factor = F64.from_bits((1023.U64 + 192).shl_wrap(52))
+			match RoundedShifts.grid(gaps.map(|x| x * factor), bound * factor) {
+				Some(values) => return Some(values.map(|x| x / factor))
+				None => return None
+			}
+		}
+		# Subtract the biased exponent from 1023 + 1023 + 61
+		# to put the bound in [2^61, 2^62). Leave headroom for
+		# composing shifts. The wider grid starts at 2^122.
+		scale = F64.from_bits((2107 - power).shl_wrap(52))
+		fine = if bound * scale <= (11.I64 * (1.I64).shl_wrap(58)).to_f64() {
+			scale
+		} else scale / 2
+		narrow = RoundedShifts.evaluate(gaps, fine, 512.I64, |v| v.to_i64_wrap())
 		match narrow {
 			Some(_) => narrow
-			None if power >= 111 => RoundedShifts.evaluate(gaps, F64.from_bits((2156 - power).shl_wrap(52)), (1.I128).shl_wrap(59), |v| v.to_i128_wrap())
+			None => RoundedShifts.evaluate(gaps, F64.from_bits((2168 - power).shl_wrap(52)), (1.I128).shl_wrap(71), |v| v.to_i128_wrap())
+		}
+	}
+
+	# Either every negative sum survives a run of small shifts
+	# unchanged and every other sum rejoins the next large step,
+	# or the caller must use the general solver.
+	separated : List(F64), F64 -> [Some(List(F64)), None]
+	separated = |gaps, bound| {
+		tolerance = F64.from_bits((1023.U64 - 55).shl_wrap(52))
+		cutoff = bound * tolerance
+		var $coarse = List.with_capacity(gaps.len())
+		var $top = 0.F64
+		var $second = 0 - F64.infinity
+		var $lo = 0.F64
+		var $hi = 0.F64
+
+		for d in gaps {
+			# A new suffix starts at zero. Keep the greatest
+			# partial sum and an upper bound on all smaller sums.
+			if $top < 0 {
+				$second = $top
+				$top = 0
+			} else if $top > 0 {
+				$second = $second.max(0)
+			}
+			if d.abs() < cutoff {
+				# Even at a power of two, half the distance to the
+				# closer neighbor is at least 2^-54 of the magnitude.
+				# Use a strict, smaller test on the closest negative
+				# sum. The only sums left to track start at zero.
+				if $top != 0 or !(d.abs() < (0 - $second) * tolerance) {
+					return None
+				}
+				$lo = $lo.min(0) + d
+				$hi = $hi.max(0) + d
+			} else {
+				# The remaining sums started at zero or inside the
+				# small shifts. Monotonicity lets us check just its ends.
+				if $lo + d != d or $hi + d != d {
+					return None
+				}
+				$coarse = $coarse.append(d)
+				$top = $top + d
+				$second = $second + d
+				$lo = 0
+				$hi = 0
+			}
+		}
+		if $coarse.is_empty() or $coarse.len() == gaps.len() {
+			return None
+		}
+		var $end = gaps.len()
+		while $end > 0 and (gaps.get($end - 1) ?? 0).abs() < cutoff {
+			$end = $end - 1
+		}
+		match RoundedShifts.grid($coarse, bound) {
 			None => None
+			Some(values) => {
+				# No large step follows the last run. Its total still
+				# matters for sums that reached exactly zero. Bound
+				# direct work and give longer tails their own scale.
+				trailing = gaps.drop_first($end)
+				tail = if trailing.len() <= 32 {
+					trailing.map_with_index(|_, i| trailing.drop_first(i).fold(0.F64, |sum, x| sum + x))
+				} else {
+					maximum = trailing.fold(0.F64, |v, x| v.max(x.abs()))
+					match RoundedShifts.grid(trailing, maximum) {
+						Some(xs) => xs
+						None => return None
+					}
+				}
+				total = tail.first() ?? 0
+				var $out = List.with_capacity(gaps.len())
+				var $i = 0.U64
+				# Each omitted start has the same answer as the next
+				# retained start. Advance only at a retained step.
+				for k in 0..<$end {
+					v = values.get($i) ?? crash "missing shift"
+					$out = $out.append(if (v == 0) total else v)
+					if (gaps.get(k) ?? 0).abs() >= cutoff {
+						$i = $i + 1
+					}
+				}
+				Some($out.concat(tail))
+			}
 		}
 	}
 
 	evaluate = |gaps, scale, coarse, integer| {
 		n = gaps.len()
 		width = 9007199254740992
-		limit = coarse * width * 2
-		# Up to twice this bound, the coarsest spacing is
-		# 2^8 units for I64 or 2^59 for I128.
-		bound = limit / 4
+		# Let R be the first magnitude that needs a coarser step.
+		# The sentinel at 5R/4 exceeds every internal boundary
+		# (at most R/2 + 11R/16). Subtracting a translation of
+		# magnitude 11R/16 still leaves R/16 before 2R, enough
+		# for rounding in lower and join. For I64, 2R is 2^63.
+		limit = coarse * width / 4 * 5
+		bound = coarse * width / 16 * 11
 		var $prefix = 0
 		var $low = 0
 		var $high = 0
@@ -98,13 +209,13 @@ RoundedShifts :: {}.{
 				return None
 			}
 			d = integer(v)
-			# The prefix range bounds every contiguous sum. Reserve
-			# half the bound for rounding errors. At most 2^40 steps
-			# each contribute at most half the coarsest spacing.
+			# The prefix range bounds every contiguous sum. At most
+			# 2^40 steps each add at most half the coarsest spacing
+			# in rounding error, less than R/8192 in total.
 			$prefix = $prefix + d
 			$low = $low.min($prefix)
 			$high = $high.max($prefix)
-			if $high - $low > bound + bound / 2 {
+			if $high - $low > bound {
 				return None
 			}
 			$items = $items.append({ value: d, index: $items.len() })
@@ -124,37 +235,67 @@ RoundedShifts :: {}.{
 		# Each stack entry covers a run of shifts. Keep its suffixes
 		# ordered by value and its translation intervals ordered by end.
 		# The first run never receives earlier sums and needs no map.
-		unit = $bits.bitwise_and(0 - $bits)
+		common = $bits.bitwise_and(0 - $bits)
 
 		var $maps = List.with_capacity(512)
 		var $next = List.with_capacity(512)
 		var $scratch = List.with_capacity(n)
 		var $starts = List.with_capacity(48)
+		var $least = 0.F64
+		var $most = 0.F64
 		for ix in 0..<n {
 			source = $items.get(ix) ?? crash "input"
 			$starts = $starts.append($maps.len())
 			d = source.value
-			# Outside ±2^53 the spacing doubles at each power of
-			# two. Collapse the exact middle into one interval.
+			# For |x + d| below half the leading power of two in
+			# |d|, x and d have opposite signs and their magnitudes
+			# differ by less than a factor of two. The subtraction
+			# is exact. Extend the exact interval to that boundary
+			# even when a distant shift uses much finer units.
+			exp = d.to_f64().abs().to_bits().shr_zf_wrap(52)
+			unit = if exp > 1077 {
+				common.max(integer(F64.from_bits((exp - 54).shl_wrap(52))))
+			} else common
+			# Addition is monotone. Track the extreme incoming sums,
+			# including zero for the new suffix. Extrapolate the
+			# outermost intervals instead of storing unreachable ones.
+			low = integer($least)
+			high = integer($most)
+			$least = ($least + d.to_f64()).min(0)
+			$most = ($most + d.to_f64()).max(0)
 			var $q = coarse
-			while $q > unit {
-				$maps = $maps.append(RoundedShifts.single(d, $q, 0 - ($q / 2) * width - d))
+			while $q > unit and 0 - ($q / 2) * width - d <= low {
 				$q = $q / 2
 			}
+			var $down = $q > unit
 			while $q <= coarse {
-				end = if $q == coarse {
+				end = if $down {
+					0 - ($q / 2) * width - d
+				} else if $q == coarse {
 					limit
 				} else $q * width - d
-				$maps = $maps.append(
-					RoundedShifts.single(
-						d,
-						if $q == unit {
-							1
-						} else $q,
-						end,
-					),
-				)
-				$q = $q * 2
+				if end > low {
+					$maps = $maps.append(
+						RoundedShifts.single(
+							d,
+							if $q == unit {
+								1
+							} else $q,
+							if end > high {
+								limit
+							} else end,
+						),
+					)
+					if end > high {
+						break
+					}
+				}
+				if $down {
+					$q = $q / 2
+					$down = $q > unit
+				} else {
+					$q = $q * 2
+				}
 			}
 			# Merge adjacent runs like carries in binary addition.
 			# At the end, consume the remaining powers of two in
@@ -300,5 +441,60 @@ expect {
 	match RoundedShifts.sums(steps, 1) {
 		None => False
 		Some(sums) => sums == [tiny, -1, -1, tiny]
+	}
+}
+
+## A small run followed by a large step can be absorbed. After
+## cancellation a trailing run must survive on each zero sum.
+expect {
+	tiny = 1.0e-100
+	steps = [1.F64, -1, tiny, tiny, 1, -1, tiny]
+	match RoundedShifts.sums(steps, 1) {
+		Some(values) => values == [tiny, -1, tiny, tiny, tiny, -1, tiny]
+		None => False
+	}
+}
+
+## A positive partial sum or a nearby negative one needs more
+## information than the bounds on a run starting at zero.
+expect {
+	tiny = 1.0e-100
+	RoundedShifts.sums([1, tiny, -1], 1) == None and RoundedShifts.sums([-1.0e-16, 1.0e-100, 1.0e-19, 1], 1) == None
+}
+
+## Compare each suffix at both ends of the narrow grid, in the
+## subnormal range, and across the boundary of exact cancellation.
+expect {
+	ids = List.repeat({}, 257).map_with_index(|_, i| i)
+	[1.F64, 1.0e-300, F64.from_bits(1)].all(
+		|scale| {
+			gap = |i| (
+				if i % 9 == 0 {
+					5.5.F64
+				} else if i % 11 == 0 {
+					0.01.F64
+				} else (i.times_wrap(11400714819323198485) % 523 + 1).to_f64() / 100
+			) * scale
+			steps = ids.map(|i| gap(i + 1) - gap(i))
+			match RoundedShifts.sums(steps, 5.5 * scale) {
+				None => False
+				Some(values) => values.map(|v| v.to_bits()) == ids.map(|i| steps.drop_first(i).fold(0.F64, |s, d| s + d).to_bits())
+			}
+		},
+	)
+}
+
+## A long final run gets its own grid. Its first sum matters
+## for earlier shifts that cancelled but leaves minus one intact.
+expect {
+	tail = List.repeat({}, 129).map_with_index(
+		|_, i| if i % 2 == 0 {
+			1.0e-80
+		} else -1.0e-80,
+	)
+	steps = [1.F64, -1].concat(tail)
+	match RoundedShifts.sums(steps, 1) {
+		Some(values) => values.map(|v| v.to_bits()) == steps.map_with_index(|_, i| steps.drop_first(i).fold(0.F64, |sum, x| sum + x).to_bits())
+		None => False
 	}
 }

@@ -724,6 +724,15 @@ Generators := [].{
 					j.to_f64() / 10
 				} else if shape == "inward_falling" {
 					(n - j).to_f64() / 10
+				} else if shape == "inward_extreme" or shape == "inward_mixed" or shape == "inward_micro" {
+					# Compare uniformly tiny gaps with runs of four
+					# small and three ordinary gaps in the same order.
+					x = (j.times_wrap(11400714819323198485) % 523 + 1).to_f64() / 100
+					if shape == "inward_micro" {
+						x * 1.0e-300
+					} else if j % 7 < 4 {
+						x * (if (shape == "inward_mixed") 1.0e-20 else 1.0e-100)
+					} else x
 				} else if shape == "inward_ulps" {
 					r = j.times_wrap(6364136223846793005).plus_wrap(1442695040888963407).shr_zf_wrap(11)
 					F64.from_bits(((1016 + r % 9).shl_wrap(52)).plus_wrap(r % 9).minus_wrap(4))
@@ -759,7 +768,7 @@ Generators := [].{
 		# the center. Tied positions can leave most leaves untouched.
 		move_all = match shape {
 			"inward_aligned" | "inward_reverse" | "inward_zigzag" | "inward_turns" => True
-			"inward_decimals" | "inward_binary" | "inward_fine" | "inward_ulps" => True
+			"inward_decimals" | "inward_binary" | "inward_fine" | "inward_ulps" | "inward_extreme" | "inward_mixed" | "inward_micro" => True
 			_ => False
 		}
 		hints = ids.map(
