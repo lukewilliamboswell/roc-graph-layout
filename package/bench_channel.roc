@@ -3,6 +3,7 @@ app [target] { star: platform "https://github.com/lukewilliamboswell/roc-star/re
 import star.Bench
 import star.Star
 import star.Target
+import RouteIndex
 import RouteApproach
 import RouteStaircase
 import RouteUncross
@@ -12,8 +13,11 @@ import RouteNeighbors
 import RouteSeparation
 import Geom
 
-## Measure track assignment with fixed ports, independently of path finding.
+## Measure obstacle lookup and track assignment independently of path finding.
 target = Star.suite([
+	window(Shuffled),
+	window(Missed),
+	window(Dense),
 	strip(Apart),
 	strip(Exchange),
 	strip(Blocked),
@@ -664,5 +668,44 @@ strip = |shape| Bench.workload({
 			crash "unexpected number of bends in channel"
 		}
 		points
+	},
+})
+
+# A query per row descends one tree path. A single query covering
+# all rows measures the cost of returning every hit in grid order.
+window : [Shuffled, Missed, Dense] -> Target
+window = |shape| Bench.workload({
+	name: match shape {
+		Shuffled => "window shuffled rows"
+		Missed => "window between rows"
+		Dense => "window all rows"
+	},
+	max_growth: if (shape == Dense) Linear else NLogN,
+	cases: [256.U64, 512, 1024, 2048, 4096, 8192, 16384],
+	setup: |n| {
+		size = n.to_f64()
+		boxes = List.repeat({}, n).map_with_index(
+			|_, i| {
+				row = if shape == Shuffled {
+					(i * 3863) % n
+				} else i
+				y = 2 * row.to_f64()
+				{ min_x: 0.F64, max_x: 2 * size, min_y: y, max_y: y + 1 }
+			},
+		)
+		data = RouteIndex.boxes(boxes)
+		{ data, n }
+	},
+	run: |{ data, n }| {
+		var $total = 0.U64
+		for i in 0..<(if (shape == Dense) 1 else n) {
+			y = 2 * i.to_f64() + (if (shape == Missed) 1.5 else 0.5)
+			hits = RouteIndex.boxes_meeting(data, { min_x: 0, max_x: 1, min_y: y, max_y: if (shape == Dense) 2 * n.to_f64() else y })
+			$total = $total + hits.len()
+		}
+		if $total != (if (shape == Missed) 0 else n) {
+			crash "wrong contacts"
+		}
+		$total
 	},
 })

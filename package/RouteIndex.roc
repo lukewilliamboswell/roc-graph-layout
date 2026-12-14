@@ -183,7 +183,13 @@ RouteIndex :: {}.{
 		for span in spans {
 			$visits = $visits + (span.c1 + 1 - span.c0) * (span.r1 + 1 - span.r0)
 			if $visits > 8 * items.len() {
-				return { grid: original, lookup: original, offsets: [], entries: [], boxes: items, ranges: RouteIndex.ranges_for(items), leaves: [] }
+				# A wide row can cover the entire width of the grid.
+				# Keep nearby rows or columns together even when the
+				# source order interleaves them.
+				rows = spans.fold(0.U64, |sum, s| sum + s.r1 - s.r0)
+				cols = spans.fold(0.U64, |sum, s| sum + s.c1 - s.c0)
+				leaves = RouteSort.by_value(items.map(|b| if (rows <= cols) b.min_y else b.min_x))
+				return { grid: original, lookup: original, offsets: [], entries: [], boxes: items, ranges: RouteIndex.ordered_ranges(items, leaves), leaves }
 			}
 			for row in span.r0..=span.r1 {
 				for column in span.c0..=span.c1 {
@@ -244,8 +250,8 @@ RouteIndex :: {}.{
 		}
 	}
 
-	## Every box whose closed extent meets the closed `query`, each once, in
-	## no particular order.
+	## Every box whose closed extent meets the closed `query`, once
+	## each. Search ties require first shared cell, then source ID.
 	boxes_meeting : Boxes, Bounds -> List(U64)
 	boxes_meeting = |index, query| {
 		grid = index.lookup
@@ -255,9 +261,50 @@ RouteIndex :: {}.{
 		r1 = RouteIndex.row_of(grid, query.max_y)
 		var $found = []
 		if index.offsets.is_empty() {
-			# Reproduce grid order without filling the grid. A matching
-			# box belongs to the first cell it shares with the query.
+			# Query the same hierarchy as segment_blocked. Order
+			# sparse results by first shared cell, then source ID.
+			# A dense query can use the linear grid scan below.
 			n = index.boxes.len()
+			if n == 0 {
+				return []
+			}
+			# Two stable numeric sorts need exact cell and ID keys.
+			# Grid IDs fit in 20 bits. Fall back to integer links
+			# when a source ID could exceed the 53-bit precision.
+			limit = if (n <= 9_007_199_254_740_992) n // 8 else 0
+			var $at = 1.U64
+			while $at != 0 {
+				box = RouteIndex.ordered_bound(index.boxes, index.ranges, index.leaves, $at)
+				hit = RouteIndex.overlaps(query, box)
+				if hit and $at < n {
+					$at = 2 * $at
+				} else {
+					if hit {
+						$found = $found.append(RouteIndex.leaf_id(index.leaves, $at - n))
+						if $found.len() > limit {
+							break
+						}
+					}
+					$at = RouteIndex.sibling($at)
+				}
+			}
+			if $at == 0 {
+				if $found.len() < 2 {
+					return $found
+				}
+				hits = $found
+				ids = RouteSort.by_value(hits.map(|id| id.to_f64())).map(|i| hits.get(i) ?? crash "missing hit")
+				cells = ids.map(
+					|id| {
+						b = index.boxes.get(id) ?? crash "missing matched box"
+						column = c0.max(RouteIndex.column_of(grid, b.min_x))
+						row = r0.max(RouteIndex.row_of(grid, b.min_y))
+						(row * grid.columns + column).to_f64()
+					},
+				)
+				return RouteSort.by_value(cells).map(|i| ids.get(i) ?? crash "missing obstacle ID")
+			}
+			$found = []
 			var $heads = List.repeat(n, grid.columns * grid.rows)
 			var $next = List.repeat(n, n)
 			for k in 0..<n {
@@ -295,6 +342,17 @@ RouteIndex :: {}.{
 		$found
 	}
 
+	# Skip a subtree. Climb past right children, then visit
+	# the next sibling, or stop at the root.
+	sibling : U64 -> U64
+	sibling = |node| {
+		var $at = node
+		while $at % 2 == 1 {
+			$at = $at // 2
+		}
+		if ($at > 0) $at + 1 else 0
+	}
+
 	range_blocked : Boxes, Point, Point, (U64 -> Bool), U64 -> Try(Bool, [UseGrid])
 	range_blocked = |index, a, b, skip, span| {
 		items = index.boxes
@@ -310,14 +368,7 @@ RouteIndex :: {}.{
 				if hit and !skip(RouteIndex.leaf_id(index.leaves, $at - items.len())) {
 					return Ok(True)
 				}
-				# Skip this subtree. Climb past right children, then
-				# visit the next sibling, or stop at the root.
-				while $at % 2 == 1 {
-					$at = $at // 2
-				}
-				if $at > 0 {
-					$at = $at + 1
-				}
+				$at = RouteIndex.sibling($at)
 			}
 		}
 		if $at == 0 {
@@ -1177,4 +1228,28 @@ expect {
 		}
 	}
 	check(a, b) and check(b, a)
+}
+
+## Disjoint rows and columns can each overflow a two-dimensional grid.
+## Shuffling the boxes changes their source IDs. A window touching
+## two cells must still report the first cell's IDs in source order,
+## even when the bounds hierarchy visits the second cell first.
+expect {
+	[True, False].all(
+		|horizontal| {
+			span = |lo, hi| if horizontal {
+				{ min_x: 0.F64, max_x: 258.F64, min_y: lo, max_y: hi }
+			} else {
+				{ min_y: 0.F64, max_y: 258.F64, min_x: lo, max_x: hi }
+			}
+			items = List.repeat({}, 129).map_with_index(
+				|_, i| {
+					y = (2 * ((79 * i) % 129)).to_f64()
+					span(y, y + 1)
+				},
+			)
+			index = RouteIndex.boxes(items)
+			index.offsets.is_empty() and RouteIndex.boxes_meeting(index, span(19, 44)) == [23, 54, 103, 10, 28, 41, 46, 59, 72, 77, 90, 108, 121, 126] and RouteIndex.boxes_meeting(index, span(19.5, 19.5)).is_empty()
+		},
+	)
 }

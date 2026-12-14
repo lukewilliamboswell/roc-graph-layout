@@ -1927,6 +1927,40 @@ from 89.94 million instructions to 920 thousand. All eight validation
 cases passed through 16,000 edges. Malformed parent chains require a
 bounded walk so invalid groups can still report independent problems.
 
+### Looking up wide boxes
+
+In `route-label-rows-long`, each edge crosses a gap between two wide
+boxes. A centered label fits in that gap. The boxes span too many
+grid cells to index individually. Collecting matches by scanning all
+boxes and allocating links for every box cost quadratic work even
+when every label query returned an empty list.
+
+The fallback now orders boxes along the axis where they cover fewer
+cells and visits only intersecting branches of the bounds hierarchy.
+Order sparse hits by first shared cell and source ID to preserve
+search ties. Dense queries still use the linear scan. A query can
+visit the whole tree if enough bounding rectangles overlap.
+
+These optimized nightly `baadc6a` medians compare 4,096 edges on
+Apple Silicon with `b8bbd38`. Times include routing and label placement.
+
+| Rows | Million instructions | ms | Calls | Requested MiB | Peak MiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Long | 1,095 → 128 | 197.50 → 16.97 | 37,233 → 29,047 | 524 → 16.6 | 3.49 → 3.56 |
+| Reverse | 1,095 → 129 | 191.45 → 17.43 | 37,233 → 29,047 | 524 → 16.5 | 3.49 → 3.56 |
+| Shuffled | 2,232 → 129 | 455.66 → 18.73 | 37,233 → 29,047 | 524 → 16.5 | 3.49 → 3.56 |
+| Without labels | 90 → 90 | 14.01 → 10.55 | 20,636 → 20,639 | 9.94 → 10.2 | 3.49 → 3.56 |
+| Short | 117 → 117 | 21.74 → 15.64 | 29,046 → 29,046 | 16.2 → 16.2 | 3.51 → 3.51 |
+
+Isolate lookup with the `window` cases in `bench_channel`. At 4,096
+shuffled rows, one query per row fell from 488 to 4.69 million
+instructions. A single query returning every row rose from 399 to
+435 thousand instructions. Peak memory for that query stayed at
+139.5 KiB. The two narrow-window ladders allow a logarithmic descent
+per query. The full-window ladder requires linear work.
+
+### Nested obstacles
+
 The `route depth_roots` and `route depth_sparse` cases keep the grid
 small around the groups. Only the second nests the groups. Removing
 the distant node makes each group cover most of the grid. With 1,024

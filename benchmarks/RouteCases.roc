@@ -943,8 +943,52 @@ RouteCases := [].{
 		}
 	}
 
+	## One horizontal edge per row. Wide boxes exceed the grid storage
+	## limit even though the label in each gap meets no box.
+	label_rows : Str, U64 -> Route.Input
+	label_rows = |kind, n| {
+		width = if (kind == "label_rows_short") 32.F64 else 128 * n.to_f64()
+		nodes = List.repeat({ width, height: 16.F64 }, 2 * n)
+		positions = nodes.map_with_index(
+			|_, i| {
+				row = i // 2
+				at = if kind == "label_rows_reverse" {
+					n - 1 - row
+				} else if kind == "label_rows_shuffled" {
+					(row * 3863) % n
+				} else row
+				{ x: if (i % 2 == 0) 0.F64 else width + 96, y: 128 * at.to_f64() }
+			},
+		)
+		edges = List.repeat({}, n).map_with_index(|_, i| { from: 2 * i, to: 2 * i + 1 })
+		labels = if (kind == "label_rows_plain") [] else edges.map_with_index(|_, edge| { edge, width: 24.F64, height: 10.F64, placement: Center })
+		{ ..Route.default_input, graph: { nodes, edges }, positions, edge_labels: labels }
+	}
+
+	check_label_rows : Route.Input, Route.Result -> {}
+	check_label_rows = |input, value| {
+		if value.label_anchors.len() != input.edge_labels.len() or value.layout.routes.len() != input.graph.edges.len() {
+			crash "missing label row"
+		}
+		for i in 0..<input.graph.edges.len() {
+			a = input.positions.get(2 * i) ?? crash "missing row start"
+			b = input.positions.get(2 * i + 1) ?? crash "missing row end"
+			center = (a.x + b.x) / 2
+			match value.layout.routes.get(i) {
+				Ok(Polyline([p, q])) if p == Geom.point(center - 48, a.y) and q == Geom.point(center + 48, a.y) => {}
+				_ => crash "wrong row endpoints"
+			}
+			if !input.edge_labels.is_empty() and value.label_anchors.get(i) != Ok(Geom.point(center, a.y)) {
+				crash "label moved out of its row"
+			}
+		}
+	}
+
 	make : Str, U64 -> Route.Input
 	make = |fixture, n| {
+		if fixture.starts_with("label_rows_") {
+			return RouteCases.label_rows(fixture, n)
+		}
 		if fixture == "guided_inverted" or fixture == "guided_separate" {
 			return RouteCases.paired_turns(fixture, n)
 		}
@@ -1342,6 +1386,19 @@ expect {
 					}
 				}
 				Err(_) => crash "invalid inverted pair"
+			}
+		}
+	}
+	True
+}
+
+expect {
+	for kind in ["label_rows_long", "label_rows_reverse", "label_rows_shuffled", "label_rows_plain", "label_rows_short"] {
+		for n in [0.U64, 1, 16, 128] {
+			input = RouteCases.make(kind, n)
+			match Route.layout(input, Route.default_settings) {
+				Ok(value) => RouteCases.check_label_rows(input, value)
+				Err(_) => crash "invalid labelled row"
 			}
 		}
 	}
