@@ -34,18 +34,12 @@ jobs:
           persist-credentials: false
 
       - name: Install the caller's Roc nightly, or latest
-        uses: lukewilliamboswell/roc-automation/actions/setup-roc-nightly@dd30a5dd576973b6e224db70d96e3e12c96bcc95
+        uses: lukewilliamboswell/roc-automation/actions/setup-roc-nightly@c554614bc0fe370558c10845ba94e9ef355fe11e
         with:
           nightly-tag: ${{ inputs.nightly-tag }}
 
-      # TODO: https://github.com/lukewilliamboswell/roc-automation/issues/152
-      # Remove this pre-admission and restore the original setup order after
-      # setup-blueprint reliably admits the fixed Core source on cold runners.
-      - name: Admit verified Blueprint Core before setup
-        run: python3 scripts/admit_release_sources.py seed --source core
-
       - name: Install blueprint
-        uses: lukewilliamboswell/roc-automation/actions/setup-blueprint@dd30a5dd576973b6e224db70d96e3e12c96bcc95
+        uses: lukewilliamboswell/roc-automation/actions/setup-blueprint@c554614bc0fe370558c10845ba94e9ef355fe11e
         with:
           cache: 'true'
           cache-workload: docs
@@ -57,13 +51,26 @@ jobs:
           python3 scripts/admit_release_sources.py seed --raw-dir "$raw" --source font --source basic-cli --source legacy-http
           echo "GRAPH_RELEASE_SOURCES_DIR=$raw" >> "$GITHUB_ENV"
 
-      - name: Build the guides and the API reference of each release
+      - name: Build the guides, playground and API reference of each release
         env:
           GH_TOKEN: ${{ github.token }}
           FETCH_RELEASE_DOCS: "1"
           SITE_VERSION: main
           SITE_OUTPUT: dist/site
         run: blueprint run site
+
+      # Exercise the actual Pages tree under the repository's URL prefix
+      # before giving it to the deploy job. Reuse the editor's browser lock.
+      - name: Install the locked browser test tools
+        working-directory: examples/node_editor
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+
+      - name: Check playground navigation, graph editing and routing
+        env:
+          PLAYGROUND_SITE_ROOT: dist/site
+        run: node playground/test_routing.mjs
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0

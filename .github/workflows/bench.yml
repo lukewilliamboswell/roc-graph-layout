@@ -1,0 +1,84 @@
+name: Benchmarks
+
+# Pull requests run only the smoke checks in `blueprint run check`.
+on:
+  schedule:
+    - cron: '23 4 * * 1'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  scale:
+    if: >-
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the latest Roc nightly
+        uses: lukewilliamboswell/roc-automation/actions/setup-roc-nightly@c554614bc0fe370558c10845ba94e9ef355fe11e
+
+      - name: Install blueprint
+        uses: lukewilliamboswell/roc-automation/actions/setup-blueprint@c554614bc0fe370558c10845ba94e9ef355fe11e
+        with:
+          cache: 'true'
+          cache-workload: dev
+
+      - name: Admit the fixed build dependencies before Blueprint evaluation
+        run: |
+          raw="$RUNNER_TEMP/graph-release-sources"
+          python3 scripts/admit_release_sources.py prepare --raw-dir "$raw" --source font --source basic-cli --source legacy-http
+          python3 scripts/admit_release_sources.py seed --raw-dir "$raw" --source font --source basic-cli --source legacy-http
+          echo "GRAPH_RELEASE_SOURCES_DIR=$raw" >> "$GITHUB_ENV"
+
+      - name: Run the scale rungs
+        id: scale
+        run: blueprint run bench -- scale --output benchmarks/results/scale
+
+      - name: Measure roc-star workload growth
+        id: growth
+        if: ${{ !cancelled() && steps.scale.outcome != 'skipped' }}
+        run: blueprint run star -- growth
+
+      - name: Report instruction counter coverage
+        if: ${{ !cancelled() && steps.growth.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for target in package/bench_*.roc benchmarks/bench_*.roc; do
+            name=$(basename "$target" .roc)
+            report=".roc-star/growth/$name/bench.json"
+            jq -e '
+              (.workloads | length > 0) and
+              all(.workloads[];
+                (.cases | length >= 3) and
+                all(.cases[]; .failed == null and .runs > 0) and
+                .max_growth.declared != null and .max_growth.over != true)
+            ' "$report" > /dev/null
+            jq -r --arg name "$name" '
+              (.workloads | length) as $total |
+              ([.workloads[] | select(.max_growth.judged == true)] | length) as $judged |
+              "\($name) checked \($judged) of \($total) instruction ceilings.",
+              (.workloads[] | select(.max_growth.judged != true) |
+                "- \(.name) was unjudged. \(.max_growth.note)")
+            ' "$report" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+
+      - name: Upload the results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: benchmark-scale
+          path: |
+            benchmarks/results/scale
+            .roc-star/growth
+          include-hidden-files: true
+          if-no-files-found: warn

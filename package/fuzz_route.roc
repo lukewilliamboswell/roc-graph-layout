@@ -1,6 +1,7 @@
-app [target] { fuzz: platform "https://github.com/lukewilliamboswell/roc-fuzz/releases/download/0.6.2/3kyiehxxzwAsjM23uCQGJ3Hx7dAAdzSGtK3k9Jq7Egtu.tar.zst" }
+app [target] { star: platform "https://github.com/lukewilliamboswell/roc-star/releases/download/0.10.0/HvZo5etN2kJru2755g1baLos2sRtLGWk4YAsX8k6Lokp.tar.zst" }
 
-import fuzz.Fuzz
+import star.Fuzz
+import star.Star
 import Route
 
 byte_at = |bytes, i| bytes.get(i) ?? 0
@@ -450,11 +451,11 @@ scaling! : List(U8) => {}
 scaling! = |bytes| {
 	small = copied(bytes, 1)
 	large = copied(bytes, 8)
-	small_cost = allocation_calls(Fuzz.measure!("allocations", || Route.layout(small, Route.default_settings)).stats)
-	large_cost = allocation_calls(Fuzz.measure!("allocations", || Route.layout(large, Route.default_settings)).stats)
+	small_cost = allocation_calls(Star.measure!("allocations", || Route.layout(small, Route.default_settings)).stats)
+	large_cost = allocation_calls(Star.measure!("allocations", || Route.layout(large, Route.default_settings)).stats)
 	# Results are dropped inside each closure: the dev backend keeps a value
 	# bound to `_` alive until its block ends, which would read as a leak.
-	Fuzz.expect_no_leaks!(
+	Star.expect_no_leaks!(
 		|| {
 			_ = Route.layout(large, Route.default_settings)
 			{}
@@ -472,7 +473,26 @@ test! = |bytes| {
 	test(bytes)
 }
 
-target = Fuzz.target_with!({ examples: [], name: "graph-layout-route", generator: Fuzz.list(Fuzz.u8, 208), test!, show: |input| Str.inspect(input) })
+target = Fuzz.target_with!({
+	examples: [
+		Fuzz.saved({
+			name: "jog-beside-node",
+			revision: "1",
+			bytes: [81, 3, 200, 192, 167, 81, 70, 90, 255, 255, 255, 255, 1, 255, 181, 255, 255, 239, 255, 255, 255, 255, 255, 255, 255, 255, 32, 0, 0, 0, 0, 0, 0, 0, 255, 44, 255],
+			shown_sha256: "57f078535b4a0e355bfa6e15a4a3b7a9a18baa1e2df3c7d82c9bf9a445a228b3",
+		}),
+		Fuzz.saved({
+			name: "blocked-loop-extension",
+			revision: "1",
+			bytes: [143, 10, 197, 197, 197, 150, 29, 197, 197, 143, 10, 197, 197, 197, 61, 204, 204, 204, 204, 204, 204, 204, 204, 204, 204, 204, 204, 204, 204, 197, 197, 255, 255, 251, 150],
+			shown_sha256: "a9636282977a6b35f55b8a61275d2d6a723940eafdadb10132769e5ec2703a77",
+		}),
+	],
+	name: "graph-layout-route",
+	generator: Fuzz.list(Fuzz.u8, 208),
+	test!,
+	show: |input| Str.inspect(input),
+})
 
 ## fuzz regression: nodes 3, 5 and 6 sit inside a group they do not belong
 ## to, so every L-shaped leg was blocked and the old exhaustive search gave
@@ -520,5 +540,69 @@ expect {
 
 # The previous counter included both allocation and reallocation calls.
 # Keep the existing growth bounds on that same quantity.
-allocation_calls : Fuzz.Stats -> U64
+allocation_calls : Star.Stats -> U64
 allocation_calls = |stats| stats.allocs + stats.reallocs
+
+## fuzz regression: an outer self-loop crossed a neighbor on its
+## way to a free lane beyond it. Check every stem, including a single
+## loop whose proposed lane lies inside the neighbor's clearance box.
+expect {
+	edge = { from: 0.U64, to: 0.U64 }
+	clear = |count, neighbor_x| {
+		input = {
+			..Route.default_input,
+			graph: { nodes: List.repeat({ width: 10, height: 10 }, 2), edges: List.repeat(edge, count) },
+			positions: [{ x: 0, y: 0 }, { x: neighbor_x, y: 0 }],
+		}
+		match Route.layout(input, Route.default_settings) {
+			Ok(result) => result.layout.routes.len() == count and result.layout.routes.fold_with_index(
+				True,
+				|ok, route, i| {
+					points = route_points(route)
+					ok and points.len() >= 4 and orthogonal(route)
+						and points.all(|point| point.x <= neighbor_x - 13)
+						and terminal_escape(i, From, edge, input, result)
+						and terminal_escape(i, To, edge, input, result)
+				},
+			)
+			Err(_) => False
+		}
+	}
+	clear(1, 31) and clear(11, 60)
+}
+
+## fuzz regression: a guide led around a third node, then removing
+## a short jog extended the last segment through its clearance box.
+## Reverse the edge to check the first segment as well.
+expect {
+	clear = |edge| {
+		input = {
+			..Route.default_input,
+			graph: { nodes: List.repeat({ width: 0, height: 7 }, 3), edges: [edge] },
+			positions: [{ x: 0, y: 53 }, { x: 16, y: 53 }, { x: 16, y: 90 }],
+			attachments: [
+				{ edge: 0, endpoint: From, attachment: On(Right) },
+				{ edge: 0, endpoint: To, attachment: On(Right) },
+			],
+			guides: [{ edge: 0, points: [{ x: -30, y: 0 }] }],
+		}
+		match Route.layout(input, Route.default_settings) {
+			Ok(result) => {
+				route = result.layout.routes.first() ?? Polyline([])
+				points = route_points(route)
+				box = { min_x: 8, max_x: 24, min_y: 41.5, max_y: 64.5 }
+				orthogonal(route) and terminal_escape(0, From, edge, input, result)
+					and terminal_escape(0, To, edge, input, result)
+					and points.fold_with_index(
+						True,
+						|ok, p, i| match points.get(i + 1) {
+							Ok(q) => ok and !segment_hits(p, q, box)
+							Err(_) => ok
+						},
+					)
+			}
+			Err(_) => False
+		}
+	}
+	clear({ from: 2, to: 0 }) and clear({ from: 0, to: 2 })
+}

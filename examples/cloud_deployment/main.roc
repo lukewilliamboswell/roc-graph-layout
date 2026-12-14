@@ -9,6 +9,7 @@ import pf.Path
 import pf.Stdout
 import layout.Compound
 import layout.Layered
+import layout.Metrics
 import svg.Svg
 
 ## A production deployment diagram. The browser sits outside three nested
@@ -196,5 +197,13 @@ main! = |args| {
 				Ok({}) => Stdout.line!("Laid out ${nodes.len().to_str()} services across ${result.groups.len().to_str()} deployment groups -> ${Path.display(output)}")
 			}
 		}
+	}
+}
+
+## Routing through nested boundaries must keep the service paths separate.
+expect {
+	match Compound.layout(input, { ..Compound.default_run, seed: 24 }) {
+		Err(_) => False
+		Ok(result) => Metrics.crossings(result.layout.routes) == 0 and Metrics.bends(result.layout.routes) <= 30
 	}
 }

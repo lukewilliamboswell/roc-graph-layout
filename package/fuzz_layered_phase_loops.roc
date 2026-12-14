@@ -1,8 +1,9 @@
 app [target] {
-	fuzz: platform "https://github.com/lukewilliamboswell/roc-fuzz/releases/download/0.6.2/3kyiehxxzwAsjM23uCQGJ3Hx7dAAdzSGtK3k9Jq7Egtu.tar.zst",
+	star: platform "https://github.com/lukewilliamboswell/roc-star/releases/download/0.10.0/HvZo5etN2kJru2755g1baLos2sRtLGWk4YAsX8k6Lokp.tar.zst",
 }
 
-import fuzz.Fuzz
+import star.Fuzz
+import star.Star
 import LayeredFlowFixtures
 import LayeredFlowFuzz
 import LayeredFlowInput
@@ -72,11 +73,11 @@ test! = |bytes| {
 		(Some(small), Some(large)) => {
 			small_input = input(small)
 			large_input = input(large)
-			small_cost = Fuzz.measure!("allocations", || phase(small_input))
-			large_cost = Fuzz.measure!("allocations", || phase(large_input))
+			small_cost = Star.measure!("allocations", || phase(small_input))
+			large_cost = Star.measure!("allocations", || phase(large_input))
 			# Results are dropped inside each closure: the dev backend keeps a value
 			# bound to `_` alive until its block ends, which would read as a leak.
-			Fuzz.expect_no_leaks!(
+			Star.expect_no_leaks!(
 				|| {
 					_ = phase(large_input)
 					{}
@@ -109,7 +110,9 @@ test = |bytes|
 	}
 
 target = Fuzz.target_with!({
-	examples: [],
+	examples: [
+		Fuzz.example({ name: "two loops on a nested node", revision: "1", make: || [1, 3, 0, 0, 1, 13, 17, 1, 16] }),
+	],
 	name: "graph-layout-flow-loops",
 	generator: Fuzz.raw_bytes,
 	test!,
@@ -141,5 +144,5 @@ expect {
 
 # The previous counter included both allocation and reallocation calls.
 # Keep the existing growth bounds on that same quantity.
-allocation_calls : Fuzz.Stats -> U64
+allocation_calls : Star.Stats -> U64
 allocation_calls = |stats| stats.allocs + stats.reallocs

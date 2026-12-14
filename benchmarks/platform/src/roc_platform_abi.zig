@@ -864,7 +864,7 @@ pub extern fn roc_crashed(bytes: [*]const u8, len: usize) callconv(.c) void;
 pub extern fn roc_stderr_line(arg0: RocStr) callconv(.c) TryType0;
 
 /// Hosted symbol for Host.stdin_line!
-/// Roc signature: {} => Try(Str, [StdinErr(Str)])
+/// Roc signature: () => Try(Str, [StdinErr(Str)])
 pub extern fn roc_stdin_line() callconv(.c) TryType4;
 
 /// Hosted symbol for Host.stdout_line!

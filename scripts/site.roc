@@ -1,14 +1,14 @@
 #!/usr/bin/env roc-stable
 app [main!] {
 	cli: platform "https://github.com/roc-lang/basic-cli/releases/download/0.28.1/7brgwR8YUqfeGrkdfF1V4GPPN7DnP7ftqub9KcrTEZtr.tar.zst",
-	roc: "nightly-2026-11-18-a520eed",
+	roc: "0.1.0",
 }
 
 import cli.Path
 import src/Script
 import src/Site
 
-## Build the documentation site: the guides and the API reference.
+## Build the guides, interactive playground and versioned API references.
 ##
 ##     blueprint run site
 ##     SITE_VERSION=0.2.0 FETCH_RELEASE_DOCS=1 blueprint run site

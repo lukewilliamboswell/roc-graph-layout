@@ -1,6 +1,6 @@
-app [target] { fuzz: platform "https://github.com/lukewilliamboswell/roc-fuzz/releases/download/0.6.2/3kyiehxxzwAsjM23uCQGJ3Hx7dAAdzSGtK3k9Jq7Egtu.tar.zst" }
+app [target] { star: platform "https://github.com/lukewilliamboswell/roc-star/releases/download/0.10.0/HvZo5etN2kJru2755g1baLos2sRtLGWk4YAsX8k6Lokp.tar.zst" }
 
-import fuzz.Fuzz
+import star.Fuzz
 import Flowchart
 
 ## The reading contract on arbitrary text: every input is either read or
@@ -68,7 +68,10 @@ acyclic = |groups|
 	)
 
 target = Fuzz.target_with({
-	examples: [],
+	examples: [
+		Fuzz.example({ name: "group-and-edge", revision: "1", make: || "flowchart LR\nsubgraph g [Review]\nA[Start] -->|next| B[Done]\nend\nB --> C\n".to_utf8() }),
+		Fuzz.example({ name: "missing-endpoint", revision: "1", make: || "flowchart TD\nA -->\n".to_utf8() }),
+	],
 	name: "mermaid-flowchart-parse",
 	generator: Fuzz.raw_bytes,
 	test,

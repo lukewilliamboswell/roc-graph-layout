@@ -256,7 +256,8 @@ LayeredFlowImport :: {}.{
 				(m3, le) = LayeredFlowGraph.add_edge(m2, { ..LayeredFlowGraph.blank_edge, source: sp, target: tp, origin: e, labels, model_order: Some($edge_order_index) })
 				$edge_order_index = $edge_order_index + 1
 				$model = m3
-				$edge_of = $edge_of.set(e, le) ?? $edge_of
+				# edge_order is a permutation of the input indices.
+				$edge_of = $edge_of.set(e, le) ?? []
 			}
 		}
 		pre = LayeredFlowImport.compound_preprocess($model, direction)
@@ -384,19 +385,50 @@ LayeredFlowImport :: {}.{
 		}
 		for ancestor in $ancestors {
 			level = levels.keep_if(|l| l.ancestor == ancestor)
+			# Each id's slot in order of first appearance, through an id-indexed
+			# table, and each slot's outgoing level entries, in level order, as
+			# one flat table: both linear in the level's size.
+			size = level.fold(0, |acc, l| acc.max(l.from + 1).max(l.to + 1))
+			var $slot_of = List.repeat(size, size)
 			var $nodes = []
 			for l in level {
-				if !$nodes.contains(l.from) {
+				if ($slot_of.get(l.from) ?? 0) == size {
+					$slot_of = $slot_of.set(l.from, $nodes.len()) ?? []
 					$nodes = $nodes.append(l.from)
 				}
-				if !$nodes.contains(l.to) {
+				if ($slot_of.get(l.to) ?? 0) == size {
+					$slot_of = $slot_of.set(l.to, $nodes.len()) ?? []
 					$nodes = $nodes.append(l.to)
 				}
 			}
 			nodes = $nodes
-			slot = |id| nodes.find_first_index(|x| x == id) ?? 0
-			successors = nodes.map(|n| level.keep_if(|l| l.from == n))
-			in_degree = nodes.map(|n| level.count_if(|l| l.to == n))
+			slot_of = $slot_of
+			slot = |id| slot_of.get(id) ?? 0
+			var $starts = List.repeat(0, nodes.len() + 1)
+			var $in_degree = List.repeat(0, nodes.len())
+			for l in level {
+				from_slot = slot(l.from)
+				$starts = $starts.set(from_slot + 1, ($starts.get(from_slot + 1) ?? 0) + 1) ?? []
+				$in_degree = $in_degree.set(slot(l.to), ($in_degree.get(slot(l.to)) ?? 0) + 1) ?? []
+			}
+			for k in 0..<nodes.len() {
+				$starts = $starts.set(k + 1, ($starts.get(k + 1) ?? 0) + ($starts.get(k) ?? 0)) ?? []
+			}
+			starts = $starts
+			var $fill = starts
+			var $entries = List.repeat(0, level.len())
+			for position in 0..<level.len() {
+				from_slot = slot((level.get(position) ?? { ancestor: 0, index: 0, from: 0, to: 0, collapsed: False }).from)
+				at = $fill.get(from_slot) ?? 0
+				$entries = $entries.set(at, position) ?? []
+				$fill = $fill.set(from_slot, at + 1) ?? []
+			}
+			entries = $entries
+			successors = |s| {
+				start = starts.get(s) ?? 0
+				entries.sublist({ start, len: (starts.get(s + 1) ?? start) - start })
+			}
+			in_degree = $in_degree
 			roots = nodes.keep_if(|n| (in_degree.get(slot(n)) ?? 0) == 0).concat(nodes)
 			# 0 unseen, 1 on the walk, 2 finished.
 			var $state = List.repeat(0, nodes.len())
@@ -406,13 +438,13 @@ LayeredFlowImport :: {}.{
 					var $stack = [{ node: start, next: 0 }]
 					while !$stack.is_empty() {
 						top = $stack.last() ?? { node: start, next: 0 }
-						out = successors.get(slot(top.node)) ?? []
+						out = successors(slot(top.node))
 						if top.next >= out.len() {
 							$state = $state.set(slot(top.node), 2) ?? []
 							$stack = $stack.drop_last(1)
 						} else {
 							$stack = $stack.set($stack.len() - 1, { node: top.node, next: top.next + 1 }) ?? []
-							l = out.get(top.next) ?? { ancestor: 0, index: 0, from: 0, to: 0, collapsed: False }
+							l = level.get(out.get(top.next) ?? 0) ?? { ancestor: 0, index: 0, from: 0, to: 0, collapsed: False }
 							seen = $state.get(slot(l.to)) ?? 2
 							if seen == 1 {
 								$flags = $flags.set(l.index, l.collapsed) ?? []
@@ -456,15 +488,29 @@ LayeredFlowImport :: {}.{
 		pre = walked.pre
 		# Labels go to the shallowest segment; original edges are removed.
 		var $m = pre.model
+		# Link segments in encounter order per original edge. Keep the
+		# first appearance of each edge for label transfer and detachment.
+		var $heads = List.repeat(LayeredFlowImport.nil, $m.edges.len())
+		var $links = List.repeat(LayeredFlowImport.nil, pre.cross.len())
 		var $origs = []
-		for c in pre.cross {
-			if !$origs.contains(c.orig) {
+		for i in 0..<pre.cross.len() {
+			c = pre.cross.get(i) ?? crash "missing segment"
+			previous = $heads.get(c.orig) ?? crash "missing original edge"
+			if previous == LayeredFlowImport.nil {
 				$origs = $origs.append(c.orig)
 			}
+			$links = $links.set(i, previous) ?? []
+			$heads = $heads.set(c.orig, i) ?? []
 		}
 		var $segments = List.repeat([], $m.edges.len())
 		for orig in $origs {
-			segs = pre.cross.keep_if(|c| c.orig == orig)
+			var $segs = []
+			var $next = $heads.get(orig) ?? LayeredFlowImport.nil
+			while $next != LayeredFlowImport.nil {
+				$segs = $segs.append(pre.cross.get($next) ?? crash "missing segment")
+				$next = $links.get($next) ?? LayeredFlowImport.nil
+			}
+			segs = $segs.rev()
 			sorted = LayeredFlowImport.sort_segments($m, segs)
 			orig_edge = LayeredFlowGraph.edge($m, orig)
 			if !orig_edge.labels.is_empty() {
@@ -487,14 +533,14 @@ LayeredFlowImport :: {}.{
 				$m = LayeredFlowGraph.set_edge($m, orig, { ..LayeredFlowGraph.edge($m, orig), labels: [] })
 			}
 			$m = LayeredFlowGraph.set_target(LayeredFlowGraph.set_source($m, orig, LayeredFlowImport.nil), orig, LayeredFlowImport.nil)
-			$segments = $segments.set(orig, sorted.map(|c| c.segment)) ?? $segments
+			$segments = $segments.set(orig, sorted.map(|c| c.segment)) ?? []
 		}
 		# Subgraph ports take the sides of their dummies; such subgraphs keep
 		# their ports' sides fixed.
 		for d in pre.dummies {
 			dn = LayeredFlowGraph.node($m, d.node)
 			p = LayeredFlowGraph.port($m, d.port)
-			$m = LayeredFlowGraph.set_port($m, d.port, { ..p, dummy: d.node, inside_connections: True, side: dn.ext_side })
+			$m = LayeredFlowGraph.set_port($m, d.port, { ..p, inside_connections: True, side: dn.ext_side })
 			owner = LayeredFlowGraph.node($m, p.node)
 			$m = LayeredFlowGraph.set_node($m, p.node, { ..owner, port_constraints: FixedSide })
 		}
@@ -558,15 +604,19 @@ LayeredFlowImport :: {}.{
 				$contained = $contained.concat(inner.exported)
 				if LayeredFlowGraph.graph($pre.model, nested).external_ports {
 					# Ports of the subgraph's own box get a dummy inside it too.
+					var $added = []
 					for p in LayeredFlowGraph.node($pre.model, n).ports {
-						if !$pre.dummies.any(|d| d.port == p) {
-							port = LayeredFlowGraph.port($pre.model, p)
+						port = LayeredFlowGraph.port($pre.model, p)
+						if port.dummy == LayeredFlowImport.nil {
 							(m, dn) = LayeredFlowImport.external_port_dummy($pre.model, nested, port.side, 0 - LayeredFlowGraph.net_flow(port), port.border_offset, direction)
 							$pre = { ..$pre, model: m, dummies: $pre.dummies.append({ port: p, node: dn }) }
 							$pre = { ..$pre, model: LayeredFlowImport.set_origin_port($pre.model, dn, p) }
-							ng = LayeredFlowGraph.graph($pre.model, nested)
-							$pre = { ..$pre, model: LayeredFlowGraph.set_graph($pre.model, nested, { ..ng, nodes: ng.nodes.append(dn) }) }
+							$added = $added.append(dn)
 						}
+					}
+					if !$added.is_empty() {
+						ng = LayeredFlowGraph.graph($pre.model, nested)
+						$pre = { ..$pre, model: LayeredFlowGraph.set_graph($pre.model, nested, { ..ng, nodes: ng.nodes.concat($added) }) }
 					}
 				}
 			}
@@ -581,7 +631,11 @@ LayeredFlowImport :: {}.{
 	}
 
 	set_origin_port : LayeredFlowGraph.Model, U64, U64 -> LayeredFlowGraph.Model
-	set_origin_port = |m, dn, p| LayeredFlowGraph.set_node(m, dn, { ..LayeredFlowGraph.node(m, dn), origin: PortDummy(p) })
+	set_origin_port = |m, dn, p| {
+		# Set both directions now so a later edge can reuse the dummy by port.
+		m1 = LayeredFlowGraph.set_node(m, dn, { ..LayeredFlowGraph.node(m, dn), origin: PortDummy(p) })
+		LayeredFlowGraph.set_port(m1, p, { ..LayeredFlowGraph.port(m1, p), dummy: dn })
+	}
 
 	process_inner : Pre, U64, U64, List(ExternalPort), Direction -> { pre : Pre, exported : List(ExternalPort) }
 	process_inner = |pre0, g, parent_node, contained, direction| {
@@ -604,9 +658,10 @@ LayeredFlowImport :: {}.{
 							Err(_) => {}
 						}
 					} else {
+						next_node = $pre.model.nodes.len()
 						r = LayeredFlowImport.introduce_segment($pre, g, parent_node, orig, ext.dummy_port, True, $current, direction)
 						$pre = r.pre
-						if !$created.any(|c| c.dummy_node == r.ext.dummy_node) {
+						if r.ext.dummy_node == next_node {
 							$created = $created.append(r.ext)
 						}
 						if r.ext.exported {
@@ -620,9 +675,10 @@ LayeredFlowImport :: {}.{
 					} else if parent_node == LayeredFlowImport.nil or LayeredFlowGraph.is_descendant(m, source_node, parent_node) {
 						{}
 					} else {
+						next_node = $pre.model.nodes.len()
 						r = LayeredFlowImport.introduce_segment($pre, g, parent_node, orig, ext.dummy_port, False, $current, direction)
 						$pre = r.pre
-						if !$created.any(|c| c.dummy_node == r.ext.dummy_node) {
+						if r.ext.dummy_node == next_node {
 							$created = $created.append(r.ext)
 						}
 						if r.ext.exported {
@@ -635,20 +691,18 @@ LayeredFlowImport :: {}.{
 		LayeredFlowImport.finish_created($pre, g, $created)
 	}
 
+	## Each introduced segment either reuses a dummy or appends one loose
+	## node at the previous node count. Callers collect only the latter, in
+	## creation order, so they can all enter their graph in one update.
 	finish_created : Pre, U64, List(ExternalPort) -> { pre : Pre, exported : List(ExternalPort) }
 	finish_created = |pre, g, created| {
-		var $m = pre.model
-		var $exported = []
-		for ext in created {
-			graph = LayeredFlowGraph.graph($m, g)
-			if !graph.nodes.contains(ext.dummy_node) {
-				$m = LayeredFlowGraph.set_graph($m, g, { ..graph, nodes: graph.nodes.append(ext.dummy_node) })
-			}
-			if ext.exported {
-				$exported = $exported.append(ext)
-			}
+		if created.is_empty() {
+			return { pre, exported: [] }
 		}
-		{ pre: { ..pre, model: $m }, exported: $exported }
+		graph = LayeredFlowGraph.graph(pre.model, g)
+		nodes = graph.nodes.concat(created.map(|ext| ext.dummy_node))
+		model = LayeredFlowGraph.set_graph(pre.model, g, { ..graph, nodes })
+		{ pre: { ..pre, model }, exported: created.keep_if(|ext| ext.exported) }
 	}
 
 	connect : U64, U64, U64, U64, Bool, Pre -> Pre
@@ -667,9 +721,10 @@ LayeredFlowImport :: {}.{
 				var $current_out = None
 				for out in LayeredFlowGraph.port($pre.model, p).outgoing {
 					if !LayeredFlowGraph.is_descendant($pre.model, LayeredFlowGraph.target_node($pre.model, out), parent_node) {
+						next_node = $pre.model.nodes.len()
 						r = LayeredFlowImport.introduce_segment($pre, g, parent_node, out, LayeredFlowGraph.edge($pre.model, out).source, True, $current_out, direction)
 						$pre = r.pre
-						if !$created.any(|c| c.dummy_node == r.ext.dummy_node) {
+						if r.ext.dummy_node == next_node {
 							$created = $created.append(r.ext)
 						}
 						if r.ext.exported {
@@ -680,9 +735,10 @@ LayeredFlowImport :: {}.{
 				var $current_in = None
 				for inc in LayeredFlowGraph.port($pre.model, p).incoming {
 					if !LayeredFlowGraph.is_descendant($pre.model, LayeredFlowGraph.source_node($pre.model, inc), parent_node) {
+						next_node = $pre.model.nodes.len()
 						r = LayeredFlowImport.introduce_segment($pre, g, parent_node, inc, LayeredFlowGraph.edge($pre.model, inc).target, False, $current_in, direction)
 						$pre = r.pre
-						if !$created.any(|c| c.dummy_node == r.ext.dummy_node) {
+						if r.ext.dummy_node == next_node {
 							$created = $created.append(r.ext)
 						}
 						if r.ext.exported {
@@ -724,14 +780,14 @@ LayeredFlowImport :: {}.{
 					Undefined
 				}
 				made = if parent_end != LayeredFlowImport.nil {
-					match pre.dummies.find_first(|d| d.port == parent_end) {
-						Ok(d) => { model: m, node: d.node, port: parent_end, dummies: pre.dummies }
-						Err(_) => {
-							flow = LayeredFlowImport.compound_net_flow(m, parent_end, parent_node)
-							(m1, dn) = LayeredFlowImport.external_port_dummy(m, g, side, flow, LayeredFlowGraph.port(m, parent_end).border_offset, direction)
-							m2 = LayeredFlowImport.set_origin_port(m1, dn, parent_end)
-							{ model: m2, node: dn, port: parent_end, dummies: pre.dummies.append({ port: parent_end, node: dn }) }
-						}
+					dummy = LayeredFlowGraph.port(m, parent_end).dummy
+					if dummy != LayeredFlowImport.nil {
+						{ model: m, node: dummy, port: parent_end, dummies: pre.dummies }
+					} else {
+						flow = LayeredFlowImport.compound_net_flow(m, parent_end, parent_node)
+						(m1, dn) = LayeredFlowImport.external_port_dummy(m, g, side, flow, LayeredFlowGraph.port(m, parent_end).border_offset, direction)
+						m2 = LayeredFlowImport.set_origin_port(m1, dn, parent_end)
+						{ model: m2, node: dn, port: parent_end, dummies: pre.dummies.append({ port: parent_end, node: dn }) }
 					}
 				} else {
 					offset = LayeredFlowGraph.graph(m, g).spacing.edge_edge / 2
@@ -746,7 +802,7 @@ LayeredFlowImport :: {}.{
 				seg_source = if (output) opposite else dummy_node_port
 				seg_target = if (output) dummy_node_port else opposite
 				(m5, e) = LayeredFlowGraph.add_edge(made.model, { ..oe, source: seg_source, target: seg_target, labels: [], bends: [], segment_graph: g })
-				m6 = { ..m5, graphs: m5.graphs.set(g, { ..LayeredFlowGraph.graph(m5, g), external_ports: True }) ?? m5.graphs }
+				m6 = { ..m5, graphs: m5.graphs.set(g, { ..LayeredFlowGraph.graph(m5, g), external_ports: True }) ?? [] }
 				ext = { orig_edges: [orig], new_edge: e, dummy_node: made.node, dummy_port: made.port, output, exported: parent_end == LayeredFlowImport.nil }
 				{ pre: { model: m6, dummies: made.dummies, cross: pre.cross.append({ orig, segment: e, graph: g, output }) }, ext }
 			}
@@ -868,3 +924,40 @@ expect ["TD", "BT", "LR", "RL"].all(
 		group.min_width == 1010 and group.min_height == 0 and !group.separate
 	},
 )
+
+## A nested fan keeps its segments in source-to-target order and puts
+## the label on the outer segment. Each border port has one dummy inside.
+expect {
+	edges = List.repeat(0, 12).map_with_index(|_, i| { from: Node(0), to: Node(1 + i % 3) })
+	diagram = {
+		direction: Down,
+		nodes: [{ container: Group(0) }].concat(List.repeat({ container: Root }, 3)),
+		edges,
+		groups: [LayeredFlowInput.default_group],
+		spacing: LayeredFlowGraph.blank_spacing,
+		padding: LayeredFlowGraph.no_box,
+	}
+	size = { width: 10, height: 6 }
+	setup = LayeredFlowImport.build(diagram, { nodes: List.repeat(size, 4), edge_labels: List.repeat(Some(size), edges.len()), group_titles: [size] })
+	m = setup.model
+	inner = setup.group_graph.first() ?? LayeredFlowImport.nil
+	ports = LayeredFlowGraph.node(m, setup.group_node.first() ?? LayeredFlowImport.nil).ports
+	members = LayeredFlowGraph.graph(m, inner).nodes
+	ports.len() == edges.len() and members.len() == edges.len() + 1 and ports.all(
+		|p| {
+			n = LayeredFlowGraph.port(m, p).dummy
+			members.count_if(|item| item == n) == 1 and LayeredFlowGraph.node(m, n).origin == PortDummy(p)
+		},
+	) and setup.edge_of.fold_with_index(
+		True,
+		|ok, orig, i| ok and match setup.segments.get(orig) {
+			Ok([a, b]) => {
+				first = LayeredFlowGraph.edge(m, a)
+				second = LayeredFlowGraph.edge(m, b)
+				first.origin == i and first.segment_graph == inner and first.labels.is_empty()
+					and second.origin == i and second.segment_graph == 0 and second.labels.map(|l| l.edge) == [i]
+			}
+			_ => False
+		},
+	)
+}

@@ -1,6 +1,6 @@
-app [target] { fuzz: platform "https://github.com/lukewilliamboswell/roc-fuzz/releases/download/0.6.2/3kyiehxxzwAsjM23uCQGJ3Hx7dAAdzSGtK3k9Jq7Egtu.tar.zst" }
+app [target] { star: platform "https://github.com/lukewilliamboswell/roc-star/releases/download/0.10.0/HvZo5etN2kJru2755g1baLos2sRtLGWk4YAsX8k6Lokp.tar.zst" }
 
-import fuzz.Fuzz
+import star.Fuzz
 import Graph
 import RadialLayout
 
@@ -15,8 +15,28 @@ unique_seats = |seats|
 			ok and seats.fold_with_index(True, |inner, other, other_index| inner and (index == other_index or seat != other)),
 	)
 
+# Multiplying every edge count by 17 preserves degree and affinity
+# ties. It scales every swap's crossing change by 17 squared. Compare
+# the direct calculation on the small graph with indexed comparisons
+# on the parallel copies, including loops and shared endpoints.
+check_chords : List(U8) -> {}
+check_chords = |bytes| {
+	n = 4 + (byte_at(bytes, 0) % 7).to_u64()
+	nodes = List.repeat({ width: 12.F64, height: 8.F64 }, n)
+	edges = List.repeat({}, 12).map_with_index(
+		|_, i| { from: (byte_at(bytes, 2 * i + 1) % 3).to_u64(), to: byte_at(bytes, 2 * i + 2).to_u64() % n },
+	)
+	copies = edges.join_map(|edge| List.repeat(edge, 17))
+	settings = Graph.default_circular_settings
+	match (Graph.layout_circular({ nodes, edges }, settings), Graph.layout_circular({ nodes, edges: copies }, settings)) {
+		(Ok(original), Ok(expanded)) if original.order == expanded.order and expanded.layout.routes.len() == copies.len() => {}
+		_ => crash "uniform edge multiplicity changed the circular order"
+	}
+}
+
 test : List(U8) -> Fuzz.Outcome
 test = |bytes| {
+	check_chords(bytes)
 	node_count = (byte_at(bytes, 0) % 9).to_u64()
 	nodes = List.repeat({}, node_count).map_with_index(
 		|_, index| {
@@ -121,7 +141,7 @@ test = |bytes| {
 }
 
 target = Fuzz.target_with({
-	examples: [],
+	examples: [Fuzz.example({ name: "chords with parallel copies", revision: "1", make: || [3, 0, 1, 1, 3, 0, 4, 1, 2, 1, 4, 0, 6, 1, 6, 0, 3, 1, 5, 0, 2, 0, 0, 2, 5] })],
 	name: "graph-layout-circular-radial-contract",
 	generator: Fuzz.list(Fuzz.u8, 40),
 	test,

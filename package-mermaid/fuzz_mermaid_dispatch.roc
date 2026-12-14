@@ -1,15 +1,28 @@
 app [target] {
-	fuzz: platform "https://github.com/lukewilliamboswell/roc-fuzz/releases/download/0.6.2/3kyiehxxzwAsjM23uCQGJ3Hx7dAAdzSGtK3k9Jq7Egtu.tar.zst",
 	mermaid: "main.roc",
+	star: platform "https://github.com/lukewilliamboswell/roc-star/releases/download/0.10.0/HvZo5etN2kJru2755g1baLos2sRtLGWk4YAsX8k6Lokp.tar.zst",
 }
 
-import fuzz.Fuzz
+import star.Fuzz
 import mermaid.Drawing
 import mermaid.Mermaid
 import mermaid.Svg
 import mermaid.Theme
 
-target = Fuzz.target_with({ examples: [], name: "Mermaid public dispatch and themes", generator: Fuzz.raw_bytes, test: verify, show: Str.inspect })
+target = Fuzz.target_with({
+	examples: [
+		Fuzz.example({ name: "flowchart-cycle", revision: "1", make: || [0, 32, 20, 64] }),
+		Fuzz.example({ name: "decision-retry", revision: "1", make: || [5, 24, 80, 69, 30] }),
+		Fuzz.example({ name: "sequence-actor", revision: "1", make: || [1, 16, 40, 80] }),
+		Fuzz.example({ name: "entity-key", revision: "1", make: || [2, 16, 60, 80] }),
+		Fuzz.example({ name: "class-inheritance", revision: "1", make: || [3, 24, 100, 64] }),
+		Fuzz.example({ name: "state-retry", revision: "1", make: || [4, 12, 0, 70, 12, 1, 10, 1] }),
+	],
+	name: "Mermaid public dispatch and themes",
+	generator: Fuzz.raw_bytes,
+	test: verify,
+	show: Str.inspect,
+})
 
 ## Exercise every family even from an empty corpus, varying text size,
 ## wrapping and padding. The same picture must back both public outputs.
@@ -18,6 +31,7 @@ verify = |bytes| {
 	choice = (bytes.get(0) ?? 0).to_u64()
 	label = "A descriptive label ${choice.to_str()} with enough words to wrap"
 	source = match choice % 5 {
+		0 if choice % 10 == 5 => "flowchart LR\nA{Checks pass?} -->|yes| B[Review]\nA -->|no| C[${label}]\nC --> A\n"
 		0 => "flowchart TD\nA[${label}] --> B[Done]\nB --> A\nA --> A\nIsolated[Separate]\n"
 		1 => "sequenceDiagram\nactor A as Reader\nparticipant B as Service\nA->>B: ${label}\nB-->>A: Result\nA->>A: Think again\n"
 		2 => "erDiagram\nACCOUNT ||--o{ ORDER : \"${label}\"\nACCOUNT {\nstring id PK\n}\n"
@@ -87,7 +101,7 @@ inside = |p, view| p.x >= view.x - 0.001 and p.y >= view.y - 0.001
 	and p.x <= view.x + view.width + 0.001 and p.y <= view.y + view.height + 0.001
 
 expect {
-	for choice in [0, 1, 2, 3, 4] {
+	for choice in [0, 1, 2, 3, 4, 5] {
 		_ = verify([choice])
 		_ = verify([choice, 255, 0, 0, 0, 255, 255, 1, 0, 255])
 		_ = verify([choice, 64, 255, 255, 255, 255, 0, 1, 255, 0])

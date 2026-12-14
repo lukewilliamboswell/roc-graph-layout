@@ -12,7 +12,9 @@ import mermaid.Flowchart
 ## flowchart reader made of it, for comparison with oracle records by
 ## `triage.mjs`. Files that are not UTF-8 are reported as such.
 ##
-##     roc tools/mermaid-oracle/inspect.roc -- file.mmd ...
+## Run in a Blueprint shell with the tooling compiler.
+##
+##     roc-stable tools/mermaid-oracle/inspect.roc tests/mermaid/flowchart/graph-keyword-lr.mmd
 main! = |args| {
 	for arg in args {
 		path = Path.utf8(OsStr.display(arg))

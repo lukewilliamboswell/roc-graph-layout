@@ -5,7 +5,7 @@ import DocsArchive
 import Release
 import Script
 
-## The documentation site published to GitHub Pages.
+## The guides, playground and versioned API references published to GitHub Pages.
 ##
 ## The guide in `docs/index.adoc` is rendered by roc-automation's shared
 ## `roc-docs` utility, as pages, Markdown copies, `llms.txt` and a PDF. The API
@@ -25,6 +25,7 @@ Site := [].{
 				site = Path.join(temporary, "site")
 				Path.create_all!(site)?
 				guides!(site, version, "${Release.name}.pdf")?
+				playground!(temporary, site)?
 				docs = Path.join(site, "docs")
 				Site.docs!(roc, Path.join(docs, version))?
 				restored = match releases {
@@ -70,6 +71,21 @@ Site := [].{
 		roc.with_env("ROC_DOCS_URL_ROOT", OsStr.from_str("${url_root}/mermaid")).run!(["docs", "package-mermaid/main.roc", OsStr.from_str("--output=${Path.display(mermaid)}")])?
 		Script.require_file!(Path.join(mermaid, "index.html"))
 	}
+}
+
+# The signals tool starts a separate compiler named "roc" for both the
+# startup frame and Wasm. Give only that subprocess tree the stable binary.
+playground! = |temporary, site| {
+	stable = Script.env_or!("ROC_STABLE", "roc-stable")?
+	located = Script.command("sh").capture_utf8!(["-c", "command -v \"$1\"", "sh", OsStr.from_str(stable)], ".")?
+	binary = Path.absolute!(Path.utf8(located.trim()))?
+	Path.symlink!(binary, Path.join(temporary, "roc"), File)?
+	path = Script.env!("PATH")?
+	compiler = Script.command(Path.to_os_str(binary)).with_env("PATH", OsStr.from_str("${Path.display(temporary)}:${path}"))
+	compiler.run_in!(["signals.roc", "build"], "playground/demo")?
+	Script.command("python3").run!(["playground/pack.py"])?
+	Script.require_file!("playground/site/playground/index.html")?
+	Path.copy_dir!("playground/site/playground", Path.join(site, "playground"))
 }
 
 guides! : Path, Str, Str => Try({}, _)

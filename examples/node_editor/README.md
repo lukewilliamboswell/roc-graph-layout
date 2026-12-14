@@ -1,94 +1,63 @@
-# Node Editor
+# Node editor
 
-This native example is a persisted, free-form node editor for exercising node
-placement, explicit arrangement commands, named ports, and obstacle-aware
-routing. Nodes can add, reorder, and name input and output ports, choose fixed
-or automatic sides, and edit connection labels, colors, and label placement in the
-inspector. Inputs accept one connection while outputs support deterministic
-fan-out. Datastar owns server actions, HTML reconciliation, inspector updates,
-status signals, and the retained workspace stream. One light-DOM custom element
-owns only continuous canvas interactions such as dragging, resizing, selection,
-connection previews, panning, and zooming.
+Move and resize nodes, edit their ports and compare Layered, Force and
+Stress arrangements. Dropping a node keeps its exact position. An
+arrangement runs only when you request one. The server saves edits in
+SQLite and computes the final routes. Browser code previews connections
+during a drag.
+
+## Run the editor
+
+Use the latest Roc nightly. From the repository root, run the following
+commands.
 
 ```sh
 cd examples/node_editor
-roc build main.roc --output node-editor
+roc build main.roc --opt=dev --output=node-editor
 ./node-editor
 ```
 
-Build with the latest Roc nightly. The example-local npm workflow,
-`npm run build`, uses `roc` from `PATH` by default, or the executable in
-`ROC`:
+Open [the editor](http://127.0.0.1:8000/) and drag a node. Reload to check
+that the edit persisted. The [routing gallery](http://127.0.0.1:8000/routing-gallery)
+shows clearance boxes around obstacles. Each input accepts one connection.
+An output can feed several inputs.
 
-```sh
-ROC=/path/to/roc npm run build
-```
+| Environment variable | Default | Use |
+| --- | --- | --- |
+| `ROC_GRAPH_LAYOUT_NODE_EDITOR_DB` | `./node_editor.db` | Choose a different workspace database. |
+| `ROC_GRAPH_LAYOUT_NODE_EDITOR_PORT` | `8000` | Change the loopback port. |
+| `ROC_GRAPH_LAYOUT_NODE_EDITOR_ASSETS` | `.` | Name the directory containing `assets/` and `style.css` when running elsewhere. |
 
-Set `ROC_GRAPH_LAYOUT_NODE_EDITOR_DB` to choose another database path. The
-default is `node_editor.db` in the process's current working directory. Nodes
-store their dimensions as geometry input and can be resized between the
-editor's documented bounds. Set `ROC_GRAPH_LAYOUT_NODE_EDITOR_PORT` to choose
-another listening port; the interactive default is 8000 and the browser tests
-use their own port 18080.
+The server reads browser files directly. Reload after changing CSS or
+JavaScript. To select a compiler for the npm build, run
+`ROC=/path/to/roc npm run build` from this directory.
 
-The browser files under `assets/` are served directly by the platform's native
-static-file service and are not embedded in the Roc executable. Run from this
-directory, or set `ROC_GRAPH_LAYOUT_NODE_EDITOR_ASSETS` to this example's root
-directory (the directory containing `assets/` and `style.css`). CSS and
-JavaScript edits therefore require only a browser reload, not another native
-build. These demo assets use a `no_store` cache policy so every reload reads the
-current files.
-The editor follows the operating-system color preference by default and offers
-persistent light and dark overrides from the toolbar.
+## Reproduce an interaction
 
-The browser console records structured `[node-editor]` events for graph
-actions, direction and route-style changes, connections, drags, server
-responses, and failures. Run `await nodeEditorDebug.copy()` in the console to
-copy a self-contained reproduction containing the workspace, draft positions,
-display settings, and latest 200 events. Use `nodeEditorDebug.dump()` to inspect
-it as JSON, or `nodeEditorDebug.clear()` before reproducing one interaction.
+In the browser console, run `nodeEditorDebug.clear()`, repeat the action
+and inspect `nodeEditorDebug.dump()`. The report includes the document,
+selection, viewport and up to 300 events. Check the contents before
+sharing it. Use `await nodeEditorDebug.copy()` to copy it to the clipboard.
 
-Dragging keeps an optimistic draft until the retained SSE stream delivers the
-accepted revision. Drops are exact; arrangements are separate Layered, Force,
-and Stress commands. Persisted edges name stable source and target ports, and
-the stored document uses only the demo's current shape. Final routes always
-come from the Roc package; `assets/geometry.js` provides only transient previews
-and SVG path appearance.
+Datastar reconciles the workspace as the server accepts revisions.
+[The canvas element](assets/node-editor-canvas.js) tracks drafts and
+continuous interactions. The local [Datastar package](datastar/main.roc)
+and vendored Datastar v1.0.2 browser bundle come from the basic-webserver
+Datastar example under the Universal Permissive License.
 
-Open `/routing-gallery` while the example is running for deterministic routing
-fixtures showing the node clearance boxes used by the final router.
+## Run tests
 
-Run the browser-independent interaction geometry tests with:
+`blueprint run check` tests the editor and starts a temporary server on
+port 18187. For browser interactions, `blueprint run editor-e2e` installs
+the locked npm dependencies and Chromium, tests the geometry and runs
+Playwright against a separate database on port 18080. You can also run
+the geometry tests alone. Run either command from the repository root.
 
 ```sh
 node examples/node_editor/tests/geometry.test.js
+blueprint run editor-e2e
 ```
 
-The example also owns its browser integration suite. From this directory,
-install its local development dependency, build the native server, and run:
-
-```sh
-npm install
-npm run build
-npm test
-```
-
-These tests verify exact drag persistence, inspector edits and reloads, the
-serialized route clearance contract, and the deterministic routing gallery.
-Failure artifacts stay under this example's `test-results` and
-`playwright-report` directories.
-
-The web platform dependency is basic-webserver 0.16.0. Datastar's reusable
-names and route types are a local Roc package at `datastar/main.roc`; its
-basic-webserver adapters live beside that package. The pinned Datastar v1.0.2
-browser bundle is under `assets/vendor/`. These files are vendored from that
-release's Datastar example under the Universal Permissive License.
-
-The Roc application decodes browser input into the `Command`, `Direction`,
-`Arrangement`, `EditorSignals`, and `Selection` nominal type modules. Direction
-and arrangement are closed tag unions with custom JSON `parser_for` and
-`encoder_for` methods, so their wire-format strings do not leak into layout
-logic. The persisted `Document`, `Node`, `Edge`, and `Port` values are nominal
-types in `main.roc`; their associated methods form the application boundary
-while larger layout and rendering helpers remain private to the application
-module.
+Inspect `test-results/` and `playwright-report/` in this example after a
+browser failure. Tests cover drag persistence, inspector changes, reloads,
+route clearance and the gallery.

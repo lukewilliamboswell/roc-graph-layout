@@ -372,19 +372,38 @@ StateDraw :: {}.{
 				_ => {}
 			}
 		}
-		hops = FlowDrawEdge.hops(geometry.edges.map(|edge| edge.points))
+		# Use the painted terminals for both stroke tracing and crossing hops.
+		routes = geometry.edges.map_with_index(
+			|route, i| {
+				edge = flow.edges.get(i) ?? crash "aligned state edge"
+				if edge.line == Dotted or route.points.len() < 3 {
+					return route.points
+				}
+				at_node = |points, endpoint| match endpoint {
+					Node(index) => match (diagram.states.get(index), geometry.nodes.get(index)) {
+						(Ok(state), Ok(rect)) if state.effective_kind == Normal => StateDrawEdge.spread(points, rect, StateDraw.radius(options))
+						_ => points
+					}
+					_ => points
+				}
+				at_node(at_node(route.points, edge.from).rev(), edge.to).rev()
+			},
+		)
+		hops = FlowDrawEdge.hops(routes)
 		var $strokes = []
 		for i in 0..<flow.edges.len() {
-			match (flow.edges.get(i), geometry.edges.get(i)) {
+			match (flow.edges.get(i), routes.get(i)) {
 				(Ok(edge), Ok(route)) => {
-					edge_items = StateDrawEdge.draw(edge, route.points, hops.get(i) ?? [], options)
-					$strokes = edge_items.fold(
-						$strokes,
-						|acc, item| match item {
-							Shape({ path, paint: { fill: NoFill, stroke: Stroke(stroke) } }) => acc.append({ path, color: stroke.color, width: stroke.width })
-							_ => acc
-						},
-					)
+					edge_items = StateDrawEdge.draw(edge, route, hops.get(i) ?? [], options)
+					if options.label_background_opacity < 1 {
+						$strokes = edge_items.fold(
+							$strokes,
+							|acc, item| match item {
+								Shape({ path, paint: { fill: NoFill, stroke: Stroke(stroke) } }) => acc.append({ path, color: stroke.color, width: stroke.width })
+								_ => acc
+							},
+						)
+					}
 					$items = $items.concat(edge_items)
 				}
 				_ => {}

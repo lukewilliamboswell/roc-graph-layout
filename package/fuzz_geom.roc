@@ -1,6 +1,6 @@
-app [target] { fuzz: platform "https://github.com/lukewilliamboswell/roc-fuzz/releases/download/0.6.2/3kyiehxxzwAsjM23uCQGJ3Hx7dAAdzSGtK3k9Jq7Egtu.tar.zst" }
+app [target] { star: platform "https://github.com/lukewilliamboswell/roc-star/releases/download/0.10.0/HvZo5etN2kJru2755g1baLos2sRtLGWk4YAsX8k6Lokp.tar.zst" }
 
-import fuzz.Fuzz
+import star.Fuzz
 import Geom
 
 byte_at = |bytes, i| bytes.get(i) ?? 0
@@ -26,7 +26,10 @@ test = |bytes| {
 }
 
 target = Fuzz.target_with({
-	examples: [],
+	examples: [
+		Fuzz.example({ name: "diagonal through a corner", revision: "1", make: || [20, 20, 24, 12, 60, 45] }),
+		Fuzz.example({ name: "zero width at a negative center", revision: "1", make: || [4, 8, 0, 14, 28, 26] }),
+	],
 	name: "graph-layout-geom",
 	generator: Fuzz.list(Fuzz.u8, 8),
 	test,

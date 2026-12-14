@@ -1,9 +1,10 @@
 app [target] {
-	font: "https://github.com/lukewilliamboswell/roc-font/releases/download/0.1.2/3JcFLxX7P572R7BwYN1rNMm8kZh6HQnrVQL1oXetMmMX.tar.zst",
-	fuzz: platform "https://github.com/lukewilliamboswell/roc-fuzz/releases/download/0.6.2/3kyiehxxzwAsjM23uCQGJ3Hx7dAAdzSGtK3k9Jq7Egtu.tar.zst",
+	font: "https://github.com/lukewilliamboswell/roc-font/releases/download/0.3.0/2ofTgesjS6payq9QQBJF3azSxoDW4EEjmvLVYDC8xJN8.tar.zst",
+	star: platform "https://github.com/lukewilliamboswell/roc-star/releases/download/0.10.0/HvZo5etN2kJru2755g1baLos2sRtLGWk4YAsX8k6Lokp.tar.zst",
 }
 
-import fuzz.Fuzz
+import star.Fuzz
+import star.Star
 import Flowchart
 import FlowGeometry
 import FlowSize
@@ -57,11 +58,11 @@ test! = |bytes|
 			# fit on one line while the large one wraps, which is linear growth but
 			# with a steeper constant than the bound allows.
 			narrow = { ..style, wrap: Width(1.0) }
-			small_cost = Fuzz.measure!("allocations", || TextMeasure.block(label, narrow))
-			large_cost = Fuzz.measure!("allocations", || TextMeasure.block(long, narrow))
+			small_cost = Star.measure!("allocations", || TextMeasure.block(label, narrow))
+			large_cost = Star.measure!("allocations", || TextMeasure.block(long, narrow))
 			# Results are dropped inside each closure: the dev backend keeps a value
 			# bound to `_` alive until its block ends, which would read as a leak.
-			Fuzz.expect_no_leaks!(
+			Star.expect_no_leaks!(
 				|| {
 					_ = TextMeasure.block(long, style)
 					{}
@@ -91,7 +92,9 @@ block_ok : FlowGeometry.TextBlock -> Bool
 block_ok = |b| valid(b.width) and valid(b.height) and (b.width == 0.0 or b.height > 0.0)
 
 target = Fuzz.target_with!({
-	examples: [],
+	examples: [
+		Fuzz.example({ name: "group-and-multiline-label", revision: "1", make: || "flowchart TD\nsubgraph g [Order]\nA[Start<br/>review] -->|approved| B[Done]\nend\n".to_utf8() }),
+	],
 	name: "mermaid-flowchart-sizes",
 	generator: Fuzz.raw_bytes,
 	test!,
@@ -100,5 +103,5 @@ target = Fuzz.target_with!({
 
 # The previous counter included both allocation and reallocation calls.
 # Keep the existing growth bounds on that same quantity.
-allocation_calls : Fuzz.Stats -> U64
+allocation_calls : Star.Stats -> U64
 allocation_calls = |stats| stats.allocs + stats.reallocs

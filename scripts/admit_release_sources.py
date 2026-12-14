@@ -67,84 +67,57 @@ class Source:
         return f"https://api.github.com/repos/{self.repository}/releases/assets/{self.asset_id}"
 
     @property
-    def published_asset_name(self):
-        return ("roc-blueprint-core-" if self.key == "core" else "") + self.archive_name
-
-    @property
     def canonical_url(self):
-        return f"https://github.com/{self.repository}/releases/download/{self.tag}/{self.published_asset_name}"
+        return f"https://github.com/{self.repository}/releases/download/{self.tag}/{self.archive_name}"
 
 
 _APPROVED = (
     Source(
-        'core', 'lukewilliamboswell/roc-blueprint', '0.12.0', 725946981,
-        '3mh7nRh7hHcVamEwYFCtd7aMUEoP3cdpAk9gLsZMV17m', 132723,
-        'b367d5d91a32c002d09d5309a28ae82c0e978a6cd59ed4eb249e395700a01910',
-        531968, '48c76e46db21fe1562fc07e4fc16e457f18f9111dc982dca3bc18bbee9ee7cb9',
-        (
-            ('main.roc', 313, '017d20c102592c9c502aa46cf3e6e78eb86249cb9f44757eea5f80e2190190c6'),
-            ('Activation.roc', 6080, '8c7b68df85f5e0607db71ef653e02efd351e6a6a194e1d96e40fa8e4e53ee117'),
-            ('BuildModel.roc', 13239, '03e540330810e54e05f879b8d1af647209983a3b4e2dd2ef57f20e089272bf41'),
-            ('CycloneDx.roc', 19960, '334b7ef4d3881142ed1e4c5edd7c4edd3588a0c6a7fae7dc07c8d0023d671ce4'),
-            ('JsonData.roc', 17611, 'a1a4cacbb774184ba3573b5fb03519094ede649c0c3704cbbc24d81f269dd656'),
-            ('Layout.roc', 2510, '2788742ec5aa05b875c1a717a0362fc03fee4be56a7acc5bc8e4f33cba49cdf3'),
-            ('Lock.roc', 31027, '6e6b2f0f93dfb8e88b1f73eaaf442748b980cedd63f008196c03b107ae7cd8b1'),
-            ('LockSnapshot.roc', 18687, '08e948136d70d70d2c0ea61378ff4cbbd6300d7dea84b08a414d1e06b05d61d6'),
-            ('Lookup.roc', 2391, '876a2cc466ab609ead5849cd65ad3c18f741ab5b643d3be597be5e2dde6749ed'),
-            ('Manifest.roc', 9690, '6ab1e0189ce7962c9a0216b29154a33de9af258170edc53eddd035fe2ad962d2'),
-            ('Project.roc', 94022, '363b876e8be8d8da43574ae89af53c63940a36ce8d2847212a1cf7165f760a5f'),
-            ('Provider.roc', 5774, '4e6af75588f5854c2373a6693ccb5929bd90040068263d4df45475c751578c6c'),
-            ('Realise.roc', 60253, 'ae47de85c20ad12366420e99eb5c40b74565607ab11512f4c56463f6a5df8c7d'),
-            ('Request.roc', 175, '64c38f6c49e3f993b88c3a736365005624584dc1d2692486b11a21799d7fdb91'),
-            ('Sbom.roc', 111185, '13c2f51b8703324e61b38cb8b7aaba205cb54d9d223e1026011936f0728fb123'),
-            ('SbomLicenses.roc', 14878, 'ccb1aadbd6d955564c400a0c0ef94e8fc8f6e65781eb172f4cd1182afd6a3975'),
-            ('Sexpr.roc', 14985, '73946181e9e2f2e500d359796476d37805a32cebdd4dea99989e61e052cc6515'),
-            ('Sidecar.roc', 6882, '5cd13d8a3553005472dda9a001e48a92d0b53a51c7e8fc19140ef12d28b26e44'),
-            ('Spdx2.roc', 21038, '0a991a66ef13de35c1487fc9dda9443d4b2e9e788539350fa62c2b6f307161d0'),
-            ('Spdx3.roc', 23586, 'a19d011f3f710c75f1050dbbaac203f257fb2f7cc12caa46cee0ce3bf893c3cf'),
-            ('Spec.roc', 17235, '4e09cce6645824d4aaee778515c71fcfd9f78ab838d4952018fac4db0c373373'),
-            ('Steps.roc', 5449, 'b62dbe60212d6f4edcac103e6b03d441696e811f85167bb41472df1f4e44adec'),
-            ('Tree.roc', 3715, 'b56e382a481480325f537e1ff6c086379cd063a986d5be1a368c709bd58536ad'),
-            ('Value.roc', 6169, 'a5bb19f95c3ee2af7e598e9b831cce3960de6083ee4d1c21d556087d4ac0df02'),
-            ('lock-snapshot-v2.schema.json', 5004, '11c7f5497d0d2cf55a6cfd66288d969ecf61603e18f94d864c16b89ca9587246'),
-        ),
-    ),
-    Source(
-        'font', 'lukewilliamboswell/roc-font', '0.1.2', 765552269,
-        '3JcFLxX7P572R7BwYN1rNMm8kZh6HQnrVQL1oXetMmMX', 3500272,
-        '8a786aeef3ace64178741cb2ec899ddbce92082201bf2eb5adb46525c528e9e7',
-        8019456, '12736b179563e2a48de7b719d0699190be0935005c0603b5b45438b008acd0e9',
+        'font', 'lukewilliamboswell/roc-font', '0.3.0', 872344528,
+        '2ofTgesjS6payq9QQBJF3azSxoDW4EEjmvLVYDC8xJN8', 3528089,
+        '7f007de06031413bb02f1fb33b50f1c3d80fe29611827e1976899fbfca95fdcc',
+        8119296, 'af99aaedaeada5dc7c84bca50ca891206352c5175df0ca5a47b2aa6f7f612853',
         (
             ('main.roc', 26, 'b9485d62d15ecd36e34de8871aef7ac537f67f79609f41087bb4de2e47fc25dd'),
-            ('Bytes.roc', 1004, 'c7109878d38934a26d175a1a9d67041b3b7f9c47c1253e272405b17eb2d550af'),
-            ('Face.roc', 36370, '3ed18ee9c8c8400f4a7dcd81a5be725da2a15085574586bfb35b864cc1644cf0'),
-            ('Font.roc', 46219, 'e18c235a2bbecd2494bffc76c9b095a2e272113f553cd78e5241c4760910a1d9'),
-            ('LayoutCommon.roc', 13352, 'a5dc80d94821b21ed592c30b00ad5e3764308d38534c8706154f1a3e3598297b'),
+            ('Bytes.roc', 1369, '68bc4576544314280441768b132f33f47b55dc484deaf38fc54ce857d531dc29'),
+            ('Face.roc', 42832, '03f100d621fa6a2449c412ac8a47e6d82d9423897668e0487681b5b01a293ef3'),
+            ('Font.roc', 46681, '91b503eabfd2f12c898bd1a0be18a57333a918d99bab9245de8271d19b16e607'),
+            ('LayoutAnchor.roc', 2257, 'fb9162f4841e1b2a67b5d1acfa1e0cd258a8dc0bf5a339b62a8da5e0b13db6c4'),
+            ('LayoutAttachment.roc', 5127, '71ea5cce80bea74d3b625cbf49a664b11309fb1e0f9e86c880ec3b1982f73a8a'),
+            ('LayoutCommon.roc', 14699, '7445f8f2f9ef6f79d94fe1a6080d6e51e870ee73099130b0b8534fac577cc83f'),
+            ('LayoutCoverage.roc', 2726, '12227d8b85724e91a3563d26d23bf268612d83464929836b232ef4e78d4106d0'),
+            ('LayoutCursive.roc', 2017, '4e6e7f25c401713f074bae1a15523128966182e8ba8eedc987e0e88a5429dcd9'),
             ('LayoutGdef.roc', 8957, '2e7fca56932d80a0a299355f337ffcf0005c29bcebce6d81a773b1244b6d6387'),
-            ('LayoutGsub.roc', 132757, '0bf19d4369d29676a47ad104077773dd2b54eae65d18d3a2a24546088159f009'),
-            ('LayoutKerning.roc', 38921, 'fc251872dfcbae22df09751d268b04f6dd719e5efa49b76add2d63d81981d03f'),
-            ('LayoutVar.roc', 99134, '7caced187378a6caa9364cb3d3cbed5943f49872d9eb1d501cbc76752a527e94'),
-            ('Sfnt.roc', 4975, 'c654cfdc5e753c499afbaf03373a7213e1ca2076404e7719d1d613db3c51c1aa'),
-            ('Shaper.roc', 51193, 'd53bcb4c6ce0bc09623bbf9885c1f6af697530537235cb1c1757e59f8ba71262'),
+            ('LayoutGsub.roc', 138677, 'a641e111ff286dc496543ed4e116f63c8af7259ebd3d343cdf28bcb22c3e57af'),
+            ('LayoutKerning.roc', 48559, 'a062cc4aa2561d60b6bb8751b58611936165735dbfc1f1afdf62d7f24533e2a4'),
+            ('LayoutMark.roc', 6005, '1c10492a2a158594a1066df0352033ff99d4a92ff96604f998242b68c915a09f'),
+            ('LayoutVar.roc', 100343, '108d8509d13470ee726b7c1b4fded5ed42d6fcd2d03c5e4945761d49ec809919'),
+            ('Sfnt.roc', 4978, 'd5a57630e366775a4e3d60183b0dab092a4f893b2cabdd8149b1b11c841423d8'),
+            ('Shaper.roc', 59428, 'b72bd8665b9f64b61681af42803e104f4eeb6d038ae9481abe24fb96fdd9daf0'),
+            ('ShaperArabic.roc', 3740, 'a28a512d1046ca04c01ca003b433b75a2c8556a67dcd4e4cc6f75aa2656c5b78'),
+            ('ShaperArabicData.roc', 9731, 'ad45e4ae7b0c77a2ac517dd1046c2f6f19b8114e3c89f5a37c283a04d3e07566'),
+            ('ShaperIndic.roc', 17042, '9608c5542f6017cb892d6aa0f1f42a876da9f71adb35182304d5b5ad1eb34cbe'),
+            ('ShaperIndicData.roc', 2161, '43d8652ac0701a75688e19c093471ad3461f6c816d251220d2f0f85d67ae2cea'),
             ('ShaperLanguages.roc', 21664, '612e6bae83ff34fd904ac4dfc7cb6f4b32f3ee99404fbf76e7f5e96427494181'),
-            ('ShaperNormalize.roc', 25211, '2df0ff59a2fe940588ef3c2e8e7e43dcc61cb3a91f6cf6bffbf501ea59f7f206'),
-            ('ShaperTags.roc', 17401, '335d5f6ee7c48d77e725f0ee80dae1701d53e4bc8ce1551fd80cc41a9582f18e'),
+            ('ShaperNormalize.roc', 25671, 'f876d4cfdd193a07a4f95f73a673d45f367da8159c5a2d010634718a64dcc59b'),
+            ('ShaperTags.roc', 17910, '3671ee3caf16d38268582295ff60d5410b1a85aedb24435a0f2181374765e33d'),
+            ('ShaperThai.roc', 2802, '9d96227f5e91004878b2d39dbe49673e572648d986cc034dcbb1842655fd5f25'),
             ('ShaperUnicode.roc', 19084, '7df79d85351fbcff116d7ba975e5ef49038416d20f8c191dff8f33716b810677'),
-            ('ShaperUnicodeData.roc', 101890, 'f6debc13be15d36486a3115131aadc22383753372ad0f02dbc551713dc48f623'),
-            ('Sorted.roc', 3850, 'e5b8c49c91949967ed570996f69fc99424d793c191afb6437baab9639745a45e'),
-            ('TableCmap.roc', 53019, 'f8418ecfd949d949ba24ffd5977a0deac01a38f3b4042b69bfbb585e4276a88c'),
-            ('TableGlyf.roc', 3389, 'c7086b13e0dad46381f0663b0fc088415093253341ca801ba45f97ff91b2775a'),
-            ('TableGlyfPoints.roc', 21796, 'd2501b11a8bf59c0d2075da3953967d99ec86b5c322e4c7fa468ff249e2dd178'),
-            ('TableGvar.roc', 53642, '7a373e65ba892ab610e54fb26e53c228c1d736b16d2dcfb0dc611e7dbaaa9363'),
-            ('TableHead.roc', 1826, '5b2af6905f3d69ea958b59bd229af26584a797caa7f4b37307cbb6c7278ed8ad'),
-            ('TableHhea.roc', 880, '8793b5180a33123d67c3a60366e388d75047266b23283f232b368793cbcb7551'),
-            ('TableHmtx.roc', 888, '082c0544c1d4bde70875016219a5f05dcf5acffc7e2f1f72ff1464ad7cc44ae9'),
-            ('TableMath.roc', 25528, 'df1a78644391b66294c98f72660199d72858ac3721893d1685ec41c63ab91652'),
-            ('TableMaxp.roc', 471, '952d6224ab51c320ce3182d356a1c0ae4c333247a1717eb8d9ef1d381883c028'),
-            ('TableName.roc', 32226, '97d60042820198a1f41e04fb6ede7ef68d205b59da74af3e49f58f0ff5db7e28'),
-            ('TableOs2.roc', 2036, 'a8700a95613e27f8f421341a58dea1cd54dd264ac102695ccf6b5c015ca3c763'),
-            ('TablePost.roc', 23625, '9cdaaded8018a7296229600ad344eb6f6145320c7a448ab00f9ce5ae920ba50f'),
-            ('TableVar.roc', 61333, '278fc41c1bfef5b9a3e802beb349074bed39967a1a1e5d708d3ee069a7e3caa3'),
+            ('ShaperUnicodeData.roc', 103948, '3d20d17ef7e582a0b60d48ee6a581d3608f93405838074808c3ae49aff2395f5'),
+            ('Sorted.roc', 4016, '0ee519e6058b5ddc6354d9095a48d7d317a64fa913a1323f029cbe537aa0841f'),
+            ('TableCmap.roc', 52988, '689ab7c30c33649da370a4d5e17d7eae93b62fedd5ef8762d88d412476891147'),
+            ('TableGlyf.roc', 4220, 'a58a20f4144e526b885b3d21b3d20d8a649468c979abdc21e6c7e3608091fd42'),
+            ('TableGlyfPoints.roc', 21359, '71690bbc7e68f799cc4b8ec44103592e6a27f3309ab4b781b26ada865aa5b103'),
+            ('TableGvar.roc', 52869, 'de94874ca0ff45997cf05e33e54146011019b6c8d3dda0e796c0c258eb357a5f'),
+            ('TableHead.roc', 1769, 'c6ea0737b83ffe6557f4864d2e72fddb2d94893083ec7a704ace6305075121da'),
+            ('TableHhea.roc', 859, '0f22312174769eb7377425ddeb8ccc2d25c0033be6aa0670ad1c0ddacca73e5d'),
+            ('TableHmtx.roc', 953, '07baa63dea52a221d0de3bbfad51a9cdb2afccf780a8872536427cee04199301'),
+            ('TableMath.roc', 26249, 'ca331baafa1025e38c468564d3771d49612b345af9a1a266ab7ba6f21d852d0e'),
+            ('TableMaxp.roc', 481, '79274698179c97e00bdf988902191a528bfc9134290fc9bc8ec49da95593ae31'),
+            ('TableName.roc', 31955, '6a1050eb1243259e9dc29e9b5f75b58f77a3827cb50cb348869071a40b4ba511'),
+            ('TableOs2.roc', 1917, '6085fe551f748a7a0428820134cca91115ff55cc86f74d308ff0708a39cca883'),
+            ('TablePost.roc', 23389, 'e047ee4ea9c36930f13485e295a00e92cd3968ad3cc8002f62254877f1ee0a61'),
+            ('TableVar.roc', 62580, '7004f64fd18e6573970e060550d7e200f39466e0bf076c4b6cf0296c15969784'),
             ('fonts/FiraCode-Bold.ttf', 319368, '41f6554e845e2f5b70adad3950122334b866aac436793b7742ade600067701be'),
             ('fonts/FiraCode-OFL.txt', 4389, '1d41e10031ab125302780a05ec4c91d218e47db0c7e37cf315cce5e608cdc25c'),
             ('fonts/FiraCode-Regular.ttf', 289624, '5992ab9640e2df491b2f609467b1de60e8bc39b2c28db184342a0592d98f6117'),
@@ -556,11 +529,6 @@ def prepare(source, directory):
         return destination
     # --disable must be first: neither curlrc nor netrc nor auth environment is
     # consulted. Both the URL and byte bounds come only from fixed descriptors.
-    # TODO: https://github.com/lukewilliamboswell/roc-automation/issues/152
-    # Restore API transport after hosted cold admissions of these fixed assets
-    # stop returning HTTP 403 (observed for Core and font). Canonical release
-    # URLs serve the same exact approved bytes. Keep every bound/hash/inventory
-    # and trusted-unbundler check; corruption still fails without a fallback.
     url = source.canonical_url
     command = ["curl", "--disable", "--no-netrc", "--fail", "--silent", "--show-error",
                "--location", "--proto", "=https", "--proto-redir", "=https", "--max-redirs", "3",
@@ -771,7 +739,7 @@ def seed(source, raw_directory=None, explicit_cache_root=None):
         atomic_insert(tree, destination)
     return {"source": source.key, "asset_id": source.asset_id, "sha256": source.sha256,
             "repository": source.repository, "tag": source.tag, "canonical_url": source.canonical_url,
-            "published_asset_name": source.published_asset_name,
+            "published_asset_name": source.archive_name,
             "size": source.size, "content_hash": source.content_hash, "tar_bytes": source.tar_size,
             **inventory, "compiler": compiler, "package_directory": str(destination),
             "sidecar_created": False, "authorization": source.role,
@@ -794,7 +762,7 @@ def main(argv=None):
         receipts = [{"source": name, "archive": str(prepare(SOURCES[name], raw_directory)),
                      "sha256": SOURCES[name].sha256, "size": SOURCES[name].size,
                      "asset_id": SOURCES[name].asset_id, "canonical_url": SOURCES[name].canonical_url,
-                     "published_asset_name": SOURCES[name].published_asset_name} for name in args.source]
+                     "published_asset_name": SOURCES[name].archive_name} for name in args.source]
     elif raw_directory is None:
         # Share only raw bytes within this invocation. Each source admission
         # still rehashes and freshly unbundles into its own private cache stage.

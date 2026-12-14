@@ -9,6 +9,8 @@ import pf.Path
 import pf.Stdout
 import layout.Compound
 import layout.Layered
+import layout.Metrics
+import layout.Route
 import svg.Svg
 
 ## Acceptance example for package headers, nested components, labelled
@@ -25,11 +27,11 @@ defaults = match Compound.default_group {
 	Group(spec) => spec
 }
 
-client = Group({ ..defaults, children: [Node(0)], insets: { top: 16, right: 60, bottom: 24, left: 28 }, header: Reserve({ height: 32 }) })
+client = Group({ ..defaults, children: [Node(0)], insets: { top: 16, right: 60, bottom: 52, left: 28 }, header: Reserve({ height: 32 }) })
 
-services = Group({ ..defaults, children: [Node(1), Node(2)], algorithm: Rows({ gap: 34 }), insets: { top: 16, right: 30, bottom: 28, left: 30 }, header: Reserve({ height: 32 }) })
+services = Group({ ..defaults, children: [Node(1), Node(2)], algorithm: Rows({ gap: 34 }), insets: { top: 16, right: 30, bottom: 52, left: 30 }, header: Reserve({ height: 32 }) })
 
-data = Group({ ..defaults, children: [Node(3)], insets: { top: 16, right: 28, bottom: 24, left: 28 }, header: Reserve({ height: 32 }) })
+data = Group({ ..defaults, children: [Node(3)], insets: { top: 16, right: 28, bottom: 52, left: 28 }, header: Reserve({ height: 32 }) })
 
 root = Group({ ..defaults, children: [Nested(client), Nested(services), Nested(data)], algorithm: LayeredSweep({ ..Compound.default_layered, settings: { ..Layered.default_settings, direction: Right, node_gap: 46, layer_gap: 86 } }), insets: { top: 18, right: 34, bottom: 34, left: 34 }, header: Reserve({ height: 36 }) })
 
@@ -43,18 +45,24 @@ label_text = ["HTTPS", "client"]
 input : Compound.Input
 input = {
 	graph: { nodes, edges },
-	attachments: [],
+	# The service call goes straight across. The database route uses
+	# the space below Inventory so it never enters a package header.
+	attachments: [
+		{ edge: 2, endpoint: From, attachment: Fixed({ side: Bottom, offset: 0.5 }) },
+		{ edge: 2, endpoint: To, attachment: Fixed({ side: Bottom, offset: 0.5 }) },
+	],
 	boundaries: [],
 	edge_labels: label_specs,
-	# Group indices are root-first: CLIENT=1, SERVICES=2, DATA=3.
+	# The upper crossing meets the node center. The lower crossing
+	# bisects the bottom inset. All three packages have the same height.
 	group_attachments: [
-		{ edge: 0, group: 1, attachment: On(Right) },
-		{ edge: 0, group: 2, attachment: On(Left) },
-		{ edge: 2, group: 2, attachment: On(Right) },
-		{ edge: 2, group: 3, attachment: On(Left) },
+		{ edge: 0, group: 1, attachment: Fixed({ side: Right, offset: 70.0 / 144 }) },
+		{ edge: 0, group: 2, attachment: Fixed({ side: Left, offset: 70.0 / 144 }) },
+		{ edge: 2, group: 2, attachment: Fixed({ side: Right, offset: 118.0 / 144 }) },
+		{ edge: 2, group: 3, attachment: Fixed({ side: Left, offset: 118.0 / 144 }) },
 	],
 	root,
-	routing: Compound.default_routing,
+	routing: Orthogonal({ ..Route.default_settings, obstacle_gap: 26 }),
 }
 
 padding = 24
@@ -102,6 +110,17 @@ main! = |args| match Compound.layout(input, { ..Compound.default_run, seed: 1 + 
 		match output.write_utf8!(doc) {
 			Err(problem) => Err(WriteFailed(problem))
 			Ok({}) => Stdout.line!("Generated UML component acceptance diagram -> ${Path.display(output)}")
+		}
+	}
+}
+
+## The short service call must not cross the database connection.
+expect {
+	match Compound.layout(input, { ..Compound.default_run, seed: 1 }) {
+		Err(_) => False
+		Ok(result) => {
+			routes = result.layout.routes
+			Metrics.crossings(routes) == 0 and Metrics.bends(routes) == 2 and result.group_crossings.map(|items| items.len()) == [2, 0, 2]
 		}
 	}
 }

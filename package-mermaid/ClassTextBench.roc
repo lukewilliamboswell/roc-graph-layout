@@ -1,5 +1,5 @@
 app [main!] {
-	font: "https://github.com/lukewilliamboswell/roc-font/releases/download/0.1.2/3JcFLxX7P572R7BwYN1rNMm8kZh6HQnrVQL1oXetMmMX.tar.zst",
+	font: "https://github.com/lukewilliamboswell/roc-font/releases/download/0.3.0/2ofTgesjS6payq9QQBJF3azSxoDW4EEjmvLVYDC8xJN8.tar.zst",
 	pf: platform "../benchmarks/platform/main.roc",
 }
 import pf.Measure
@@ -10,7 +10,7 @@ main! = |args| {
 	count = U64.from_str(args.get(2) ?? "100") ?? 100
 	labels = List.repeat(0, count).map_with_index(|_, i| "+capture${i.to_str()}() : Receipt")
 	style = { font: TextMeasure.inter, size: 14, line_height: 1.1, wrap: NoWrap, align: Start }
-	_ = Measure.start!({})
+	_ = Measure.start!()
 	observation = if operation == "zero" {
 		labels.len()
 	} else {

@@ -1,6 +1,6 @@
-app [target] { fuzz: platform "https://github.com/lukewilliamboswell/roc-fuzz/releases/download/0.6.2/3kyiehxxzwAsjM23uCQGJ3Hx7dAAdzSGtK3k9Jq7Egtu.tar.zst" }
+app [target] { star: platform "https://github.com/lukewilliamboswell/roc-star/releases/download/0.10.0/HvZo5etN2kJru2755g1baLos2sRtLGWk4YAsX8k6Lokp.tar.zst" }
 
-import fuzz.Fuzz
+import star.Fuzz
 import Constrained
 
 byte_at : List(U8), U64 -> U8
@@ -30,9 +30,64 @@ violated = |positions, constraint|
 		)
 	}
 
+# Independent maximum path closure over small signed integer graphs.
+# A positive diagonal proves a cycle. Every reported edge must have
+# a return path that more than cancels its gap.
+check_cycles : List(U8), U64 -> {}
+check_cycles = |bytes, count| {
+	rules = List.repeat(0, bytes.len() / 3).map_with_index(
+		|_, i| {
+			left = byte_at(bytes, i * 3).to_u64() % count
+			right = (left + 1 + byte_at(bytes, i * 3 + 1).to_u64() % (count - 1)) % count
+			{ left, right, gap: (byte_at(bytes, i * 3 + 2) % 11).to_f64() - 5 }
+		},
+	)
+	var $best = List.repeat(0.F64 - F64.infinity, count * count)
+	for edge in rules {
+		at = edge.left * count + edge.right
+		$best = $best.set(at, ($best.get(at) ?? crash "missing edge").max(edge.gap)) ?? []
+	}
+	for k in 0..<count {
+		for i in 0..<count {
+			for j in 0..<count {
+				path = ($best.get(i * count + k) ?? crash "missing prefix") + ($best.get(k * count + j) ?? crash "missing suffix")
+				at = i * count + j
+				if path > ($best.get(at) ?? crash "missing path") {
+					$best = $best.set(at, path) ?? []
+				}
+			}
+		}
+	}
+	best = $best
+	ids = List.repeat(0, count).map_with_index(|_, i| i)
+	positive = ids.any(|i| (best.get(i * count + i) ?? 0) > 0)
+	input = {
+		graph: { nodes: List.repeat({ width: 1, height: 1 }, count), edges: [] },
+		constraints: rules.map(|r| Separate({ axis: X, first: r.left, second: r.right, gap: r.gap })),
+	}
+	match Constrained.prepare(input, Constrained.default_settings) {
+		Ok(_) if !positive => {}
+		Err(problems) if positive and !problems.is_empty() => {
+			for p in problems {
+				match p {
+					UnsatisfiableSeparation(i) => {
+						r = rules.get(i) ?? crash "missing reported edge"
+						if (best.get(r.right * count + r.left) ?? crash "missing return") + r.gap <= 0 {
+							crash "reported rule has no positive return path"
+						}
+					}
+					_ => crash "unexpected separation diagnostic"
+				}
+			}
+		}
+		_ => crash "separation validation disagrees with path closure"
+	}
+}
+
 test : List(U8) -> Fuzz.Outcome
 test = |bytes| {
 	count = 2 + (byte_at(bytes, 0) % 5).to_u64()
+	check_cycles(bytes, count)
 	gap = 1 + (byte_at(bytes, 1) % 30).to_f64()
 	nodes = List.repeat({ width: 10, height: 10 }, count)
 	edges = List.repeat(0, count - 1).map_with_index(|_, i| { from: i, to: i + 1 })
@@ -44,7 +99,13 @@ test = |bytes| {
 	} else {
 		[Align({ axis: X, nodes: [0, 1] }), Separate({ axis: X, first: 0, second: 1, gap })]
 	}
-	settings = { ..Constrained.default_settings, max_iterations: 32 }
+	sample = byte_at(bytes, 4)
+	mode = if sample % 2 == 0 {
+		Exact
+	} else {
+		Pivots(1 + (sample % 8).to_u64())
+	}
+	settings = { ..Constrained.default_settings, mode, max_iterations: 32 }
 	args = { ..Constrained.default_run, seed: byte_at(bytes, 3).to_u32() }
 
 	match Constrained.prepare({ graph: { nodes, edges }, constraints: infeasible }, settings) {
@@ -66,7 +127,9 @@ test = |bytes| {
 					acc
 				},
 			)
-			if result.unsatisfied != expected {
+			if result.layout.positions.len() != count or result.layout.routes.len() != edges.len() or result != Constrained.layout_prepared(prepared, args) {
+				crash "constrained result lost source alignment or determinism"
+			} else if result.unsatisfied != expected {
 				crash "constrained unsatisfied indices disagree with independent rule checks"
 			} else if Constrained.layout(input, settings, args) != Ok(result) {
 				crash "constrained one-call layout differs from prepared layout"
@@ -78,7 +141,11 @@ test = |bytes| {
 }
 
 target = Fuzz.target_with({
-	examples: [],
+	examples: [
+		Fuzz.example({ name: "signed cycle with outgoing tail", revision: "1", make: || [3, 0, 4, 4, 3, 7, 4, 0, 8, 0, 0, 9] }),
+		Fuzz.example({ name: "opposing separations", revision: "1", make: || [4, 19, 0, 11, 0] }),
+		Fuzz.example({ name: "separation inside an alignment", revision: "1", make: || [2, 7, 1, 17, 1] }),
+	],
 	name: "graph-layout-constrained-validation",
 	generator: Fuzz.list(Fuzz.u8, 32),
 	test,

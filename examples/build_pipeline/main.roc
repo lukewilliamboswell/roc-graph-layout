@@ -9,13 +9,11 @@ import pf.Path
 import pf.Stdout
 import layout.Geom
 import layout.Layered
+import layout.Metrics
 import svg.Svg
 
-## A small build-pipeline-shaped DAG: one source fans out into two
-## intermediate stages that both feed a shared build step, which in turn
-## feeds two independent downstream consumers. The `fetch -> package` edge
-## skips two layers, so it routes through waypoints and (with the default
-## settings) renders as a smooth curve.
+## Fetch supplies both the build and the vendored assets for packaging.
+## The long connection to packaging passes the intermediate stages.
 stages = ["fetch", "compile", "lint", "build", "test", "package", "publish"]
 
 nodes = stages.map(|_| { width: 90, height: 40 })
@@ -116,5 +114,15 @@ main! = |args| {
 					)
 			}
 		}
+	}
+}
+
+## The long connection leaves the two branches clear.
+expect {
+	input = { ..Layered.default_input, graph: { nodes, edges } }
+	settings = { ..Layered.default_settings, node_gap: 25, layer_gap: 70 }
+	match Layered.layout(input, settings, Layered.default_run) {
+		Err(_) => False
+		Ok(result) => Metrics.crossings(result.layout.routes) == 0 and Metrics.bends(result.layout.routes) <= 16
 	}
 }

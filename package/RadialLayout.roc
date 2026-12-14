@@ -1,5 +1,6 @@
 import EdgeRoutes
 import Geom
+import Metrics
 import Pack
 import Paths
 import Trig
@@ -122,65 +123,55 @@ RadialInternals :: {}.{
 				}
 		}
 
-	## Appends one parent's undiscovered next-ring neighbors in ascending
-	## index order, marking them seen — the "children grouped under their
-	## parent, ties by index" half of BFS discovery order.
-	collect_children : Paths.Adjacency, List(F64), F64, List(U64), List(Bool), U64 -> { order : List(U64), seen : List(Bool) }
-	collect_children = |adj, distances, target, order, seen, parent| {
-		sorted = Paths.neighbors_of(adj, parent).sort_with(
-			|a, b|
-				if a < b {
-					Before
-				} else {
-					After
-				},
-		)
-		sorted.fold(
-			{ order, seen },
-			|inner, neighbor| {
-				in_ring = (distances.get(neighbor) ?? F64.infinity) == target
-				unseen = !(inner.seen.get(neighbor) ?? True)
-				if in_ring and unseen {
-					{
-						order: inner.order.append(neighbor),
-						seen: inner.seen.set(neighbor, True) ?? inner.seen,
-					}
-				} else {
-					inner
-				}
-			},
-		)
-	}
-
-	## Grows the ring list one BFS wave at a time, parent-major: ring
-	## `d + 1` lists each ring-`d` node's children in parent order. Fuel
-	## bounds the recursion by the node count.
-	expand_ring_orders : Paths.Adjacency, List(F64), List(List(U64)), List(U64), List(Bool), U64, U64 -> List(List(U64))
-	expand_ring_orders = |adj, distances, acc, current, seen, depth, fuel| {
-		if current.is_empty() or fuel == 0 {
-			acc
-		} else {
-			target = (depth + 1).to_f64()
-			next = current.fold(
-				{ order: [], seen },
-				|state, parent| RadialInternals.collect_children(adj, distances, target, state.order, state.seen, parent),
-			)
-			if next.order.is_empty() {
-				acc
-			} else {
-				RadialInternals.expand_ring_orders(adj, distances, acc.append(next.order), next.order, next.seen, depth + 1, fuel - 1)
+	## Transpose the undirected adjacency in index order. Every neighbor
+	## appears once in each direction, so each row keeps its original length
+	## and receives its neighbors in ascending order without sorting.
+	ordered_adjacency : Paths.Adjacency -> Paths.Adjacency
+	ordered_adjacency = |adj| {
+		var $cursors = adj.offsets
+		var $neighbors = List.repeat(0.U64, adj.neighbors.len())
+		var $node = 0.U64
+		while $node < Paths.node_count_of(adj) {
+			var $slot = adj.offsets.get($node) ?? 0
+			while $slot < (adj.offsets.get($node + 1) ?? 0) {
+				neighbor = adj.neighbors.get($slot) ?? crash "missing neighbor"
+				cursor = $cursors.get(neighbor) ?? crash "missing adjacency row"
+				$neighbors = $neighbors.set(cursor, $node) ?? []
+				$cursors = $cursors.set(neighbor, cursor + 1) ?? []
+				$slot = $slot + 1
 			}
+			$node = $node + 1
 		}
+		{ offsets: adj.offsets, neighbors: $neighbors }
 	}
 
-	## One component's rings in initial BFS discovery order: ring 0 is the
-	## root alone, and each deeper ring groups children under their parent's
-	## position in the previous ring, ties by index.
-	ring_orders_from : Paths.Adjacency, List(F64), U64, U64 -> List(List(U64))
-	ring_orders_from = |adj, distances, root, node_count| {
-		unseen = List.repeat(False, node_count)
-		seen = unseen.set(root, True) ?? unseen
-		RadialInternals.expand_ring_orders(adj, distances, [[root]], [root], seen, 0, node_count)
+	## A node first appears under the earliest parent in the preceding
+	## ring, with siblings ordered by index. The output depth table doubles
+	## as the visited set across components. No real depth can reach n.
+	ring_orders_from : Paths.Adjacency, List(U64), U64 -> { orders : List(List(U64)), rings : List(U64) }
+	ring_orders_from = |adj, rings, root| {
+		n = rings.len()
+		var $rings = rings.set(root, 0) ?? []
+		var $orders = []
+		var $current = [root]
+		while !$current.is_empty() {
+			depth = $orders.len() + 1
+			var $next = []
+			for parent in $current {
+				var $slot = adj.offsets.get(parent) ?? 0
+				while $slot < (adj.offsets.get(parent + 1) ?? 0) {
+					child = adj.neighbors.get($slot) ?? n
+					if $rings.get(child) == Ok(n) {
+						$rings = $rings.set(child, depth) ?? []
+						$next = $next.append(child)
+					}
+					$slot = $slot + 1
+				}
+			}
+			$orders = $orders.append($current)
+			$current = $next
+		}
+		{ orders: $orders, rings: $rings }
 	}
 
 	## Each ring node's arc slot: its diagonal plus the configured gap. The
@@ -233,37 +224,41 @@ RadialInternals :: {}.{
 		}
 	}
 
-	## Reorders one ring by each node's median neighbor angular position in
-	## the previous ring — the layer sweep's median heuristic bent around a
-	## ring. Nodes with no previous-ring neighbor keep their own current
-	## angular position as the key, and ties break by current order, then
-	## index.
-	reorder_ring : Paths.Adjacency, List(F64), List(U64), List({ width : F64, height : F64 }), F64, List(F64), U64 -> List(U64)
-	reorder_ring = |adj, distances, ring, nodes, node_gap, fraction_of, depth| {
-		own_fractions = RadialInternals.ring_fractions(ring, nodes, node_gap)
-		prev_target = (depth - 1).to_f64()
-
-		keyed = ring.map_with_index(
-			|node, position| {
-				neighbor_fractions = Paths.neighbors_of(adj, node).fold(
-					[],
-					|acc, neighbor|
-						if (distances.get(neighbor) ?? F64.infinity) == prev_target {
-							acc.append(fraction_of.get(neighbor) ?? 0)
-						} else {
-							acc
-						},
-				)
-				key = if neighbor_fractions.is_empty() {
-					own_fractions.get(position) ?? 0
-				} else {
-					RadialInternals.median_of(neighbor_fractions)
+	## Order a ring by median position of its inward neighbors. Breadth-first
+	## discovery often puts whole sibling groups in this order already.
+	reorder_ring : Paths.Adjacency, List(U64), List(U64), List(F64), U64 -> List(U64)
+	reorder_ring = |adj, distances, ring, fraction_of, depth| {
+		prev_target = depth - 1
+		var $keyed = List.with_capacity(ring.len())
+		var $ordered = True
+		var $last = 0.0
+		for position in 0..<ring.len() {
+			node = ring.get(position) ?? crash "ring seat"
+			start = adj.offsets.get(node) ?? 0
+			stop = adj.offsets.get(node + 1) ?? 0
+			var $values = []
+			for edge in start..<stop {
+				neighbor = adj.neighbors.get(edge) ?? crash "missing neighbor"
+				if distances.get(neighbor) == Ok(prev_target) {
+					$values = $values.append(fraction_of.get(neighbor) ?? 0)
 				}
-				{ node, position, key }
-			},
-		)
+			}
+			key = if $values.len() == 1 {
+				$values.get(0) ?? 0
+			} else {
+				RadialInternals.median_of($values)
+			}
+			if key < $last {
+				$ordered = False
+			}
+			$last = key
+			$keyed = $keyed.append({ node, position, key })
+		}
+		if $ordered {
+			return ring
+		}
 
-		keyed.sort_with(
+		$keyed.sort_with(
 			|a, b|
 				if a.key < b.key {
 					Before
@@ -281,37 +276,33 @@ RadialInternals :: {}.{
 		).map(|entry| entry.node)
 	}
 
-	## Up to three top-down median sweeps over one component's rings: each
-	## sweep reorders ring `d` against the already-reordered ring `d - 1`.
-	## The count is a hard bound, so termination never depends on
-	## convergence.
-	median_sweeps : Paths.Adjacency, List(F64), List(List(U64)), List({ width : F64, height : F64 }), F64, U64 -> List(List(U64))
-	median_sweeps = |adj, distances, ring_orders, nodes, node_gap, node_count|
-		RadialInternals.indices_up_to(3).fold(
-			ring_orders,
-			|swept, _sweep|
-				RadialInternals.indices_up_to(swept.len()).fold(
-					{ orders: swept, fraction_of: List.repeat(0.0, node_count) },
-					|state, depth|
-						if depth == 0 {
-							state
-						} else {
-							prev_ring = state.orders.get(depth - 1) ?? []
-							ring = state.orders.get(depth) ?? []
-							if ring.len() < 2 {
-								state
-							} else {
-								prev_fractions = RadialInternals.ring_fractions(prev_ring, nodes, node_gap)
-								fraction_of = prev_ring.fold_with_index(
-									state.fraction_of,
-									|acc, node, position| acc.set(node, prev_fractions.get(position) ?? 0) ?? [],
-								)
-								reordered = RadialInternals.reorder_ring(adj, distances, ring, nodes, node_gap, fraction_of, depth)
-								{ orders: state.orders.set(depth, reordered) ?? [], fraction_of }
-							}
-						},
-				).orders,
-		)
+	## Sweep outward once. Every non-root node has an inward neighbor
+	## by BFS, so its key depends only on the already ordered inner ring.
+	## A stable sort by the same keys cannot change the result again.
+	## Keep the fractions for projection, even before a singleton ring.
+	median_sweep : Paths.Adjacency, List(U64), List(List(U64)), List({ width : F64, height : F64 }), F64, List(F64) -> { orders : List(List(U64)), fraction_of : List(F64) }
+	median_sweep = |adj, distances, ring_orders, nodes, node_gap, fractions| {
+		var $orders = ring_orders
+		var $fraction_of = fractions
+		var $depth = 1.U64
+		while $depth < $orders.len() {
+			previous = $orders.get($depth - 1) ?? []
+			if previous.len() > 1 {
+				values = RadialInternals.ring_fractions(previous, nodes, node_gap)
+				$fraction_of = previous.fold_with_index(
+					$fraction_of,
+					|acc, node, position| acc.set(node, values.get(position) ?? 0) ?? [],
+				)
+				ring = $orders.get($depth) ?? []
+				if ring.len() > 1 {
+					reordered = RadialInternals.reorder_ring(adj, distances, ring, $fraction_of, $depth)
+					$orders = $orders.set($depth, reordered) ?? []
+				}
+			}
+			$depth = $depth + 1
+		}
+		{ orders: $orders, fraction_of: $fraction_of }
+	}
 
 	## A ring's radial extent: the largest node diagonal on it, which bounds
 	## every box's footprint whatever its angle.
@@ -395,45 +386,74 @@ RadialInternals :: {}.{
 			},
 		).radii
 
-	## Projects one component's rings onto circles around its local origin:
-	## cumulative arc slots map to `[start_angle, start_angle + tau)` in
-	## winding order, each node centered in its slot, and the root sits at
-	## the component center. Writes positions and ring depths into the
-	## global index-aligned lists.
-	place_rings : List(List(U64)), List(F64), List({ width : F64, height : F64 }), GraphRadialPrepared.Settings, List({ x : F64, y : F64 }), List(U64) -> { positions : List({ x : F64, y : F64 }), rings : List(U64) }
-	place_rings = |ring_orders, radii, nodes, settings, positions0, rings0| {
+	## Rotate a ring as a unit to center the spread of angular differences
+	## to the preceding ring. With the cut fixed by the median order, the
+	## midpoint minimizes the largest absolute difference. A lone child
+	## with one inward neighbor takes that neighbor's exact direction.
+	ring_turn : Paths.Adjacency, List(U64), List(F64), U64, List(U64), List(F64), F64 -> F64
+	ring_turn = |adj, rings, fraction_of, previous_depth, order, slots, total| {
+		var $low = 1.0
+		var $high = -1.0
+		var $cursor = 0.0
+		for seat in 0..<order.len() {
+			node = order.get(seat) ?? crash "ring seat"
+			slot = slots.get(seat) ?? crash "ring slot"
+			center = ($cursor + slot / 2) / total
+			$cursor = $cursor + slot
+			start = adj.offsets.get(node) ?? 0
+			stop = adj.offsets.get(node + 1) ?? 0
+			for edge in start..<stop {
+				parent = adj.neighbors.get(edge) ?? crash "missing neighbor"
+				if rings.get(parent) == Ok(previous_depth) {
+					delta = (fraction_of.get(parent) ?? 0) - center
+					$low = $low.min(delta)
+					$high = $high.max(delta)
+				}
+			}
+		}
+		($low + $high) / 2
+	}
+
+	## The first ring uses start_angle. Each deeper ring inherits the
+	## previous rotation and adds its own turn. A rigid rotation leaves
+	## every slot, gap and radius unchanged.
+	place_rings : Paths.Adjacency, List(U64), List(F64), List(List(U64)), List(F64), List({ width : F64, height : F64 }), GraphRadialPrepared.Settings, List({ x : F64, y : F64 }) -> List({ x : F64, y : F64 })
+	place_rings = |adj, rings, fraction_of, ring_orders, radii, nodes, settings, positions0| {
 		dir_sign = match settings.winding {
 			Clockwise => 1.0
 			CounterClockwise => 0 - 1.0
 		}
-
-		ring_orders.fold_with_index(
-			{ positions: positions0, rings: rings0 },
-			|state, order, depth| {
-				radius = radii.get(depth) ?? 0
-				slots = RadialInternals.ring_slots(order, nodes, settings.node_gap)
-				total = slots.fold(0, |acc, slot| acc + slot)
-				safe_total = if total > 0 {
-					total
-				} else {
-					1
+		var $positions = positions0
+		var $turn = 0.0
+		for depth in 1..<ring_orders.len() {
+			order = ring_orders.get(depth) ?? crash "ring order"
+			radius = radii.get(depth) ?? 0
+			slots = RadialInternals.ring_slots(order, nodes, settings.node_gap)
+			total = slots.fold(0, |acc, slot| acc + slot)
+			safe_total = if total > 0 {
+				total
+			} else {
+				1
+			}
+			if (ring_orders.get(depth - 1) ?? []).len() > 1 {
+				$turn = $turn + RadialInternals.ring_turn(adj, rings, fraction_of, depth - 1, order, slots, safe_total)
+				if $turn > 0.5 {
+					$turn = $turn - 1
+				} else if $turn < -0.5 {
+					$turn = $turn + 1
 				}
-				placed = order.fold_with_index(
-					{ positions: state.positions, rings: state.rings, cursor: 0.0 },
-					|inner, node, seat| {
-						slot = slots.get(seat) ?? 0
-						angle = settings.start_angle + dir_sign * Trig.tau * ((inner.cursor + slot / 2) / safe_total)
-						point = { x: radius * Trig.cos(angle), y: radius * Trig.sin(angle) }
-						{
-							positions: inner.positions.set(node, point) ?? [],
-							rings: inner.rings.set(node, depth) ?? [],
-							cursor: inner.cursor + slot,
-						}
-					},
-				)
-				{ positions: placed.positions, rings: placed.rings }
-			},
-		)
+			}
+			var $cursor = 0.0
+			for seat in 0..<order.len() {
+				node = order.get(seat) ?? crash "ring seat"
+				slot = slots.get(seat) ?? crash "ring slot"
+				angle = settings.start_angle + dir_sign * Trig.tau * ($turn + ($cursor + slot / 2) / safe_total)
+				point = { x: radius * Trig.cos(angle), y: radius * Trig.sin(angle) }
+				$positions = $positions.set(node, point) ?? []
+				$cursor = $cursor + slot
+			}
+		}
+		$positions
 	}
 
 	## The whole successful pipeline: per-component roots, BFS rings, median
@@ -444,7 +464,7 @@ RadialInternals :: {}.{
 	layout_all : GraphRadialPrepared.Spec, GraphRadialPrepared.Settings -> GraphRadialPrepared.Result
 	layout_all = |spec, settings| {
 		node_count = spec.nodes.len()
-		adj = Paths.adjacency(node_count, spec.edges)
+		adj = RadialInternals.ordered_adjacency(Paths.adjacency(node_count, spec.edges))
 		comp = Paths.components(adj)
 
 		member_counts = comp.labels.fold(
@@ -473,7 +493,8 @@ RadialInternals :: {}.{
 		per = RadialInternals.indices_up_to(comp.count).fold(
 			{
 				positions: List.repeat({ x: 0.0, y: 0.0 }, node_count),
-				rings: List.repeat(0, node_count),
+				rings: List.repeat(node_count, node_count),
+				fraction_of: List.repeat(0.0, node_count),
 				boxes: [],
 				centers: [],
 				roots: [],
@@ -483,16 +504,15 @@ RadialInternals :: {}.{
 				member_stop = member_index.offsets.get(component + 1) ?? member_start
 				members = RadialInternals.indices_up_to(member_stop - member_start).map(|index| members_flat.members.get(member_start + index) ?? 0)
 				root = RadialInternals.component_root(adj, comp.labels, members, component, settings.root)
-				distances = Paths.bfs_distances(adj, root)
-				initial_orders = RadialInternals.ring_orders_from(adj, distances, root, node_count)
-				orders = RadialInternals.median_sweeps(adj, distances, initial_orders, spec.nodes, settings.node_gap, node_count)
+				initial = RadialInternals.ring_orders_from(adj, state.rings, root)
+				{ orders, fraction_of } = RadialInternals.median_sweep(adj, initial.rings, initial.orders, spec.nodes, settings.node_gap, state.fraction_of)
 				extents = orders.map(|order| RadialInternals.ring_extent(order, spec.nodes))
 				base = RadialInternals.base_radii(extents, settings.ring_gap)
 				radii = RadialInternals.grow_radii(orders, base, spec.nodes, settings.node_gap)
-				placed = RadialInternals.place_rings(orders, radii, spec.nodes, settings, state.positions, state.rings)
+				positions = RadialInternals.place_rings(adj, initial.rings, fraction_of, orders, radii, spec.nodes, settings, state.positions)
 
 				first = members.get(0) ?? 0
-				first_point = placed.positions.get(first) ?? { x: 0, y: 0 }
+				first_point = positions.get(first) ?? { x: 0, y: 0 }
 				first_size = spec.nodes.get(first) ?? { width: 0, height: 0 }
 				box0 = {
 					min_x: first_point.x - first_size.width / 2,
@@ -503,7 +523,7 @@ RadialInternals :: {}.{
 				box = members.fold(
 					box0,
 					|acc, member| {
-						point = placed.positions.get(member) ?? { x: 0, y: 0 }
+						point = positions.get(member) ?? { x: 0, y: 0 }
 						size = spec.nodes.get(member) ?? { width: 0, height: 0 }
 						{
 							min_x: acc.min_x.min(point.x - size.width / 2),
@@ -515,8 +535,9 @@ RadialInternals :: {}.{
 				)
 
 				{
-					positions: placed.positions,
-					rings: placed.rings,
+					positions,
+					rings: initial.rings,
+					fraction_of,
 					boxes: state.boxes.append({ width: box.max_x - box.min_x, height: box.max_y - box.min_y }),
 					centers: state.centers.append({ x: (box.min_x + box.max_x) / 2, y: (box.min_y + box.max_y) / 2 }),
 					roots: state.roots.append(root),
@@ -597,7 +618,7 @@ GraphRadialPrepared := {
 
 	## Which node sits at the center, how much empty space separates
 	## consecutive rings, how much separates neighbors along a ring, where
-	## the first node of each ring sits (radians), and which way around the
+	## the first ring starts (radians), and which way around the
 	## rings the order runs. Ring radii are derived from node extents and
 	## the gaps, not configured.
 	##
@@ -946,18 +967,91 @@ expect {
 	}
 }
 
-## Cross-module face: modules only see each other's namesake type, so the
-## public wiring reaches this module through these delegations.
+## Use `layout_radial` with a `Graph.Spec` and `radial_defaults` to show how
+## many edges separate each node from a root. Each connected component
+## has its own root. Ring zero holds the root, ring one its neighbors,
+## and so on by shortest path, ignoring edge direction.
 RadialLayout := [].{
+
+	## `Auto` chooses the node with the most incident edges, excluding
+	## self-loops. Ties favor the lowest node index. Set `root` to `Node(i)`
+	## to choose the center of node `i`'s component.
+	##
+	## `ring_gap` spaces rings apart and `node_gap` spaces neighbors on a ring.
+	## The first ring starts allocating space clockwise from twelve o'clock.
+	## Deeper rings turn to align their nodes with inward neighbors.
+	## Set `start_angle` in radians to rotate the rings or change `winding`
+	## to reverse the order.
 	radial_defaults : GraphRadialPrepared.Settings
 	radial_defaults = GraphRadialPrepared.defaults
 
+	## Check the graph and settings, then cache the entire layout.
+	## Prepare again after any graph or settings change.
 	prepare_radial : GraphRadialPrepared.Spec, GraphRadialPrepared.Settings -> [Ok(GraphRadialPrepared), Err(List(GraphRadialPrepared.Problem))]
 	prepare_radial = |spec, settings| GraphRadialPrepared.build(spec, settings)
 
+	## Return the cached geometry. In node order, `rings` gives the number
+	## of edges to the root and `components` gives the component index.
+	## Components are numbered from zero by their lowest node index.
 	run_radial : GraphRadialPrepared -> GraphRadialPrepared.Result
 	run_radial = |prepared| prepared.finish()
 
+	## Check and lay out the graph in one call, equivalent to `prepare_radial`
+	## followed by `run_radial`. Positions follow node order and routes follow
+	## edge order.
 	layout_radial : GraphRadialPrepared.Spec, GraphRadialPrepared.Settings -> [Ok(GraphRadialPrepared.Result), Err(List(GraphRadialPrepared.Problem))]
 	layout_radial = |spec, settings| GraphRadialPrepared.complete(spec, settings)
+}
+
+## Reversing edge order keeps the parent and sibling tie breaks. Parallel
+## edges stay in the adjacency but cannot enqueue a child twice.
+expect {
+	edges = [{ from: 0, to: 2 }, { from: 0, to: 1 }, { from: 1, to: 4 }, { from: 2, to: 3 }, { from: 1, to: 4 }, { from: 2, to: 4 }]
+	adj = RadialInternals.ordered_adjacency(Paths.adjacency(6, edges))
+	result = RadialInternals.ring_orders_from(adj, List.repeat(6, 6), 0)
+	adj == RadialInternals.ordered_adjacency(Paths.adjacency(6, edges.map_with_index(|e, i| edges.get(edges.len() - 1 - i) ?? e)))
+		and Paths.neighbors_of(adj, 1) == [0, 4, 4]
+		and result == { orders: [[0], [1, 2], [4, 3]], rings: [0, 1, 1, 2, 2, 6] }
+}
+
+## Uneven branches with a lone node on the outer ring. The final
+## link should extend its parent's ray in either winding. Centering
+## a different node changes the rings but still needs no crossings.
+expect {
+	spec = {
+		nodes: List.repeat({ width: 108, height: 34 }, 12),
+		edges: [
+			{ from: 0, to: 1 },
+			{ from: 0, to: 2 },
+			{ from: 0, to: 3 },
+			{ from: 1, to: 4 },
+			{ from: 1, to: 5 },
+			{ from: 1, to: 6 },
+			{ from: 2, to: 7 },
+			{ from: 2, to: 8 },
+			{ from: 2, to: 9 },
+			{ from: 3, to: 10 },
+			{ from: 10, to: 11 },
+		],
+	}
+	[(Auto, 1.U64), (Node(0), 0)].all(
+		|(root, hub)| [Clockwise, CounterClockwise].all(
+			|winding| {
+				settings = { ..GraphRadialPrepared.defaults, root, winding, ring_gap: 60 }
+				match GraphRadialPrepared.complete(spec, settings) {
+					Err(_) => False
+					Ok(result) => {
+						at = |i| result.layout.positions.get(i) ?? crash "missing position"
+						center = at(hub)
+						dist = |p, q| Geom.hypot(p.x - q.x, p.y - q.y)
+						gap = Geom.hypot(108, 34) + settings.ring_gap
+						result.rings.get(hub) == Ok(0)
+							and (dist(at(10), at(11)) - gap).abs() < 1e-9
+							and (dist(center, at(11)) - dist(center, at(10)) - gap).abs() < 1e-9
+							and Metrics.crossings(result.layout.routes) == 0
+					}
+				}
+			},
+		),
+	)
 }

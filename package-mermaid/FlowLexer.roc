@@ -449,14 +449,14 @@ FlowLexer :: {}.{
 			_ => None
 		}
 		match bracket {
-			Some(kinds) => {
+			Some(tokens) => {
 				closes = b == '|' or b == ')' or b == ']' or b == '}'
 				opens = b == '|' or b == '(' or b == '[' or b == '{'
 				if state == Text and closes {
-					return Emit({ kind: kinds.close, len: 1, action: Pop })
+					return Emit({ kind: tokens.close, len: 1, action: Pop })
 				}
 				if opens {
-					return Emit({ kind: kinds.open, len: 1, action: Push(Text) })
+					return Emit({ kind: tokens.open, len: 1, action: Push(Text) })
 				}
 			}
 			None => {}

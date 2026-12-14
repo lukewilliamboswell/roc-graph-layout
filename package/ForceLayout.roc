@@ -5,6 +5,7 @@ import Paths
 import Pack
 import EdgeRoutes
 import Overlap
+import RouteSort
 
 ## Internal machinery behind `Graph.Force`: joint validation, derived ideal
 ## edge lengths, deterministic greedy coarsening for multilevel refinement,
@@ -182,12 +183,12 @@ ForceInternals :: {}.{
 	}
 
 	## Per-node pin lookup from the pin list. A node pinned more than once
-	## takes its last pin.
+	## takes its last pin. Validation has checked every node index.
 	pin_map_of : U64, List({ node : U64, x : F64, y : F64 }) -> List([Pin({ x : F64, y : F64 }), Free])
 	pin_map_of = |node_count, pins|
 		pins.fold(
 			List.repeat(Free, node_count),
-			|acc, pin| acc.set(pin.node, Pin({ x: pin.x, y: pin.y })) ?? acc,
+			|acc, pin| acc.set(pin.node, Pin({ x: pin.x, y: pin.y })) ?? [],
 		)
 
 	is_pinned : List([Pin({ x : F64, y : F64 }), Free]), U64 -> Bool
@@ -224,68 +225,47 @@ ForceInternals :: {}.{
 		none = U64.highest
 		adj = Paths.adjacency(n, level.springs.map(|s| { from: s.u, to: s.v }))
 
-		mates = ForceInternals.indices_up_to(n).fold(
-			List.repeat(none, n),
-			|acc, i| {
-				if (acc.get(i) ?? none) != none or ForceInternals.is_pinned(level.pins, i) {
-					acc
-				} else {
-					pick = Paths.neighbors_of(adj, i).fold(
-						none,
-						|found, j|
-							if found != none {
-								found
-							} else if j != i and (acc.get(j) ?? none) == none and !ForceInternals.is_pinned(level.pins, j) {
-								j
-							} else {
-								none
-							},
-					)
-					if pick == none {
-						acc
-					} else {
-						(acc.set(i, pick) ?? acc).set(pick, i) ?? acc
+		# Match the first eligible neighbor in input order. All indices
+		# come from this level and its validated adjacency. Each pair
+		# eliminates exactly one node, so we know whether to keep the
+		# level before allocating its parent map.
+		var $mates = List.repeat(none, n)
+		var $count = n
+		for i in 0..<n {
+			if ($mates.get(i) ?? none) == none and !ForceInternals.is_pinned(level.pins, i) {
+				start = adj.offsets.get(i) ?? 0
+				stop = adj.offsets.get(i + 1) ?? 0
+				for slot in start..<stop {
+					j = adj.neighbors.get(slot) ?? crash "missing matching neighbor"
+					if j != i and ($mates.get(j) ?? none) == none and !ForceInternals.is_pinned(level.pins, j) {
+						$mates = ($mates.set(i, j) ?? []).set(j, i) ?? []
+						$count = $count - 1
+						break
 					}
 				}
-			},
-		)
+			}
+		}
 
-		grouped = ForceInternals.indices_up_to(n).fold(
-			{ parent_of: List.repeat(0, n), count: 0 },
-			|acc, i| {
-				mate = mates.get(i) ?? none
-				if mate != none and mate < i {
-					# already assigned alongside its lower-index mate
-					acc
-				} else {
-					with_self = acc.parent_of.set(i, acc.count) ?? acc.parent_of
-					parent_of = if mate == none {
-						with_self
-					} else {
-						with_self.set(mate, acc.count) ?? with_self
-					}
-					{ parent_of, count: acc.count + 1 }
-				}
-			},
-		)
-
-		if grouped.count * 10 > n * 9 {
+		if $count * 10 > n * 9 {
 			Stop
 		} else {
-			members = ForceInternals.indices_up_to(n).fold(
-				List.repeat({ first: none, second: none }, grouped.count),
-				|acc, i| {
-					cid = grouped.parent_of.get(i) ?? 0
-					entry = acc.get(cid) ?? { first: none, second: none }
-					updated = if entry.first == none {
-						{ ..entry, first: i }
-					} else {
-						{ ..entry, second: i }
+			# Allocate each parent at its first member. Its mate, if any,
+			# is already assigned when the scan reaches the higher index.
+			var $members = List.with_capacity($count)
+			var $parents = List.repeat(0.U64, n)
+			for i in 0..<n {
+				mate = $mates.get(i) ?? none
+				if i < mate {
+					parent = $members.len()
+					$members = $members.append({ first: i, second: mate })
+					$parents = $parents.set(i, parent) ?? []
+					if mate != none {
+						$parents = $parents.set(mate, parent) ?? []
 					}
-					acc.set(cid, updated) ?? acc
-				},
-			)
-
+				}
+			}
+			members = $members
+			parents = $parents
 			sizes = members.map(
 				|entry| {
 					a = level.sizes.get(entry.first) ?? { width: 0, height: 0 }
@@ -309,8 +289,8 @@ ForceInternals :: {}.{
 			springs = level.springs.fold(
 				[],
 				|acc, s| {
-					cu = grouped.parent_of.get(s.u) ?? 0
-					cv = grouped.parent_of.get(s.v) ?? 0
+					cu = parents.get(s.u) ?? 0
+					cv = parents.get(s.v) ?? 0
 					if cu == cv {
 						acc
 					} else {
@@ -321,7 +301,7 @@ ForceInternals :: {}.{
 				},
 			)
 
-			Coarser({ sizes, springs, pins, parent_of: grouped.parent_of })
+			Coarser({ sizes, springs, pins, parent_of: parents })
 		}
 	}
 
@@ -446,13 +426,160 @@ ForceInternals :: {}.{
 			0
 		}
 
-	## Whether any other node sits at exactly the same position.
-	coincides : List({ x : F64, y : F64 }), U64, { x : F64, y : F64 } -> Bool
-	coincides = |positions, index, p|
-		positions.fold_with_index(
-			False,
-			|acc, q, j| acc or (j != index and q.x == p.x and q.y == p.y),
+	## Stable coordinate sorts group equal points in bounded passes.
+	## One pass suffices if all positions lie on a horizontal or vertical line.
+	position_order : List({ x : F64, y : F64 }) -> List(U64)
+	position_order = |positions| {
+		first = positions.first() ?? { x: 0, y: 0 }
+		if positions.all(|p| p.y == first.y) {
+			return RouteSort.by_value(positions.map(|p| p.x))
+		}
+		by_y = RouteSort.by_value(positions.map(|p| p.y))
+		if positions.all(|p| p.x == first.x) {
+			return by_y
+		}
+		xs = by_y.map(|i| (positions.get(i) ?? crash "position index").x)
+		RouteSort.by_value(xs).map(|i| by_y.get(i) ?? crash "coordinate index")
+	}
+
+	# Large, scattered queries revisit many of the same cells. Sweep
+	# horizontal strips in x order to keep nearby paths in cache. Only
+	# the query order changes. Each point still sees the original tree.
+	spatial_order : Quadtree.Tree, List({ x : F64, y : F64 }) -> List(U64)
+	spatial_order = |tree, positions| {
+		if positions.len() < 1024 or tree.cells.len() <= 5 or tree.line != Plane {
+			return []
+		}
+		root = tree.cells.first() ?? return []
+		if !(root.half > 0 and root.half.is_finite() and root.center_x.is_finite() and root.center_y.is_finite()) {
+			return []
+		}
+		# Both normalized coordinates span [-1, 1]. A stride of three
+		# keeps the end of one strip before the start of the next.
+		side = positions.len().to_f64().sqrt()
+		keys = positions.map(
+			|p| {
+				row = (((p.y - root.center_y) / root.half + 1) * side).to_u64_wrap()
+				row.to_f64() * 3 + (p.x - root.center_x) / root.half
+			},
 		)
+		RouteSort.by_value(keys)
+	}
+
+	# Signed zeros can produce different force bits.
+	same_position : { x : F64, y : F64 }, { x : F64, y : F64 } -> Bool
+	same_position = |a, b| a.x.to_bits() == b.x.to_bits() and a.y.to_bits() == b.y.to_bits()
+
+	## The tree and opening angle are fixed throughout one iteration. Free
+	## nodes at identical coordinates therefore see the same repulsion.
+	## Evaluate those queries together, then restore source order before
+	## applying springs, gravity and seeded jitter. With no shared
+	## leaves, reorder only when it helps cache locality.
+	grouped_repulsions : Quadtree.Tree, List({ x : F64, y : F64 }), List([Pin({ x : F64, y : F64 }), Free]), F64 -> List({ x : F64, y : F64 })
+	grouped_repulsions = |tree, positions, pins, theta| {
+		order = if Quadtree.can_group_queries(tree) {
+			ForceInternals.position_order(positions)
+		} else {
+			ForceInternals.spatial_order(tree, positions)
+		}
+		# Pairing pays for long walks. Keep the usual cache for small
+		# trees, many ties, or wide opening angles.
+		long_walks = positions.len() >= 128 and tree.cells.len() >= positions.len() // 4 and theta <= 1
+		if tree.line != Plane and long_walks {
+			pinned = pins.count_if(
+				|pin| match pin {
+					Free => False
+					Pin(_) => True
+				},
+			)
+			queries = positions.len() - pinned
+			if pinned == 0 or (theta == 0 and queries > 1) {
+				var $pairs = Quadtree.line_queries(tree, { positions, order, theta }, queries)
+				if !$pairs.is_empty() {
+					# Pins contribute mass to every sum. Their own slots stay
+					# zero, just as for individually evaluated queries below.
+					if pinned > 0 {
+						for i in 0..<positions.len() {
+							if ForceInternals.is_pinned(pins, i) {
+								$pairs = $pairs.set(i, { x: 0.F64, y: 0.F64 }) ?? []
+							}
+						}
+					}
+					return $pairs
+				}
+			}
+		}
+		if order.is_empty() {
+			return []
+		}
+		zero = { x: 0.0, y: 0.0 }
+		var $previous = zero
+		var $have_previous = False
+		var $force = zero
+		var $forces = List.repeat(zero, positions.len())
+		var $variants = []
+		signs = |point| point.x.to_bits().shr_zf_wrap(63) + 2 * point.y.to_bits().shr_zf_wrap(63)
+		# The permutation indexes both positions and the output.
+		for i in order {
+			if !ForceInternals.is_pinned(pins, i) {
+				p = positions.get(i) ?? crash "position index"
+				if !$have_previous or !ForceInternals.same_position(p, $previous) {
+					# Numeric sorting keeps opposite signs of zero interleaved.
+					# Cache each of the four bit patterns separately, only
+					# when such a tie occurs. A later tie can reuse the slots
+					# after checking that both coordinates still match.
+					if $have_previous and p == $previous {
+						prior = { point: $previous, force: $force }
+						if $variants.is_empty() {
+							$variants = List.repeat(prior, 4)
+						} else {
+							$variants = $variants.set(signs($previous), prior) ?? []
+						}
+						variant = $variants.get(signs(p)) ?? prior
+						$force = if ForceInternals.same_position(p, variant.point) {
+							variant.force
+						} else {
+							Quadtree.repulsion_at(tree, p, theta)
+						}
+					} else {
+						$force = Quadtree.repulsion_at(tree, p, theta)
+					}
+					$previous = p
+					$have_previous = True
+				}
+				$forces = $forces.set(i, $force) ?? []
+			}
+		}
+		$forces
+	}
+
+	## Identify exact ties once, only when a free node has no net force.
+	## All-equal hints are common when starting a drawing at the origin.
+	coincident_nodes : List({ x : F64, y : F64 }) -> List(Bool)
+	coincident_nodes = |positions| {
+		n = positions.len()
+		if n < 2 {
+			return List.repeat(False, n)
+		}
+		first = positions.first() ?? crash "nonempty positions"
+		if positions.all(|p| p == first) {
+			return List.repeat(True, n)
+		}
+		point = |i| positions.get(i) ?? crash "position index"
+		order = ForceInternals.position_order(positions)
+		# The permutation indexes both the positions and the result.
+		var $ties = List.repeat(False, n)
+		var $previous = order.first() ?? crash "nonempty permutation"
+		for k in 1..<n {
+			i = order.get(k) ?? crash "permutation index"
+			if point(i) == point($previous) {
+				$ties = $ties.set($previous, True) ?? []
+				$ties = $ties.set(i, True) ?? []
+			}
+			$previous = i
+		}
+		$ties
+	}
 
 	## Per-component iteration configuration, derived once: the global
 	## scale, the combined repulsion factor, gravity, the Barnes-Hut
@@ -480,6 +607,7 @@ ForceInternals :: {}.{
 		}
 		centroid = { x: total.x / divisor, y: total.y / divisor }
 
+		# Spring endpoints are local indices in this level.
 		spring_disp = springs.fold(
 			List.repeat(zero, n),
 			|acc, s| {
@@ -491,9 +619,9 @@ ForceInternals :: {}.{
 				if d > 0 {
 					f = ForceInternals.spring_strength * (d - s.ideal) / d
 					du = acc.get(s.u) ?? zero
-					with_u = acc.set(s.u, { x: du.x + dx * f, y: du.y + dy * f }) ?? acc
+					with_u = acc.set(s.u, { x: du.x + dx * f, y: du.y + dy * f }) ?? []
 					dv = with_u.get(s.v) ?? zero
-					with_u.set(s.v, { x: dv.x - dx * f, y: dv.y - dy * f }) ?? with_u
+					with_u.set(s.v, { x: dv.x - dx * f, y: dv.y - dy * f }) ?? []
 				} else {
 					# coincident endpoints: repulsion or escape jitter separates them
 					acc
@@ -501,40 +629,63 @@ ForceInternals :: {}.{
 			},
 		)
 
-		ForceInternals.indices_up_to(n).fold(
-			{ positions, max_move: 0.0, rand: rand0 },
-			|st, i|
-				if ForceInternals.is_pinned(pins, i) {
-					st
+		grouped = ForceInternals.grouped_repulsions(tree, positions, pins, cfg.theta)
+		# Reuse each force slot for its output after reading it. The
+		# original positions remain available for tie detection.
+		have_grouped = !grouped.is_empty()
+		var $next = if (have_grouped) grouped else positions
+		var $max_move = 0.0
+		var $rand = rand0
+		var $ties = []
+		# A single split does not justify sorting. Consecutive
+		# identical positions can still share a query in input order.
+		var $previous = zero
+		var $previous_force = zero
+		var $have_previous = False
+		for i in 0..<n {
+			if !ForceInternals.is_pinned(pins, i) {
+				p = positions.get(i) ?? zero
+				rep = if have_grouped {
+					$next.get(i) ?? crash "missing grouped force"
 				} else {
-					p = positions.get(i) ?? zero
-					rep = Quadtree.repulsion_at(tree, p, cfg.theta)
-					sd = spring_disp.get(i) ?? zero
-					fx = ForceInternals.sanitize(sd.x + rep.x * cfg.repulsion_scale + (centroid.x - p.x) * cfg.gravity, temp)
-					fy = ForceInternals.sanitize(sd.y + rep.y * cfg.repulsion_scale + (centroid.y - p.y) * cfg.gravity, temp)
-					pushed = if fx == 0 and fy == 0 and ForceInternals.coincides(positions, i, p) {
-						a = Rand.step_unit_f64(st.rand)
-						b = Rand.step_unit_f64(a.state)
-						jitter = cfg.k * ForceInternals.escape_jitter
-						{ x: (a.value - 0.5) * jitter, y: (b.value - 0.5) * jitter, rand: b.state }
-					} else {
-						{ x: fx, y: fy, rand: st.rand }
+					if !$have_previous or !ForceInternals.same_position(p, $previous) {
+						$previous_force = Quadtree.repulsion_at(tree, p, cfg.theta)
+						$previous = p
+						$have_previous = True
 					}
-					magnitude = Geom.hypot(pushed.x, pushed.y)
-					factor = if magnitude > temp {
-						temp / magnitude
-					} else {
-						1.0
-					}
-					move_x = pushed.x * factor
-					move_y = pushed.y * factor
-					{
-						positions: st.positions.set(i, { x: p.x + move_x, y: p.y + move_y }) ?? st.positions,
-						max_move: st.max_move.max(Geom.hypot(move_x, move_y)),
-						rand: pushed.rand,
-					}
-				},
-		)
+					$previous_force
+				}
+				sd = spring_disp.get(i) ?? zero
+				fx = ForceInternals.sanitize(sd.x + rep.x * cfg.repulsion_scale + (centroid.x - p.x) * cfg.gravity, temp)
+				fy = ForceInternals.sanitize(sd.y + rep.y * cfg.repulsion_scale + (centroid.y - p.y) * cfg.gravity, temp)
+				stationary = fx == 0 and fy == 0 and n > 1
+				if stationary and $ties.is_empty() {
+					$ties = ForceInternals.coincident_nodes(positions)
+				}
+				pushed = if stationary and ($ties.get(i) ?? False) {
+					a = Rand.step_unit_f64($rand)
+					b = Rand.step_unit_f64(a.state)
+					jitter = cfg.k * ForceInternals.escape_jitter
+					{ x: (a.value - 0.5) * jitter, y: (b.value - 0.5) * jitter, rand: b.state }
+				} else {
+					{ x: fx, y: fy, rand: $rand }
+				}
+				magnitude = Geom.hypot(pushed.x, pushed.y)
+				factor = if magnitude > temp {
+					temp / magnitude
+				} else {
+					1.0
+				}
+				move_x = pushed.x * factor
+				move_y = pushed.y * factor
+				$next = $next.set(i, { x: p.x + move_x, y: p.y + move_y }) ?? []
+				$max_move = $max_move.max(Geom.hypot(move_x, move_y))
+				$rand = pushed.rand
+			} else if have_grouped {
+				$next = $next.set(i, positions.get(i) ?? zero) ?? []
+			}
+		}
+		{ positions: $next, max_move: $max_move, rand: $rand }
 	}
 
 	## Refine one level until the largest move in an iteration drops under
@@ -542,23 +693,25 @@ ForceInternals :: {}.{
 	## and cools geometrically each iteration. `converged` reports whether
 	## the threshold — not the budget — ended the loop.
 	refine : List({ x : F64, y : F64 }), List({ u : U64, v : U64, ideal : F64 }), List([Pin({ x : F64, y : F64 }), Free]), ForceInternals.Config, U64, Rand.State -> { positions : List({ x : F64, y : F64 }), temp : F64, iterations : U64, converged : Bool, rand : Rand.State }
-	refine = |start, springs, pins, cfg, budget, rand0|
-		ForceInternals.indices_up_to(budget).fold(
-			{ positions: start, temp: cfg.k, iterations: 0, converged: False, rand: rand0 },
-			|st, _|
-				if st.converged {
-					st
-				} else {
-					step = ForceInternals.one_iteration(st.positions, springs, pins, cfg, st.temp, st.rand)
-					{
-						positions: step.positions,
-						temp: st.temp * ForceInternals.cooling,
-						iterations: st.iterations + 1,
-						converged: step.max_move < cfg.threshold,
-						rand: step.rand,
-					}
-				},
-		)
+	refine = |start, springs, pins, cfg, budget, rand0| {
+		# An isolated component may converge on the first step even if the
+		# iteration bound is much larger than the graph.
+		var $positions = start
+		var $temp = cfg.k
+		var $iterations = 0.U64
+		var $rand = rand0
+		while $iterations < budget {
+			step = ForceInternals.one_iteration($positions, springs, pins, cfg, $temp, $rand)
+			$positions = step.positions
+			$temp = $temp * ForceInternals.cooling
+			$iterations = $iterations + 1
+			$rand = step.rand
+			if step.max_move < cfg.threshold {
+				return { positions: $positions, temp: $temp, iterations: $iterations, converged: True, rand: $rand }
+			}
+		}
+		{ positions: $positions, temp: $temp, iterations: $iterations, converged: False, rand: $rand }
+	}
 
 	pow2 : U64 -> U64
 	pow2 = |exponent|
@@ -645,6 +798,86 @@ ForceInternals :: {}.{
 		}
 	}
 
+	ComponentIndex : {
+		node_offsets : List(U64),
+		members : List(U64),
+		spring_offsets : List(U64),
+		springs : List({ u : U64, v : U64, ideal : F64 }),
+	}
+
+	## Convert counts to half-open ranges. The final offset is the total.
+	component_offsets : List(U64) -> List(U64)
+	component_offsets = |counts| {
+		var $total = 0
+		var $offsets = List.with_capacity(counts.len() + 1)
+		for count in counts {
+			$offsets = $offsets.append($total)
+			$total = $total + count
+		}
+		$offsets.append($total)
+	}
+
+	## Group nodes and non-loop springs once, before any seeded runs.
+	## Stable insertion preserves the node order that consumes random
+	## values and the edge order that accumulates floating-point forces.
+	component_index : List(U64), U64, List({ from : U64, to : U64 }), List(F64) -> ComponentIndex
+	component_index = |labels, count, edges, ideals| {
+		n = labels.len()
+		if count <= 1 {
+			var $springs = List.with_capacity(edges.len())
+			for i in 0..<edges.len() {
+				e = edges.get(i) ?? crash "edge index"
+				if e.from != e.to {
+					$springs = $springs.append({ u: e.from, v: e.to, ideal: ideals.get(i) ?? crash "edge ideal" })
+				}
+			}
+			return { node_offsets: [0, n], members: ForceInternals.indices_up_to(n), spring_offsets: [0, $springs.len()], springs: $springs }
+		}
+
+		# The connected-component traversal assigns dense labels in
+		# 0..<count. Both endpoints of each edge have the same label.
+		var $node_counts = List.repeat(0, count)
+		var $local = List.repeat(0, n)
+		for i in 0..<n {
+			c = labels.get(i) ?? crash "node label"
+			next = $node_counts.get(c) ?? crash "component label"
+			$local = $local.set(i, next) ?? []
+			$node_counts = $node_counts.set(c, next + 1) ?? []
+		}
+		node_offsets = ForceInternals.component_offsets($node_counts)
+		var $members = List.repeat(0, n)
+		for i in 0..<n {
+			c = labels.get(i) ?? crash "node label"
+			at = (node_offsets.get(c) ?? crash "node offset") + ($local.get(i) ?? crash "local index")
+			$members = $members.set(at, i) ?? []
+		}
+		var $counts = List.repeat(0, count)
+		for e in edges {
+			if e.from != e.to {
+				c = labels.get(e.from) ?? crash "source label"
+				$counts = $counts.set(c, ($counts.get(c) ?? 0) + 1) ?? []
+			}
+		}
+		spring_offsets = ForceInternals.component_offsets($counts)
+		var $next = spring_offsets
+		var $springs = List.repeat({ u: 0, v: 0, ideal: 0 }, spring_offsets.last() ?? 0)
+		for i in 0..<edges.len() {
+			e = edges.get(i) ?? crash "edge index"
+			if e.from != e.to {
+				c = labels.get(e.from) ?? crash "source label"
+				at = $next.get(c) ?? crash "spring offset"
+				spring = {
+					u: $local.get(e.from) ?? crash "source index",
+					v: $local.get(e.to) ?? crash "target index",
+					ideal: ideals.get(i) ?? crash "edge ideal",
+				}
+				$springs = $springs.set(at, spring) ?? []
+				$next = $next.set(c, at + 1) ?? []
+			}
+		}
+		{ node_offsets, members: $members, spring_offsets, springs: $springs }
+	}
+
 	## Simulate every component in label order, threading one random state
 	## through scatter, prolongation, and refinement in that fixed order,
 	## and writing each component's local positions back to the global
@@ -653,9 +886,7 @@ ForceInternals :: {}.{
 	## iteration across all levels and components.
 	simulate_all : {
 		nodes : List({ width : F64, height : F64 }),
-		edges : List({ from : U64, to : U64 }),
-		ideals : List(F64),
-		labels : List(U64),
+		index : ComponentIndex,
 		component_count : U64,
 		pin_map : List([Pin({ x : F64, y : F64 }), Free]),
 		k : F64,
@@ -671,39 +902,38 @@ ForceInternals :: {}.{
 	simulate_all = |input| {
 		n = input.nodes.len()
 		zero = { x: 0.0, y: 0.0 }
-		result = ForceInternals.indices_up_to(input.component_count).fold(
-			{ positions: List.repeat(zero, n), iterations: 0, converged: True, rand: Rand.seed(input.seed) },
-			|st, component| {
-				members = ForceInternals.indices_up_to(n).fold(
-					[],
-					|acc, i|
-						if (input.labels.get(i) ?? 0) == component {
-							acc.append(i)
-						} else {
-							acc
-						},
-				)
-				local_of = members.fold_with_index(
-					List.repeat(0, n),
-					|acc, global, local| acc.set(global, local) ?? acc,
-				)
-				sizes = members.map(|global| input.nodes.get(global) ?? { width: 0, height: 0 })
-				pins = members.map(|global| input.pin_map.get(global) ?? Free)
-				springs = input.edges.fold_with_index(
-					[],
-					|acc, edge, index|
-						if edge.from != edge.to and (input.labels.get(edge.from) ?? 0) == component {
-							acc.append({
-								u: local_of.get(edge.from) ?? 0,
-								v: local_of.get(edge.to) ?? 0,
-								ideal: input.ideals.get(index) ?? input.node_gap,
-							})
-						} else {
-							acc
-						},
-				)
+		index = input.index
+		var $positions = List.repeat(zero, n)
+		var $iterations = 0
+		var $converged = True
+		var $rand = Rand.seed(input.seed)
+		for component in 0..<input.component_count {
+			first = index.node_offsets.get(component) ?? crash "component start"
+			end = index.node_offsets.get(component + 1) ?? crash "component end"
+			members = index.members.sublist({ start: first, len: end - first })
+			# A fixed component cannot match, scatter or move. It consumes
+			# no randomness and reports the result of comparing a zero move
+			# with the threshold. That product can underflow to zero.
+			if members.all(|i| ForceInternals.is_pinned(input.pin_map, i)) {
+				for i in members {
+					match input.pin_map.get(i) ?? Free {
+						Pin(p) => {
+							$positions = $positions.set(i, p) ?? []
+						}
+						Free => crash "expected fixed component"
+					}
+				}
+				settled = input.max_iterations > 0 and input.tolerance * input.k > 0
+				$iterations = $iterations + (if (settled) 1 else input.max_iterations)
+				$converged = $converged and settled
+			} else {
+				start_spring = index.spring_offsets.get(component) ?? crash "spring start"
+				end_spring = index.spring_offsets.get(component + 1) ?? crash "spring end"
+				springs = index.springs.sublist({ start: start_spring, len: end_spring - start_spring })
+				sizes = members.map(|global| input.nodes.get(global) ?? crash "node size")
+				pins = members.map(|global| input.pin_map.get(global) ?? crash "node pin")
 				start = match input.hints {
-					Full(hinted) => Hinted(members.map(|global| hinted.get(global) ?? zero))
+					Full(hinted) => Hinted(members.map(|global| hinted.get(global) ?? crash "node hint"))
 					Absent => Fresh
 				}
 				sim = ForceInternals.simulate_component({
@@ -718,24 +948,19 @@ ForceInternals :: {}.{
 					theta: input.theta,
 					tolerance: input.tolerance,
 					max_iterations: input.max_iterations,
-					rand: st.rand,
+					rand: $rand,
 				})
-				# `global` came from indices_up_to(n), and the destination has
-				# length n. The fallback is unreachable and must not retain `acc`:
-				# doing so makes every write copy the whole global position list.
-				positions = members.fold_with_index(
-					st.positions,
-					|acc, global, local| acc.set(global, sim.positions.get(local) ?? zero) ?? [],
-				)
-				{
-					positions,
-					iterations: st.iterations + sim.iterations,
-					converged: st.converged and sim.converged,
-					rand: sim.rand,
+				# Every global node index occurs once in members.
+				for i in 0..<members.len() {
+					global = members.get(i) ?? crash "member index"
+					$positions = $positions.set(global, sim.positions.get(i) ?? crash "component position") ?? []
 				}
-			},
-		)
-		{ positions: result.positions, iterations: result.iterations, converged: result.converged }
+				$iterations = $iterations + sim.iterations
+				$converged = $converged and sim.converged
+				$rand = sim.rand
+			}
+		}
+		{ positions: $positions, iterations: $iterations, converged: $converged }
 	}
 
 	## Assemble components into one drawing. Each component's tight node
@@ -755,6 +980,7 @@ ForceInternals :: {}.{
 		node_gap : F64,
 	} -> List({ x : F64, y : F64 })
 	pack_components = |input| {
+		# Component labels index all component-sized tables below.
 		count = input.component_count
 		if count == 0 {
 			input.positions
@@ -777,7 +1003,7 @@ ForceInternals :: {}.{
 							max_y: box.max_y.max(p.y + size.height / 2),
 						},
 					)
-						?? acc
+						?? []
 				},
 			)
 			dims = boxes.map(|b| { width: Geom.saturate(b.max_x - b.min_x), height: Geom.saturate(b.max_y - b.min_y) })
@@ -788,7 +1014,7 @@ ForceInternals :: {}.{
 				List.repeat(False, count),
 				|acc, i|
 					if ForceInternals.is_pinned(input.pin_map, i) {
-						acc.set(input.labels.get(i) ?? 0, True) ?? acc
+						acc.set(input.labels.get(i) ?? 0, True) ?? []
 					} else {
 						acc
 					},
@@ -836,7 +1062,7 @@ ForceInternals :: {}.{
 					|acc, component, rank| {
 						slot = packed.positions.get(rank) ?? { x: 0, y: 0 }
 						center = centers.get(component) ?? { x: 0, y: 0 }
-						acc.set(component, { x: base.x + slot.x - center.x, y: base.y + slot.y - center.y }) ?? acc
+						acc.set(component, { x: base.x + slot.x - center.x, y: base.y + slot.y - center.y }) ?? []
 					},
 				)
 			}
@@ -862,7 +1088,7 @@ ForceInternals :: {}.{
 			|acc, p, i| {
 				component = labels.get(i) ?? 0
 				entry = acc.get(component) ?? { x: 0.0, y: 0.0, count: 0.0 }
-				acc.set(component, { x: entry.x + p.x, y: entry.y + p.y, count: entry.count + 1 }) ?? acc
+				acc.set(component, { x: entry.x + p.x, y: entry.y + p.y, count: entry.count + 1 }) ?? []
 			},
 		)
 		centroids = sums.map(
@@ -992,7 +1218,7 @@ ForcePrepared := {
 	},
 	labels : List(U64),
 	component_count : U64,
-	ideals : List(F64),
+	index : ForceInternals.ComponentIndex,
 	scale : F64,
 	pin_map : List([Pin({ x : F64, y : F64 }), Free]),
 }.{
@@ -1086,7 +1312,7 @@ ForcePrepared := {
 				settings,
 				labels: components.labels,
 				component_count: components.count,
-				ideals,
+				index: ForceInternals.component_index(components.labels, components.count, spec.edges, ideals),
 				scale: ForceInternals.scale_of(ideals, settings.node_gap),
 				pin_map: ForceInternals.pin_map_of(spec.nodes.len(), settings.pins),
 			}
@@ -1110,9 +1336,7 @@ ForcePrepared := {
 
 		simulated = ForceInternals.simulate_all({
 			nodes: prepared.nodes,
-			edges: prepared.edges,
-			ideals: prepared.ideals,
-			labels: prepared.labels,
+			index: prepared.index,
 			component_count: prepared.component_count,
 			pin_map: prepared.pin_map,
 			k: prepared.scale,
@@ -1199,32 +1423,49 @@ ForcePrepared := {
 		}
 }
 
-## The seeded, multilevel, Barnes-Hut force-directed placement behind
-## `Graph.Force`. `ForcePrepared` is the algorithm's witness — `build` is
-## the only fallible boundary, and a successfully built value proves that
-## `place` and `run` are total. This face re-exports the witness surface
-## under the module's name for the wiring layer.
+## Use `layout_force` to see clusters of connected nodes. Edges pull their
+## endpoints together and nodes repel one another. Supply a `Graph.Spec`
+## with node sizes and edges, `force_defaults` and `force_default_run`.
+##
+## To try different seeds or starting positions on the same graph, call
+## `prepare_force` once and reuse the result with `place_force` or `run_force`.
 ForceLayout := [].{
 
+	## `node_gap` adds space to each edge's target length, the mean of its
+	## endpoint diagonals. Increase `repulsion` to spread nodes apart or
+	## `gravity` to pull them toward their component's center. Set
+	## `opening_angle` to zero for exact repulsion or keep 0.9 for speed.
+	##
+	## The default run allows 300 iterations and stops early when movement
+	## falls below the relative `tolerance`. Use `pins` to fix node centers.
 	force_defaults : ForcePrepared.Settings
 	force_defaults = ForcePrepared.defaults
 
+	## Start with seed 0 and no hints. To start from a previous layout,
+	## set `hints` to one finite center per node in input order. A partial
+	## or nonfinite list falls back to the seed. Pins override hints.
 	force_default_run : ForcePrepared.RunArgs
 	force_default_run = ForcePrepared.default_run
 
-	## Check the spec and settings jointly and cache the reusable reading.
+	## Check the graph and settings, then cache connected components and
+	## target edge lengths. Prepare again after any graph or settings change.
 	prepare_force : ForcePrepared.Spec, ForcePrepared.Settings -> [Ok(ForcePrepared), Err(List(ForcePrepared.Problem))]
 	prepare_force = |spec, settings| ForcePrepared.build(spec, settings)
 
-	## Placement only — final packed center positions, no routes.
+	## Return node centers, component labels and convergence before overlap
+	## removal, edge routing or translation to the origin.
 	place_force : ForcePrepared, ForcePrepared.RunArgs -> { positions : List({ x : F64, y : F64 }), components : List(U64), convergence : { iterations : U64, converged : Bool } }
 	place_force = |prepared, args| ForcePrepared.place(prepared, args)
 
-	## Placement plus shared routing and normalization.
+	## Return the layout, component labels and convergence. With no pins,
+	## the layout adjusts overlapping boxes and moves the bounds to the
+	## origin. Any pin skips both steps and preserves absolute coordinates.
 	run_force : ForcePrepared, ForcePrepared.RunArgs -> ForcePrepared.Result
 	run_force = |prepared, args| ForcePrepared.run(prepared, args)
 
-	## Check and lay out in one call: exactly `build` followed by `run`.
+	## Check and lay out the graph in one call, equivalent to `prepare_force`
+	## followed by `run_force`. Positions follow node order and routes follow
+	## edge order.
 	layout_force : ForcePrepared.Spec, ForcePrepared.Settings, ForcePrepared.RunArgs -> [Ok(ForcePrepared.Result), Err(List(ForcePrepared.Problem))]
 	layout_force = |spec, settings, args| ForcePrepared.layout(spec, settings, args)
 }
@@ -1630,4 +1871,198 @@ expect {
 				and F64.is_finite(result.layout.bounds.width)
 				and F64.is_finite(result.layout.bounds.height)
 	}
+}
+
+## Grouped repulsion agrees bit for bit with querying each free node
+## in isolation. Pinned nodes contribute mass but need no result. Tiny
+## offsets can share an aggregate leaf without sharing a query.
+expect {
+	a = { x: 0.F64, y: 0.F64 }
+	b = { x: 1.F64, y: 2.F64 }
+	points = [b, a, { x: 1.0e-20, y: 0 }, b, { x: -0.0, y: 0 }, { x: 8, y: 1 }, a, b]
+	pins = [Pin(b), Free, Free, Free, Free, Free, Free, Free]
+	bits = |p| (p.x.to_bits(), p.y.to_bits())
+	[points, points.map(|p| { x: p.x, y: 0 }), points.map(|p| { x: 0, y: p.x })].all(
+		|positions| {
+			tree = Quadtree.build(positions)
+			[0.F64, 0.9, 2].all(
+				|theta| {
+					actual = ForceInternals.grouped_repulsions(tree, positions, pins, theta)
+					expected = positions.map_with_index(
+						|p, i| if i == 0 {
+							a
+						} else {
+							Quadtree.repulsion_at(tree, p, theta)
+						},
+					)
+					actual.map(bits) == expected.map(bits)
+				},
+			)
+		},
+	)
+}
+
+## All four sign combinations of zero compare equal. A large opening
+## angle accepts the root and keeps the sign of the orthogonal force.
+expect {
+	minus = F64.from_bits(9223372036854775808)
+	ties = [{ x: 0.F64, y: 0.F64 }, { x: minus, y: 0 }, { x: 0, y: minus }, { x: minus, y: minus }]
+	points = List.repeat(ties, 3).join().concat([{ x: 1, y: 0 }, { x: 2, y: 0 }, { x: 1, y: minus }, { x: 1, y: 0 }])
+	tree = Quadtree.build(points)
+	bits = |p| (p.x.to_bits(), p.y.to_bits())
+	[0.F64, 0.9, 32].all(
+		|theta| {
+			actual = ForceInternals.grouped_repulsions(tree, points, List.repeat(Free, points.len()), theta)
+			actual.map(bits) == points.map(|p| bits(Quadtree.repulsion_at(tree, p, theta)))
+		},
+	)
+}
+
+## A node participates in jitter if any other node has its exact position,
+## including signed zero. Repeated x or y alone does not qualify.
+expect {
+	origin = { x: 0.0, y: 0.0 }
+	other = { x: 1.0, y: 2.0 }
+	ForceInternals.coincident_nodes([]) == [] and
+		ForceInternals.coincident_nodes([origin]) == [False] and
+			ForceInternals.coincident_nodes([origin, origin, origin]) == [True, True, True] and
+				ForceInternals.coincident_nodes([other, origin, { x: 0, y: 2 }, other, { x: -0.0, y: 0 }, { x: 1, y: 0 }, other]) == [True, True, False, True, True, False, True]
+}
+
+## Interleaved components retain input order for nodes and springs.
+## Loops contribute to the global length scale but never to spring forces.
+expect {
+	edges = [{ from: 3, to: 1 }, { from: 0, to: 2 }, { from: 4, to: 4 }, { from: 1, to: 3 }, { from: 2, to: 0 }]
+	index = ForceInternals.component_index([0, 1, 0, 1, 2], 3, edges, [4, 7, 9, 12, 14])
+	index.members == [0, 2, 1, 3, 4] and index.node_offsets == [0, 2, 4, 5] and
+		index.spring_offsets == [0, 2, 4, 4] and index.springs == [{ u: 0, v: 1, ideal: 7 }, { u: 1, v: 0, ideal: 14 }, { u: 1, v: 0, ideal: 4 }, { u: 0, v: 1, ideal: 12 }]
+}
+
+## Greedy matching skips pins and already matched neighbors, keeps the
+## first eligible one in spring order, and assigns parents in node order.
+expect {
+	level = {
+		sizes: List.repeat({ width: 6, height: 8 }, 6),
+		springs: [
+			{ u: 0, v: 1, ideal: 10 },
+			{ u: 4, v: 0, ideal: 10 },
+			{ u: 0, v: 2, ideal: 10 },
+			{ u: 2, v: 4, ideal: 10 },
+			{ u: 3, v: 2, ideal: 10 },
+		],
+		pins: [Free, Pin({ x: 3, y: 4 }), Free, Free, Free, Free],
+		parent_of: [],
+	}
+	match ForceInternals.coarsen_once(level, 2) {
+		Stop => False
+		Coarser(coarse) => coarse.parent_of == [0, 1, 2, 2, 0, 3]
+			and coarse.pins == [Free, Pin({ x: 3, y: 4 }), Free, Free]
+			and coarse.springs.map(|s| (s.u, s.v)) == [(0, 1), (0, 2), (2, 0)]
+	}
+}
+
+## Each isolated component stops after one step regardless of the cap.
+expect {
+	spec = { nodes: List.repeat({ width: 12, height: 8 }, 3), edges: [] }
+	hints = [{ x: 0, y: 0 }, { x: 2, y: 9 }, { x: 1, y: 4 }]
+	match ForcePrepared.build(spec, { ..ForcePrepared.defaults, max_iterations: U64.highest }) {
+		Err(_) => False
+		Ok(prepared) => {
+			result = ForcePrepared.place(prepared, { seed: 3, hints })
+			result.positions == hints and result.convergence == { iterations: 3, converged: True }
+		}
+	}
+}
+
+## Spatially batched queries restore the original node order, including
+## pinned nodes that contribute mass but need no force of their own.
+expect {
+	points = ForceInternals.indices_up_to(1024).map(
+		|i| {
+			x: ((i * 97) % 1024).to_f64(),
+			y: ((i * 59) % 101).to_f64(),
+		},
+	)
+	pins = points.map_with_index(|p, i| if (i % 17 == 0) Pin(p) else Free)
+	tree = Quadtree.build(points)
+	actual = ForceInternals.grouped_repulsions(tree, points, pins, 0.9)
+	expected = points.map_with_index(
+		|p, i| if i % 17 == 0 {
+			{ x: 0, y: 0 }
+		} else {
+			Quadtree.repulsion_at(tree, p, 0.9)
+		},
+	)
+	bits = |p| (p.x.to_bits(), p.y.to_bits())
+	!Quadtree.can_group_queries(tree) and actual.map(bits) == expected.map(bits)
+}
+
+## Exact force batches may include pins. Compare both grid shapes
+## and a shuffled column with insertion in caller order. The pinned
+## slots are zero, but every free query still sees their mass.
+expect {
+	bits = |p| (p.x.to_bits(), p.y.to_bits())
+	[128.U64, 129, 130, 131, 132].all(
+		|n| {
+			ids = ForceInternals.indices_up_to(n)
+			ordered = ids.map(|i| { x: i.to_f64() * 0.375, y: -8.F64 })
+			shuffled = ids.map(|i| { x: 8.F64, y: ((i * (n - 1)) % n).to_f64() * 0.375 })
+			[ordered, shuffled].all(
+				|points| {
+					pins = points.map_with_index(|p, i| if (i % 2 == 0) Pin(p) else Free)
+					tree = Quadtree.build(points)
+					actual = ForceInternals.grouped_repulsions(tree, points, pins, 0)
+					full = Quadtree.build_tree(points, False)
+					expected = points.map_with_index(|p, i| if (i % 2 == 0) { x: 0.F64, y: 0.F64 } else Quadtree.repulsion_at(full, p, 0))
+					few = points.map_with_index(|p, i| if (i < 2) Free else Pin(p))
+					actual.map(bits) == expected.map(bits) and ForceInternals.grouped_repulsions(tree, points, few, 0).is_empty()
+				},
+			)
+		},
+	)
+}
+
+## Paired traversals must preserve both force components bit for bit.
+## Exercise an odd final run, reversed columns, opposite zero signs,
+## interleaved duplicates and displacements too small to square.
+expect {
+	minus = F64.from_bits(9223372036854775808)
+	ids = ForceInternals.indices_up_to(129)
+	check = |positions| {
+		tree = Quadtree.build(positions)
+		pins = List.repeat(Free, positions.len())
+		bits = |p| (p.x.to_bits(), p.y.to_bits())
+		[0.F64, 0.9, 1].all(
+			|theta| {
+				got = ForceInternals.grouped_repulsions(tree, positions, pins, theta)
+				got.map(bits) == positions.map(|p| bits(Quadtree.repulsion_at(tree, p, theta)))
+			},
+		)
+	}
+	row = ids.map(|i| { x: i.to_f64(), y: 0.F64 })
+	column = ids.map(|i| { x: 8.F64, y: i.to_f64() * 1e-200 })
+	ties = row.concat(ids.map(|i| { x: if (i == 0) minus else i.to_f64(), y: minus }))
+	even = row.drop_last(1)
+	odd_half = ForceInternals.indices_up_to(130).map(|i| { x: 4.F64, y: i.to_f64() * 0.375 })
+	tiny = even.map(|p| { x: p.x * F64.from_bits(1), y: 0.F64 })
+	[row, column.rev(), ties, even, even.rev(), odd_half.rev(), even.concat(even), tiny].all(check)
+}
+
+## The component is fixed. Duplicate pins use the last position.
+## With no move, only a positive threshold and budget allow convergence.
+expect {
+	nodes = List.repeat({ width: 0.F64, height: 0.F64 }, 2)
+	spec = { nodes, edges: [{ from: 0, to: 1 }] }
+	pins = [{ node: 0, x: 10, y: 12 }, { node: 1, x: 4, y: 8 }, { node: 0, x: 3, y: 6 }]
+	check = |limit, gap, expected| {
+		settings = { ..ForcePrepared.defaults, pins, max_iterations: limit, node_gap: gap, tolerance: 1e-200 }
+		match ForcePrepared.build(spec, settings) {
+			Err(_) => False
+			Ok(prepared) => {
+				result = ForcePrepared.place(prepared, ForcePrepared.default_run)
+				result.positions == [{ x: 3, y: 6 }, { x: 4, y: 8 }] and result.convergence == expected
+			}
+		}
+	}
+	check(0, 1, { iterations: 0, converged: False }) and check(7, 1, { iterations: 1, converged: True }) and check(7, 1e-200, { iterations: 7, converged: False })
 }

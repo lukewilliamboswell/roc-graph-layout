@@ -8,7 +8,7 @@ main! = |args| {
 	match args.get(1) ?? "entry" {
 		"entry" => Stdout.line!(args.len().to_str())
 		"measure" => {
-			_ = Measure.start!({})
+			_ = Measure.start!()
 			Stdout.line!(Measure.finish!(args.len()))
 		}
 		_ => Err(Exit(2))

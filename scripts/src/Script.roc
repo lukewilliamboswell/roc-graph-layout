@@ -77,7 +77,7 @@ Script := [].{
 	command : OsStr -> Command
 	command = |program| Command.{ base: Cmd.new(program), program }
 
-	## The pinned tooling compiler. It runs scripts and their tests, and nothing else.
+	## The pinned compiler for scripts, their tests and the playground.
 	roc_stable! : () => Try(Command, _)
 	roc_stable! = || compiler!("ROC_STABLE", "roc-stable")
 

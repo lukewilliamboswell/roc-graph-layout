@@ -114,8 +114,7 @@ DocsArchive := [].{
 		listing = gh.capture_utf8!(["api", "--paginate", "repos/${Release.repository}/releases?per_page=100", "--jq", query], ".")?
 		var $restored = []
 		for line in Text.lines(listing) {
-			release : { tag : Str, assets : List({ name : Str, url : Str, digest : Str }) }
-			release = Json.parse(line).map_err(|_| UnreadableReleaseListing(line))?
+			release = parse_release(line)?
 			if Release.is_final(release.tag) and release.tag != skip {
 				if restore_release!(gh, release, output)? {
 					$restored = $restored.append(release.tag)
@@ -142,7 +141,7 @@ restore_release! = |gh, release, output| {
 	}
 	Env.with_temp_dir!(
 		|temporary| {
-			_ = gh.capture!(["release", "download", OsStr.from_str(version), "--repo", OsStr.from_str(Release.repository), "--pattern", OsStr.from_str(asset_name), "--dir", Path.to_os_str(temporary)], ".", [])?
+			gh.run!(["release", "download", OsStr.from_str(version), "--repo", OsStr.from_str(Release.repository), "--pattern", OsStr.from_str(asset_name), "--dir", Path.to_os_str(temporary)])?
 			archive = Path.join(temporary, asset_name)
 			if asset.digest != "" and asset.digest != "sha256:${sha256!(archive)?}" {
 				return Script.fail!("documentation digest mismatch for ${version}")
@@ -179,3 +178,6 @@ sha256! = |path| {
 		Err(_) => Err(UnreadableDigest(report))
 	}
 }
+
+parse_release : Str -> Try({ tag : Str, assets : List({ name : Str, url : Str, digest : Str }) }, [UnreadableReleaseListing(Str)])
+parse_release = |line| Json.parse(line).map_err(|_| UnreadableReleaseListing(line))

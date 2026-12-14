@@ -1,9 +1,10 @@
 app [target] {
-	fuzz: platform "https://github.com/lukewilliamboswell/roc-fuzz/releases/download/0.6.2/3kyiehxxzwAsjM23uCQGJ3Hx7dAAdzSGtK3k9Jq7Egtu.tar.zst",
 	layout: "../package/main.roc",
+	star: platform "https://github.com/lukewilliamboswell/roc-star/releases/download/0.10.0/HvZo5etN2kJru2755g1baLos2sRtLGWk4YAsX8k6Lokp.tar.zst",
 }
 
-import fuzz.Fuzz
+import star.Fuzz
+import star.Star
 import Flowchart
 import FlowGeometry
 import FlowLayout
@@ -27,11 +28,11 @@ test! = |bytes| {
 		(Ok(small), Ok(large)) => {
 			small_sizes = sizes_for(small, bytes)
 			large_sizes = sizes_for(large, bytes)
-			small_cost = Fuzz.measure!("allocations", || FlowLayout.layout(small, small_sizes))
-			large_cost = Fuzz.measure!("allocations", || FlowLayout.layout(large, large_sizes))
+			small_cost = Star.measure!("allocations", || FlowLayout.layout(small, small_sizes))
+			large_cost = Star.measure!("allocations", || FlowLayout.layout(large, large_sizes))
 			# Results are dropped inside each closure: the dev backend keeps a value
 			# bound to `_` alive until its block ends, which would read as a leak.
-			Fuzz.expect_no_leaks!(
+			Star.expect_no_leaks!(
 				|| {
 					_ = FlowLayout.layout(large, large_sizes)
 					{}
@@ -217,7 +218,11 @@ check = |diagram, g| {
 }
 
 target = Fuzz.target_with!({
-	examples: [],
+	examples: [
+		Fuzz.example({ name: "narrow-self-loop", revision: "1", make: || [1, 47, 50] }),
+		Fuzz.example({ name: "nested-subgraphs", revision: "1", make: || [40, 21, 1, 138, 149, 28, 140, 41] }),
+		Fuzz.example({ name: "empty-group-edges", revision: "1", make: || [85, 217, 107, 27, 27, 27, 27, 27, 19] }),
+	],
 	name: "mermaid-flowchart-layout",
 	generator: Fuzz.raw_bytes,
 	test!,
@@ -266,5 +271,5 @@ expect {
 
 # The previous counter included both allocation and reallocation calls.
 # Keep the existing growth bounds on that same quantity.
-allocation_calls : Fuzz.Stats -> U64
+allocation_calls : Star.Stats -> U64
 allocation_calls = |stats| stats.allocs + stats.reallocs

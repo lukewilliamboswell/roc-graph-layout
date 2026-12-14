@@ -1,6 +1,6 @@
-app [target] { fuzz: platform "https://github.com/lukewilliamboswell/roc-fuzz/releases/download/0.6.2/3kyiehxxzwAsjM23uCQGJ3Hx7dAAdzSGtK3k9Jq7Egtu.tar.zst" }
+app [target] { star: platform "https://github.com/lukewilliamboswell/roc-star/releases/download/0.10.0/HvZo5etN2kJru2755g1baLos2sRtLGWk4YAsX8k6Lokp.tar.zst" }
 
-import fuzz.Fuzz
+import star.Fuzz
 import ForceLayout
 
 byte_at : List(U8), U64 -> U8
@@ -52,7 +52,10 @@ test = |bytes| {
 }
 
 target = Fuzz.target_with({
-	examples: [],
+	examples: [
+		Fuzz.example({ name: "parallel edges and an isolated node", revision: "1", make: || [4, 4, 30, 12, 8, 24, 15, 9, 12, 12, 0, 1, 0, 1, 1, 2, 2, 2, 14, 8, 42] }),
+		Fuzz.example({ name: "cycle with zero iterations", revision: "1", make: || [3, 3, 4, 4, 12, 8, 0, 0, 0, 1, 1, 2, 2, 0, 10, 0, 17] }),
+	],
 	name: "graph-layout-prepare-equivalence",
 	generator: Fuzz.list(Fuzz.u8, 96),
 	test,

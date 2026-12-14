@@ -1,6 +1,7 @@
-app [target] { fuzz: platform "https://github.com/lukewilliamboswell/roc-fuzz/releases/download/0.6.2/3kyiehxxzwAsjM23uCQGJ3Hx7dAAdzSGtK3k9Jq7Egtu.tar.zst" }
+app [target] { star: platform "https://github.com/lukewilliamboswell/roc-star/releases/download/0.10.0/HvZo5etN2kJru2755g1baLos2sRtLGWk4YAsX8k6Lokp.tar.zst" }
 
-import fuzz.Fuzz
+import star.Fuzz
+import star.Star
 import LayeredOrder
 import LayeredPlace
 import LayeredRank
@@ -101,22 +102,219 @@ compact = |s| {
 chains : Staged -> U64
 chains = |s| {
 	extended = LayeredOrder.insert_virtual_chains(s.ranks, s.oriented)
-	extended.unit_edges.len() + extended.ranks.len() + extended.chains.len() + LayeredOrder.group_by_rank(extended.ranks).len()
+	extended.unit_edges.len() + extended.ranks.len() + extended.interiors.len() + LayeredOrder.group_by_rank(extended.ranks).len()
+}
+
+# Check every element outside the timed phase. The original edge order
+# determines both the chain indices and the numbering of interior nodes.
+check_chains : Staged -> {}
+check_chains = |s| {
+	result = LayeredOrder.insert_virtual_chains(s.ranks, s.oriented)
+	if result.interiors.len() != s.oriented.len() or result.ranks.take_first(s.count) != s.ranks {
+		crash "expansion lost a node or chain"
+	}
+	var $node = s.count
+	var $unit = 0.U64
+	for i in 0..<s.oriented.len() {
+		e = s.oriented.get(i) ?? crash "missing source edge"
+		range = result.interiors.get(i) ?? crash "missing interior range"
+		start = s.ranks.get(e.from) ?? crash "missing source rank"
+		end = s.ranks.get(e.to) ?? crash "missing destination rank"
+		span = end.max(start + 1) - start
+		if range.first != $node or range.count != span - 1 {
+			crash "chain has the wrong interior range"
+		}
+		var $from = e.from
+		for step in 1..<(span + 1) {
+			to = if step < span {
+				range.first + (step - 1)
+			} else {
+				e.to
+			}
+			if step < span {
+				if to != $node or result.ranks.get(to) != Ok(start + step) {
+					crash "out-of-order interior node or layer"
+				}
+				$node = $node + 1
+			}
+			if result.unit_edges.get($unit) != Ok({ from: $from, to }) {
+				crash "unit edge does not match its chain"
+			}
+			$from = to
+			$unit = $unit + 1
+		}
+	}
+	if $node != result.ranks.len() or $unit != result.unit_edges.len() {
+		crash "expansion returned unused nodes or edges"
+	}
+	var $seen = 0.U64
+	for rank in 0..<s.layers.len() {
+		var $previous = 0.U64
+		for v in s.layers.get(rank) ?? [] {
+			if result.ranks.get(v) != Ok(rank) or v < $previous {
+				crash "rank grouping changed source order or membership"
+			}
+			$previous = v + 1
+			$seen = $seen + 1
+		}
+	}
+	if $seen != result.ranks.len() or s.layers.len() != (result.ranks.max() ?? 0) + 1 {
+		crash "rank grouping changed the node or layer count"
+	}
+	{}
+}
+
+# Straddle the 64-position boundary. Up to 16 edges keep a direct
+# count of inverted pairs cheap, including parallel edges and ties.
+check_crossings : List(U8) -> {}
+check_crossings = |bytes| {
+	byte = |i| (bytes.get(i) ?? 0.U8).to_u64()
+	width = 62 + byte(0) % 5 + 64 * (byte(0) % 2)
+	lower = LayeredOrder.indices(width).map(|i| i + 4)
+	edges = LayeredOrder.indices(byte(1) % 17).map(
+		|i| {
+			position = byte(2 * i + 3)
+			to = 4 + if position == 0 {
+				0
+			} else if position == 1 {
+				width - 1
+			} else {
+				position % width
+			}
+			{ from: byte(2 * i + 2) % 4, to }
+		},
+	)
+	var $expected = 0.U64
+	for a in edges {
+		for b in edges {
+			if a.from < b.from and a.to > b.to {
+				$expected = $expected + 1
+			}
+		}
+	}
+	layers = [[0, 1, 2, 3], lower]
+	{ shape, order } = LayeredOrder.flatten(layers, edges)
+	outgoing = LayeredRank.adjacency(shape.size, edges, True)
+	if LayeredOrder.is_crossing_free(order, { shape, outgoing, edges }) != ($expected == 0) {
+		crash "early exit differs from strict inversions"
+	}
+	# Sort the raw neighbor multiset, including repeats. Compare every
+	# source with the compact representation used by both sweeps.
+	for v in 0..<4.U64 {
+		raw = edges.keep_if(|e| e.from == v).map(|e| e.to - 4).sort_with(
+			|x, y| if x < y {
+				Before
+			} else if x > y {
+				After
+			} else Same,
+		)
+		n = raw.len()
+		key = if (n == 0) 2 * v else (raw.get((n - 1) // 2) ?? 0) + (raw.get(n // 2) ?? 0)
+		positions = LayeredOrder.positions_in(shape, order.pos, outgoing, edges, v, 1, False, None)
+		if LayeredOrder.median_key(positions, v) != key {
+			crash "compact median differs from sorting all neighbors"
+		}
+		sorted = LayeredOrder.sorted_neighbors(positions)
+		for edge in edges {
+			test = edge.to - 4
+			before = raw.count_if(|x| x < test)
+			after = raw.count_if(|x| x > test)
+			if LayeredOrder.around(sorted, test) != { before, after } {
+				crash "compact neighbor counts lost an offset or duplicate"
+			}
+		}
+	}
+	if LayeredOrder.total_crossings(layers, edges) != $expected {
+		crash "crossing count differs from strict inversions"
+	}
+	{}
+}
+
+## On a single motif, recompute each remaining degree from scratch.
+## A tie keeps the earlier node. Check every route back to its input edge.
+check_orientation : Graph -> {}
+check_orientation = |g| {
+	var $position = List.repeat(g.count, g.count)
+	var $left = 0.U64
+	var $right = g.count
+	for _ in 0..<g.count {
+		var $best = g.count
+		var $priority = 0.U64
+		for node in 0..<g.count {
+			if $position.get(node) == Ok(g.count) {
+				var $inn = 0.U64
+				var $out = 0.U64
+				for e in g.edges {
+					if e.from != e.to and $position.get(e.from) == Ok(g.count) and $position.get(e.to) == Ok(g.count) {
+						if node == e.from {
+							$out = $out + 1
+						}
+						if node == e.to {
+							$inn = $inn + 1
+						}
+					}
+				}
+				priority = if $out == 0 {
+					2 * g.edges.len() + 2
+				} else if $inn == 0 {
+					2 * g.edges.len() + 1
+				} else {
+					g.edges.len() + $out - $inn
+				}
+				if $best == g.count or priority > $priority {
+					$best = node
+					$priority = priority
+				}
+			}
+		}
+		if $priority == 2 * g.edges.len() + 2 {
+			$right = $right - 1
+			$position = $position.set($best, $right) ?? []
+		} else {
+			$position = $position.set($best, $left) ?? []
+			$left = $left + 1
+		}
+	}
+	actual = LayeredRank.orient(g.count, g.edges)
+	var $reversed = []
+	for i in 0..<g.edges.len() {
+		e = g.edges.get(i) ?? crash "missing motif edge"
+		backward = ($position.get(e.from) ?? g.count) > ($position.get(e.to) ?? g.count)
+		if backward {
+			$reversed = $reversed.append(i)
+		}
+		expected = if backward {
+			{ from: e.to, to: e.from }
+		} else {
+			e
+		}
+		if actual.edges.get(i) != Ok(expected) or actual.reversed_flags.get(i) != Ok(backward) {
+			crash "greedy orientation differs from full degree scan"
+		}
+	}
+	if actual.reversed != $reversed or actual.edges.len() != g.edges.len() or actual.reversed_flags.len() != g.edges.len() {
+		crash "orientation lost edge alignment"
+	}
+	{}
 }
 
 test! : List(U8) => Fuzz.Outcome
 test! = |bytes| {
+	check_crossings(bytes)
 	small_graph = graph(bytes, 1)
+	check_orientation(small_graph)
 	large_graph = graph(bytes, 8)
 	small = stage(small_graph)
 	large = stage(large_graph)
+	check_chains(small)
+	check_chains(large)
 	graph_size = |g, _| g.count + g.edges.len()
 	split_size = |_, s| s.widths.len() + s.unit_edges.len()
 	phase! = |name, size, run|
 		bounded!(
 			name,
-			{ allocations: allocation_calls(Fuzz.measure!("allocations", || run(small_graph, small)).stats), size: size(small_graph, small) },
-			{ allocations: allocation_calls(Fuzz.measure!("allocations", || run(large_graph, large)).stats), size: size(large_graph, large) },
+			{ allocations: allocation_calls(Star.measure!("allocations", || run(small_graph, small)).stats), size: size(small_graph, small) },
+			{ allocations: allocation_calls(Star.measure!("allocations", || run(large_graph, large)).stats), size: size(large_graph, large) },
 		)
 	_ = phase!("cycle breaking", graph_size, |g, _| LayeredRank.orient(g.count, g.edges).edges.len())
 	_ = phase!("ranking", graph_size, |_, s| LayeredRank.rank(s.count, s.oriented, s.weights, s.spans).len())
@@ -135,43 +333,43 @@ test! = |bytes| {
 	# its parts are checked instead.)
 	# Results are dropped inside each closure: the dev backend keeps a value
 	# bound to `_` alive until its block ends, which would read as a leak.
-	Fuzz.expect_no_leaks!(
+	Star.expect_no_leaks!(
 		|| {
 			_ = LayeredRank.orient(large_graph.count, large_graph.edges).edges.len()
 			{}
 		},
 	)
-	Fuzz.expect_no_leaks!(
+	Star.expect_no_leaks!(
 		|| {
 			_ = LayeredRank.rank(large.count, large.oriented, large.weights, large.spans).len()
 			{}
 		},
 	)
-	Fuzz.expect_no_leaks!(
+	Star.expect_no_leaks!(
 		|| {
 			_ = chains(large)
 			{}
 		},
 	)
-	Fuzz.expect_no_leaks!(
+	Star.expect_no_leaks!(
 		|| {
 			_ = sweep(large, Down, Median).len() + sweep(large, Up, Average).len()
 			{}
 		},
 	)
-	Fuzz.expect_no_leaks!(
+	Star.expect_no_leaks!(
 		|| {
 			_ = polish(large).len()
 			{}
 		},
 	)
-	Fuzz.expect_no_leaks!(
+	Star.expect_no_leaks!(
 		|| {
 			_ = LayeredOrder.total_crossings(large.layers, large.unit_edges)
 			{}
 		},
 	)
-	Fuzz.expect_no_leaks!(
+	Star.expect_no_leaks!(
 		|| {
 			_ = compact(large).len()
 			{}
@@ -180,8 +378,16 @@ test! = |bytes| {
 	Fuzz.keep
 }
 
+sparse_bridges : List(U8)
+sparse_bridges = [79, 79, 10, 79, 79, 79, 79]
+
 target = Fuzz.target_with!({
-	examples: [],
+	examples: [
+		Fuzz.example({ name: "two-hubs-at-mask-boundary", revision: "1", make: || [2, 7, 0, 1, 0, 1, 0, 1, 1, 0, 2, 0, 3, 0, 0, 0] }),
+		Fuzz.example({ name: "parallel-shortcuts", revision: "1", make: || [2, 5, 0, 1, 1, 2, 2, 3, 0, 3, 0, 3] }),
+		Fuzz.example({ name: "shifted-neighbor-window", revision: "1", make: || [1, 8, 0, 124, 0, 70, 0, 76, 1, 115, 1, 64, 1, 64, 2, 1, 2, 0] }),
+		Fuzz.example({ name: "sparse-bridges", revision: "1", make: || sparse_bridges }),
+	],
 	name: "graph-layout-layered-scaling",
 	generator: Fuzz.raw_bytes,
 	test!,
@@ -190,6 +396,19 @@ target = Fuzz.target_with!({
 		"${g.count.to_str()} nodes, edges ${Str.inspect(g.edges)}"
 	},
 })
+
+## fuzz regression: bridges between copies require sources at different
+## ranks. Every non-loop edge can still attain its minimum span. The
+## named example also checks allocation growth from one to eight copies.
+expect [1.U64, 2, 8].all(
+	|copies| {
+		s = stage(graph(sparse_bridges, copies))
+		s.ranks.len() == s.count and s.oriented.fold_with_index(
+			True,
+			|ok, e, i| ok and (e.from == e.to or (s.ranks.get(e.to) ?? 0) == (s.ranks.get(e.from) ?? 0) + (s.spans.get(i) ?? 1)),
+		)
+	},
+)
 
 ## fuzz regression: chained copies of a cyclic motif with self-loops needed
 ## more network-simplex exchanges than copies, and each exchange allocated
@@ -224,5 +443,5 @@ expect {
 
 # The previous counter included both allocation and reallocation calls.
 # Keep the existing growth bounds on that same quantity.
-allocation_calls : Fuzz.Stats -> U64
+allocation_calls : Star.Stats -> U64
 allocation_calls = |stats| stats.allocs + stats.reallocs

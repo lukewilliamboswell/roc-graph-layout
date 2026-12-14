@@ -122,16 +122,19 @@ FlowDraw :: {}.{
 			match diagram.edges.get(index) {
 				Ok(edge) => {
 					drawn = FlowDraw.edge_items(diagram, edge, routes.get(index) ?? [], hops.get(index) ?? [], theme)
-					for item in drawn {
-						match item {
-							Shape(sh) =>
-								match (sh.paint.fill, sh.paint.stroke) {
-									(NoFill, Stroke(st)) => {
-										$strokes = $strokes.append({ path: sh.path, color: st.color, width: st.width })
+					# Only translucent labels need to replay the strokes below them.
+					if theme.label_background_opacity < 1 {
+						for item in drawn {
+							match item {
+								Shape(sh) =>
+									match (sh.paint.fill, sh.paint.stroke) {
+										(NoFill, Stroke(st)) => {
+											$strokes = $strokes.append({ path: sh.path, color: st.color, width: st.width })
+										}
+										_ => {}
 									}
-									_ => {}
-								}
-							Text(_) | StyledText(_) => {}
+								Text(_) | StyledText(_) => {}
+							}
 						}
 					}
 					$items = $items.concat(drawn)

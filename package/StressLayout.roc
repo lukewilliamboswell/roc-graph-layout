@@ -5,42 +5,10 @@ import Rand
 import EdgeRoutes
 import Overlap
 
-## Pure helpers behind `Graph.Stress`: joint validation, the scaled
-## graph-theoretic distance tables the witness carries, and stress
-## majorization with a simultaneous (order-independent) update rule, so
-## determinism is structural rather than disciplined.
+import StressKernel
+
+## Graph validation, component placement and stopping conditions.
 StressInternals :: {}.{
-
-	## The distance structure a built witness carries, so repeated runs
-	## never recompute BFS work.
-	##
-	## `AllPairs` is a flat row-major `n * n` table of scaled distances:
-	## entry `i * n + j` is the hop count from `i` to `j` times the unit
-	## length, `0` on the diagonal, and `F64.infinity` between components.
-	## Exact mode is meant for at most a few thousand nodes, where the
-	## table is affordable and every pair constrains the drawing.
-	##
-	## `PivotRows` is the k-pivot approximation: the pivot node indices in
-	## selection order, one scaled BFS distance row per pivot, each node's
-	## closest pivot by scaled distance with ties toward the earlier pivot
-	## (`pivot_nodes.len()` as a sentinel when no pivot is reachable), and
-	## each pivot's region size — how many nodes it is closest to. The
-	## region size adapts the weights so each pivot stands in for the
-	## nodes it covers.
-	Distances : [
-		AllPairs(List(F64)),
-		PivotRows(
-			{
-				pivot_nodes : List(U64),
-				rows : List(List(F64)),
-				region_of : List(U64),
-				region_sizes : List(U64),
-			},
-		),
-	]
-
-	## Per-node pin slot: a pinned node keeps its pin through every phase.
-	PinSlot : [Pin({ x : F64, y : F64 }), Free]
 
 	validation_problems : StressPrepared.Spec, StressPrepared.Settings -> List(StressPrepared.Problem)
 	validation_problems = |spec, settings| {
@@ -120,331 +88,13 @@ StressInternals :: {}.{
 		)
 	}
 
-	## The per-hop unit distance: the mean over edges of the endpoint
-	## diagonals' average, plus the gap — or the gap alone for an edgeless
-	## graph, which has no pairs at graph distance anyway. The mean is
-	## computed incrementally so the accumulator stays within the range of
-	## the finite inputs however many edges there are, and the final sum
-	## saturates at the largest finite value rather than overflowing —
-	## finite accepted input must produce finite derived geometry.
-	unit_length_of : List({ width : F64, height : F64 }), List({ from : U64, to : U64 }), F64 -> F64
-	unit_length_of = |nodes, edges, node_gap| {
-		if edges.is_empty() {
-			node_gap
-		} else {
-			mean = edges.fold_with_index(
-				0.0,
-				|acc, edge, index| {
-					a = EdgeRoutes.diagonal(nodes.get(edge.from) ?? { width: 0, height: 0 })
-					b = EdgeRoutes.diagonal(nodes.get(edge.to) ?? { width: 0, height: 0 })
-					acc + (a / 2 + b / 2 - acc) / (index + 1).to_f64()
-				},
-			)
-			unit = mean + node_gap
-			if F64.is_finite(unit) {
-				unit
-			} else {
-				F64.highest
-			}
-		}
-	}
-
-	## Hop counts scaled to drawing units. Infinite hops stay exactly
-	## infinite — never multiplied, so a zero unit length cannot produce NaN.
-	scale_row : List(F64), F64 -> List(F64)
-	scale_row = |hops, unit|
-		hops.map(
-			|h|
-				if F64.is_finite(h) {
-					h * unit
-				} else {
-					F64.infinity
-				},
-		)
-
-	## The flat row-major all-pairs table for `AllPairs`, in O(n * (n + m)).
-	all_pairs_distances : Paths.Adjacency, F64 -> List(F64)
-	all_pairs_distances = |adj, unit| {
-		n = Paths.node_count_of(adj)
-		Paths.indices_up_to(n).fold(
-			[],
-			|acc, source| acc.concat(StressInternals.scale_row(Paths.bfs_distances(adj, source), unit)),
-		)
-	}
-
-	## Each node's closest pivot (as an index into `rows`), ties toward the
-	## earlier pivot; `rows.len()` when no pivot is reachable from the node.
-	closest_pivots : List(List(F64)), U64 -> List(U64)
-	closest_pivots = |rows, node_count|
-		Paths.indices_up_to(node_count).map(
-			|i|
-				rows.fold_with_index(
-					{ best: rows.len(), dist: F64.infinity },
-					|acc, row, pi| {
-						d = row.get(i) ?? F64.infinity
-						if d < acc.dist {
-							{ best: pi, dist: d }
-						} else {
-							acc
-						}
-					},
-				).best,
-		)
-
-	## How many nodes each pivot is closest to. Every pivot covers at least
-	## itself (its own distance is zero), so no region is empty.
-	region_sizes_of : List(U64), U64 -> List(U64)
-	region_sizes_of = |region_of, pivot_count|
-		region_of.fold(
-			List.repeat(0, pivot_count),
-			|acc, r|
-				if r < pivot_count {
-					acc.set(r, (acc.get(r) ?? 0) + 1) ?? acc
-				} else {
-					acc
-				},
-		)
-
 	## How many nodes each component contains, from the component labels.
 	component_sizes_of : List(U64), U64 -> List(U64)
 	component_sizes_of = |labels, count|
 		labels.fold(
 			List.repeat(0, count),
-			|acc, c| acc.set(c, (acc.get(c) ?? 0) + 1) ?? acc,
+			|acc, c| acc.set(c, (acc.get(c) ?? 0) + 1) ?? [],
 		)
-
-	## Deterministic direction for coincident points: a unit vector chosen
-	## from a fixed table of the eight 45-degree directions by
-	## `(i + j) mod 8`, so two nodes that land on the same point separate
-	## along a direction derived from their indices — never a division by
-	## the zero distance between them.
-	fallback_dir : U64, U64 -> { x : F64, y : F64 }
-	fallback_dir = |i, j| {
-		s = 0.7071067811865476
-		k = (i + j) % 8
-		if k == 0 {
-			{ x: 1.0, y: 0.0 }
-		} else if k == 1 {
-			{ x: s, y: s }
-		} else if k == 2 {
-			{ x: 0.0, y: 1.0 }
-		} else if k == 3 {
-			{ x: 0.0 - s, y: s }
-		} else if k == 4 {
-			{ x: 0.0 - 1.0, y: 0.0 }
-		} else if k == 5 {
-			{ x: 0.0 - s, y: 0.0 - s }
-		} else if k == 6 {
-			{ x: 0.0, y: 0.0 - 1.0 }
-		} else {
-			{ x: s, y: 0.0 - s }
-		}
-	}
-
-	## Where the pair `(i, j)` wants node `i` to sit: `ideal` away from
-	## `other` along the current direction from `other` to `at`, with the
-	## coincident fallback when that direction is undefined.
-	pulled_target : { x : F64, y : F64 }, { x : F64, y : F64 }, F64, U64, U64 -> { x : F64, y : F64 }
-	pulled_target = |at, other, ideal, i, j| {
-		dx = at.x - other.x
-		dy = at.y - other.y
-		dist = Geom.hypot(dx, dy)
-		dir = if dist > 0 {
-			{ x: dx / dist, y: dy / dist }
-		} else {
-			StressInternals.fallback_dir(i, j)
-		}
-		{ x: other.x + ideal * dir.x, y: other.y + ideal * dir.y }
-	}
-
-	## One majorization step with the simultaneous update: every new
-	## position is a weighted average of pulled targets computed from the
-	## old positions only, then all are applied at once, so the result is
-	## independent of node order. Pairs without a finite positive distance
-	## are skipped; a node with no participating pair (or a non-finite
-	## candidate from extreme magnitudes) keeps its old position; pinned
-	## nodes keep their pin.
-	##
-	## Exact weights are `1 / d^2`. Pivot weights are `|region| / d^2` —
-	## each pivot stands in for every node it is closest to, so its pull
-	## is scaled by the size of that region — and a node that is itself a
-	## pivot skips its own zero-distance term.
-	update_step : List({ x : F64, y : F64 }), StressInternals.Distances, List(StressInternals.PinSlot) -> List({ x : F64, y : F64 })
-	update_step = |positions, distances, pin_at| {
-		n = positions.len()
-		all = Paths.indices_up_to(n)
-		positions.map_with_index(
-			|at, i|
-				match pin_at.get(i) ?? Free {
-					Pin(pin) => pin
-					Free => {
-						sums = match distances {
-							AllPairs(flat) =>
-								all.fold(
-									{ x: 0.0, y: 0.0, weight: 0.0 },
-									|acc, j| {
-										d = flat.get(i * n + j) ?? F64.infinity
-										if j == i or !F64.is_finite(d) or d <= 0 {
-											acc
-										} else {
-											w = 1.0 / (d * d)
-											other = positions.get(j) ?? at
-											t = StressInternals.pulled_target(at, other, d, i, j)
-											{ x: acc.x + w * t.x, y: acc.y + w * t.y, weight: acc.weight + w }
-										}
-									},
-								)
-
-							PivotRows(data) =>
-								data.pivot_nodes.fold_with_index(
-									{ x: 0.0, y: 0.0, weight: 0.0 },
-									|acc, p_node, pi| {
-										d = (data.rows.get(pi) ?? []).get(i) ?? F64.infinity
-										if p_node == i or !F64.is_finite(d) or d <= 0 {
-											acc
-										} else {
-											w = (data.region_sizes.get(pi) ?? 1).to_f64() / (d * d)
-											other = positions.get(p_node) ?? at
-											t = StressInternals.pulled_target(at, other, d, i, p_node)
-											{ x: acc.x + w * t.x, y: acc.y + w * t.y, weight: acc.weight + w }
-										}
-									},
-								)
-						}
-
-						if sums.weight > 0 and F64.is_finite(sums.x / sums.weight) and F64.is_finite(sums.y / sums.weight) {
-							{ x: sums.x / sums.weight, y: sums.y / sums.weight }
-						} else {
-							at
-						}
-					}
-				},
-		)
-	}
-
-	## The stress of a layout over exactly the pairs the update sums:
-	## unordered pairs with finite positive distance in exact mode, and
-	## (node, pivot) pairs with the region-adapted weights in pivot mode.
-	stress_of : List({ x : F64, y : F64 }), StressInternals.Distances -> F64
-	stress_of = |positions, distances| {
-		n = positions.len()
-		all = Paths.indices_up_to(n)
-		match distances {
-			AllPairs(flat) =>
-				positions.fold_with_index(
-					0.0,
-					|acc, at, i|
-						all.fold(
-							acc,
-							|inner, j|
-								if j <= i {
-									inner
-								} else {
-									d = flat.get(i * n + j) ?? F64.infinity
-									if !F64.is_finite(d) or d <= 0 {
-										inner
-									} else {
-										other = positions.get(j) ?? at
-										err = Geom.hypot(at.x - other.x, at.y - other.y) - d
-										inner + err * err / (d * d)
-									}
-								},
-						),
-				)
-
-			PivotRows(data) =>
-				positions.fold_with_index(
-					0.0,
-					|acc, at, i|
-						data.pivot_nodes.fold_with_index(
-							acc,
-							|inner, p_node, pi| {
-								d = (data.rows.get(pi) ?? []).get(i) ?? F64.infinity
-								if p_node == i or !F64.is_finite(d) or d <= 0 {
-									inner
-								} else {
-									other = positions.get(p_node) ?? at
-									err = Geom.hypot(at.x - other.x, at.y - other.y) - d
-									inner + (data.region_sizes.get(pi) ?? 1).to_f64() * err * err / (d * d)
-								}
-							},
-						),
-				)
-		}
-	}
-
-	## How many pair terms the stress sums, with pivot terms counted at
-	## their region multiplicity — the scale that turns the stress into a
-	## mean squared relative pair error. Never below one, so the floor test
-	## in `descend` stays meaningful on degenerate inputs.
-	stress_terms_of : StressInternals.Distances, U64 -> F64
-	stress_terms_of = |distances, node_count| {
-		all = Paths.indices_up_to(node_count)
-
-		zero : F64
-		zero = 0.0
-
-		total = match distances {
-			AllPairs(flat) =>
-				all.fold(
-					zero,
-					|acc, i|
-						all.fold(
-							acc,
-							|inner, j| {
-								d = flat.get(i * node_count + j) ?? F64.infinity
-								if j <= i or !F64.is_finite(d) or d <= 0 {
-									inner
-								} else {
-									inner + 1
-								}
-							},
-						),
-				)
-
-			PivotRows(data) =>
-				all.fold(
-					zero,
-					|acc, i|
-						data.pivot_nodes.fold_with_index(
-							acc,
-							|inner, p_node, pi| {
-								d = (data.rows.get(pi) ?? []).get(i) ?? F64.infinity
-								if p_node == i or !F64.is_finite(d) or d <= 0 {
-									inner
-								} else {
-									inner + (data.region_sizes.get(pi) ?? 1).to_f64()
-								}
-							},
-						),
-				)
-		}
-		total.max(1)
-	}
-
-	## Bounded majorization descent: apply updates until convergence or
-	## until the fuel — the iteration cap — runs out (not converged).
-	## Convergence is either stop condition: the relative stress change of
-	## a step falls below tolerance (the descent has flattened), or the
-	## stress drops below `floor` — tolerance times the summed term count,
-	## i.e. a mean squared relative pair error below tolerance — which
-	## catches exactly-embeddable graphs whose stress decays toward zero
-	## with a near-constant relative change that would otherwise stall the
-	## first test. `done` counts the updates actually applied.
-	descend : List({ x : F64, y : F64 }), StressInternals.Distances, List(StressInternals.PinSlot), F64, F64, F64, U64, U64 -> { positions : List({ x : F64, y : F64 }), iterations : U64, converged : Bool }
-	descend = |positions, distances, pin_at, tolerance, floor, prev_stress, done, fuel|
-		if fuel == 0 {
-			{ positions, iterations: done, converged: False }
-		} else {
-			next = StressInternals.update_step(positions, distances, pin_at)
-			stress = StressInternals.stress_of(next, distances)
-			relative = (prev_stress - stress).abs() / prev_stress.max(1e-12)
-			if stress < floor or relative < tolerance {
-				{ positions: next, iterations: done + 1, converged: True }
-			} else {
-				StressInternals.descend(next, distances, pin_at, tolerance, floor, stress, done + 1, fuel - 1)
-			}
-		}
 
 	## Seeded initial scatter: two unit doubles per node in index order,
 	## scaled by the unit length times the square root of the node's
@@ -478,7 +128,7 @@ StressInternals :: {}.{
 	## — their pins anchor them in absolute coordinates — and the packed
 	## group of free components sits to the right of the pinned drawing's
 	## extent, level with its top.
-	pack_components : List({ x : F64, y : F64 }), List({ width : F64, height : F64 }), List(U64), U64, List(StressInternals.PinSlot), F64 -> List({ x : F64, y : F64 })
+	pack_components : List({ x : F64, y : F64 }), List({ width : F64, height : F64 }), List(U64), U64, List(StressKernel.PinSlot), F64 -> List({ x : F64, y : F64 })
 	pack_components = |positions, nodes, component_of, component_count, pin_at, node_gap| {
 		if component_count < 1 {
 			positions
@@ -499,7 +149,7 @@ StressInternals :: {}.{
 							max_y: box.max_y.max(p.y + size.height / 2),
 						},
 					)
-						?? acc
+						?? []
 				},
 			)
 
@@ -507,7 +157,7 @@ StressInternals :: {}.{
 				List.repeat(False, component_count),
 				|acc, slot, i|
 					match slot {
-						Pin(_) => acc.set(component_of.get(i) ?? 0, True) ?? acc
+						Pin(_) => acc.set(component_of.get(i) ?? 0, True) ?? []
 						Free => acc
 					},
 			)
@@ -561,7 +211,7 @@ StressInternals :: {}.{
 							y: anchor.y + center.y - (box.min_y + box.max_y) / 2,
 						},
 					)
-						?? acc
+						?? []
 				},
 			)
 
@@ -584,7 +234,7 @@ StressInternals :: {}.{
 			|acc, p, i| {
 				c = component_of.get(i) ?? 0
 				s = acc.get(c) ?? { x: 0, y: 0, count: 0 }
-				acc.set(c, { x: s.x + p.x, y: s.y + p.y, count: s.count + 1 }) ?? acc
+				acc.set(c, { x: s.x + p.x, y: s.y + p.y, count: s.count + 1 }) ?? []
 			},
 		)
 		positions.map_with_index(
@@ -623,9 +273,9 @@ StressPrepared := {
 	component_count : U64,
 	component_sizes : List(U64),
 	unit_length : F64,
-	distances : StressInternals.Distances,
+	distances : StressKernel.Distances,
 	stress_terms : F64,
-	pin_at : List(StressInternals.PinSlot),
+	pin_at : List(StressKernel.PinSlot),
 	node_gap : F64,
 	max_iterations : U64,
 	tolerance : F64,
@@ -637,8 +287,13 @@ StressPrepared := {
 
 	## `node_gap` sets the per-hop unit distance: the mean over edges of the
 	## endpoint diagonals' average plus the gap (the gap alone if edgeless).
-	## `mode` picks the distance table: `Exact` all-pairs (a few thousand
-	## nodes at most), or `Pivots(k)` with k farthest-point-sampled pivots;
+	## `Exact` accounts for every pair in each connected component per iteration.
+	## Components with at most
+	## eight distinct neighbors per node on average use linear space
+	## for distances. Some recompute distances on each pass to save
+	## memory. Denser components can store one distance per pair.
+	## For a large component, `Pivots(k)`
+	## limits the table to distances from at most `k` representative nodes.
 	## `Pivots(0)` is a problem. Iteration stops when the relative stress
 	## change of a step drops below `tolerance`, when the stress itself
 	## becomes negligible (a mean squared relative pair error below
@@ -691,23 +346,26 @@ StressPrepared := {
 			node_count = spec.nodes.len()
 			adj = Paths.adjacency(node_count, spec.edges)
 			comps = Paths.components(adj)
-			unit = StressInternals.unit_length_of(spec.nodes, spec.edges, settings.node_gap)
-
-			distances = match settings.mode {
-				Exact => AllPairs(StressInternals.all_pairs_distances(adj, unit))
-				Pivots(k) => {
-					pivot_nodes = Paths.pivots(adj, k)
-					rows = pivot_nodes.map(|p| StressInternals.scale_row(Paths.bfs_distances(adj, p), unit))
-					region_of = StressInternals.closest_pivots(rows, node_count)
-					region_sizes = StressInternals.region_sizes_of(region_of, pivot_nodes.len())
-					PivotRows({ pivot_nodes, rows, region_of, region_sizes })
-				}
-			}
+			unit = StressKernel.unit_length_of(spec.nodes, spec.edges, settings.node_gap)
 
 			pin_at = settings.pins.fold(
 				List.repeat(Free, node_count),
-				|acc, pin| acc.set(pin.node, Pin({ x: pin.x, y: pin.y })) ?? acc,
+				|acc, pin| acc.set(pin.node, Pin({ x: pin.x, y: pin.y })) ?? [],
 			)
+
+			distances = if settings.max_iterations == 0 or (!settings.pins.is_empty() and StressKernel.fixed_pairs(spec.edges, unit, pin_at)) {
+				AllPairs(StressKernel.empty_table)
+			} else {
+				match settings.mode {
+					Exact => {
+						table = AllPairs(StressKernel.exact_table(adj, unit, comps))
+						if settings.pins.is_empty() {
+							table
+						} else StressKernel.with_runs(table, |i| pin_at.get(i) ?? Free)
+					}
+					Pivots(_) => StressKernel.build_distances(adj, unit, settings.mode)
+				}
+			}
 
 			prepared : StressPrepared
 			prepared = {
@@ -718,7 +376,7 @@ StressPrepared := {
 				component_sizes: StressInternals.component_sizes_of(comps.labels, comps.count),
 				unit_length: unit,
 				distances,
-				stress_terms: StressInternals.stress_terms_of(distances, node_count),
+				stress_terms: StressKernel.stress_terms_of(distances, node_count),
 				pin_at,
 				node_gap: settings.node_gap,
 				max_iterations: settings.max_iterations,
@@ -756,9 +414,17 @@ StressPrepared := {
 				},
 		)
 
-		initial_stress = StressInternals.stress_of(start, prepared.distances)
-		floor = prepared.tolerance * prepared.stress_terms
-		solved = StressInternals.descend(start, prepared.distances, prepared.pin_at, prepared.tolerance, floor, initial_stress, 0, prepared.max_iterations)
+		solved = StressKernel.solve(
+			start,
+			{
+				distances: prepared.distances,
+				pin_at: prepared.pin_at,
+				tolerance: prepared.tolerance,
+				terms: prepared.stress_terms,
+				max_iterations: prepared.max_iterations,
+				project: |points| points,
+			},
+		)
 		# Full finite hints carry the caller's component arrangement — a
 		# previous drawing already placed its components — so packing is
 		# skipped and the hinted placement is preserved (with zero
@@ -859,18 +525,39 @@ StressPrepared := {
 		}
 }
 
-## Cross-module face: importers reach the stress layout only through this
-## module's namesake nominal, so the public wiring uses these delegations.
+## Use `layout_stress` when distances between node centers should reflect
+## shortest paths through the graph. Edges count equally in both directions.
+## Supply a `Graph.Spec`, `stress_defaults` and `stress_default_run`.
+##
+## To try different seeds or starting positions on the same graph, call
+## `prepare_stress` once and reuse the result with `place_stress` or `run_stress`.
 StressLayout := [].{
+
+	## The default `Exact` mode considers every pair within each connected
+	## component. For large graphs, `Pivots(k)` measures from at most `k`
+	## representatives across the graph. A component without a representative
+	## receives no distance-based pull.
+	##
+	## Increase `node_gap` to lengthen the target distance per edge. Use
+	## `pins` to fix node centers. The default run allows 200 iterations
+	## and stops early when the distance error settles within `tolerance`.
+	## Setting `max_iterations` to zero skips the distance table.
 	stress_defaults : StressPrepared.Settings
 	stress_defaults = StressPrepared.defaults
 
+	## Start with seed 0 and no hints. To start from a previous layout,
+	## set `hints` to one finite center per node in input order. A partial
+	## or nonfinite list falls back to the seed. Pins override hints.
 	stress_default_run : StressPrepared.RunArgs
 	stress_default_run = StressPrepared.default_run
 
+	## Check the graph and settings, then prepare distances for repeated
+	## runs. Prepare again after any graph or settings change.
 	prepare_stress : StressPrepared.Spec, StressPrepared.Settings -> [Ok(StressPrepared), Err(List(StressPrepared.Problem))]
 	prepare_stress = |spec, settings| StressPrepared.build(spec, settings)
 
+	## Return node centers, component labels and convergence before overlap
+	## removal, edge routing or translation to the origin.
 	place_stress : StressPrepared,
 	StressPrepared.RunArgs -> {
 		positions : List({ x : F64, y : F64 }),
@@ -879,6 +566,9 @@ StressLayout := [].{
 	}
 	place_stress = |prepared, args| prepared.place(args)
 
+	## Return the layout, component labels and convergence. With no pins,
+	## the layout adjusts overlapping boxes and moves the bounds to the
+	## origin. Any pin skips both steps and preserves absolute coordinates.
 	run_stress : StressPrepared,
 	StressPrepared.RunArgs -> {
 		layout : {
@@ -891,6 +581,9 @@ StressLayout := [].{
 	}
 	run_stress = |prepared, args| prepared.run(args)
 
+	## Check and lay out the graph in one call, equivalent to `prepare_stress`
+	## followed by `run_stress`. Positions follow node order and routes follow
+	## edge order.
 	layout_stress : StressPrepared.Spec,
 	StressPrepared.Settings,
 	StressPrepared.RunArgs -> [
@@ -1248,4 +941,28 @@ expect {
 			placed.positions == [{ x: 0 - 128.0, y: 0 - 128.0 }, { x: 0.0, y: 0.0 }, { x: 0.0, y: 0.0 }, { x: 0.0, y: 0.0 }]
 		}
 	}
+}
+
+## The last pin wins before deciding whether distances can change.
+## A free isolated node retains its hint even when all pivots are selected.
+expect {
+	spec = { nodes: List.repeat({ width: 2, height: 2 }, 3), edges: [{ from: 0, to: 1 }, { from: 2, to: 2 }] }
+	pins = [{ node: 0, x: 1, y: 2 }, { node: 1, x: 4, y: 5 }, { node: 0, x: -0.0, y: 3 }]
+	args = { seed: 0.U32, hints: List.repeat({ x: 7.F64, y: 11.F64 }, 3) }
+	var $same = True
+	for mode in [Exact, Pivots(3)] {
+		settings = { ..StressPrepared.defaults, mode, pins }
+		match StressPrepared.build(spec, settings) {
+			Err(_) => {
+				$same = False
+			}
+			Ok(p) => {
+				result = p.place(args)
+				$same = $same and result.convergence == { iterations: 1, converged: True }
+					and result.positions == [{ x: 0, y: 3 }, { x: 4, y: 5 }, { x: 7, y: 11 }]
+					and (result.positions.get(0) ?? crash "pin").x.to_bits() == (-0.0.F64).to_bits()
+			}
+		}
+	}
+	$same
 }

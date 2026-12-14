@@ -12,7 +12,7 @@ import Report
 import Script
 import Spec
 
-## The driver for the examples: one build of each, then every recorded case.
+## Build each example once and run all its recorded cases.
 ##
 ## It runs the working tree's examples, a candidate bundle's and a published
 ## archive's alike, so all three are held to the same recorded output. It
@@ -97,54 +97,51 @@ Examples := [].{
 	}
 }
 
-# Build every example into `build`, then run every case. Each step is printed
-# as it finishes and returned for the summary.
+# Run each example immediately after building it. Only its cases need
+# the executable, so temporary space depends on the largest example.
 execute! : Script.Command, Examples.Options, List(Spec.App), Bool, Path => Try({ steps : List(Report.Step), failures : List(Str), updated : List(Spec.App) }, _)
 execute! = |roc, options, examples, colour, build| {
 	var $steps = []
 	var $failures = []
 	var $updated = []
-	Stdout.line!("Building ${examples.len().to_str()} examples with --opt=dev")?
-	labels = examples.map(|example| "build ${name_of(example.path)}")
-	var $built = []
+	case_count = examples.map(|example| example.cases.len()).sum()
+	total = examples.len() + case_count
+	build_labels = examples.map(|example| "build ${name_of(example.path)}")
+	case_labels = examples.join_map(|example| example.cases.map(|case| Spec.label(example, case)))
+	label_width = width(build_labels).max(width(case_labels))
+	Stdout.line!("Building ${examples.len().to_str()} examples with --opt=dev and running ${case_count.to_str()} cases")?
 	var $index = 0
 	for example in examples {
 		$index = $index + 1
 		executable = Path.join(build, name_of(example.path))
-		begun = Monotonic.now!()
+		started = Monotonic.now!()
 		problem = build!(roc, options, example.path, executable)?
-		step = { name: "build ${name_of(example.path)}", outcome: if (problem == "") Pass else Fail, ms: begun.elapsed!().to_millis() }
-		Stdout.line!(Report.line({ index: $index, total: examples.len(), width: width(labels), colour }, step))?
-		$steps = $steps.append(step)
-		if problem == "" {
-			$built = $built.append(example.path)
-		} else {
-			$failures = $failures.append("  ${step.name}: ${problem}")
+		built = problem == ""
+		build_step = { name: "build ${name_of(example.path)}", outcome: if (built) Pass else Fail, ms: started.elapsed!().to_millis() }
+		Stdout.line!(Report.line({ index: $index, total, width: label_width, colour }, build_step))?
+		$steps = $steps.append(build_step)
+		if !built {
+			$failures = $failures.append("  ${build_step.name}: ${problem}")
 		}
-	}
-
-	total = examples.map(|example| example.cases.len()).sum()
-	case_labels = examples.join_map(|example| example.cases.map(|case| Spec.label(example, case)))
-	Stdout.line!("\nRunning ${total.to_str()} cases")?
-	$index = 0
-	for example in examples {
-		executable = Path.join(build, name_of(example.path))
 		var $cases = []
 		for case in example.cases {
 			$index = $index + 1
 			begun = Monotonic.now!()
-			result = if $built.contains(example.path) {
+			result = if built {
 				case!(options, executable, case)?
 			} else {
 				{ case, outcome: Fail, problem: "its example did not build" }
 			}
 			step = { name: Spec.label(example, case), outcome: result.outcome, ms: begun.elapsed!().to_millis() }
-			Stdout.line!(Report.line({ index: $index, total, width: width(case_labels), colour }, step))?
+			Stdout.line!(Report.line({ index: $index, total, width: label_width, colour }, step))?
 			$steps = $steps.append(step)
 			$cases = $cases.append(result.case)
 			if result.outcome == Fail {
 				$failures = $failures.append("  ${step.name}: ${result.problem}")
 			}
+		}
+		if built {
+			Path.delete!(executable)?
 		}
 		$updated = $updated.append({ ..example, cases: $cases })
 	}

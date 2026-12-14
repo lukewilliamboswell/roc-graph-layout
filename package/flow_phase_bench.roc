@@ -34,32 +34,32 @@ main! = |args| {
 	sizes : LayeredFlowInput.Sizes
 	sizes = { nodes: List.repeat({ width: 51, height: 77 }, count + 1), edge_labels: List.repeat(None, count), group_titles: [] }
 	telemetry = if operation == "zero" {
-		_ = Measure.start!({})
+		_ = Measure.start!()
 		Measure.finish!(0)
 	} else if operation == "construct" {
-		_ = Measure.start!({})
+		_ = Measure.start!()
 		result = LayeredFlowImport.build(diagram, sizes)
 		Measure.finish!(result.model.nodes.len())
 	} else if operation == "layout" {
-		_ = Measure.start!({})
+		_ = Measure.start!()
 		result = LayeredFlow.layout_raw(diagram, sizes)
 		Measure.finish!(result.nodes.len() + result.edges.len())
 	} else {
 		setup = LayeredFlowImport.build(diagram, sizes)
 		if operation == "layers" {
-			_ = Measure.start!({})
+			_ = Measure.start!()
 			result = LayeredFlow.layered(setup.model)
 			Measure.finish!(result.nodes.len())
 		} else {
 			layered = LayeredFlow.layered(setup.model)
 			if operation == "order" {
-				_ = Measure.start!({})
+				_ = Measure.start!()
 				result = LayeredFlow.order(layered, False, [])
 				Measure.finish!(result.model.nodes.len())
 			} else {
 				ordered = LayeredFlow.order(layered, False, [])
 				if operation == "place" {
-					_ = Measure.start!({})
+					_ = Measure.start!()
 					result = LayeredFlow.placed(ordered.model, ordered.randoms)
 					Measure.finish!(result.nodes.len())
 				} else {
@@ -69,7 +69,7 @@ main! = |args| {
 					} else {
 						List.repeat({ from: Some({ width: 16.328125, height: 14 }), to: Some({ width: 28.53125, height: 26 }) }, count)
 					}
-					_ = Measure.start!({})
+					_ = Measure.start!()
 					result = LayeredFlowLabels.margins(model, 0, labels)
 					observation = result.nodes.fold(0.0, |sum, node| sum + node.margin.right + node.margin.bottom).to_u64_try() ?? 0
 					Measure.finish!(observation)

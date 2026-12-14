@@ -3,7 +3,7 @@ import BenchFormat
 import BenchJson
 
 ## What the benchmark runner writes after sampling: the per-case summary as
-## CSV and Markdown, the smoke tier's determinism check, and the comparison
+## CSV and Markdown, the determinism check, and the comparison
 ## of two sample files.
 BenchReport := [].{
 
@@ -11,12 +11,11 @@ BenchReport := [].{
 	## Only rows whose status is `ok` are summarised. Within a series, each
 	## case after the smallest reports how much its median time grew over the
 	## next smaller case, and the exponent that growth implies.
-	summarize : List(BenchJson.Value) -> Try({ csv : Str, markdown : Str }, [InvalidSamples(Str)])
+	summarize : List(BenchJson.Value) -> Try({ csv : Str, markdown : Str, allocation_failures : List(Str) }, [InvalidSamples(Str)])
 	summarize = |rows| {
-		ok = rows.keep_if(is_ok)
-		ids = unique(ok.keep_oks(|row| BenchJson.text(row, "case_id")))
-		base = ids.map_try(|id| summary_of(id, ok.keep_if(|row| BenchJson.text(row, "case_id") == Ok(id))))?
-		summaries = with_growth(base)
+		groups = by_case(rows.keep_if(is_ok))
+		base = groups.map_try(|group| summary_of(group.id, group.rows))?
+		{ summaries, allocation_failures } = with_growth(base)
 		header = ["case_id", "family", "operation", "fixture", "n", "m", "samples", "median_ns", "min_ns", "median_peak_extra_bytes", "median_bytes_requested", "growth_ratio", "empirical_exponent"]
 		csv = Str.join_with(
 			[BenchFormat.csv_record(header)].concat(
@@ -39,26 +38,29 @@ BenchReport := [].{
 				|s| "| ${s.case_id} | ${s.n_text} | ${BenchFormat.fixed(s.median_ns.to_f64() / 1000000.0, 3)} | ${BenchFormat.fixed(s.median_peak.to_f64() / 1048576.0, 3)} | ${s.growth} | ${s.exponent} |",
 			),
 		)
-		Ok({ csv, markdown: "${Str.join_with(lines, "\n")}\n" })
+		Ok({ csv, allocation_failures, markdown: "${Str.join_with(lines, "\n")}\n" })
 	}
 
-	## Why the smoke tier failed, if it did: a case without samples, a sample
-	## that did not succeed, or telemetry that differs between samples of one
-	## case. Every sample of a case runs the same deterministic work.
-	smoke_problem : List(BenchCases.Case), List(BenchJson.Value) -> Try({}, [SmokeFailed(Str)])
-	smoke_problem = |cases, rows| {
-		for case in cases {
-			group = rows.keep_if(|row| BenchJson.text(row, "case_id") == Ok(case.id))
-			if group.is_empty() or !group.all(is_ok) {
-				return Err(SmokeFailed("smoke failure: ${case.id}"))
+	## Each repeat runs the same deterministic work in a fresh process.
+	## Elapsed time varies. The result and allocation counters must agree.
+	check_samples : BenchCases.Case, List(BenchJson.Value) -> Try({}, [InvalidSamples(Str)])
+	check_samples = |case, rows| {
+		if rows.len() != case.samples or !rows.all(|r| is_ok(r) and BenchJson.text(r, "case_id") == Ok(case.id)) {
+			return Err(InvalidSamples("incomplete samples for ${case.id}"))
+		}
+		first = rows.first() ?? return Err(InvalidSamples("missing samples for ${case.id}"))
+		# Preparation and scalar measurements produce no geometry. If
+		# any repeat has a fingerprint, every repeat must have one.
+		if rows.any(|r| BenchJson.get(r, "geometry_hash") != Err(Missing)) {
+			hash = BenchJson.count(first, "geometry_hash") ?? return Err(InvalidSamples("missing or invalid geometry hash for ${case.id}"))
+			if rows.drop_first(1).any(|r| BenchJson.count(r, "geometry_hash") != Ok(hash)) {
+				return Err(InvalidSamples("geometry changed between samples for ${case.id}"))
 			}
-			stable = |row| ["observation", "alloc_calls", "realloc_calls", "dealloc_calls", "bytes_requested", "bytes_released", "peak_extra_bytes"].map(|key| BenchJson.get(row, key))
-			match group {
-				[first, .. as rest] =>
-					if rest.any(|row| stable(row) != stable(first)) {
-						return Err(SmokeFailed("nondeterministic telemetry: ${case.id}"))
-					}
-				[] => {}
+		}
+		for key in ["observation", "alloc_calls", "realloc_calls", "dealloc_calls", "bytes_requested", "bytes_released", "peak_extra_bytes"] {
+			value = BenchJson.count(first, key) ?? return Err(InvalidSamples("missing or invalid ${key} for ${case.id}"))
+			if rows.drop_first(1).any(|r| BenchJson.count(r, key) != Ok(value)) {
+				return Err(InvalidSamples("${key} changed between samples for ${case.id}"))
 			}
 		}
 		Ok({})
@@ -70,25 +72,27 @@ BenchReport := [].{
 	## compilers or optimization levels are reported as incompatible.
 	compare : Str, Str -> Try(List(Str), [InvalidSamples(Str)])
 	compare = |baseline, candidate| {
-		left = latest_ok(baseline)?
-		right = latest_ok(candidate)?
-		ids = unique(left.map(|(id, _)| id)).keep_if(|id| right.any(|(other, _)| other == id))
-		Ok(
-			ids.map(
-				|id| {
-					x = left.keep_if(|(other, _)| other == id).last().map_ok(|(_, row)| row) ?? Null
-					y = right.keep_if(|(other, _)| other == id).last().map_ok(|(_, row)| row) ?? Null
-					compatible = ["os", "arch", "roc_version", "opt"].all(|key| BenchJson.get(x, key) == BenchJson.get(y, key))
-					if compatible {
-						time = 100.0 * (number(y, "elapsed_ns") / number(x, "elapsed_ns") - 1.0)
-						requested = 100.0 * (number(y, "bytes_requested") / number(x, "bytes_requested").max(1.0) - 1.0)
-						"${id}: time ${BenchFormat.signed(time, 1)}%, requested ${BenchFormat.signed(requested, 1)}%"
-					} else {
-						"${id}: incompatible environments"
+		left = successful_samples(baseline)?
+		right = successful_samples(candidate)?
+		var $out = []
+		var $next = 0.U64
+		for a in left {
+			while $next < right.len() {
+				b = right.get($next) ?? crash "missing comparison group"
+				match compare_bytes(Str.to_utf8(a.id), Str.to_utf8(b.id)) {
+					Before => break
+					After => {
+						$next = $next + 1
 					}
-				},
-			),
-		)
+					Same => {
+						$out = $out.append(compare_samples(a.id, a.rows.last() ?? Null, b.rows.last() ?? Null))
+						$next = $next + 1
+						break
+					}
+				}
+			}
+		}
+		Ok($out)
 	}
 }
 
@@ -100,7 +104,7 @@ Summary : {
 	n : U64,
 	n_text : Str,
 	m_text : Str,
-	series : BenchJson.Value,
+	series : Str,
 	samples : U64,
 	median_ns : U64,
 	min_ns : U64,
@@ -128,7 +132,7 @@ summary_of = |id, group| {
 		n,
 		n_text: python_str(field("n")?),
 		m_text: python_str(field("m")?),
-		series: BenchJson.get(first, "series") ?? Null,
+		series: BenchJson.text(first, "series") ?? "",
 		samples: group.len(),
 		median_ns: BenchFormat.median(elapsed),
 		min_ns: elapsed.min() ?? 0,
@@ -140,28 +144,46 @@ summary_of = |id, group| {
 }
 
 # Within each series, ordered by n, each case gets its growth over the one before.
-with_growth : List(Summary) -> List(Summary)
+with_growth : List(Summary) -> { summaries : List(Summary), allocation_failures : List(Str) }
 with_growth = |summaries| {
-	var $result = summaries
-	indexed = summaries.map_with_index(|s, index| (index, s))
-	for series in unique_values(summaries.map(|s| s.series)) {
-		ordered = List.sort_with(
-			indexed.keep_if(|(_, s)| s.series == series),
-			|(i, a), (j, b)| if (a.n < b.n) Before else if (a.n > b.n) After else if (i < j) Before else if (i > j) After else Same,
-		)
-		for (index, (_, a)) in ordered.map_with_index(|entry, at| (at, entry)) {
-			match ordered.get(index + 1) {
-				Ok((target, b)) => {
-					ratio = b.median_ns.to_f64() / a.median_ns.max(1).to_f64()
-					size = b.n.to_f64() / a.n.max(1).to_f64()
-					exponent = if (size > 1.0 and ratio > 0.0) BenchFormat.fixed(BenchFormat.ln(ratio) / BenchFormat.ln(size), 3) else ""
-					$result = $result.set(target, { ..b, growth: BenchFormat.fixed(ratio, 3), exponent }) ?? []
-				}
-				Err(_) => {}
+	# Sort indices once, then write the results in case ID order.
+	indices = summaries.map_with_index(|_, i| i)
+	ordered = List.sort_with(
+		indices,
+		|i, j| {
+			a = summaries.get(i) ?? crash "missing case"
+			b = summaries.get(j) ?? crash "missing case"
+			match compare_bytes(Str.to_utf8(a.series), Str.to_utf8(b.series)) {
+				Same => if (a.n < b.n) Before else if (a.n > b.n) After else if (i < j) Before else if (i > j) After else Same
+				order => order
 			}
+		},
+	)
+	var $result = summaries.map(|s| s)
+	var $failures = []
+	var $first = 0.U64
+	var $previous = 0.U64
+	for (at, target) in ordered.map_with_index(|i, at| (at, i)) {
+		b = summaries.get(target) ?? crash "missing case"
+		start = summaries.get($first) ?? crash "missing first case"
+		if at == 0 or start.series != b.series {
+			$first = target
+		} else {
+			# Each scale series has a fixed amount of input per unit of
+			# size. Repeated copies can pass the instruction check while
+			# making requested bytes per unit grow with the input.
+			if !(start.family == "layered_grouped" and start.operation == "zero") and start.n > 0 and b.n > start.n and b.median_requested.to_f64() * start.n.to_f64() > 2.0 * start.median_requested.to_f64() * b.n.to_f64() {
+				$failures = $failures.append("${b.case_id} requested more than twice the bytes per unit of ${start.case_id}")
+			}
+			a = summaries.get($previous) ?? crash "missing previous case"
+			ratio = b.median_ns.to_f64() / a.median_ns.max(1).to_f64()
+			size = b.n.to_f64() / a.n.max(1).to_f64()
+			exponent = if (size > 1.0 and ratio > 0.0) BenchFormat.fixed(BenchFormat.ln(ratio) / BenchFormat.ln(size), 3) else ""
+			$result = $result.set(target, { ..b, growth: BenchFormat.fixed(ratio, 3), exponent }) ?? []
 		}
+		$previous = target
 	}
-	$result
+	{ summaries: $result, allocation_failures: $failures }
 }
 
 # What Python's `str` prints for a JSON value read into Python.
@@ -182,27 +204,72 @@ number = |row, key|
 		_ => F64.nan
 	}
 
-# (case_id, row) for every successful sample, in file order.
-latest_ok : Str -> Try(List((Str, BenchJson.Value)), [InvalidSamples(Str)])
-latest_ok = |text| {
+compare_samples : Str, BenchJson.Value, BenchJson.Value -> Str
+compare_samples = |id, x, y| {
+	compatible = ["os", "arch", "roc_version", "opt"].all(|key| BenchJson.get(x, key) == BenchJson.get(y, key))
+	if compatible {
+		time = 100.0 * (number(y, "elapsed_ns") / number(x, "elapsed_ns") - 1.0)
+		requested = 100.0 * (number(y, "bytes_requested") / number(x, "bytes_requested").max(1.0) - 1.0)
+		change = match (BenchJson.count(x, "geometry_hash"), BenchJson.count(y, "geometry_hash")) {
+			(Ok(a), Ok(b)) if a != b => ", geometry changed"
+			(Ok(_), Err(_)) | (Err(_), Ok(_)) => ", geometry unavailable for one revision"
+			_ => ""
+		}
+		"${id}: time ${BenchFormat.signed(time, 1)}%, requested ${BenchFormat.signed(requested, 1)}%${change}"
+	} else {
+		"${id}: incompatible environments"
+	}
+}
+
+Samples : { id : Str, rows : List(BenchJson.Value) }
+
+successful_samples : Str -> Try(List(Samples), [InvalidSamples(Str)])
+successful_samples = |text| {
 	lines = Str.split_on(text, "\n")
 	content = match lines.last() {
 		Ok("") => lines.drop_last(1)
 		_ => lines
 	}
 	rows = content.map_try(|line| BenchJson.parse(line.drop_suffix("\r")).map_err(|InvalidJson(problem)| InvalidSamples("invalid sample: ${problem}")))?
-	Ok(rows.keep_if(is_ok).keep_oks(|row| BenchJson.text(row, "case_id").map_ok(|id| (id, row))))
+	Ok(by_case(rows.keep_if(is_ok)))
 }
 
-# Distinct values, sorted by their bytes.
-unique : List(Str) -> List(Str)
-unique = |values| {
-	sorted = List.sort_with(values, |a, b| compare_bytes(Str.to_utf8(a), Str.to_utf8(b)))
-	sorted.fold([], |out, value| if (out.last() == Ok(value)) out else out.append(value))
+# Sort once by case ID and retain file order inside each case. A
+# comparison uses the last success, even for interleaved rows.
+by_case : List(BenchJson.Value) -> List(Samples)
+by_case = |rows| {
+	keyed = rows.map_with_index(|row, index| { row, index }).keep_oks(|entry| BenchJson.text(entry.row, "case_id").map_ok(|id| { id, row: entry.row, index: entry.index }))
+	ordered = List.sort_with(
+		keyed,
+		|a, b| {
+			match compare_bytes(Str.to_utf8(a.id), Str.to_utf8(b.id)) {
+				Same => if a.index < b.index {
+					Before
+				} else if a.index > b.index {
+					After
+				} else {
+					Same
+				}
+				order => order
+			}
+		},
+	)
+	var $groups = []
+	var $id = ""
+	var $current = []
+	for sample in ordered {
+		if !$current.is_empty() and sample.id != $id {
+			$groups = $groups.append({ id: $id, rows: $current })
+			$current = []
+		}
+		$id = sample.id
+		$current = $current.append(sample.row)
+	}
+	if !$current.is_empty() {
+		$groups = $groups.append({ id: $id, rows: $current })
+	}
+	$groups
 }
-
-unique_values : List(BenchJson.Value) -> List(BenchJson.Value)
-unique_values = |values| values.fold([], |out, value| if (out.contains(value)) out else out.append(value))
 
 compare_bytes : List(U8), List(U8) -> [Before, Same, After]
 compare_bytes = |left, right|
@@ -220,6 +287,7 @@ expect {
 	rows = [row("b", "s", "200", "4000"), row("a", "s", "100", "1000"), row("a", "s", "100", "3000"), Obj([("case_id", Text("c")), ("status", Text("timeout"))])]
 	BenchReport.summarize(rows)
 		== Ok({
+			allocation_failures: [],
 			csv: "case_id,family,operation,fixture,n,m,samples,median_ns,min_ns,median_peak_extra_bytes,median_bytes_requested,growth_ratio,empirical_exponent\r\na,tree_tidy,one_call,star,100,0,2,2000,1000,1048576,10,,\r\nb,tree_tidy,one_call,star,200,0,1,4000,4000,1048576,10,2.000,1.000\r\n",
 			markdown: "# Benchmark summary\n\n| Case | n | median ms | peak extra MiB | growth | exponent |\n|---|---:|---:|---:|---:|---:|\n| a | 100 | 0.002 | 1.000 |  |  |\n| b | 200 | 0.004 | 1.000 | 2.000 | 1.000 |\n",
 		})
@@ -227,14 +295,53 @@ expect {
 
 expect {
 	case = { id: "a", series: "s", tier: "smoke", family: "tree_tidy", operation: "one_call", source: "generated", fixture: "star", size: "1", seed: "0", warmups: 0, samples: 2, timeout_ms: 1 }
-	same = row("a", "s", "1", "5")
-	BenchReport.smoke_problem([case], [same, same]) == Ok({})
-		and BenchReport.smoke_problem([case], [same, BenchJson.set(same, "bytes_requested", Num("11"))]) == Err(SmokeFailed("nondeterministic telemetry: a"))
-		and BenchReport.smoke_problem([case], []) == Err(SmokeFailed("smoke failure: a"))
+	same = ["observation", "alloc_calls", "realloc_calls", "dealloc_calls", "bytes_released"].fold(row("a", "s", "1", "5"), |r, k| BenchJson.set(r, k, Num("1")))
+	drawing = BenchJson.set(same, "geometry_hash", Num("18446744073709551615"))
+	moved = BenchJson.set(same, "geometry_hash", Num("1"))
+	BenchReport.check_samples(case, [same, BenchJson.set(same, "elapsed_ns", Num("100"))]) == Ok({})
+		and BenchReport.check_samples(case, [drawing, drawing]) == Ok({})
+		and BenchReport.check_samples(case, [drawing, moved]) == Err(InvalidSamples("geometry changed between samples for a"))
+		and BenchReport.check_samples(case, [same, drawing]) == Err(InvalidSamples("missing or invalid geometry hash for a"))
+		and compare_samples("a", drawing, moved).ends_with(", geometry changed")
+		and compare_samples("a", same, moved).ends_with(", geometry unavailable for one revision")
+		and BenchReport.check_samples(case, [same, BenchJson.set(same, "bytes_requested", Num("11"))]) == Err(InvalidSamples("bytes_requested changed between samples for a"))
+		and BenchReport.check_samples({ ..case, tier: "scale" }, [same, BenchJson.set(same, "observation", Num("9"))]) == Err(InvalidSamples("observation changed between samples for a"))
+		and BenchReport.check_samples(case, [same]) == Err(InvalidSamples("incomplete samples for a"))
+		and BenchReport.check_samples(case, [same, BenchJson.set(same, "status", Text("timeout"))]) == Err(InvalidSamples("incomplete samples for a"))
+}
+
+expect {
+	# Only the last successful observation for b belongs in the comparison.
+	line = |id, ns| "${BenchJson.render(row(id, "s", "2", ns))}\n"
+	baseline = Str.join_with([line("b", "1"), line("a", "1"), line("b", "4"), line("d", "1")], "")
+	candidate = Str.join_with([line("c", "3"), line("b", "6"), line("e", "2"), BenchJson.render(BenchJson.set(row("b", "s", "2", "10"), "status", Text("timeout")))], "")
+	BenchReport.compare(baseline, candidate) == Ok(["b: time +50.0%, requested +0.0%"])
 }
 
 expect {
 	baseline = "{\"case_id\": \"a\", \"status\": \"ok\", \"elapsed_ns\": 100, \"bytes_requested\": 0, \"os\": \"linux\"}\n{\"case_id\": \"b\", \"status\": \"ok\", \"elapsed_ns\": 100, \"bytes_requested\": 10, \"os\": \"linux\"}\n"
 	candidate = "{\"case_id\": \"b\", \"status\": \"ok\", \"elapsed_ns\": 150, \"bytes_requested\": 5, \"os\": \"linux\"}\n{\"case_id\": \"a\", \"status\": \"ok\", \"elapsed_ns\": 90, \"bytes_requested\": 0, \"os\": \"darwin\"}\n"
 	BenchReport.compare(baseline, candidate) == Ok(["a: incompatible environments", "b: time +50.0%, requested -50.0%"])
+}
+
+expect {
+	grouped = |id, n, bytes| BenchJson.set(BenchJson.set(row(id, "nested", n, "1"), "family", Text("layered_grouped")), "bytes_requested", Num(bytes))
+	small = grouped("small", "24", "10")
+	limit = grouped("large", "96", "80")
+	over = grouped("large", "96", "81")
+	match (BenchReport.summarize([over, small, limit, limit]), BenchReport.summarize([over, small, limit, over])) {
+		(Ok(a), Ok(b)) => a.allocation_failures.is_empty() and b.allocation_failures == ["large requested more than twice the bytes per unit of small"]
+		_ => False
+	}
+}
+
+expect {
+	# Size order differs from case ID order. Each series has its own baseline.
+	small = row("z", "first", "2", "10")
+	big = BenchJson.set(row("a", "first", "8", "30"), "bytes_requested", Num("81"))
+	control = row("b", "second", "4", "50")
+	match BenchReport.summarize([big, control, small]) {
+		Ok(report) => report.allocation_failures == ["a requested more than twice the bytes per unit of z"]
+		Err(_) => False
+	}
 }

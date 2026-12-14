@@ -1,6 +1,6 @@
-app [target] { fuzz: platform "https://github.com/lukewilliamboswell/roc-fuzz/releases/download/0.6.2/3kyiehxxzwAsjM23uCQGJ3Hx7dAAdzSGtK3k9Jq7Egtu.tar.zst" }
+app [target] { star: platform "https://github.com/lukewilliamboswell/roc-star/releases/download/0.10.0/HvZo5etN2kJru2755g1baLos2sRtLGWk4YAsX8k6Lokp.tar.zst" }
 
-import fuzz.Fuzz
+import star.Fuzz
 import Tree
 
 byte_at : List(U8), U64 -> U8
@@ -77,7 +77,10 @@ test = |bytes| {
 }
 
 target = Fuzz.target_with({
-	examples: [],
+	examples: [
+		Fuzz.example({ name: "leftward tree with counterclockwise rings", revision: "1", make: || [16, 8, 21, 6, 8, 30, 2, 10, 17, 6, 14, 3, 22, 17, 2, 7, 14, 9, 12, 160, 1] }),
+		Fuzz.example({ name: "point leaves with zero gaps", revision: "1", make: || [22, 18, 16, 12, 0, 0, 0, 0, 8, 24] }),
+	],
 	name: "graph-layout-tree-contract",
 	generator: Fuzz.list(Fuzz.u8, 32),
 	test,

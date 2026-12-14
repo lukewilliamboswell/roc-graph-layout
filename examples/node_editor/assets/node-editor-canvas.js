@@ -314,7 +314,7 @@ export class NodeEditorCanvas extends HTMLElement {
       return [nodeId,{x:Number(element.dataset.x),y:Number(element.dataset.y)}];
     }));
     node.setPointerCapture(event.pointerId);
-    this.drag={kind:'nodes',pointerId:event.pointerId,start:point,originals,before:JSON.stringify(this.document())};
+    this.drag={kind:'nodes',pointerId:event.pointerId,start:point,originals,moved:false,before:JSON.stringify(this.document())};
     this.classList.add('dragging');
     this.debug('drag-start',{nodes:[...this.selected],from:Object.fromEntries(originals)});
   }
@@ -349,6 +349,7 @@ export class NodeEditorCanvas extends HTMLElement {
     if(this.drag.kind==='select'){this.drag.current=point;this.selectionBox(this.drag.start,point);return;}
     if(this.drag.kind==='nodes'){
       const dx=point.x-this.drag.start.x,dy=point.y-this.drag.start.y;
+      this.drag.moved=dx!==0||dy!==0;
       for(const [id,origin] of this.drag.originals){
         const node=this.nodeElement(id);node.style.left=`${origin.x+dx}px`;node.style.top=`${origin.y+dy}px`;
       }
@@ -378,6 +379,8 @@ export class NodeEditorCanvas extends HTMLElement {
       this.requestCommand('resize-node',{node:drag.node,width:parseFloat(node.style.width),height:parseFloat(node.style.height)},{history:true});
       return;
     }
+    // A click only selects. A redundant move can race the next inspector edit.
+    if(!drag.moved)return;
     const current=this.document();
     const moved=[...drag.originals].map(([id,from])=>{
       const node=this.nodeElement(id);return{id,from,to:{x:parseFloat(node.style.left),y:parseFloat(node.style.top)}};
