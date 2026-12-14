@@ -6,6 +6,8 @@ import Metrics
 import Route
 import RouteApproach
 import RouteChannel
+import RouteEnds
+import RouteIndex
 import RouteNeighbors
 import RouteSeparation
 import RouteStaircase
@@ -47,6 +49,7 @@ target = Fuzz.target_with({
 		Fuzz.example({ name: "parallel crossings", revision: "1", make: || [1, 1, 0] }),
 		Fuzz.example({ name: "three tracks in an off-center opening", revision: "1", make: || [9, 0, 1, 2] }),
 		Fuzz.example({ name: "two openings with only one wide enough", revision: "1", make: || [9, 24, 195, 0] }),
+		Fuzz.example({ name: "opposing approaches with one fixed port", revision: "1", make: || [6, 16, 23] }),
 		Fuzz.example({ name: "parallel overlap", revision: "1", make: || [1, 1, 4] }),
 		Fuzz.example({ name: "three parallel return paths", revision: "1", make: || [11, 1, 0, 31] }),
 		Fuzz.example({ name: "coincident ports", revision: "1", make: || [2, 0, 20] }),
@@ -113,6 +116,7 @@ test = |bytes| {
 		check_exchange({ left: 3 + a % 4, right: 3 + b % 4, gap: 1 + (bytes.get(3) ?? 0) % 3 })
 		check_uncross({ flags: a, extra: b, offset: bytes.get(3) ?? 0 })
 		check_inversion(a, b)
+		check_facing(a, b)
 		check_wall_limits(bytes.drop_first(1))
 		check_turn_order(if (a % 2 == 0) permutations else four_permutations, b.to_u64(), a // 2)
 	}
@@ -2516,5 +2520,53 @@ expect {
 	check_wall_limits([0, 2, 4, 6])
 	check_wall_limits([1, 1, 1, 1])
 	check_wall_limits([5, 0, 8, 12, 8, 2, 3, 4, 4, 7, 6, 12])
+	True
+}
+
+# In a clear opening the two approaches overlap by twelve units.
+# Moving either port by exactly one gap is optimal among moves
+# keeping the other port fixed. Reflect, transpose and reverse them.
+check_facing = |flags, size| {
+	transpose = flags % 2 == 1
+	sx = if ((flags // 2) % 2 == 1) -1.F64 else 1.F64
+	sy = if ((flags // 4) % 2 == 1) -1.F64 else 1.F64
+	reverse = (flags // 8) % 2 == 1
+	fixed = (flags // 16) % 4
+	blocked = flags >= 64
+	gap = (1 + (size % 32)).to_f64() / 4
+	p = |x, y| if (transpose) Geom.point(sy * y, sx * x) else Geom.point(sx * x, sy * y)
+	leg = |a, b, c, y| {
+		ps = [p(a, y), p(b, y), p(b, 60), p(c, 60)]
+		Polyline(if (reverse) ps.rev() else ps)
+	}
+	paths = |first, second| {
+		both = [leg(0, 28, 80, first), leg(60, 16, -20, second)]
+		if blocked {
+			both.append(Polyline([p(10, gap + gap / 2), p(35, gap + gap / 2)]))
+		} else both
+	}
+	positions = [p(-10, 0), p(70, 0), p(90, 60), p(-30, 60)]
+	size_x = if (transpose) 40.F64 else 20.F64
+	size_y = if (transpose) 20.F64 else 40.F64
+	bounds = positions.map(|v| { min_x: v.x - size_x / 2 - 8, max_x: v.x + size_x / 2 + 8, min_y: v.y - size_y / 2 - 8, max_y: v.y + size_y / 2 + 8 })
+	edges = [0.U64, 1].map(|i| if (reverse) { from: i + 2, to: i } else { from: i, to: i + 2 })
+	scene = { edges, positions, nodes: List.repeat({ width: size_x, height: size_y }, 4), gap, obstacles: RouteIndex.boxes(bounds) }
+	allowed = |_, node| if (node == 0) fixed % 2 == 0 else fixed < 2
+	original = paths(0, 0)
+	actual = RouteEnds.separate(original, scene, allowed)
+	expected = if blocked or fixed == 3 {
+		original
+	} else if fixed % 2 == 0 {
+		paths(gap, 0)
+	} else paths(0, gap)
+	if actual != expected or actual != RouteEnds.separate(original, scene, allowed) {
+		crash "unexpected flexible port assignment"
+	}
+}
+
+expect {
+	for flags in 0.U8..<128 {
+		check_facing(flags, flags)
+	}
 	True
 }

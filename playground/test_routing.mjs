@@ -91,12 +91,17 @@ const expectedCrossings = new Map([
   [1322, [[4, 5]]],
   [2285, [[3, 4], [4, 6], [5, 6], [9, 12]]],
   [2816, [[3, 4], [7, 8], [8, 11], [11, 12], [11, 14], [13, 14]]],
+  [3534, [[4, 7], [6, 8], [7, 8], [7, 10], [9, 10], [14, 15]]],
 ]);
 
 function checkStats(seed, actual, stats) {
   if (seed === 1322) {
     assert.equal(actual.crossings, 1);
     assert.equal(actual.bends, 22);
+  }
+  if (seed === 3534) {
+    assert.equal(actual.crossings, 6);
+    assert.equal(actual.bends, 41);
   }
   if (expectedCrossings.has(seed)) {
     const allowed = new Set(expectedCrossings.get(seed).map(([a, b]) => a + '/' + b));
@@ -495,6 +500,9 @@ try {
       [1202, 18],
       [1302, 26, 2],
       [1322, 22, 1],
+      [2094, 26, 3],
+      [3294, 29, 2],
+      [3534, 41, 6],
       [1984, 22],
       [2101, 21],
       [2460, 21],
@@ -551,7 +559,7 @@ try {
       if (searchLimits.has(seed)) {
         checkRepeated(actual, 0);
         const input = JSON.parse(await page.locator('#draft').inputValue());
-        if (seed === 1322 || clearanceSeeds.includes(seed)) checkClearance(seed, JSON.parse(await drawing()), input, 8);
+        if (seed === 1322 || seed === 3534 || clearanceSeeds.includes(seed)) checkClearance(seed, JSON.parse(await drawing()), input, 8);
         await page.selectOption('#search', { label: 'Crossing search' });
         const proof = await Promise.race([
           page.waitForFunction(() => document.querySelector('#orderProof')?.textContent.startsWith('Minimum proved')),
@@ -563,7 +571,7 @@ try {
         if (seed === 83 || seed === 107) assert.equal(+searched[0], limit);
         else assert.ok(+searched[0] <= limit, 'extra crossings with search on seed ' + seed);
         const scene = JSON.parse(await drawing());
-        if (seed === 1322 || clearanceSeeds.includes(seed)) checkClearance(seed, scene, input, 8);
+        if (seed === 1322 || seed === 3534 || clearanceSeeds.includes(seed)) checkClearance(seed, scene, input, 8);
         const ordered = scene.routes.map((r) => r.Polyline || r.Line);
         const checked = inspectRoutes('#case/v1/' + seed, ordered, searchGap);
         checkRepeated(checked, 0);

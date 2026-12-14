@@ -1193,6 +1193,31 @@ from 44 to 33, requests from 165 to 146 MiB and peak memory from
 85.69 million instructions in total. All 53 channel workloads met
 their original linear limits.
 
+### Separating facing approaches
+
+Each row contains two opposing approaches. Vary the number of rows
+from 16 to 512 by doubling. Fixed offsets isolate the cost of finding
+pairs. Starting the ports on different rows controls for the initial
+route shape. These are five-run optimized native medians on Apple
+Silicon with nightly `baadc6a`. Times varied under concurrent load.
+
+| Flexible ports | Million instructions at 128 / 256 / 512 | ms at 512 | Calls | Requested MiB | Peak MiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Without separation | 14.85 / 30.66 / 62.29 | 7.26 | 21,200 | 10.3 | 1.6 |
+| With separation | 15.99 / 33.24 / 67.74 | 8.58 | 22,300 | 11.7 | 1.8 |
+
+At 512 rows the fixed control went from 64.28 to 65.68 million
+instructions and the different-row control from 91.63 to 96.89
+million. The extra work includes ordering ends and checking a batch
+of clearance rectangles. The observed growth fits the linear budget
+on this ladder. The general contact sweep still involves sorting.
+
+Across 43,008 native drawings, 63 changed. In those drawings 64
+overlaps became 64 visible crossings with no change in bend count
+and 384 units less total length. Count both crossings and shared
+segments when assessing this tradeoff. Routing v1 seed 2859 retains
+an overlap because a six-unit slide leaves only one unit of space.
+
 ### Counting contacts for a few requests
 
 On the 16,000-node DAG, 25 requests triggered two sorts of 67,978

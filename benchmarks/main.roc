@@ -420,6 +420,9 @@ run_case! = |family, operation, source, fixture, n, seed| {
 		match Route.layout(input, settings) {
 			Ok(value) => {
 				measured = GeometryHash.layout(Measure.finish!(value.layout.routes.len() + value.layout.positions.len()), value.layout)
+				if fixture.starts_with("opposing_") {
+					RouteCases.check_opposing(fixture, input, value)
+				}
 				if fixture.starts_with("label_rows_") {
 					RouteCases.check_label_rows(input, value)
 				}

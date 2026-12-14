@@ -8,6 +8,24 @@ import RouteSort
 ## track fits only if neither a box nor another route occupies the
 ## change of column. Test both directions together after projection.
 RouteStrip :: {}.{
+	contacts : List(RouteIndex.Bounds), U64, List(Geom.Route) -> List(I64)
+	contacts = |areas, n, routes| {
+		var $rects = areas
+		for path in routes {
+			match path {
+				Polyline(ps) => {
+					for i in 1..<ps.len().max(1) {
+						p = ps.get(i - 1) ?? crash "missing start"
+						q = ps.get(i) ?? crash "missing end"
+						$rects = $rects.append(RouteIndex.segment_extent(p, q))
+					}
+				}
+				_ => return []
+			}
+		}
+		occupancy($rects, n)
+	}
+
 	Pair : { a : U64, b : U64 }
 
 	separate : List(Geom.Route), List(Pair), Scene -> List(Geom.Route)
@@ -40,19 +58,7 @@ RouteStrip :: {}.{
 			h = node.height / 2
 			$rects = $rects.append({ min_x: p.x - w, max_x: p.x + w, min_y: p.y - h, max_y: p.y + h })
 		}
-		for path in routes {
-			match path {
-				Polyline(ps) => {
-					for i in 1..<ps.len().max(1) {
-						p = ps.get(i - 1) ?? crash "missing start"
-						q = ps.get(i) ?? crash "missing end"
-						$rects = $rects.append(RouteIndex.segment_extent(p, q))
-					}
-				}
-				_ => return routes
-			}
-		}
-		counts = occupancy($rects, $requests.len())
+		counts = RouteStrip.contacts($rects, $requests.len(), routes)
 		var $out = routes
 		for i in 0..<$requests.len() {
 			# The request itself and the three legs of each original

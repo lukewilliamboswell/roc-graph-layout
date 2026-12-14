@@ -100,6 +100,12 @@ bends each they would share a segment. D to G changes columns halfway
 down so both paths stay distinct. The drawing has one crossing and
 22 bends in either layer order.
 
+On [seed 3534](https://lukewilliamboswell.github.io/roc-graph-layout/playground/#case/v1/3534),
+follow the two arrows into F and G. The paths cross once between
+the boxes. One arrow enters six units below the other. Moving its
+port along the same side separates the paths without another bend.
+Switch layer orders to compare the same crossing in both drawings.
+
 On [seed 2816](https://lukewilliamboswell.github.io/roc-graph-layout/playground/#case/v1/2816),
 follow the three vertical turns between D, E and the next layer.
 The middle turn must move with its neighbor to clear a shared row.

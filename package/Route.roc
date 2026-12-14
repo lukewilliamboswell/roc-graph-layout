@@ -1,3 +1,4 @@
+import RouteEnds
 import EdgeIndex
 import RouteApproach
 import RouteChannel
@@ -4111,11 +4112,25 @@ RouteInternals :: {}.{
 		{ routes: settled, ties } = RouteInternals.tidy(ctx, shared_branches, branch_indexed)
 		# Shared trunks, group crossings and mandatory waypoints have
 		# additional fixed coordinates outside the individual polylines.
-		raw_routes = if input.groups.is_empty() and input.shared_ends.is_empty() and input.waypoints.is_empty() and settings.edge_gap > 0 {
+		can_space = input.groups.is_empty() and input.shared_ends.is_empty() and input.waypoints.is_empty() and settings.edge_gap > 0
+		raw_routes = if can_space {
 			scene = { positions: input.positions, nodes: input.graph.nodes, spacing: { obstacle_gap: settings.obstacle_gap, edge_gap: settings.edge_gap } }
 			spaced = RouteApproach.space(settled, { positions: scene.positions, nodes: scene.nodes, spacing: scene.spacing, ties })
 			if refined.conflict {
-				RouteUncross.place(spaced, scene)
+				ordered = RouteUncross.place(spaced, scene)
+				fixed = if (original.attachments.is_empty()) [] else RouteInternals.first_in_slot(2 * input.graph.edges.len(), original.attachments, |r| r.edge * 2 + RouteInternals.endpoint_index(r.endpoint))
+				faces = if (original.boundaries.is_empty()) [] else RouteInternals.first_in_slot(input.graph.nodes.len(), original.boundaries, |b| b.node)
+				flexible = |tip, node| {
+					match original.attachments.get(fixed.get(tip) ?? RouteInternals.no_edge) {
+						Ok({ edge: _, endpoint: _, attachment: Fixed(_) }) => return False
+						_ => {}
+					}
+					match original.boundaries.get(faces.get(node) ?? RouteInternals.no_edge) {
+						Ok({ node: _, outline: Ellipse }) => False
+						_ => True
+					}
+				}
+				RouteEnds.separate(ordered, { edges: input.graph.edges, positions: scene.positions, nodes: scene.nodes, gap: settings.edge_gap, obstacles: primary.obstacles }, flexible)
 			} else spaced
 		} else settled
 		label_routes = input.shared_ends.fold_with_index(
@@ -4184,7 +4199,11 @@ RouteInternals :: {}.{
 			|_, i| {
 				from = ctx.from_terminals.get(i) ?? nowhere
 				to = ctx.to_terminals.get(i) ?? nowhere
-				{ from: { point: from.point, side: from.side }, to: { point: to.point, side: to.side } }
+				ps = match raw_routes.get(i) {
+					Ok(Polyline(points)) if can_space and refined.conflict => points
+					_ => []
+				}
+				{ from: { point: ps.first() ?? from.point, side: from.side }, to: { point: ps.last() ?? to.point, side: to.side } }
 			},
 		)
 		attachments = input.shared_ends.fold_with_index(
@@ -4256,7 +4275,9 @@ RouteInternals :: {}.{
 ##
 ## The router spreads flexible ports along each side. Facing ports can
 ## share a coordinate for a straight connection. Where space permits,
-## parallel edges turn in separate lanes. A loop that starts and ends
+## parallel edges turn in separate lanes. When two approaches overlap
+## on the same line, a flexible port can move along its rectangular
+## side to expose the crossing. A loop that starts and ends
 ## at the same port shares its short exit segment on the return trip.
 ##
 ## Use waypoints for positions the route must visit in order. Use guides
@@ -5941,6 +5962,37 @@ expect {
 					crash "different shortcut at ${Str.inspect({ flags, bits, shape })}"
 				}
 			}
+		}
+	}
+	True
+}
+
+## The port and the turn move together. Edge order breaks ties
+## only between flexible ports. A fixed port stays at its offset.
+expect {
+	nodes = List.repeat({ width: 54.F64, height: 40.F64 }, 4)
+	positions = [Geom.point(136, 0), Geom.point(222, 0), Geom.point(220.5, 66), Geom.point(134.5, 66)]
+	input = { ..Route.default_input, graph: { nodes, edges: [{ from: 0, to: 2 }, { from: 1, to: 3 }] }, positions }
+	for pinned in 0.U64..=2 {
+		rules = [Right, Left].map_with_index(
+			|side, edge| {
+				attachment = if (edge < pinned) Fixed({ side, offset: 0.5 }) else On(side)
+				{ edge, endpoint: From, attachment }
+			},
+		)
+		match Route.layout({ ..input, attachments: rules }, Route.default_settings) {
+			Ok(result) => {
+				for i in 0.U64..<2 {
+					port = (result.attachments.get(i) ?? crash "missing attachment").from
+					row = if (i == pinned) 6.F64 else 0.F64
+					side = if (i == 0) Right else Left
+					match result.layout.routes.get(i) {
+						Ok(Polyline([p, q, _, _])) if port.point == p and port.side == side and p.y == row and q.y == row => {}
+						_ => crash "misplaced terminal"
+					}
+				}
+			}
+			Err(_) => crash "valid port rules rejected"
 		}
 	}
 	True

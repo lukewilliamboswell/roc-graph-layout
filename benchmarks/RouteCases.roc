@@ -984,8 +984,48 @@ RouteCases := [].{
 		}
 	}
 
+	# Each group has two approaches on the same row. Pin both ports
+	# or offset the second start to isolate port assignment.
+	opposing : Str, U64 -> Route.Input
+	opposing = |kind, n| {
+		nodes = List.repeat({ width: 54.F64, height: 40.F64 }, n * 4)
+		positions = nodes.map_with_index(
+			|_, i| {
+				y = (i // 4).to_f64() * 240
+				match i % 4 {
+					0 => { x: 136.F64, y }
+					1 => { x: 222.F64, y: if (kind == "opposing_apart") y - 10 else y }
+					2 => { x: 220.5, y: y + 66 }
+					_ => { x: 134.5, y: y + 66 }
+				}
+			},
+		)
+		edges = List.repeat({}, n * 2).map_with_index(|_, i| { from: (i // 2) * 4 + i % 2, to: (i // 2) * 4 + i % 2 + 2 })
+		attachments = if kind == "opposing_fixed" {
+			edges.map_with_index(|_, edge| { edge, endpoint: From, attachment: Fixed({ side: if (edge % 2 == 0) Right else Left, offset: 0.5 }) })
+		} else []
+		{ ..Route.default_input, graph: { nodes, edges }, positions, attachments }
+	}
+
+	check_opposing : Str, Route.Input, Route.Result -> {}
+	check_opposing = |kind, input, result| {
+		for i in 0..<input.graph.edges.len() {
+			e = input.graph.edges.get(i) ?? crash "missing edge"
+			center = input.positions.get(e.from) ?? crash "missing source"
+			port = (result.attachments.get(i) ?? crash "missing port").from.point
+			y = if (kind == "opposing_free" and i % 2 == 0) center.y + 6 else center.y
+			match result.layout.routes.get(i) {
+				Ok(Polyline([a, b, _, _])) if a == port and a.y == y and b.y == y => {}
+				_ => crash "unexpected facing approach"
+			}
+		}
+	}
+
 	make : Str, U64 -> Route.Input
 	make = |fixture, n| {
+		if fixture.starts_with("opposing_") {
+			return RouteCases.opposing(fixture, n)
+		}
 		if fixture.starts_with("label_rows_") {
 			return RouteCases.label_rows(fixture, n)
 		}
@@ -1399,6 +1439,19 @@ expect {
 			match Route.layout(input, Route.default_settings) {
 				Ok(value) => RouteCases.check_label_rows(input, value)
 				Err(_) => crash "invalid labelled row"
+			}
+		}
+	}
+	True
+}
+
+expect {
+	for name in ["opposing_free", "opposing_fixed", "opposing_apart"] {
+		for n in [0.U64, 1, 2, 8, 32] {
+			input = RouteCases.make(name, n)
+			match Route.layout(input, Route.default_settings) {
+				Ok(result) => RouteCases.check_opposing(name, input, result)
+				Err(_) => crash "valid opposing ports rejected"
 			}
 		}
 	}

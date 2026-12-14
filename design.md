@@ -557,6 +557,30 @@ only the approaches. The turns must also clear obstacles and satisfy
 the order imposed by the rest of each path. Count shared approaches
 even if no crossing is visible.
 
+#### When can a port slide remove a shared approach?
+
+Keep the sides and turn columns fixed. Read the row from left to right.
+Suppose the order is left port, right edge's turn, left edge's turn,
+right port. Both edges leave the row in the same direction. Each turn
+lies inside the other approach, so the shared line hides a crossing.
+
+To separate the rows by a gap `g`, the port displacements must satisfy
+`|d1 - d2| >= g`. The triangle inequality gives `|d1| + |d2| >= g`.
+Sliding one flexible port and its turn by one gap toward the next
+bend attains this bound. The approach keeps its length, the next leg
+shortens by one gap and the crossing becomes visible. This minimum
+applies only to the two offsets with the rest of the drawing fixed.
+
+[RouteEnds](package/RouteEnds.roc) checks consecutive ports in row
+order and repeats the calculation with the axes exchanged. It keeps
+fixed offsets and elliptical boundaries unchanged. Both turns must
+extend beyond two gaps and the new port must clear the corners by one
+gap. Source order breaks ties between feasible ends. A batched contact
+count rejects the move if another segment or proposed move touches
+the swept rectangle and its extra gap. The new approach must also
+clear padded obstacles. The router can leave a shared line when these
+checks fail, even if changing sides or moving more edges would help.
+
 ### What one routing sweep can improve
 
 Hold all but one path fixed. Count proper crossings and shared length
