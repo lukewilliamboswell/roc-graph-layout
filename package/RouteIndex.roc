@@ -1,8 +1,10 @@
 import RouteSort
 
 ## Internal spatial indices for the router. Fixed obstacle boxes use
-## a uniform grid or a hierarchy when boxes cover many cells. Dynamic segments use grid cells for local connections
-## or a hierarchy of bounds for drawings dominated by long connections.
+## a uniform grid or a hierarchy when boxes cover many cells. A
+## projection bounds the possible matches in ordered rows or columns.
+## Dynamic segments use grid cells for local connections or a hierarchy
+## of bounds for drawings dominated by long connections.
 RouteIndex :: {}.{
 	Point : { x : F64, y : F64 }
 	Bounds : { min_x : F64, min_y : F64, max_x : F64, max_y : F64 }
@@ -118,7 +120,9 @@ RouteIndex :: {}.{
 
 	# ---- Fixed boxes ----
 
-	Boxes : { grid : Grid, lookup : Grid, offsets : List(U64), entries : List(U64), boxes : List(Bounds), ranges : List(Bounds), leaves : List(U64) }
+	Projection : [None, Along({ rows : Bool, origin : F64, width : F64, left : U64, right : U64 })]
+
+	Boxes : { grid : Grid, lookup : Grid, projection : Projection, offsets : List(U64), entries : List(U64), boxes : List(Bounds), ranges : List(Bounds), leaves : List(U64) }
 
 	# A long leg through empty space can pass hundreds of occupied cells.
 	# Store the union of each pair of children in a binary heap. Internal
@@ -170,6 +174,54 @@ RouteIndex :: {}.{
 		c.bitwise_or(c.shl_wrap(1)).bitwise_and(0x55555555)
 	}
 
+	# Project the ordered leaves onto n equal strips. For each leaf i
+	# covering strips [a,b], record how far its rank can differ from
+	# a strip it touches. If it meets a query in [u,v], then
+	# u <= b <= i + left and i - right <= a <= v.
+	# The resulting slice is conservative even when boxes overlap.
+	make_projection : List(Bounds), List(U64), Bounds, Bool -> Projection
+	make_projection = |items, leaves, bounds, rows| {
+		n = items.len()
+		origin = if (rows) bounds.min_y else bounds.min_x
+		width = ((if (rows) bounds.max_y else bounds.max_x) - origin) / n.to_f64()
+		if !(width > 0) or !width.is_finite() {
+			return None
+		}
+		depth = 64 - n.count_leading_zero_bits().to_u64()
+		var $left = 0.U64
+		var $right = 0.U64
+		for i in 0..<n {
+			box = items.get(RouteIndex.leaf_id(leaves, i)) ?? crash "missing ordered box"
+			a = RouteIndex.cell_of(if (rows) box.min_y else box.min_x, origin, width, n)
+			b = RouteIndex.cell_of(if (rows) box.max_y else box.max_x, origin, width, n)
+			if b > i {
+				$left = $left.max(b - i)
+			}
+			if i > a {
+				$right = $right.max(i - a)
+			}
+			# Even a point query would exceed a root-to-leaf walk.
+			if $left + $right >= depth {
+				return None
+			}
+		}
+		Along({ rows, origin, width, left: $left, right: $right })
+	}
+
+	leaf_slice : Projection, Bounds, U64 -> [Tree, Slice(U64, U64)]
+	leaf_slice = |projection, query, n| match projection {
+		None => Tree
+		Along({ rows, origin, width, left, right }) => {
+			u = RouteIndex.cell_of(if (rows) query.min_y else query.min_x, origin, width, n)
+			v = RouteIndex.cell_of(if (rows) query.max_y else query.max_x, origin, width, n)
+			start = u.max(left) - left
+			stop = (v + right + 1).min(n)
+			if stop >= start and stop - start <= 64 - n.count_leading_zero_bits().to_u64() {
+				Slice(start, stop)
+			} else Tree
+		}
+	}
+
 	boxes : List(Bounds) -> Boxes
 	boxes = |items| {
 		original = RouteIndex.grid_for(items, items.len())
@@ -177,7 +229,7 @@ RouteIndex :: {}.{
 		cells = grid.columns * grid.rows
 		spans = items.map(|box| { c0: RouteIndex.column_of(grid, box.min_x), c1: RouteIndex.column_of(grid, box.max_x), r0: RouteIndex.row_of(grid, box.min_y), r1: RouteIndex.row_of(grid, box.max_y) })
 		# Bound grid storage even when every group spans every cell.
-		# Empty offsets select the bounds hierarchy for all queries.
+		# Empty offsets select the hierarchy and its ordered leaves.
 		var $visits = 0.U64
 		var $counts = List.repeat(0, cells)
 		for span in spans {
@@ -189,7 +241,9 @@ RouteIndex :: {}.{
 				rows = spans.fold(0.U64, |sum, s| sum + s.r1 - s.r0)
 				cols = spans.fold(0.U64, |sum, s| sum + s.c1 - s.c0)
 				leaves = RouteSort.by_value(items.map(|b| if (rows <= cols) b.min_y else b.min_x))
-				return { grid: original, lookup: original, offsets: [], entries: [], boxes: items, ranges: RouteIndex.ordered_ranges(items, leaves), leaves }
+				ranges = RouteIndex.ordered_ranges(items, leaves)
+				projection = RouteIndex.make_projection(items, leaves, ranges.get(1) ?? crash "missing bounds", rows <= cols)
+				return { grid: original, lookup: original, offsets: [], entries: [], boxes: items, ranges, leaves, projection }
 			}
 			for row in span.r0..=span.r1 {
 				for column in span.c0..=span.c1 {
@@ -238,6 +292,7 @@ RouteIndex :: {}.{
 		{
 			grid: original,
 			lookup: grid,
+			projection: None,
 			offsets,
 			entries: $entries,
 			boxes: items,
@@ -250,16 +305,50 @@ RouteIndex :: {}.{
 		}
 	}
 
+	# The ordered slice and the hierarchy both return source IDs.
+	# A dense window uses the linear scan instead of sorting its hits.
+	window_hits : Boxes, Bounds, U64 -> [Sparse(List(U64)), Dense]
+	window_hits = |index, query, limit| {
+		n = index.boxes.len()
+		var $found = []
+		match RouteIndex.leaf_slice(index.projection, query, n) {
+			Tree => {}
+			Slice(start, stop) => {
+				for i in start..<stop {
+					id = RouteIndex.leaf_id(index.leaves, i)
+					if RouteIndex.overlaps(query, index.boxes.get(id) ?? crash "missing box") {
+						$found = $found.append(id)
+					}
+				}
+				return if ($found.len() <= limit) Sparse($found) else Dense
+			}
+		}
+		var $at = 1.U64
+		while $at != 0 {
+			box = RouteIndex.ordered_bound(index.boxes, index.ranges, index.leaves, $at)
+			hit = RouteIndex.overlaps(query, box)
+			if hit and $at < n {
+				$at = 2 * $at
+			} else {
+				if hit {
+					$found = $found.append(RouteIndex.leaf_id(index.leaves, $at - n))
+					if $found.len() > limit {
+						return Dense
+					}
+				}
+				$at = RouteIndex.sibling($at)
+			}
+		}
+		Sparse($found)
+	}
+
 	## Every box whose closed extent meets the closed `query`, once
 	## each. Search ties require first shared cell, then source ID.
 	boxes_meeting : Boxes, Bounds -> List(U64)
 	boxes_meeting = |index, query| {
 		grid = index.lookup
 		c0 = RouteIndex.column_of(grid, query.min_x)
-		c1 = RouteIndex.column_of(grid, query.max_x)
 		r0 = RouteIndex.row_of(grid, query.min_y)
-		r1 = RouteIndex.row_of(grid, query.max_y)
-		var $found = []
 		if index.offsets.is_empty() {
 			# Query the same hierarchy as segment_blocked. Order
 			# sparse results by first shared cell, then source ID.
@@ -272,39 +361,25 @@ RouteIndex :: {}.{
 			# Grid IDs fit in 20 bits. Fall back to integer links
 			# when a source ID could exceed the 53-bit precision.
 			limit = if (n <= 9_007_199_254_740_992) n // 8 else 0
-			var $at = 1.U64
-			while $at != 0 {
-				box = RouteIndex.ordered_bound(index.boxes, index.ranges, index.leaves, $at)
-				hit = RouteIndex.overlaps(query, box)
-				if hit and $at < n {
-					$at = 2 * $at
-				} else {
-					if hit {
-						$found = $found.append(RouteIndex.leaf_id(index.leaves, $at - n))
-						if $found.len() > limit {
-							break
-						}
+			match RouteIndex.window_hits(index, query, limit) {
+				Dense => {}
+				Sparse(hits) => {
+					if hits.len() < 2 {
+						return hits
 					}
-					$at = RouteIndex.sibling($at)
+					ids = RouteSort.by_value(hits.map(|id| id.to_f64())).map(|i| hits.get(i) ?? crash "missing hit")
+					cells = ids.map(
+						|id| {
+							b = index.boxes.get(id) ?? crash "missing matched box"
+							column = c0.max(RouteIndex.column_of(grid, b.min_x))
+							row = r0.max(RouteIndex.row_of(grid, b.min_y))
+							(row * grid.columns + column).to_f64()
+						},
+					)
+					return RouteSort.by_value(cells).map(|i| ids.get(i) ?? crash "missing obstacle ID")
 				}
 			}
-			if $at == 0 {
-				if $found.len() < 2 {
-					return $found
-				}
-				hits = $found
-				ids = RouteSort.by_value(hits.map(|id| id.to_f64())).map(|i| hits.get(i) ?? crash "missing hit")
-				cells = ids.map(
-					|id| {
-						b = index.boxes.get(id) ?? crash "missing matched box"
-						column = c0.max(RouteIndex.column_of(grid, b.min_x))
-						row = r0.max(RouteIndex.row_of(grid, b.min_y))
-						(row * grid.columns + column).to_f64()
-					},
-				)
-				return RouteSort.by_value(cells).map(|i| ids.get(i) ?? crash "missing obstacle ID")
-			}
-			$found = []
+			var $found = []
 			var $heads = List.repeat(n, grid.columns * grid.rows)
 			var $next = List.repeat(n, n)
 			for k in 0..<n {
@@ -327,6 +402,9 @@ RouteIndex :: {}.{
 			}
 			return $found
 		}
+		c1 = RouteIndex.column_of(grid, query.max_x)
+		r1 = RouteIndex.row_of(grid, query.max_y)
+		var $found = []
 		for row in r0..=r1 {
 			for column in c0..=c1 {
 				cell = row * grid.columns + column
@@ -382,6 +460,18 @@ RouteIndex :: {}.{
 	segment_blocked : Boxes, Point, Point, (U64 -> Bool) -> Bool
 	segment_blocked = |index, a, b, skip| {
 		if index.offsets.is_empty() {
+			match RouteIndex.leaf_slice(index.projection, RouteIndex.segment_extent(a, b), index.boxes.len()) {
+				Tree => {}
+				Slice(start, stop) => {
+					for i in start..<stop {
+						id = RouteIndex.leaf_id(index.leaves, i)
+						if RouteIndex.segment_hits(a, b, index.boxes.get(id) ?? crash "missing box") and !skip(id) {
+							return True
+						}
+					}
+					return False
+				}
+			}
 			# The hierarchy has at most 2n - 1 nodes.
 			return RouteIndex.range_blocked(index, a, b, skip, index.boxes.len()) ?? crash "incomplete range query"
 		}
@@ -1249,7 +1339,31 @@ expect {
 				},
 			)
 			index = RouteIndex.boxes(items)
-			index.offsets.is_empty() and RouteIndex.boxes_meeting(index, span(19, 44)) == [23, 54, 103, 10, 28, 41, 46, 59, 72, 77, 90, 108, 121, 126] and RouteIndex.boxes_meeting(index, span(19.5, 19.5)).is_empty()
+			index.offsets.is_empty()
+				and RouteIndex.leaf_slice(index.projection, span(19.5, 19.5), items.len()) != Tree
+				and RouteIndex.leaf_slice(index.projection, span(19, 44), items.len()) == Tree
+				and RouteIndex.boxes_meeting(index, span(19, 44)) == [23, 54, 103, 10, 28, 41, 46, 59, 72, 77, 90, 108, 121, 126]
+				and RouteIndex.boxes_meeting(index, span(19.5, 19.5)).is_empty()
 		},
 	)
+}
+
+## Each row extends into the next two. At the shared boundary
+## a closed query sees all three boxes in source order. Only the
+## middle box blocks a point, and the caller may exclude its ID.
+expect {
+	items = List.repeat({}, 256).map_with_index(
+		|_, i| {
+			y = (255 - i).to_f64() - 128
+			{ min_x: -100.F64, max_x: 156.F64, min_y: y, max_y: y + 2 }
+		},
+	)
+	index = RouteIndex.boxes(items)
+	p = { x: 0.F64, y: 0.F64 }
+	q = RouteIndex.segment_extent(p, p)
+	RouteIndex.leaf_slice(index.projection, q, items.len()) != Tree
+		and RouteIndex.boxes_meeting(index, q) == [127, 128, 129]
+		and RouteIndex.point_blocked(index, p, |_| False)
+		and !RouteIndex.point_blocked(index, p, |id| id == 128)
+		and RouteIndex.segment_blocked(index, p, { x: 0, y: 1 }, |id| id == 128)
 }

@@ -671,7 +671,7 @@ strip = |shape| Bench.workload({
 	},
 })
 
-# A query per row descends one tree path. A single query covering
+# Each narrow query has a bounded slice of leaves. A query covering
 # all rows measures the cost of returning every hit in grid order.
 window : [Shuffled, Missed, Dense] -> Target
 window = |shape| Bench.workload({
@@ -680,7 +680,7 @@ window = |shape| Bench.workload({
 		Missed => "window between rows"
 		Dense => "window all rows"
 	},
-	max_growth: if (shape == Dense) Linear else NLogN,
+	max_growth: Linear,
 	cases: [256.U64, 512, 1024, 2048, 4096, 8192, 16384],
 	setup: |n| {
 		size = n.to_f64()

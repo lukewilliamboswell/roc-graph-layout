@@ -1981,8 +1981,39 @@ Isolate lookup with the `window` cases in `bench_channel`. At 4,096
 shuffled rows, one query per row fell from 488 to 4.69 million
 instructions. A single query returning every row rose from 399 to
 435 thousand instructions. Peak memory for that query stayed at
-139.5 KiB. The two narrow-window ladders allow a logarithmic descent
-per query. The full-window ladder requires linear work.
+139.5 KiB.
+
+For evenly distributed rows or columns, use the rank of a box in the
+sorted leaves to bound the search. Divide the chosen axis into as many
+strips as there are boxes. A leaf at index `i` touches strips `a..b`.
+Compute the largest `b - i` and `i - a` across the leaves. Subtract
+the first maximum from the query's first strip and add the second to
+its last strip. Every possible hit lies between those two ranks. Test
+the actual boxes to resolve overlap and boundary contact. Use the
+hierarchy if the slice exceeds the length of a root-to-leaf walk.
+
+These optimized native medians compare against `7029bbe` on the same
+nightly. Measurements at 16,384 rows include seven runs. Time varied
+under build load.
+
+| Operation | Million instructions at 4,096 / 8,192 / 16,384 | ms at 16,384 | Calls | Requested | Peak |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Shuffled hits | 4.75 / 9.84 / 20.38 → 2.75 / 5.50 / 10.99 | 1.88 → 0.64 | 16,384 | 1.1 MiB | 72 B |
+| Between rows | 2.52 / 5.39 / 11.48 → 0.74 / 1.47 / 2.94 | 1.29 → 0.20 | 0 | 0 | 0 |
+| Build | 1.31 / 2.52 / 4.94 → 1.57 / 3.03 / 5.96 | 0.33 → 0.49 | 6 | 1.6 MiB | 640 KiB |
+
+Allocation counters were unchanged. All three window workloads have
+linear instruction budgets. The two narrow queries inspect a bounded
+number of leaves per row on this ladder. The dense control still
+returns every row once. Skew or widely varying extents can make the
+rank bounds too loose to use.
+
+Including routing and label placement at 4,096 rows, instructions
+fell from 130.67 to 120.46 million on shuffled rows and from 128.30
+to 119.09 million in order. Short boxes already fit the grid and
+changed from 117.84 to 118.74 million. On stable and nightly, the
+index matched the previous result and order for 207,680 windows
+and 623,040 point and segment checks per compiler.
 
 ### Nested obstacles
 
