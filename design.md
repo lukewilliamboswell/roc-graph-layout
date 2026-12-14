@@ -184,6 +184,23 @@ and routes edges. These phases optimize different parts of the drawing.
    pass through these points. The orthogonal router treats them as guides.
    Repeated labels near the same end of a straight route share one anchor.
 
+#### Spacing aligned blocks
+
+Nodes aligned on one vertical line share a horizontal coordinate.
+For adjacent blocks A and B, each layer requires
+`x(B) - x(A) >= (width(a) + width(b)) / 2 + node_gap`.
+When those neighbors repeat, the largest gap implies all the others.
+Keep the strongest consecutive bound per source block. Process a
+block when all its predecessors have contributed their lower bounds.
+This computes longest paths on the acyclic constraint graph. For a
+cycle, replay the original constraints in layer order for the bounded
+relaxation. Merging bounds can change an intermediate iterate.
+
+See [Eiglsperger, Siebenhaller and Kaufmann](https://jgaa.info/index.php/jgaa/article/download/paper111/2849/2656#page=6)
+for compaction graphs and sparse treatment of long edges. Here the
+constraint graph can shrink while the ordering and returned geometry
+still use every intermediate layer point.
+
 #### Checking pins on one layer
 
 Visit pins in layout order. A new pin must leave room for both
@@ -350,6 +367,14 @@ values per level, O(n log n) in total. The exact grid check limits the
 tree to 27 levels. Other positions and uneven splits at positive angles
 still use individual or paired walks.
 
+At angle zero only leaves contribute. An exact grid in arbitrary
+input order can use the same sums once its sorted coordinates pass
+the spacing and split checks. Restore the original indices after
+the sweep. Pinned points still contribute mass. When there are
+fewer free queries than reusable shapes, evaluate those queries
+individually. At positive angles, insertion order can affect rounded
+centers of mass, so sorting the coordinates can change a result.
+
 `Graph.layout_stress` reduces weighted error between drawn distances and
 scaled graph distances. The simultaneous update reads the same previous
 positions for every node. In exact mode a node's position along a path
@@ -417,8 +442,13 @@ both endpoint updates and the current error. Keep each node's sums
 in source order.
 Check the error again after the last update.
 
-When every edge between distinct nodes has both endpoints pinned, each
-reachable pair stays fixed. Skip the distance table if the coordinate
+When every edge between distinct nodes has both endpoints fixed, each
+reachable pair stays fixed. Pins can establish this directly. For
+aligned nodes, intersect their permitted intervals on each axis.
+If the right group's lower bound minus the left group's upper bound
+meets each separation, clamping each group's mean to its interval
+suffices. A point interval on both axes then fixes every member.
+Skip the distance table if the coordinate
 and unit bounds guarantee a finite objective. A free isolated node can
 still follow its constraints. For extreme values, evaluate the objective
 because overflow can prevent convergence.

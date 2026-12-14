@@ -9,13 +9,6 @@ calls, cumulative requested bytes and peak live bytes separately. For
 example, a program that repeatedly copies one large list can have a small
 live set while requesting gigabytes over a run.
 
-On Apple Silicon, Roc nightly `baadc6a` and roc-star 0.10.0 passed
-2,745 optimized scale cases on `1ab14d5`. All 8,247 samples agreed on
-results, allocation counters and 1,839 geometry fingerprints across
-repetitions. The seven suites passed 745 instruction budgets across
-4,976 cases. These included 735 linear, eight n log n and two
-quadratic budgets.
-
 A budget applies to the measured inputs and range. Check the cost
 of each phase as well as the full layout. For example, a linear
 layout measurement hid an [n log n sort of previous positions](#ordering-previous-positions).
@@ -36,8 +29,9 @@ doublings, through 65,536 nodes and 16,384 lanes respectively. The extended
 instruction exponents were 1.04 and 0.98. Elapsed time for shuffled hints
 still fit n log n.
 
-Six n log n limits cover force runs on stars and two cover isolated
-preference searches on shuffled trees. The two quadratic
+Check the star workloads with exact forces on evenly spaced points.
+Complete trees have a logarithmic factor. Uneven splits can require
+up to O(n√n) work, including with one pin or shuffled input. The two quadratic
 cases measure an exact stress step on a connected path and splitting
 long edges into unit edges. Compare the corresponding
 costs per reachable pair and per expanded edge. Both are linear in
@@ -347,6 +341,25 @@ quadratically many unit edges. The separate `virtual chains per expanded
 edge` workload checks linear growth against that output size. The
 placement check uses the same denominator. Neither bound implies linear
 work in the original input size.
+
+Measure horizontal compaction separately with `compact longspan per
+expanded edge`. Adjacent blocks can impose the same separation on
+many layers. Keeping the strongest bound and propagating coordinates
+in topological order reduced compaction from 4.90 / 19.64 / 78.82 to
+1.25 / 5.00 / 20.04 million instructions at 256 / 512 / 1,024 nodes.
+These optimized native medians compare with `7029bbe` on Apple Silicon,
+nightly `baadc6a`, under concurrent load.
+
+| Phase | ms | Calls | Requested MiB | Peak MiB |
+| --- | ---: | ---: | ---: | ---: |
+| Compact 1,024 | 26.68 → 4.20 | 9 → 7 | 23.9 → 4.0 | 17.9 → 4.0 |
+| Place 512 | 87.80 → 59.24 | 6,035 → 6,019 | 59.1 → 35.3 | 10.0 → 7.5 |
+
+Full placement at 512 nodes fell from 311.80 to 216.72 million
+instructions. At 16,000 nodes the DAG and wide compaction controls
+fell from 7.98 to 3.17 and 5.27 to 2.26 million respectively.
+Both compilers reproduced 100,000 alignments and 100,000 compactions
+each, including the original relaxation order on cyclic constraints.
 
 Compare placement with expansion alone. Against `fbf6e1d`, storing the
 first waypoint and count for each edge cut expansion at 1,024 nodes
@@ -2960,6 +2973,27 @@ down from 101.97 million. All 773,984 force vectors matched the direct
 tree walk bit for bit on each compiler, including reversed columns and
 coordinates near the exact grid limit.
 
+#### Pins and permutations
+
+A single pin or shuffled insertion order could disable the shared
+sums. Compare the same exact grid against `7029bbe` with optimized
+nightly `baadc6a` on Apple Silicon. The table gives instruction counts
+at 1,000 / 2,000 / 4,000 points and other counters at 4,000 points.
+
+| Exact step | Million instructions | ms | Calls | Requested | Peak KiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Pin the center | 74 / 297 / 1,190 → 2.92 / 7.31 / 20.80 | 115.09 → 1.45 | 9 → 64 | 906 KiB → 1.2 MiB | 844 → 960 |
+| Permute the row | 55 / 217 / 864 → 3.64 / 8.56 / 23.57 | 80.16 → 1.84 | 21 → 82 | 1,006 KiB → 1.9 MiB | 844 → 1,536 |
+
+Batching four displacements per step reduced the ordered control
+from 34.02 / 97.57 / 254.96 to 20.74 / 58.24 / 150.67 million
+instructions at 4,000 / 8,000 / 16,000 points. Time at 16,000 fell
+from 17.51 to 12.79 ms with 73 calls, 4.8 MiB requested and 3.8 MiB
+peak both ways. At 4,000 points one free query still took about 1.8
+million instructions. Perturbing one position cost 864 million in
+both versions. General exact queries can still be quadratic. Both
+compilers matched the direct tree on 1,538,960 force vectors each.
+
 ## Graph indexing and exact distances
 
 ### Proper interval components
@@ -3144,6 +3178,26 @@ free. Both revisions in this comparison evaluated all pairs on that path.
 Native comparisons on 20,000 inputs per compiler preserved every
 coordinate bit, convergence result and unsatisfied rule on Roc 0.1.0
 and nightly `baadc6a`.
+
+### Free isolated nodes
+
+Leave the first node free and remove its only incident edge. Give
+every remaining node a distinct fixed x coordinate and a common
+fixed y coordinate. No reachable pair can move. These nine-run
+optimized medians compare with `7029bbe` on nightly `baadc6a` under
+concurrent load. Instruction counts cover 256 / 512 / 1,024 nodes.
+The other columns use 1,024 nodes.
+
+| Mode | Million instructions | ms | Calls | Requested | Peak |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Exact | 6.90 / 26.76 / 105.56 → 0.37 / 0.72 / 1.49 | 10.04 → 0.21 | 94 → 35 | 1.2 MiB → 385 KiB | 317 → 116 KiB |
+| One pivot per node | 16.40 / 64.38 / 255.25 → 0.37 / 0.72 / 1.49 | 29.82 → 0.20 | 1,249 → 35 | 9.4 MiB → 385 KiB | 8.3 MiB → 116 KiB |
+
+Reconnecting the free node raised the cost from 105.77 to 106.65
+million instructions compared with the same connected control.
+The unconstrained path took 104.10 and 103.75 million instructions.
+Each compiler matched 30,000 reference graphs including partial bands,
+multiple components, self-loops and extreme units.
 
 ### Fixed runs in a partially movable component
 

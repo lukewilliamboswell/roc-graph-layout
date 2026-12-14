@@ -20,7 +20,9 @@ test = |bytes| {
 	}
 	points = List.repeat(0.U64, count).map_with_index(
 		|_, i| {
-			index = if (byte(4) % 2 == 0) i else count - 1 - i
+			# Rotate insertion order independently of the query order.
+			slot = if (byte(3) % 4 >= 2) (i + 3) % count else i
+			index = if (byte(4) % 2 == 0) slot else count - 1 - slot
 			delta = if (byte(5) > 0 and index == byte(5)) 0.001.F64 else 0
 			point(offset + step * index.to_f64() + delta)
 		},
@@ -65,6 +67,7 @@ target = Fuzz.target_with({
 		Fuzz.example({ name: "mirrored row", revision: "1", make: || [128, 3, 128, 0, 0, 0, 0, 29] }),
 		Fuzz.example({ name: "mirrored column in reverse order", revision: "1", make: || [130, 1, 78, 1, 0, 0, 1, 32] }),
 		Fuzz.example({ name: "uneven halves", revision: "1", make: || [129, 1, 8] }),
+		Fuzz.example({ name: "exact rotated row", revision: "1", make: || [129, 1, 8, 2, 0, 0, 0, 0] }),
 		Fuzz.example({ name: "reversed column", revision: "1", make: || [191, 3, 125, 1, 1] }),
 		Fuzz.example({ name: "off-grid interior point", revision: "1", make: || [128, 4, 24, 0, 0, 64] }),
 	],

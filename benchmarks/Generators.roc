@@ -214,6 +214,8 @@ Generators := [].{
 					},
 				),
 			)
+		} else if name == "path_isolate" {
+			Generators.indices(n - 2).map(|i| { from: i + 1, to: i + 2 })
 		} else if name == "folded_path" {
 			node = |i| if i % 2 == 0 {
 				i // 2
@@ -654,7 +656,12 @@ Generators := [].{
 		ids = Generators.indices(n)
 		aligned = operation == "fixed_aligned"
 		constraints : List(Constrained.Constraint)
-		constraints = if aligned {
+		constraints = if operation.starts_with("fixed_isolated") {
+			# No edge reaches the free node. Distinct x coordinates
+			# prevent coincident positions from hiding pair work.
+			covered = ids.drop_first(1)
+			covered.map(|i| Inside({ axis: X, nodes: [i], low: i.to_f64(), high: i.to_f64() })).append(Inside({ axis: Y, nodes: covered, low: 3, high: 3 }))
+		} else if aligned {
 			[Align({ axis: X, nodes: ids }), Align({ axis: Y, nodes: ids })]
 		} else {
 			[
@@ -663,7 +670,7 @@ Generators := [].{
 			]
 		}
 		pins = if (aligned and n > 0) [{ node: 0, x: 7.F64, y: 3.F64 }] else []
-		mode = if (operation == "fixed_pivots") Pivots(n) else Exact
+		mode = if (operation == "fixed_pivots" or operation == "fixed_isolated_pivots") Pivots(n) else Exact
 		{ input: { graph: g, constraints }, settings: { ..Constrained.default_settings, mode, pins, max_iterations: 1 } }
 	}
 
@@ -721,7 +728,9 @@ Generators := [].{
 		_ => Pivots(n.min(16))
 	}
 
-	force_pins = |hints, operation| if operation == "hinted_pinned" {
+	force_pins = |hints, operation| if operation == "hinted_root_exact" {
+		hints.take_first(1).map(|p| { node: 0.U64, x: p.x, y: p.y })
+	} else if operation == "hinted_pinned" {
 		hints.map_with_index(|p, node| { node, x: p.x, y: p.y })
 	} else []
 
@@ -748,7 +757,8 @@ Generators := [].{
 					"hinted_neighbors" => (i // 2).to_f64()
 					"hinted_close_pairs" => (i // 2).to_f64() + (i % 2).to_f64() * 1e-8
 					"hinted_repeated" | "hinted_repeated_exact" | "hinted_signed" | "hinted_signed_exact" => (i % width).to_f64()
-					"hinted_distinct" | "hinted_distinct_exact" | "hinted_complete" | "hinted_complete_exact" => i.to_f64()
+					"hinted_permuted_exact" => (i * 77177 % n).to_f64()
+					"hinted_root_exact" | "hinted_distinct" | "hinted_distinct_exact" | "hinted_complete" | "hinted_complete_exact" => i.to_f64()
 					"hinted_outlier" if i + 1 == n => 1
 					_ => 0
 				},

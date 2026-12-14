@@ -58,6 +58,7 @@ stress iterations, so projection has to do the work. The
 | How much do long chains of occupied cells cost? | Compare `force-hints-close-pairs` with `force-hints-neighbors`. Paired points are separated by 1e-8 in the first case and coincide in the second. `force-hints-cloud` and `force-hints-cloud-row` put one point far from the others. `force-hints-pinned` fixes the entire star. |
 | Do repeated starting positions add unnecessary tree levels? | Compare `force-hints-distinct`, `force-hints-pairs` and `force-hints-neighbors`. The two paired cases change insertion order. In `force-hints-outlier` all but one starting position coincide. |
 | Can equally spaced points share force calculations? | Compare `force-hints-complete` with `force-hints-distinct`. In the first series every split has two equal halves. The second series includes uneven splits. Compare `force-hints-complete-exact` and `force-hints-distinct-exact` to repeat both tests at opening angle zero. |
+| Does sharing survive a pin or a permutation? | Use `force-hints-distinct-exact` as the control. In `force-hints-root-exact` the star center stays at the first point. In `force-hints-permuted-exact` the same coordinates arrive in a different order. Both use one exact step. |
 | Does the sign of zero affect repeated force queries? | Compare `force-hints-signed` with `force-hints-repeated`, then compare both `-exact` cases. Each return to a position alternates the sign of the y coordinate in the signed cases. |
 | Do coincident nodes repeat the same force calculation? | In `force-hints-repeated`, *n* nodes share ⌊√*n*⌋ positions. Compare `force-hints-repeated-exact`, which sets the opening angle to zero and visits every occupied leaf. |
 | Does a shortcut slow down grid ranking? | Compare `prepare-grid-corner-mixed` and `prepare-grid-diagonals-mixed` with their `-first` controls. One adds a link between opposite corners. The other adds a diagonal in every cell. |
@@ -154,6 +155,7 @@ stress iterations, so projection has to do the work. The
 | Which input rules make preparation expensive? | Compare `prepare-chain-plain` with `prepare-chain-pins`, `prepare-chain-boundaries`, `prepare-chain-attachments` and `prepare-chain-nonranking`. |
 | How much does ordering the hints cost? | Compare `hints-edgeless-shuffled-positions`, `hints-edgeless-tied` and `hints-edgeless-reverse`. With no edges or hard rules, each node gets its order from the previous positions. Equal positions keep the lower node index first. |
 | Can any coordinate move? | On the same path, compare `constrained-fixed-bands` and `constrained-fixed-pivots` with `constrained-fixed-aligned`. Two bands of zero width or one pin with two alignments fix every position. In `constrained-fixed-except-one`, the first node can still move vertically. The other nodes coincide. Compare with the unconstrained path to measure the work saved on fixed pairs. |
+| Does a free isolated node trigger pair work? | In `constrained-fixed-isolated` the first node has no neighbors. Every other node has a different fixed x coordinate and the same fixed y coordinate. Compare `constrained-fixed-isolated-pivots` to request one pivot per node. Both should converge in one step. |
 | Does preserving a previous drawing cost more? | Compare `hints-chain-none` with `hints-chain-reflow`. Compare `hints-wide-aligned` and `hints-wide-opposed` for a whole chain of required precedences. The join and fan cases share one endpoint. The skip case orders every other node. The zigzag and diamond cases interleave hints for the two halves of the layer. The diamond rules split and rejoin. The shuffled cases use the same hints for two chains and for a binary tree. |
 | What changes with two layers of hints? | In `hints-two-layers-shuffled-pairs`, each node in the first layer has one edge to its counterpart in the second. Both layers use the same shuffled hints and required orders on consecutive pairs. Compare the isolated `order two layers` workloads with `order sixteen layers shuffled trees`. |
 | Can a tree keep the preferred order? | In `hints-wide-aligned-tree`, all hard rules follow the preferred order. In `hints-wide-opposed-tree`, all run against it. Compare `hints-wide-shuffled-tree` for a mixture. |
@@ -391,6 +393,8 @@ For long edges, use `rank longspan`, `rank longspan tenths` and
 `rank longspan mixed tenths` to measure ranking by node count before
 splitting. Compare `virtual chains longspan` with `virtual chains per
 expanded edge` to see how the amount of generated work changes.
+Use `compact longspan per expanded edge` to isolate spacing between
+aligned blocks, then `place longspan per expanded edge` for placement.
 
 Compare `orient dag` and `orient dag_cycles` to isolate cycle breaking.
 Rings and disjoint triangles test ties. A star with repeated edges

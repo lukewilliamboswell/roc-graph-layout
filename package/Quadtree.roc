@@ -796,7 +796,7 @@ Quadtree :: {}.{
 						parent = cells.get(first + i) ?? crash "missing join"
 						shift = (cells.get(parent.first_child) ?? crash "missing child").mass.to_u64_wrap()
 						$nodes = $nodes.append({ left: (key - 1) // n, right: (key - 1) % n, shift, base: $size })
-						$size = $size + shift
+						$size = $size + (shift + 3) // 4
 						$previous = key
 					}
 					$shapes = $shapes.set(first + i, $nodes.len()) ?? []
@@ -807,43 +807,140 @@ Quadtree :: {}.{
 		{ nodes: $nodes, size: $size }
 	}
 
+	# Four consecutive displacements share the same two child
+	# shapes. A delayed run crosses at most two of these groups.
+	Four : { a : F64, b : F64, c : F64, d : F64 }
+
+	shifted : Four, Four, U64 -> Four
+	shifted = |older, newer, delay| match delay {
+		1 => { a: older.d, b: newer.a, c: newer.b, d: newer.c }
+		2 => { a: older.c, b: older.d, c: newer.a, d: newer.b }
+		3 => { a: older.b, b: older.c, c: older.d, d: newer.a }
+		_ => older
+	}
+
 	# Sweep the displacement of the query from the leftmost leaf.
 	# At displacement d, the right child contributes its value from
 	# d - shift. Save those values in a circular buffer for each join.
 	# By d = 0 all delays on a path sum to at most n - 1, so every
 	# root result uses only real leaves. The grid check ensures exact
 	# differences, positive squares and finite contributions.
-	# Each of the O(sqrt(n)) shapes takes one addition per position.
-	# Delays on a level cover disjoint runs, at most n slots per level.
-	exact_line : Tree, { positions : List(Geom.Point), step : F64 } -> List(Geom.Point)
-	exact_line = |tree, { positions, step }| {
+	# Each of the O(sqrt(n)) shapes takes one addition per displacement.
+	# Delays on each level cover disjoint runs. Rounding them up to
+	# groups of four keeps the space per level linear.
+	exact_line : Tree, { positions : List(Geom.Point), step : F64, queries : U64 } -> List(Geom.Point)
+	exact_line = |tree, { positions, step, queries }| {
 		n = positions.len()
 		{ nodes, size } = Quadtree.joins(tree.cells, n)
-		var $history = List.repeat(0.F64, size)
-		var $sum = List.repeat(0.F64, nodes.len() + 1)
+		# Sweeping every displacement costs (2n - 1) additions per
+		# shape. A separate walk visits both children of n - 1 joins
+		# per free query. Avoid the sweep when most points are pinned.
+		if queries <= nodes.len() {
+			return []
+		}
+		zero = { a: 0.F64, b: 0.F64, c: 0.F64, d: 0.F64 }
+		var $history = List.repeat(zero, size)
+		var $sum = List.repeat(zero, nodes.len() + 1)
 		var $out = List.with_capacity(n)
 		row = tree.line == Row
-		for i in 0..<(2 * n - 1) {
+		leaf = |i| {
 			delta = (i.to_f64() - (n - 1).to_f64()) * step
-			leaf = if (delta == 0) 0.F64 else delta * (1 / (delta * delta))
-			$sum = $sum.set(0, leaf) ?? []
+			if (delta == 0) 0.F64 else delta * (1 / (delta * delta))
+		}
+		# Visit 2n - 1 displacements and discard any padding in the
+		# last group. A shift of 4k + r takes r values from k + 1
+		# groups ago, then 4 - r values from k groups ago.
+		for i in 0..<((2 * n + 2) // 4) {
+			j = 4 * i
+			$sum = $sum.set(0, { a: leaf(j), b: leaf(j + 1), c: leaf(j + 2), d: leaf(j + 3) }) ?? []
 			var $index = 1.U64
 			for node in nodes {
-				slot = node.base + i % node.shift
+				depth = (node.shift + 3) // 4
+				slot = node.base + i % depth
 				left = $sum.get(node.left) ?? crash "missing left sum"
-				right = $history.get(slot) ?? crash "missing right sum"
-				$history = $history.set(slot, $sum.get(node.right) ?? crash "missing right child") ?? []
-				$sum = $sum.set($index, left + right) ?? []
+				current = $sum.get(node.right) ?? crash "missing right sum"
+				older = $history.get(slot) ?? crash "missing older sum"
+				newer = if depth == 1 {
+					current
+				} else {
+					next = if (slot + 1 == node.base + depth) node.base else slot + 1
+					$history.get(next) ?? crash "missing newer sum"
+				}
+				right = Quadtree.shifted(older, newer, node.shift % 4)
+				$history = $history.set(slot, current) ?? []
+				$sum = $sum.set($index, { a: left.a + right.a, b: left.b + right.b, c: left.c + right.c, d: left.d + right.d }) ?? []
 				$index = $index + 1
 			}
-			if i >= n - 1 {
-				x = $sum.last() ?? crash "missing root sum"
-				$out = $out.append(if (row) { x, y: 0.F64 } else { x: 0.F64, y: x })
+			if j + 3 >= n - 1 {
+				all = $sum.last() ?? crash "missing root sums"
+				for t in 0.U64..<4 {
+					if j + t >= n - 1 and j + t < 2 * n - 1 {
+						x = match t {
+							0 => all.a
+							1 => all.b
+							2 => all.c
+							_ => all.d
+						}
+						$out = $out.append(if (row) { x, y: 0.F64 } else { x: 0.F64, y: x })
+					}
+				}
 			}
 		}
 		first = positions.first() ?? crash "missing first point"
 		last = positions.last() ?? crash "missing last point"
 		if (if (row) first.x < last.x else first.y < last.y) $out else $out.rev()
+	}
+
+	# Insertion order can change rounded centers of mass. At angle
+	# zero only single-point leaves contribute, so a permutation of
+	# a regular grid uses the same splits and the same sums. Check
+	# the spacing in coordinate order and undo only that permutation.
+	permuted_line : Tree, List(Geom.Point), U64 -> List(Geom.Point)
+	permuted_line = |tree, positions, queries| {
+		n = positions.len()
+		# A regular grid splits every non-leaf into two occupied
+		# children. Reject other sizes before sorting any coordinates.
+		if n < 64 or tree.cells.len() != 2 * n - 1 {
+			return []
+		}
+		root = tree.cells.first() ?? crash "missing root"
+		order = RouteSort.by_value(positions.map(|p| if (tree.line == Row) p.x else p.y))
+		sorted = order.map(|i| positions.get(i) ?? crash "missing point")
+		match Quadtree.grid_step(sorted, root, tree.line) {
+			UseInsertion => []
+			Regular(step) => {
+				cells = Quadtree.regular_line(root, { count: n, step })
+				if cells.is_empty() {
+					return []
+				}
+				grid = { ..tree, cells, spacing: Uniform(step) }
+				values = Quadtree.grid_repulsions(grid, sorted, step, queries)
+				if values.is_empty() {
+					return []
+				}
+				var $out = List.repeat({ x: 0.F64, y: 0.F64 }, n)
+				# Each original index occurs exactly once in the sort.
+				for i in 0..<n {
+					$out = $out.set(order.get(i) ?? crash "missing point rank", values.get(i) ?? crash "missing grid value") ?? []
+				}
+				$out
+			}
+		}
+	}
+
+	grid_repulsions : Tree, List(Geom.Point), F64, U64 -> List(Geom.Point)
+	grid_repulsions = |tree, positions, step, queries| {
+		n = positions.len()
+		if n.bitwise_and(n - 1) != 0 {
+			return Quadtree.exact_line(tree, { positions, step, queries })
+		}
+		# A complete grid processes fewer than n pairs of child
+		# contributions per level. Separate walks visit n-1 per query.
+		# The level count exceeds the query count iff 2^queries < n.
+		if queries < 64 and (1.U64).shl_wrap(queries.to_u8_wrap()) < n {
+			return []
+		}
+		Quadtree.complete_line(tree, { positions, step, theta: 0 })
 	}
 
 	# Pair consecutive runs of identical coordinates. The quadtree
@@ -856,7 +953,10 @@ Quadtree :: {}.{
 		order : List(U64),
 		theta : F64,
 	} -> List(Geom.Point)
-	line_repulsions = |tree, { positions, order, theta }| {
+	line_repulsions = |tree, args| Quadtree.line_queries(tree, args, args.positions.len())
+
+	line_queries : Tree, { positions : List(Geom.Point), order : List(U64), theta : F64 }, U64 -> List(Geom.Point)
+	line_queries = |tree, { positions, order, theta }, queries| {
 		root = tree.cells.first() ?? crash "missing root"
 		n = positions.len()
 		takes_root = |q| Quadtree.use_mass(root, (q - root.com_x).abs().min(F64.highest), theta)
@@ -867,6 +967,7 @@ Quadtree :: {}.{
 			if (row) p.x else p.y
 		}
 		match tree.spacing {
+			Uniform(step) if theta == 0 => return Quadtree.grid_repulsions(tree, positions, step, queries)
 			Uniform(step) if theta <= 1 and n.bitwise_and(n - 1) == 0 => {
 				# Each split of an even count has equal halves. A power
 				# of two therefore gives a complete tree. Use the input
@@ -880,8 +981,16 @@ Quadtree :: {}.{
 					},
 				)
 			}
-			Uniform(step) if theta == 0 => return Quadtree.exact_line(tree, { positions, step })
+			General if theta == 0 and order.is_empty() and queries > 1 => {
+				forces = Quadtree.permuted_line(tree, positions, queries)
+				if !forces.is_empty() {
+					return forces
+				}
+			}
 			_ => {}
+		}
+		if queries < n {
+			return []
 		}
 		mirrored = Quadtree.mirrored_line(tree.cells, root, n, value)
 		limit = if (mirrored) n // 2 else n

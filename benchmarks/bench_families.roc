@@ -294,6 +294,8 @@ target = Star.suite([
 		},
 	}),
 	fixed_path("fixed_bands"),
+	fixed_path("fixed_isolated"),
+	fixed_path("fixed_isolated_pivots"),
 	fixed_path("fixed_except_one"),
 	fixed_path("fixed_pivots"),
 	fixed_path("fixed_aligned"),
@@ -376,6 +378,8 @@ target = Star.suite([
 	force_hints("star", "hinted_close_pairs"),
 	force_hints("star", "hinted_distinct"),
 	force_hints("star", "hinted_distinct_exact"),
+	force_hints("star", "hinted_root_exact"),
+	force_hints("star", "hinted_permuted_exact"),
 	force_hints("star", "hinted_complete"),
 	force_hints("star", "hinted_complete_exact"),
 	force_hints("star", "hinted_repeated"),
@@ -1167,10 +1171,12 @@ force_case = |name, fixture, hinted, iterations| Bench.workload({
 
 long_force_series = |operation| operation.starts_with("hinted_repeated") or operation.starts_with("hinted_signed") or operation.starts_with("hinted_cloud") or operation == "hinted_pinned"
 
+uneven_grid = |operation| operation == "hinted_distinct_exact" or operation == "hinted_root_exact" or operation == "hinted_permuted_exact"
+
 force_hints : Str, Str -> Target
 force_hints = |fixture, operation| Bench.workload({
 	name: "force ${fixture} ${operation}",
-	max_growth: if operation == "hinted_distinct_exact" {
+	max_growth: if uneven_grid(operation) {
 		Power(1.5)
 	} else if fixture == "edgeless" or operation == "hinted_outlier" or operation == "hinted_complete" or long_force_series(operation) {
 		Linear
@@ -1181,7 +1187,7 @@ force_hints = |fixture, operation| Bench.workload({
 		[500, 1000, 2000, 4000, 8000]
 	} else if operation == "hinted_complete" {
 		[2048, 4096, 8192, 16384, 32768, 65536]
-	} else if operation == "hinted_distinct_exact" {
+	} else if uneven_grid(operation) {
 		[250, 500, 1000, 2000, 4000, 8000, 16000]
 	} else if operation == "hinted_complete_exact" {
 		[256, 512, 1024, 2048, 4096, 8192]
@@ -1354,7 +1360,7 @@ fixed_path = |operation| Bench.workload({
 	name: "constrained path ${operation}",
 	max_growth: Linear,
 	cases: [125, 250, 500, 1000, 2000, 4000, 8000],
-	setup: |n| Generators.fixed_path(Generators.graph("path", n, 0), operation),
+	setup: |n| Generators.fixed_path(Generators.graph(if (operation.starts_with("fixed_isolated")) "path_isolate" else "path", n, 0), operation),
 	run: |s| match Constrained.layout(s.input, s.settings, Constrained.default_run) {
 		Ok(r) => r.layout.positions.len()
 		Err(_) => crash "invalid fixed path"

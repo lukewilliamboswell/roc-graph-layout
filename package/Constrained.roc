@@ -27,7 +27,8 @@ ConstrainedInternals :: {}.{
 	## root index (zero elsewhere). For alignment alone, both
 	## `intervals` and `constraints` are empty. Otherwise `intervals`
 	## holds each variable's band-and-pin interval at its root index
-	## (open elsewhere). The constraints are the axis's separations
+	## (open elsewhere). When the intervals alone guarantee all gaps,
+	## `constraints` is empty. Otherwise it holds the axis's separations
 	## followed by each variable's interval bounds, encoded as edges through
 	## one extra anchor variable at index `node_count`. The anchor is held at
 	## coordinate 0 with weight 1e18 — effectively immovable against member
@@ -510,23 +511,20 @@ ConstrainedInternals :: {}.{
 		{ root_of, separations: edges, intervals: ruled.intervals, problems }
 	}
 
-	# A point interval fixes every member of the alignment group
-	# before the separation solver runs. Check its exact subtraction
-	# too. A rounded gap violation could move the anchor and the
-	# entire group even when the intervals pass validation.
-	is_fixed_axis : AxisAnalysis -> Bool
-	is_fixed_axis = |analysis| {
-		if analysis.intervals.is_empty() {
+	# Every reachable pair has endpoints incident to non-loop edges.
+	# If the intervals alone enforce every separation, a point interval
+	# fixes the corresponding alignment group. Isolated nodes can move.
+	fixed_endpoints : AxisRules, List({ from : U64, to : U64 }) -> Bool
+	fixed_endpoints = |axis, edges| {
+		if axis.intervals.is_empty() or !axis.constraints.is_empty() {
 			return False
 		}
-		bounds = |root| analysis.intervals.get(root) ?? crash "missing alignment interval"
-		for root in analysis.root_of {
-			band = bounds(root)
-			if band.lo != band.hi or !StressKernel.is_bounded_coordinate(band.lo) {
-				return False
-			}
+		fixed = |root| {
+			band = axis.intervals.get(root) ?? crash "missing alignment interval"
+			band.lo == band.hi and StressKernel.is_bounded_coordinate(band.lo)
 		}
-		analysis.separations.all(|rule| bounds(rule.right).lo - bounds(rule.left).lo >= rule.gap)
+		incident = |node| fixed(axis.root_of.get(node) ?? crash "missing alignment root")
+		axis.root_of.all(fixed) or edges.all(|edge| edge.from == edge.to or (incident(edge.from) and incident(edge.to)))
 	}
 
 	## The run-time projection data for one axis, from the axis's analysis:
@@ -553,6 +551,14 @@ ConstrainedInternals :: {}.{
 			List.repeat(0.0, node_count),
 			|acc, root| acc.set(root, (acc.get(root) ?? 0) + 1) ?? [],
 		)
+		# The smallest possible gap uses the left upper bound and
+		# the right lower bound. Subtract in the same order as the
+		# solver to match its rounding. If every gap already holds,
+		# clamping the group means suffices without an anchor.
+		bounds = |root| analysis.intervals.get(root) ?? crash "missing interval"
+		if analysis.separations.all(|rule| bounds(rule.right).lo - bounds(rule.left).hi >= rule.gap) {
+			return { root_of, member_count, intervals: analysis.intervals, constraints: [] }
+		}
 		separations = analysis.separations.map(|sep| { left: sep.left, right: sep.right, gap: sep.gap })
 		anchor = node_count
 		constraints = analysis.intervals.fold_with_index(
@@ -685,8 +691,8 @@ ConstrainedInternals :: {}.{
 	## member then takes its variable's projected coordinate, so aligned
 	## nodes share it bit-exactly.
 	##
-	## The desired-position clamp and the anchor edges work together, and
-	## neither may stand alone. The clamp conditions the objective so every
+	## When a separation can bind, the desired-position clamp and the
+	## anchor edges work together. The clamp conditions the objective so every
 	## desired point already satisfies its own bounds; without it, a
 	## separation violated at the desired point can fuse its endpoints into
 	## one rigid block before a member's bound is checked, and the
@@ -717,14 +723,19 @@ ConstrainedInternals :: {}.{
 				acc.set(root, (acc.get(root) ?? 0) + coord) ?? []
 			},
 		)
-		# With no bounds or separations every member takes its group's
-		# mean. Each referenced root has at least one member. Keep the
-		# same sum order as the general projection.
+		# Each referenced root has at least one member. Preserve
+		# the general projection's sum order and interval clamp.
 		if axis_rules.constraints.is_empty() {
 			return axis_rules.root_of.map(
 				|root| {
 					count = axis_rules.member_count.get(root) ?? crash "missing group size"
-					(sums.get(root) ?? crash "missing group sum") / count
+					mean = (sums.get(root) ?? crash "missing group sum") / count
+					if axis_rules.intervals.is_empty() {
+						mean
+					} else {
+						band = axis_rules.intervals.get(root) ?? crash "missing alignment interval"
+						mean.max(band.lo).min(band.hi)
+					}
 				},
 			)
 		}
@@ -867,30 +878,35 @@ ConstrainedPrepared := {
 						|acc, pin| acc.set(pin.node, Pin({ x: pin.x, y: pin.y })) ?? [],
 					)
 				}
-				# Projection discards every proposed move when both axes
+				rules = {
+					pin_at,
+					axis_x: ConstrainedInternals.axis_rules_of(analysis_x, node_count),
+					axis_y: ConstrainedInternals.axis_rules_of(analysis_y, node_count),
+				}
+				# Projection discards every stress pull when both endpoints
 				# are fixed. A constant finite objective converges in one
 				# iteration even when the graph has many reachable pairs.
 				skip_distances =
 					settings.max_iterations == 0
 						or StressKernel.fixed_pairs(edges, unit, pin_at)
 						or (StressKernel.is_bounded_unit(unit)
-							and ConstrainedInternals.is_fixed_axis(analysis_x)
-							and ConstrainedInternals.is_fixed_axis(analysis_y))
+							and ConstrainedInternals.fixed_endpoints(rules.axis_x, edges)
+							and ConstrainedInternals.fixed_endpoints(rules.axis_y, edges))
 				distances = if skip_distances {
 					AllPairs(StressKernel.empty_table)
 				} else {
 					table = StressKernel.build_distances(Paths.adjacency(node_count, edges), unit, settings.mode)
-					# Without separations, each point interval clamps its
-					# whole alignment group independent of the proposed move.
-					clamped = !analysis_x.intervals.is_empty() and !analysis_y.intervals.is_empty() and analysis_x.separations.is_empty() and analysis_y.separations.is_empty()
+					# When intervals enforce every gap, each point interval
+					# clamps its group independently of the proposed move.
+					clamped = !rules.axis_x.intervals.is_empty() and !rules.axis_y.intervals.is_empty() and rules.axis_x.constraints.is_empty() and rules.axis_y.constraints.is_empty()
 					if clamped or !pin_at.is_empty() {
 						bounds = |axis, i| axis.intervals.get(axis.root_of.get(i) ?? crash "missing alignment root") ?? crash "missing interval"
 						StressKernel.with_runs(
 							table,
 							|i| match pin_at.get(i) ?? Free {
 								Free if clamped => {
-									x = bounds(analysis_x, i)
-									y = bounds(analysis_y, i)
+									x = bounds(rules.axis_x, i)
+									y = bounds(rules.axis_y, i)
 									if x.lo == x.hi and y.lo == y.hi {
 										Pin({ x: x.lo, y: y.lo })
 									} else Free
@@ -901,11 +917,6 @@ ConstrainedPrepared := {
 					} else table
 				}
 
-				rules = {
-					pin_at,
-					axis_x: ConstrainedInternals.axis_rules_of(analysis_x, node_count),
-					axis_y: ConstrainedInternals.axis_rules_of(analysis_y, node_count),
-				}
 				has_band = input.constraints.fold(
 					False,
 					|acc, constraint|
@@ -1941,7 +1952,10 @@ expect {
 ## can make the objective nonfinite and change convergence.
 expect {
 	rules = |hi| [Inside({ axis: X, nodes: [0, 1], low: 2, high: hi })]
-	fixed = |constraints| ConstrainedInternals.is_fixed_axis(ConstrainedInternals.axis_analysis(constraints, [], 2, X))
+	fixed = |constraints| {
+		axis = ConstrainedInternals.axis_analysis(constraints, [], 2, X)
+		ConstrainedInternals.fixed_endpoints(ConstrainedInternals.axis_rules_of(axis, 2), [{ from: 0, to: 1 }])
+	}
 	fixed(rules(2)) and !fixed(rules(3)) and !fixed([])
 		and !fixed([Inside({ axis: X, nodes: [0, 1], low: F64.highest, high: F64.highest })])
 		and !fixed([Inside({ axis: X, nodes: [0], low: 2, high: 2 })])
@@ -1961,7 +1975,7 @@ expect {
 		2,
 		X,
 	)
-	axis.problems.is_empty() and !ConstrainedInternals.is_fixed_axis(axis)
+	axis.problems.is_empty() and !ConstrainedInternals.fixed_endpoints(ConstrainedInternals.axis_rules_of(axis, 2), [{ from: 0, to: 1 }])
 }
 
 ## A partially clamped component still pulls the free node. Compare
@@ -1984,4 +1998,58 @@ expect {
 		}
 		_ => False
 	}
+}
+
+## Two paths stay fixed through bands and alignment. A loop has
+## no distinct partner, so its node only needs its own projection.
+expect {
+	input = {
+		graph: {
+			nodes: List.repeat({ width: 1, height: 1 }, 5),
+			edges: [{ from: 0, to: 2 }, { from: 3, to: 1 }, { from: 4, to: 4 }],
+		},
+		constraints: [
+			Align({ axis: X, nodes: [0, 3] }),
+			Inside({ axis: X, nodes: [3], low: 1, high: 1 }),
+			Inside({ axis: X, nodes: [1, 2], low: 4, high: 4 }),
+			Inside({ axis: Y, nodes: [0, 1, 2, 3], low: 8, high: 8 }),
+			Inside({ axis: X, nodes: [4], low: 9, high: 12 }),
+			Separate({ axis: X, first: 1, second: 4, gap: 5 }),
+		],
+	}
+	args = { ..Constrained.default_run, hints: List.repeat({ x: 0, y: 1 }, 5) }
+	for mode in [Exact, Pivots(5)] {
+		settings = { ..Constrained.default_settings, mode }
+		match Constrained.prepare(input, settings) {
+			Ok(prepared) => {
+				match prepared.distances {
+					AllPairs(data) if data.rows.is_empty() => {}
+					_ => crash "a loop needs no distance rows"
+				}
+				r = Constrained.layout_prepared(prepared, args)
+				if r.layout.positions != [{ x: 1, y: 8 }, { x: 4, y: 8 }, { x: 4, y: 8 }, { x: 1, y: 8 }, { x: 9, y: 1 }] or r.convergence != { iterations: 1, converged: True } or !r.unsatisfied.is_empty() {
+					crash "isolated projection changed"
+				}
+			}
+			Err(_) => crash "independent bands are feasible"
+		}
+	}
+	True
+}
+
+## An isolated variable can still force a separation through the
+## anchor. The gap must hold throughout its band on either side.
+expect {
+	edges = [{ from: 0.U64, to: 1.U64 }]
+	proved = |low, high, first, second| {
+		rules = [
+			Inside({ axis: X, nodes: [0, 1], low: 5.F64, high: 5.F64 }),
+			Inside({ axis: X, nodes: [2], low, high }),
+			Separate({ axis: X, first, second, gap: 1.F64 }),
+		]
+		axis = ConstrainedInternals.axis_analysis(rules, [], 3, X)
+		axis.problems.is_empty() and ConstrainedInternals.fixed_endpoints(ConstrainedInternals.axis_rules_of(axis, 3), edges)
+	}
+	proved(0, 4, 2, 1) and !proved(0, 5, 2, 1)
+		and proved(6, 9, 1, 2) and !proved(5, 9, 1, 2)
 }

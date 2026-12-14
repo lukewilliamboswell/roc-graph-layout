@@ -1,4 +1,3 @@
-import EdgeIndex
 import LayeredBalance
 import LayeredOrder
 import LayeredRank
@@ -147,7 +146,6 @@ LayeredPlace :: {}.{
 		at = LayeredPlace.positions(size, layers)
 		none = layers.len()
 		var $root = List.repeat(0, node_total).map_with_index(|_, i| i)
-		var $align = $root
 		# Per-node scratch: the node whose neighbor list last saw it, and
 		# whether any edge from it to that node is marked.
 		var $seen = List.repeat(size, size)
@@ -192,7 +190,9 @@ LayeredPlace :: {}.{
 						}
 					}
 				}
-				if $first != size and ($align.get(v) ?? v) == v {
+				# Each node occurs once. Earlier layers can only have
+				# linked nodes at or above them, so v has no block yet.
+				if $first != size {
 					sorted = LayeredPlace.by_position($neighbors, at.pos)
 					d = sorted.len().max(1)
 					chosen = LayeredBalance.select_median(
@@ -208,9 +208,7 @@ LayeredPlace :: {}.{
 						None => {}
 						Some(choice) => {
 							block = $root.get(choice.node) ?? choice.node
-							$align = $align.set(choice.node, v) ?? []
 							$root = $root.set(v, block) ?? []
-							$align = $align.set(v, block) ?? []
 							$taken = choice.position
 						}
 					}
@@ -257,57 +255,114 @@ LayeredPlace :: {}.{
 	## bounded relaxation.
 	compact_blocks : U64, List(List(U64)), List(U64), List(F64), F64 -> List(F64)
 	compact_blocks = |node_total, layers, roots, widths, node_gap| {
-		# Each layer contributes one constraint per adjacent pair. Keep the
-		# distances in edge order so the same endpoints serve both passes.
-		count = layers.fold(0.U64, |n, layer| n + (layer.len().max(1) - 1))
-		var $edges = List.with_capacity(count)
-		var $gaps = List.with_capacity(count)
-		var $loop = False
+		# Number the roots. A block can span many layers but needs
+		# only one coordinate and one entry in the constraint graph.
+		var $ids = List.repeat(node_total, node_total)
+		var $count = 0.U64
+		for i in 0..<node_total {
+			root = roots.get(i) ?? i
+			if $ids.get(root) == Ok(node_total) {
+				$ids = $ids.set(root, $count) ?? []
+				$count = $count + 1
+			}
+		}
+		count = $count
+		ids = $ids
+		constraint = |layer, i| {
+			u = layer.get(i - 1) ?? crash "missing left neighbor"
+			v = layer.get(i) ?? crash "missing right neighbor"
+			left = ids.get(roots.get(u) ?? u) ?? crash "missing left block"
+			right = ids.get(roots.get(v) ?? v) ?? crash "missing right block"
+			gap = ((widths.get(u) ?? 0) + (widths.get(v) ?? 0)) / 2 + node_gap
+			{ left, right, gap }
+		}
+		# The head of each list is one plus the index of its latest
+		# outgoing constraint. Zero denotes an empty list.
+		var $heads = List.repeat(0.U64, count)
+		var $pending = List.repeat(0.U64, count)
+		var $arcs = List.with_capacity(count)
 		for layer in layers {
 			for i in 1..<layer.len().max(1) {
-				u = layer.get(i - 1) ?? crash "missing left neighbor"
-				v = layer.get(i) ?? crash "missing right neighbor"
-				left = roots.get(u) ?? u
-				right = roots.get(v) ?? v
-				$loop = $loop or left == right
-				$edges = $edges.append({ from: left, to: right })
-				$gaps = $gaps.append(((widths.get(u) ?? 0) + (widths.get(v) ?? 0)) / 2 + node_gap)
+				{ left, right, gap } = constraint(layer, i)
+				# For adjacent vertical segments it suffices to retain
+				# the strongest bound across the full shared interval.
+				head = $heads.get(left) ?? crash "missing block head"
+				if head > 0 and ($arcs.get(head - 1) ?? crash "missing constraint").to == right {
+					previous = $arcs.get(head - 1) ?? crash "missing constraint"
+					if gap > previous.gap {
+						$arcs = $arcs.set(head - 1, { ..previous, gap }) ?? []
+					}
+				} else {
+					$arcs = $arcs.append({ to: right, gap, next: head })
+					$heads = $heads.set(left, $arcs.len()) ?? []
+					$pending = $pending.set(right, ($pending.get(right) ?? 0) + 1) ?? []
+				}
 			}
 		}
-		if count == 0 {
+		if $arcs.is_empty() {
 			return List.repeat(0.F64, node_total)
 		}
-		edges = $edges
-		gaps = $gaps
-		after = LayeredRank.adjacency(node_total, edges, True)
-		var $block_x = List.repeat(0.F64, node_total)
-		match EdgeIndex.topological_order(node_total, edges, after) {
-			Ok(order) if !$loop => {
-				for u in order {
-					base = $block_x.get(u) ?? 0
-					for k in LayeredRank.edges_of(after, u) {
-						right = (edges.get(k) ?? crash "missing block edge").to
-						pushed = base + (gaps.get(k) ?? crash "missing block separation")
-						if right < node_total and pushed > ($block_x.get(right) ?? 0) {
-							$block_x = $block_x.set(right, pushed) ?? []
-						}
-					}
-				}
-			}
-			_ => {
+		block_x = match LayeredPlace.block_positions($heads, $arcs, $pending) {
+			Ok(xs) => xs
+			Err(Cycle) => {
+				# Preserve the exact relaxation order on a cycle. Dropping
+				# even a redundant constraint can change a partial result.
+				var $relaxed = List.repeat(0.F64, count)
 				for _ in 0..<node_total {
-					for k in 0..<count {
-						edge = edges.get(k) ?? crash "missing block edge"
-						pushed = ($block_x.get(edge.from) ?? 0) + (gaps.get(k) ?? crash "missing block separation")
-						if edge.to < node_total and pushed > ($block_x.get(edge.to) ?? 0) {
-							$block_x = $block_x.set(edge.to, pushed) ?? []
+					for layer in layers {
+						for i in 1..<layer.len().max(1) {
+							{ left, right, gap } = constraint(layer, i)
+							pushed = ($relaxed.get(left) ?? 0) + gap
+							if pushed > ($relaxed.get(right) ?? 0) {
+								$relaxed = $relaxed.set(right, pushed) ?? []
+							}
 						}
 					}
 				}
+				$relaxed
 			}
 		}
-		block_x = $block_x
-		List.repeat(0, node_total).map_with_index(|_, v| block_x.get(roots.get(v) ?? v) ?? 0)
+		roots.map(|root| block_x.get(ids.get(root) ?? count) ?? crash "missing block position")
+	}
+
+	# Fuse Kahn's topological traversal with longest-path propagation.
+	# A block enters the queue when its last predecessor has contributed.
+	block_positions : List(U64), List({ to : U64, gap : F64, next : U64 }), List(U64) -> Try(List(F64), [Cycle])
+	block_positions = |heads, arcs, indegrees| {
+		count = heads.len()
+		var $pending = indegrees
+		var $queue = List.with_capacity(count)
+		for i in 0..<count {
+			if $pending.get(i) == Ok(0) {
+				$queue = $queue.append(i)
+			}
+		}
+		var $block_x = List.repeat(0.F64, count)
+		var $i = 0
+		while $i < $queue.len() {
+			left = $queue.get($i) ?? crash "missing block"
+			base = $block_x.get(left) ?? 0
+			var $at = heads.get(left) ?? 0
+			while $at > 0 {
+				arc = arcs.get($at - 1) ?? crash "missing constraint"
+				pushed = base + arc.gap
+				if pushed > ($block_x.get(arc.to) ?? 0) {
+					$block_x = $block_x.set(arc.to, pushed) ?? []
+				}
+				degree = ($pending.get(arc.to) ?? crash "missing target") - 1
+				$pending = $pending.set(arc.to, degree) ?? []
+				if degree == 0 {
+					$queue = $queue.append(arc.to)
+				}
+				$at = arc.next
+			}
+			$i = $i + 1
+		}
+		if $queue.len() == count {
+			Ok($block_x)
+		} else {
+			Err(Cycle)
+		}
 	}
 }
 
@@ -372,3 +427,25 @@ expect {
 	LayeredPlace.block_roots(4, layers, 4, links) == [0, 1, 2, 2]
 		and LayeredPlace.block_roots(4, layers, 4, links.concat(more)) == [0, 1, 2, 1]
 }
+
+## A block pair's strictest bound can occur in an interior layer.
+## A weaker bound on either side leaves the same answer in reverse.
+expect {
+	layers = [[0, 1], [2, 3], [4, 5]]
+	roots = [0, 1, 0, 1, 0, 1]
+	widths = [0.F64, 4, 2, 18, 2, 0]
+	[layers, layers.rev()].all(|rows| LayeredPlace.compact_blocks(6, rows, roots, widths, 3) == [0, 13, 0, 13, 0, 13])
+}
+
+## Two blocks meet again below a third block. Both the direct
+## constraint and the path through the third block contribute.
+expect {
+	layers = [[0, 1], [2, 3, 4], [5, 6]]
+	roots = [0, 1, 0, 3, 1, 0, 1]
+	positions = |width| LayeredPlace.compact_blocks(7, layers, roots, [0, 0, 0, 8, 0, 0, width], 2)
+	positions(0) == [0, 12, 0, 6, 12, 0, 12]
+		and positions(24) == [0, 14, 0, 6, 14, 0, 14]
+}
+
+## In a cycle a repeated constraint still contributes on each visit.
+expect LayeredPlace.compact_blocks(2, [[0, 1], [1, 0], [0, 1]], [0, 1], [0, 0], 1) == [4, 5]

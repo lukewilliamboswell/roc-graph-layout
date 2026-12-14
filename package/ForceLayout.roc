@@ -483,24 +483,30 @@ ForceInternals :: {}.{
 			ForceInternals.spatial_order(tree, positions)
 		}
 		# Pairing pays for long walks. Keep the usual cache for small
-		# trees, many ties, or wide opening angles. It also skips pins.
+		# trees, many ties, or wide opening angles.
 		long_walks = positions.len() >= 128 and tree.cells.len() >= positions.len() // 4 and theta <= 1
-		if tree.line != Plane and long_walks and !pins.any(
-			|pin| match pin {
-				Pin(_) => True
-				Free => False
-			},
-		) {
-			pairs = Quadtree.line_repulsions(
-				tree,
-				{
-					positions,
-					order,
-					theta,
+		if tree.line != Plane and long_walks {
+			pinned = pins.count_if(
+				|pin| match pin {
+					Free => False
+					Pin(_) => True
 				},
 			)
-			if !pairs.is_empty() {
-				return pairs
+			queries = positions.len() - pinned
+			if pinned == 0 or (theta == 0 and queries > 1) {
+				var $pairs = Quadtree.line_queries(tree, { positions, order, theta }, queries)
+				if !$pairs.is_empty() {
+					# Pins contribute mass to every sum. Their own slots stay
+					# zero, just as for individually evaluated queries below.
+					if pinned > 0 {
+						for i in 0..<positions.len() {
+							if ForceInternals.is_pinned(pins, i) {
+								$pairs = $pairs.set(i, { x: 0.F64, y: 0.F64 }) ?? []
+							}
+						}
+					}
+					return $pairs
+				}
 			}
 		}
 		if order.is_empty() {
@@ -1989,6 +1995,31 @@ expect {
 	)
 	bits = |p| (p.x.to_bits(), p.y.to_bits())
 	!Quadtree.can_group_queries(tree) and actual.map(bits) == expected.map(bits)
+}
+
+## Exact force batches may include pins. Compare both grid shapes
+## and a shuffled column with insertion in caller order. The pinned
+## slots are zero, but every free query still sees their mass.
+expect {
+	bits = |p| (p.x.to_bits(), p.y.to_bits())
+	[128.U64, 129, 130, 131, 132].all(
+		|n| {
+			ids = ForceInternals.indices_up_to(n)
+			ordered = ids.map(|i| { x: i.to_f64() * 0.375, y: -8.F64 })
+			shuffled = ids.map(|i| { x: 8.F64, y: ((i * (n - 1)) % n).to_f64() * 0.375 })
+			[ordered, shuffled].all(
+				|points| {
+					pins = points.map_with_index(|p, i| if (i % 2 == 0) Pin(p) else Free)
+					tree = Quadtree.build(points)
+					actual = ForceInternals.grouped_repulsions(tree, points, pins, 0)
+					full = Quadtree.build_tree(points, False)
+					expected = points.map_with_index(|p, i| if (i % 2 == 0) { x: 0.F64, y: 0.F64 } else Quadtree.repulsion_at(full, p, 0))
+					few = points.map_with_index(|p, i| if (i < 2) Free else Pin(p))
+					actual.map(bits) == expected.map(bits) and ForceInternals.grouped_repulsions(tree, points, few, 0).is_empty()
+				},
+			)
+		},
+	)
 }
 
 ## Paired traversals must preserve both force components bit for bit.

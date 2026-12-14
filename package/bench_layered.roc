@@ -158,6 +158,7 @@ target = Star.suite([
 	transpose("fan_control", doubling),
 	compact("dag", doubling),
 	compact("wide", doubling),
+	compact("longspan", [64, 128, 256, 512, 1024]),
 ])
 
 orientation_sizes : List(U64)
@@ -885,8 +886,13 @@ transpose = |shape, cases| Bench.workload({
 ## Horizontal compaction of the vertical alignment blocks.
 compact : Str, List(U64) -> Target
 compact = |shape, cases| Bench.workload({
-	name: "compact ${shape}",
+	name: if (shape == "longspan") "compact longspan per expanded edge" else "compact ${shape}",
 	max_growth: Linear,
+	measure: if shape == "longspan" {
+		Bench.input(|c| { unit_edges: c.s.unit_edges.len() })
+	} else {
+		Bench.input(|c| { nodes: c.s.count })
+	},
 	cases,
 	setup: |n| {
 		s = stage(graph(shape, n))

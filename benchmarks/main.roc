@@ -283,7 +283,16 @@ run_case! = |family, operation, source, fixture, n, seed| {
 					if !r.unsatisfied.is_empty() or r.layout.positions.len() != n {
 						crash "fixed path lost a rule or node"
 					}
-					if operation != "fixed_except_one" and (r.convergence != { iterations: 1, converged: True } or !r.layout.positions.all(|p| p.x == 7 and p.y == 3)) {
+					if operation.starts_with("fixed_isolated") {
+						if r.convergence != { iterations: 1, converged: True } {
+							crash "fixed component did not converge"
+						}
+						for i in 1..<n {
+							if r.layout.positions.get(i) != Ok({ x: i.to_f64(), y: 3 }) {
+								crash "fixed component moved"
+							}
+						}
+					} else if operation != "fixed_except_one" and (r.convergence != { iterations: 1, converged: True } or !r.layout.positions.all(|p| p.x == 7 and p.y == 3)) {
 						crash "fixed coordinates moved"
 					}
 					measured
