@@ -410,8 +410,6 @@ RouteInternals :: {}.{
 		}
 	}
 
-	reverse_items = |items| items.fold([], |acc, item| [item].concat(acc))
-
 	attachment_rule : U64, Route.Endpoint, List(Route.AttachmentRule) -> Route.Attachment
 	attachment_rule = |edge, endpoint, rules| match rules.find_first(|rule| rule.edge == edge and rule.endpoint == endpoint) {
 		Ok(rule) => rule.attachment
@@ -1178,7 +1176,13 @@ RouteInternals :: {}.{
 		match route {
 			Line(a, b) => [a, b]
 			Polyline(ps) => ps
-			Curves(ss) => ss.fold([], |acc, s| acc.concat([s.from, s.ctl_a, s.ctl_b, s.to]))
+			Curves(ss) => {
+				var $out = List.with_capacity(ss.len() * 4)
+				for s in ss {
+					$out = $out.append(s.from).append(s.ctl_a).append(s.ctl_b).append(s.to)
+				}
+				$out
+			}
 		}
 
 	point_along = |points, remaining, index, fuel| if fuel == 0 {
@@ -1901,7 +1905,7 @@ RouteInternals :: {}.{
 			}
 			out = RouteInternals.exited_groups(input.groups, ancestry, edge.from, edge.to)
 			inside = RouteInternals.exited_groups(input.groups, ancestry, edge.to, edge.from)
-			for group in out.concat(RouteInternals.reverse_items(inside)) {
+			for group in out.concat(inside.rev()) {
 				rule = match input.group_attachments.get($authored.get(group) ?? RouteInternals.no_edge) {
 					Ok(given) if given.edge == edge_index => given
 					_ => { edge: edge_index, group, attachment: Automatic }

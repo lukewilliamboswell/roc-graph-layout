@@ -997,17 +997,25 @@ ForceInternals :: {}.{
 					acc.set(
 						component,
 						{
-							min_x: box.min_x.min(p.x - size.width / 2),
-							min_y: box.min_y.min(p.y - size.height / 2),
-							max_x: box.max_x.max(p.x + size.width / 2),
-							max_y: box.max_y.max(p.y + size.height / 2),
+							min_x: box.min_x.min(Geom.saturate(p.x - size.width / 2)),
+							min_y: box.min_y.min(Geom.saturate(p.y - size.height / 2)),
+							max_x: box.max_x.max(Geom.saturate(p.x + size.width / 2)),
+							max_y: box.max_y.max(Geom.saturate(p.y + size.height / 2)),
 						},
 					)
 						?? []
 				},
 			)
+			midpoint = |lo, hi| {
+				sum = lo + hi
+				if sum.is_finite() {
+					sum / 2
+				} else {
+					lo / 2 + hi / 2
+				}
+			}
 			dims = boxes.map(|b| { width: Geom.saturate(b.max_x - b.min_x), height: Geom.saturate(b.max_y - b.min_y) })
-			centers = boxes.map(|b| { x: (b.min_x + b.max_x) / 2, y: (b.min_y + b.max_y) / 2 })
+			centers = boxes.map(|b| { x: midpoint(b.min_x, b.max_x), y: midpoint(b.min_y, b.max_y) })
 			pack_settings = { gap: input.node_gap * 2, target_aspect: 1.0 }
 
 			anchored = ForceInternals.indices_up_to(input.positions.len()).fold(
@@ -1056,13 +1064,20 @@ ForceInternals :: {}.{
 						},
 				)
 				packed = Pack.pack(free_ids.map(|component| dims.get(component) ?? { width: 0, height: 0 }), pack_settings)
-				base = { x: anchored_box.max_x + input.node_gap * 2, y: anchored_box.min_y }
+				base = { x: Geom.saturate(anchored_box.max_x + Geom.saturate(input.node_gap * 2)), y: anchored_box.min_y }
 				free_ids.fold_with_index(
 					List.repeat({ x: 0.0, y: 0.0 }, count),
 					|acc, component, rank| {
 						slot = packed.positions.get(rank) ?? { x: 0, y: 0 }
 						center = centers.get(component) ?? { x: 0, y: 0 }
-						acc.set(component, { x: base.x + slot.x - center.x, y: base.y + slot.y - center.y }) ?? []
+						acc.set(
+							component,
+							{
+								x: Geom.saturate(Geom.saturate(base.x + slot.x) - center.x),
+								y: Geom.saturate(Geom.saturate(base.y + slot.y) - center.y),
+							},
+						)
+							?? []
 					},
 				)
 			}
@@ -1091,22 +1106,55 @@ ForceInternals :: {}.{
 				acc.set(component, { x: entry.x + p.x, y: entry.y + p.y, count: entry.count + 1 }) ?? []
 			},
 		)
-		centroids = sums.map(
-			|s|
-				if s.count > 0 {
-					{ x: s.x / s.count, y: s.y / s.count }
-				} else {
-					{ x: 0, y: 0 }
+		overflowed = sums.any(|s| !F64.is_finite(s.x) or !F64.is_finite(s.y))
+		centroids = if overflowed {
+			halves = positions.fold_with_index(
+				List.repeat({ x: 0.0, y: 0.0 }, component_count),
+				|acc, p, i| {
+					component = labels.get(i) ?? 0
+					count = (sums.get(component) ?? { x: 0.0, y: 0.0, count: 0.0 }).count
+					h = acc.get(component) ?? { x: 0.0, y: 0.0 }
+					if count > 0 {
+						acc.set(component, { x: h.x + (p.x / 2) / count, y: h.y + (p.y / 2) / count }) ?? []
+					} else {
+						acc
+					}
 				},
-		)
+			)
+			sums.map_with_index(
+				|s, component|
+					if s.count == 0 {
+						{ x: 0, y: 0 }
+					} else if F64.is_finite(s.x) and F64.is_finite(s.y) {
+						{ x: s.x / s.count, y: s.y / s.count }
+					} else {
+						h = halves.get(component) ?? { x: 0, y: 0 }
+						{ x: Geom.saturate(h.x * 2), y: Geom.saturate(h.y * 2) }
+					},
+			)
+		} else {
+			sums.map(
+				|s|
+					if s.count > 0 {
+						{ x: s.x / s.count, y: s.y / s.count }
+					} else {
+						{ x: 0, y: 0 }
+					},
+			)
+		}
 		positions.map_with_index(
 			|p, i| {
 				centroid = centroids.get(labels.get(i) ?? 0) ?? { x: 0, y: 0 }
-				dx = p.x - centroid.x
-				dy = p.y - centroid.y
-				length = Geom.hypot(dx, dy)
+				raw_dx = p.x - centroid.x
+				raw_dy = p.y - centroid.y
+				delta = if F64.is_finite(raw_dx) and F64.is_finite(raw_dy) {
+					{ x: raw_dx, y: raw_dy }
+				} else {
+					{ x: Geom.saturate(p.x / 2 - centroid.x / 2), y: Geom.saturate(p.y / 2 - centroid.y / 2) }
+				}
+				length = Geom.hypot(delta.x, delta.y)
 				if length > 0 {
-					{ x: dx / length, y: dy / length }
+					{ x: delta.x / length, y: delta.y / length }
 				} else {
 					{ x: 0, y: 0 - 1.0 }
 				}
@@ -1123,7 +1171,12 @@ ForceInternals :: {}.{
 		box0 = match positions.get(0) {
 			Ok(p) => {
 				node = nodes.get(0) ?? { width: 0, height: 0 }
-				{ min_x: p.x - node.width / 2, min_y: p.y - node.height / 2, max_x: p.x + node.width / 2, max_y: p.y + node.height / 2 }
+				{
+					min_x: Geom.saturate(p.x - node.width / 2),
+					min_y: Geom.saturate(p.y - node.height / 2),
+					max_x: Geom.saturate(p.x + node.width / 2),
+					max_y: Geom.saturate(p.y + node.height / 2),
+				}
 			}
 
 			Err(_) => { min_x: 0, min_y: 0, max_x: 0, max_y: 0 }
@@ -1134,19 +1187,19 @@ ForceInternals :: {}.{
 			|acc, p, index| {
 				node = nodes.get(index) ?? { width: 0, height: 0 }
 				{
-					min_x: acc.min_x.min(p.x - node.width / 2),
-					min_y: acc.min_y.min(p.y - node.height / 2),
-					max_x: acc.max_x.max(p.x + node.width / 2),
-					max_y: acc.max_y.max(p.y + node.height / 2),
+					min_x: acc.min_x.min(Geom.saturate(p.x - node.width / 2)),
+					min_y: acc.min_y.min(Geom.saturate(p.y - node.height / 2)),
+					max_x: acc.max_x.max(Geom.saturate(p.x + node.width / 2)),
+					max_y: acc.max_y.max(Geom.saturate(p.y + node.height / 2)),
 				}
 			},
 		)
 
 		extend = |acc, p| {
-			min_x: acc.min_x.min(p.x),
-			min_y: acc.min_y.min(p.y),
-			max_x: acc.max_x.max(p.x),
-			max_y: acc.max_y.max(p.y),
+			min_x: acc.min_x.min(Geom.saturate(p.x)),
+			min_y: acc.min_y.min(Geom.saturate(p.y)),
+			max_x: acc.max_x.max(Geom.saturate(p.x)),
+			max_y: acc.max_y.max(Geom.saturate(p.y)),
 		}
 		box = routes.fold(
 			node_box,
@@ -2065,4 +2118,55 @@ expect {
 		}
 	}
 	check(0, 1, { iterations: 0, converged: False }) and check(7, 1, { iterations: 1, converged: True }) and check(7, 1e-200, { iterations: 7, converged: False })
+}
+
+## Extreme finite coordinates near the F64 limit still produce finite
+## positions, routes, outward directions, and bounds without NaN or Inf.
+expect {
+	extreme = 1.0e308
+	spec = {
+		nodes: List.repeat({ width: 10, height: 10 }, 4),
+		edges: [{ from: 0, to: 1 }, { from: 1, to: 2 }, { from: 0, to: 0 }],
+	}
+	settings = {
+		..ForcePrepared.defaults,
+		max_iterations: 0,
+		pins: [
+			{ node: 0, x: extreme, y: extreme },
+			{ node: 1, x: extreme, y: 0 - extreme },
+			{ node: 2, x: 0 - extreme, y: extreme },
+		],
+	}
+	point_finite = |p| F64.is_finite(p.x) and F64.is_finite(p.y)
+	route_finite = |r|
+		match r {
+			Line(a, b) => point_finite(a) and point_finite(b)
+			Polyline(ps) => ps.all(point_finite)
+			Curves(ss) => ss.all(|s| point_finite(s.from) and point_finite(s.ctl_a) and point_finite(s.ctl_b) and point_finite(s.to))
+		}
+	free_packed = ForceInternals.pack_components({
+		positions: [{ x: extreme, y: extreme }, { x: 0 - extreme, y: 0 - extreme }],
+		nodes: List.repeat({ width: 10, height: 10 }, 2),
+		labels: [0, 1],
+		component_count: 2,
+		pin_map: [Free, Free],
+		node_gap: 24,
+	})
+	outwards = ForceInternals.outward_directions(
+		[{ x: extreme, y: extreme }, { x: extreme, y: extreme }, { x: 0 - extreme, y: 0 - extreme }],
+		[0, 0, 0],
+		1,
+	)
+	match ForcePrepared.layout(spec, settings, ForcePrepared.default_run) {
+		Err(_) => False
+		Ok(result) =>
+			result.layout.positions.all(point_finite)
+				and result.layout.routes.all(route_finite)
+				and F64.is_finite(result.layout.bounds.x)
+				and F64.is_finite(result.layout.bounds.y)
+				and F64.is_finite(result.layout.bounds.width)
+				and F64.is_finite(result.layout.bounds.height)
+				and free_packed.all(point_finite)
+				and outwards.all(point_finite)
+	}
 }

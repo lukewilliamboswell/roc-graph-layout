@@ -2359,7 +2359,9 @@ LayeredFlowRoute :: {}.{
 					(split, causing) = if (hyper(src) and !hyper(tgt)) (d.target, d.source) else (d.source, d.target)
 					$to_split = $to_split.append(split)
 					s = LayeredFlowRoute.seg($gap, split)
-					$gap = { ..$gap, segs: $gap.segs.set(split, { ..s, split_by: causing }) ?? $gap.segs }
+					segs = $gap.segs
+					$gap = { ..$gap, segs: [] }
+					$gap = { ..$gap, segs: segs.set(split, { ..s, split_by: causing }) ?? [] }
 				}
 			}
 			ordered = LayeredFlowGraph.sort_by(
@@ -2413,7 +2415,9 @@ LayeredFlowRoute :: {}.{
 				partner_index = $gap.segs.len()
 				partner = LayeredFlowRoute.with_extent({ ..LayeredFlowRoute.no_segment, split_partner: i, outgoing: s.outgoing, incoming: [$position] })
 				shortened = LayeredFlowRoute.with_extent({ ..s, outgoing: [$position], split_partner: partner_index })
-				$gap = { ..$gap, segs: ($gap.segs.set(i, shortened) ?? $gap.segs).append(partner) }
+				segs = $gap.segs
+				$gap = { ..$gap, segs: [] }
+				$gap = { ..$gap, segs: (segs.set(i, shortened) ?? []).append(partner) }
 				# The split segment loses its dependencies.
 				$gap = { ..$gap, deps: $gap.deps.map(|d| if (d.alive and (d.source == i or d.target == i)) { ..d, alive: False } else d) }
 				causing = shortened.split_by
@@ -2664,11 +2668,11 @@ LayeredFlowRoute :: {}.{
 							var $bends = edge.bends
 							if LayeredFlowGraph.port($m, edge.source).node == n {
 								first = $bends.first() ?? { x: 0, y: 0 }
-								$bends = $bends.set(0, { ..first, y: LayeredFlowRoute.anchor($m, edge.source).y }) ?? $bends
+								$bends = $bends.set(0, { ..first, y: LayeredFlowRoute.anchor($m, edge.source).y }) ?? []
 							}
 							if LayeredFlowGraph.port($m, edge.target).node == n {
 								last = $bends.last() ?? { x: 0, y: 0 }
-								$bends = $bends.set($bends.len() - 1, { ..last, y: LayeredFlowRoute.anchor($m, edge.target).y }) ?? $bends
+								$bends = $bends.set($bends.len() - 1, { ..last, y: LayeredFlowRoute.anchor($m, edge.target).y }) ?? []
 							}
 							$m = LayeredFlowGraph.set_edge($m, e, { ..edge, bends: $bends })
 						}

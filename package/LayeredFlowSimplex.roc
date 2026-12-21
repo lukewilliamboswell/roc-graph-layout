@@ -215,17 +215,18 @@ LayeredFlowSimplex :: {}.{
 		span = (highest - lowest + 1).max(1).to_u64_wrap()
 		var $filling = List.repeat(0, span)
 		var $layer = $s.layer
+		$s = { ..$s, layer: [] }
 		for v in $s.nodes {
 			l = ($layer.get(v) ?? 0) - lowest
 			$layer = $layer.set(v, l) ?? []
 			li = l.to_u64_wrap()
-			$filling = $filling.set(li, ($filling.get(li) ?? 0) + 1) ?? $filling
+			$filling = $filling.set(li, ($filling.get(li) ?? 0) + 1) ?? []
 		}
 		var $id = 0
 		var $prev_done = False
 		for count in problem.previous {
 			if !$prev_done {
-				$filling = $filling.set($id, ($filling.get($id) ?? 0) + count) ?? $filling
+				$filling = $filling.set($id, ($filling.get($id) ?? 0) + count) ?? []
 				$id = $id + 1
 				if $filling.len() == $id {
 					$prev_done = True
@@ -261,8 +262,8 @@ LayeredFlowSimplex :: {}.{
 						$i = $i + 1
 					}
 					if ($filling.get($new.to_u64_wrap()) ?? 0) < ($filling.get(current.to_u64_wrap()) ?? 0) {
-						$filling = $filling.set(current.to_u64_wrap(), ($filling.get(current.to_u64_wrap()) ?? 0) - 1) ?? $filling
-						$filling = $filling.set($new.to_u64_wrap(), ($filling.get($new.to_u64_wrap()) ?? 0) + 1) ?? $filling
+						$filling = $filling.set(current.to_u64_wrap(), ($filling.get(current.to_u64_wrap()) ?? 0) - 1) ?? []
+						$filling = $filling.set($new.to_u64_wrap(), ($filling.get($new.to_u64_wrap()) ?? 0) + 1) ?? []
 						$layer = $layer.set(v, $new) ?? []
 					}
 				}

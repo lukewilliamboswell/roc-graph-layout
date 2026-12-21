@@ -454,7 +454,7 @@ run_case! = |family, operation, source, fixture, n, seed| {
 			}
 			Err(_) => crash "invalid route benchmark input"
 		}
-	} else {
+	} else if family == "metrics_bends" or family == "metrics_crossings" {
 		routes = Generators.routes(fixture, n)
 		_ = Measure.start!()
 		value = if family == "metrics_bends" {
@@ -463,6 +463,8 @@ run_case! = |family, operation, source, fixture, n, seed| {
 			Metrics.crossings(routes)
 		}
 		Measure.finish!(value)
+	} else {
+		crash "unknown benchmark family: ${family}"
 	}
 }
 

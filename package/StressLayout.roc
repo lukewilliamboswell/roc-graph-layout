@@ -143,10 +143,10 @@ StressInternals :: {}.{
 					acc.set(
 						c,
 						{
-							min_x: box.min_x.min(p.x - size.width / 2),
-							min_y: box.min_y.min(p.y - size.height / 2),
-							max_x: box.max_x.max(p.x + size.width / 2),
-							max_y: box.max_y.max(p.y + size.height / 2),
+							min_x: box.min_x.min(Geom.saturate(p.x - size.width / 2)),
+							min_y: box.min_y.min(Geom.saturate(p.y - size.height / 2)),
+							max_x: box.max_x.max(Geom.saturate(p.x + size.width / 2)),
+							max_y: box.max_y.max(Geom.saturate(p.y + size.height / 2)),
 						},
 					)
 						?? []
@@ -174,7 +174,10 @@ StressInternals :: {}.{
 			free_boxes = free_components.map(
 				|c| {
 					box = boxes.get(c) ?? empty_box
-					{ width: (box.max_x - box.min_x).max(0), height: (box.max_y - box.min_y).max(0) }
+					{
+						width: Geom.saturate(box.max_x - box.min_x).max(0),
+						height: Geom.saturate(box.max_y - box.min_y).max(0),
+					}
 				},
 			)
 			packed = Pack.pack(free_boxes, { gap: node_gap * 2, target_aspect: 1.0 })
@@ -196,7 +199,16 @@ StressInternals :: {}.{
 							acc
 						},
 				)
-				{ x: pinned.max_x + node_gap * 2, y: pinned.min_y }
+				{ x: Geom.saturate(pinned.max_x + Geom.saturate(node_gap * 2)), y: pinned.min_y }
+			}
+
+			midpoint = |lo, hi| {
+				sum = lo + hi
+				if sum.is_finite() {
+					sum / 2
+				} else {
+					lo / 2 + hi / 2
+				}
 			}
 
 			deltas = free_components.fold_with_index(
@@ -204,11 +216,13 @@ StressInternals :: {}.{
 				|acc, c, k| {
 					box = boxes.get(c) ?? empty_box
 					center = packed.positions.get(k) ?? { x: 0, y: 0 }
+					mid_x = midpoint(box.min_x, box.max_x)
+					mid_y = midpoint(box.min_y, box.max_y)
 					acc.set(
 						c,
 						{
-							x: anchor.x + center.x - (box.min_x + box.max_x) / 2,
-							y: anchor.y + center.y - (box.min_y + box.max_y) / 2,
+							x: Geom.saturate(Geom.saturate(anchor.x + center.x) - mid_x),
+							y: Geom.saturate(Geom.saturate(anchor.y + center.y) - mid_y),
 						},
 					)
 						?? []
@@ -218,7 +232,7 @@ StressInternals :: {}.{
 			positions.map_with_index(
 				|p, i| {
 					delta = deltas.get(component_of.get(i) ?? 0) ?? { x: 0, y: 0 }
-					{ x: p.x + delta.x, y: p.y + delta.y }
+					{ x: Geom.saturate(p.x + delta.x), y: Geom.saturate(p.y + delta.y) }
 				},
 			)
 		}
@@ -237,16 +251,121 @@ StressInternals :: {}.{
 				acc.set(c, { x: s.x + p.x, y: s.y + p.y, count: s.count + 1 }) ?? []
 			},
 		)
+		overflowed = sums.any(|s| !F64.is_finite(s.x) or !F64.is_finite(s.y))
+		centroids = if overflowed {
+			halves = positions.fold_with_index(
+				List.repeat({ x: 0.0, y: 0.0 }, component_count),
+				|acc, p, i| {
+					c = component_of.get(i) ?? 0
+					count = (sums.get(c) ?? { x: 0, y: 0, count: 0 }).count
+					h = acc.get(c) ?? { x: 0, y: 0 }
+					if count > 0 {
+						acc.set(c, { x: h.x + (p.x / 2) / count, y: h.y + (p.y / 2) / count }) ?? []
+					} else {
+						acc
+					}
+				},
+			)
+			sums.map_with_index(
+				|s, c|
+					if s.count == 0 {
+						{ x: 0.0, y: 0.0 }
+					} else if F64.is_finite(s.x) and F64.is_finite(s.y) {
+						{ x: s.x / s.count, y: s.y / s.count }
+					} else {
+						h = halves.get(c) ?? { x: 0, y: 0 }
+						{ x: Geom.saturate(h.x * 2), y: Geom.saturate(h.y * 2) }
+					},
+			)
+		} else {
+			sums.map(
+				|s|
+					if s.count > 0 {
+						{ x: s.x / s.count, y: s.y / s.count }
+					} else {
+						{ x: 0.0, y: 0.0 }
+					},
+			)
+		}
 		positions.map_with_index(
 			|p, i| {
-				s = sums.get(component_of.get(i) ?? 0) ?? { x: 0, y: 0, count: 0 }
+				c = component_of.get(i) ?? 0
+				s = sums.get(c) ?? { x: 0, y: 0, count: 0 }
 				if s.count > 0 {
-					{ x: p.x - s.x / s.count, y: p.y - s.y / s.count }
+					centroid = centroids.get(c) ?? { x: 0.0, y: 0.0 }
+					raw_dx = p.x - centroid.x
+					raw_dy = p.y - centroid.y
+					if F64.is_finite(raw_dx) and F64.is_finite(raw_dy) {
+						{ x: raw_dx, y: raw_dy }
+					} else {
+						{ x: Geom.saturate(p.x / 2 - centroid.x / 2), y: Geom.saturate(p.y / 2 - centroid.y / 2) }
+					}
 				} else {
 					{ x: 0.0, y: 0.0 }
 				}
 			},
 		)
+	}
+
+	## Tight box over node extents and every route point (curve controls
+	## included), without moving anything — the pinned-run replacement for
+	## the shared normalization, which would translate pinned nodes off
+	## their pins.
+	tight_bounds : List({ x : F64, y : F64 }), List({ width : F64, height : F64 }), List(Geom.Route) -> { x : F64, y : F64, width : F64, height : F64 }
+	tight_bounds = |positions, nodes, routes| {
+		box0 = match positions.get(0) {
+			Ok(p) => {
+				node = nodes.get(0) ?? { width: 0, height: 0 }
+				{
+					min_x: Geom.saturate(p.x - node.width / 2),
+					min_y: Geom.saturate(p.y - node.height / 2),
+					max_x: Geom.saturate(p.x + node.width / 2),
+					max_y: Geom.saturate(p.y + node.height / 2),
+				}
+			}
+
+			Err(_) => { min_x: 0, min_y: 0, max_x: 0, max_y: 0 }
+		}
+
+		node_box = positions.fold_with_index(
+			box0,
+			|acc, p, index| {
+				node = nodes.get(index) ?? { width: 0, height: 0 }
+				{
+					min_x: acc.min_x.min(Geom.saturate(p.x - node.width / 2)),
+					min_y: acc.min_y.min(Geom.saturate(p.y - node.height / 2)),
+					max_x: acc.max_x.max(Geom.saturate(p.x + node.width / 2)),
+					max_y: acc.max_y.max(Geom.saturate(p.y + node.height / 2)),
+				}
+			},
+		)
+
+		extend = |acc, p| {
+			min_x: acc.min_x.min(Geom.saturate(p.x)),
+			min_y: acc.min_y.min(Geom.saturate(p.y)),
+			max_x: acc.max_x.max(Geom.saturate(p.x)),
+			max_y: acc.max_y.max(Geom.saturate(p.y)),
+		}
+		box = routes.fold(
+			node_box,
+			|acc, route|
+				match route {
+					Line(from, to) => extend(extend(acc, from), to)
+					Polyline(points) => points.fold(acc, extend)
+					Curves(segments) =>
+						segments.fold(
+							acc,
+							|inner, seg| extend(extend(extend(extend(inner, seg.from), seg.ctl_a), seg.ctl_b), seg.to),
+						)
+				},
+		)
+
+		{
+			x: box.min_x,
+			y: box.min_y,
+			width: Geom.saturate(box.max_x - box.min_x),
+			height: Geom.saturate(box.max_y - box.min_y),
+		}
 	}
 }
 
@@ -477,25 +596,15 @@ StressPrepared := {
 		}
 		outwards = StressInternals.outward_directions(positions, prepared.component_of, prepared.component_count)
 		routes = EdgeRoutes.route_edges(prepared.edges, positions, outwards, prepared.nodes, prepared.node_gap)
-		normalized = EdgeRoutes.normalize(positions, prepared.nodes, routes)
 
 		layout_value = if has_pins {
-			# Normalizing would move the pins; keep the raw coordinates and
-			# recover the tight box's corner from the shift normalize applied.
-			first_raw = positions.get(0) ?? { x: 0, y: 0 }
-			first_norm = normalized.positions.get(0) ?? { x: 0, y: 0 }
 			{
 				positions,
-				bounds: {
-					x: first_raw.x - first_norm.x,
-					y: first_raw.y - first_norm.y,
-					width: normalized.bounds.width,
-					height: normalized.bounds.height,
-				},
+				bounds: StressInternals.tight_bounds(positions, prepared.nodes, routes),
 				routes,
 			}
 		} else {
-			normalized
+			EdgeRoutes.normalize(positions, prepared.nodes, routes)
 		}
 
 		{ layout: layout_value, components: placed.components, convergence: placed.convergence }
@@ -965,4 +1074,80 @@ expect {
 		}
 	}
 	$same
+}
+
+## Extreme finite coordinates near the F64 limit still produce finite
+## positions, routes, outward directions, and bounds without NaN or Inf.
+expect {
+	extreme = 1.0e308
+	spec = {
+		nodes: List.repeat({ width: 10, height: 10 }, 4),
+		edges: [{ from: 0, to: 1 }, { from: 1, to: 2 }, { from: 0, to: 0 }],
+	}
+	settings = {
+		..StressPrepared.defaults,
+		max_iterations: 0,
+		pins: [
+			{ node: 0, x: extreme, y: extreme },
+			{ node: 1, x: extreme, y: 0 - extreme },
+			{ node: 2, x: 0 - extreme, y: extreme },
+		],
+	}
+	point_finite = |p| F64.is_finite(p.x) and F64.is_finite(p.y)
+	route_finite = |r|
+		match r {
+			Line(a, b) => point_finite(a) and point_finite(b)
+			Polyline(ps) => ps.all(point_finite)
+			Curves(ss) => ss.all(|s| point_finite(s.from) and point_finite(s.ctl_a) and point_finite(s.ctl_b) and point_finite(s.to))
+		}
+	free_packed = StressInternals.pack_components(
+		[{ x: extreme, y: extreme }, { x: 0 - extreme, y: 0 - extreme }, { x: 1.0e307, y: 0 - 1.0e307 }],
+		List.repeat({ width: 10, height: 10 }, 3),
+		[0, 0, 1],
+		2,
+		List.repeat(Free, 3),
+		24,
+	)
+	outwards = StressInternals.outward_directions(
+		[{ x: extreme, y: extreme }, { x: extreme, y: extreme }, { x: 0 - extreme, y: 0 - extreme }],
+		[0, 0, 0],
+		1,
+	)
+	match StressPrepared.layout(spec, settings, StressPrepared.default_run) {
+		Err(_) => False
+		Ok(result) =>
+			result.layout.positions.all(point_finite)
+				and result.layout.routes.all(route_finite)
+				and F64.is_finite(result.layout.bounds.x)
+				and F64.is_finite(result.layout.bounds.y)
+				and F64.is_finite(result.layout.bounds.width)
+				and F64.is_finite(result.layout.bounds.height)
+				and free_packed.all(point_finite)
+				and outwards.all(point_finite)
+	}
+}
+
+## Pinned `bounds` are computed directly from node extents and route points
+## without shifting precision through a normalization offset.
+expect {
+	spec = {
+		nodes: [{ width: 10, height: 6 }, { width: 10, height: 6 }],
+		edges: [{ from: 0, to: 1 }],
+	}
+	settings = {
+		..StressPrepared.defaults,
+		max_iterations: 0,
+		pins: [
+			{ node: 0, x: 1.0e16, y: 1.0e16 },
+			{ node: 1, x: 10, y: 20 },
+		],
+	}
+	match StressPrepared.layout(spec, settings, StressPrepared.default_run) {
+		Err(_) => False
+		Ok(result) =>
+			result.layout.bounds.x == 5
+				and result.layout.bounds.y == 17
+				and result.layout.bounds.width == (1.0e16 + 5) - 5
+				and result.layout.bounds.height == (1.0e16 + 3) - 17
+	}
 }

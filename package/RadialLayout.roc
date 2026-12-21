@@ -515,10 +515,10 @@ RadialInternals :: {}.{
 				first_point = positions.get(first) ?? { x: 0, y: 0 }
 				first_size = spec.nodes.get(first) ?? { width: 0, height: 0 }
 				box0 = {
-					min_x: first_point.x - first_size.width / 2,
-					min_y: first_point.y - first_size.height / 2,
-					max_x: first_point.x + first_size.width / 2,
-					max_y: first_point.y + first_size.height / 2,
+					min_x: Geom.saturate(first_point.x - first_size.width / 2),
+					min_y: Geom.saturate(first_point.y - first_size.height / 2),
+					max_x: Geom.saturate(first_point.x + first_size.width / 2),
+					max_y: Geom.saturate(first_point.y + first_size.height / 2),
 				}
 				box = members.fold(
 					box0,
@@ -526,20 +526,29 @@ RadialInternals :: {}.{
 						point = positions.get(member) ?? { x: 0, y: 0 }
 						size = spec.nodes.get(member) ?? { width: 0, height: 0 }
 						{
-							min_x: acc.min_x.min(point.x - size.width / 2),
-							min_y: acc.min_y.min(point.y - size.height / 2),
-							max_x: acc.max_x.max(point.x + size.width / 2),
-							max_y: acc.max_y.max(point.y + size.height / 2),
+							min_x: acc.min_x.min(Geom.saturate(point.x - size.width / 2)),
+							min_y: acc.min_y.min(Geom.saturate(point.y - size.height / 2)),
+							max_x: acc.max_x.max(Geom.saturate(point.x + size.width / 2)),
+							max_y: acc.max_y.max(Geom.saturate(point.y + size.height / 2)),
 						}
 					},
 				)
+
+				midpoint = |lo, hi| {
+					sum = lo + hi
+					if sum.is_finite() {
+						sum / 2
+					} else {
+						lo / 2 + hi / 2
+					}
+				}
 
 				{
 					positions,
 					rings: initial.rings,
 					fraction_of,
-					boxes: state.boxes.append({ width: box.max_x - box.min_x, height: box.max_y - box.min_y }),
-					centers: state.centers.append({ x: (box.min_x + box.max_x) / 2, y: (box.min_y + box.max_y) / 2 }),
+					boxes: state.boxes.append({ width: Geom.saturate(box.max_x - box.min_x), height: Geom.saturate(box.max_y - box.min_y) }),
+					centers: state.centers.append({ x: midpoint(box.min_x, box.max_x), y: midpoint(box.min_y, box.max_y) }),
 					roots: state.roots.append(root),
 				}
 			},
@@ -547,12 +556,21 @@ RadialInternals :: {}.{
 
 		packed = Pack.pack(per.boxes, { gap: settings.node_gap * 2, target_aspect: 1.0 })
 
+		translate = |p, t, c| {
+			direct = p + t - c
+			if direct.is_finite() {
+				direct
+			} else {
+				Geom.saturate(p + Geom.saturate(t - c))
+			}
+		}
+
 		positions = per.positions.map_with_index(
 			|point, node| {
 				component = comp.labels.get(node) ?? 0
 				target = packed.positions.get(component) ?? { x: 0, y: 0 }
 				center = per.centers.get(component) ?? { x: 0, y: 0 }
-				{ x: point.x + target.x - center.x, y: point.y + target.y - center.y }
+				{ x: translate(point.x, target.x, center.x), y: translate(point.y, target.y, center.y) }
 			},
 		)
 
@@ -565,11 +583,16 @@ RadialInternals :: {}.{
 				} else {
 					root_point = positions.get(root) ?? { x: 0, y: 0 }
 					point = positions.get(node) ?? { x: 0, y: 0 }
-					dx = point.x - root_point.x
-					dy = point.y - root_point.y
-					length = Geom.hypot(dx, dy)
+					raw_dx = point.x - root_point.x
+					raw_dy = point.y - root_point.y
+					delta = if F64.is_finite(raw_dx) and F64.is_finite(raw_dy) {
+						{ x: raw_dx, y: raw_dy }
+					} else {
+						{ x: Geom.saturate(point.x / 2 - root_point.x / 2), y: Geom.saturate(point.y / 2 - root_point.y / 2) }
+					}
+					length = Geom.hypot(delta.x, delta.y)
 					if length > 0 {
-						{ x: dx / length, y: dy / length }
+						{ x: delta.x / length, y: delta.y / length }
 					} else {
 						{ x: 0.0, y: 0 - 1.0 }
 					}
@@ -1053,5 +1076,46 @@ expect {
 				}
 			},
 		),
+	)
+}
+
+## Near-maximum finite sizes and gaps keep component boxes, midpoints,
+## packed translations, routes, and bounds completely finite.
+expect {
+	point_finite = |p| F64.is_finite(p.x) and F64.is_finite(p.y)
+	route_finite = |r|
+		match r {
+			Line(a, b) => point_finite(a) and point_finite(b)
+			Polyline(ps) => ps.all(point_finite)
+			Curves(ss) => ss.all(|s| point_finite(s.from) and point_finite(s.ctl_a) and point_finite(s.ctl_b) and point_finite(s.to))
+		}
+	cases = [
+		(
+			{
+				nodes: List.repeat({ width: 1.0e308, height: 1.0e308 }, 3),
+				edges: [{ from: 0, to: 1 }],
+			},
+			GraphRadialPrepared.defaults,
+		),
+		(
+			{
+				nodes: List.repeat({ width: 1.0e307, height: 1.0e307 }, 3),
+				edges: [{ from: 0, to: 1 }],
+			},
+			{ ..GraphRadialPrepared.defaults, ring_gap: 1.0e307, node_gap: 1.0e307 },
+		),
+	]
+	cases.all(
+		|(spec, settings)|
+			match GraphRadialPrepared.complete(spec, settings) {
+				Err(_) => False
+				Ok(result) =>
+					result.layout.positions.all(point_finite)
+						and result.layout.routes.all(route_finite)
+						and F64.is_finite(result.layout.bounds.x)
+						and F64.is_finite(result.layout.bounds.y)
+						and F64.is_finite(result.layout.bounds.width)
+						and F64.is_finite(result.layout.bounds.height)
+			},
 	)
 }

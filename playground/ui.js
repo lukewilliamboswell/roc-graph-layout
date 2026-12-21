@@ -499,6 +499,13 @@ function arrowSizes(routes, edges) {
   }
   return sizes;
 }
+function componentRoots(d) {
+  const roots = new Map();
+  d.rings.forEach((r, i) => {
+    if (r === 0) roots.set(d.components[i], i);
+  });
+  return roots;
+}
 function paint(
   box,
   drawing,
@@ -547,10 +554,7 @@ function paint(
   d.groups.forEach((rect) =>
     svg('rect', { ...rect, rx: 10, fill: '#e4f3f2', stroke: '#93bdb8', 'stroke-dasharray': '5 3' }, g),
   );
-  const roots = new Map();
-  d.rings.forEach((r, i) => {
-    if (r === 0) roots.set(d.components[i], i);
-  });
+  const roots = componentRoots(d);
   if (roots.size === 1) {
     const center = d.positions[roots.values().next().value],
       shown = new Set([0]);
@@ -698,6 +702,7 @@ function draw(focus = false) {
   if (selected !== null) {
     area.append(el('strong', d.labels[selected]));
     if (d.rings.length) {
+      const roots = componentRoots(d);
       const hops = d.rings[selected],
         root = roots.get(d.components[selected]);
       area.append(

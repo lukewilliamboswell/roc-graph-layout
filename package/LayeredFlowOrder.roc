@@ -477,6 +477,8 @@ LayeredFlowOrder :: {}.{
 			if LayeredFlowGraph.node($s.model, first_node).kind == ExternalPort {
 				side = if (forward) West else East
 				sorted = LayeredFlowOrder.dummies_by_port_positions($s.model, n, side)
+				# Clear the holder's order first so `h` holds the only reference.
+				$s = LayeredFlowOrder.set_holder($s, nested, { ..h, order: [] })
 				$s = LayeredFlowOrder.set_holder($s, nested, { ..h, order: h.order.set(start, sorted) ?? [] })
 			} else {
 				$s = LayeredFlowOrder.set_first_layer_order($s, nested, forward)
@@ -504,6 +506,9 @@ LayeredFlowOrder :: {}.{
 	## them in the subgraph's last (or first) layer.
 	ports_by_dummy_positions : State, List(List(U64)), U64, Bool -> State
 	ports_by_dummy_positions = |s, order, parent, right_most| {
+		if order.is_empty() {
+			return s
+		}
 		end = if (right_most) order.len() - 1 else 0
 		last_layer = order.get(end) ?? []
 		start = if (right_most) 0 else last_layer.len().to_i64_wrap() - 1
@@ -576,7 +581,8 @@ LayeredFlowOrder :: {}.{
 		$s = LayeredFlowOrder.set_graph_random($s, g, $random)
 		sorted = LayeredFlowOrder.sort_by_bary($s, nodes)
 		h2 = LayeredFlowOrder.holder($s, g)
-		LayeredFlowOrder.set_holder($s, g, { ..h2, order: h2.order.set(start, sorted) ?? [] })
+		cleared = LayeredFlowOrder.set_holder($s, g, { ..h2, order: [] })
+		LayeredFlowOrder.set_holder(cleared, g, { ..h2, order: h2.order.set(start, sorted) ?? [] })
 	}
 
 	set_graph_random : State, U64, Random -> State
@@ -615,7 +621,8 @@ LayeredFlowOrder :: {}.{
 		s3 = LayeredFlowOrder.fill_unknown(s2, g, nodes, pre_ordered)
 		sorted = if (nodes.len() > 1) LayeredFlowOrder.sort_by_bary(s3, nodes) else nodes
 		h3 = LayeredFlowOrder.holder(s3, g)
-		LayeredFlowOrder.set_holder(s3, g, { ..h3, order: h3.order.set(l, sorted) ?? [] })
+		cleared = LayeredFlowOrder.set_holder(s3, g, { ..h3, order: [] })
+		LayeredFlowOrder.set_holder(cleared, g, { ..h3, order: h3.order.set(l, sorted) ?? [] })
 	}
 
 	calculate_barycenters : State, U64, List(U64), Bool -> State

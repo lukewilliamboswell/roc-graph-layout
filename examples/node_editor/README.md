@@ -8,8 +8,8 @@ during a drag.
 
 ## Run the editor
 
-Use the latest Roc nightly. From the repository root, run the following
-commands.
+Use Roc 0.1.0 (or the latest Roc nightly). From the repository root, run the
+following commands.
 
 ```sh
 cd examples/node_editor

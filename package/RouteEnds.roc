@@ -141,9 +141,51 @@ separate_pair = |left, right, horizontal, routes, scene, flexible| {
 		port = point(start, to)
 		turn = point(end, to)
 		outward = if (tip == left.tip) start > x(center) else start < x(center)
-		if outward and flexible(tip, node) and half - (to - y(center)).abs() >= gap and !RouteIndex.segment_blocked(scene.obstacles, port, turn, |id| id == node) {
-			return Some({ tip, port, turn, area: RouteIndex.segment_extent(point(start, row), point(end, limit)) })
+		outer = if (start < end) start - gap else start + gap
+		if outer.is_finite() and outward and flexible(tip, node) and half - (to - y(center)).abs() >= gap and !RouteIndex.segment_blocked(scene.obstacles, port, turn, |id| id == node) {
+			return Some({ tip, port, turn, area: RouteIndex.segment_extent(point(outer, row), point(end, limit)) })
 		}
 	}
 	None
+}
+
+## A neighbor segment within `gap` just beyond the moved port `start`
+## blocks the shift in both directions (`start < end` and `start > end`),
+## while a segment outside that clearance still allows it.
+expect {
+	gap = 4.F64
+	check = |transpose, move_right, close| {
+		p = |u, v| if (transpose) Geom.point(v, u) else Geom.point(u, v)
+		leg = |a, b, c, y| Polyline([p(a, y), p(b, y), p(b, 60), p(c, 60)])
+		offset = if (close) gap / 2 else gap + 1
+		blocker_x = if (move_right) 60 + offset else 0 - offset
+		blocker = Polyline([p(blocker_x, gap), p(blocker_x, gap + 1)])
+		routes = [leg(0, 28, 80, 0), leg(60, 16, -20, 0), blocker]
+		positions = [p(-10, 0), p(70, 0), p(90, 60), p(-30, 60)]
+		size_x = if (transpose) 40.F64 else 20.F64
+		size_y = if (transpose) 20.F64 else 40.F64
+		bounds = positions.map(|v| { min_x: v.x - size_x / 2 - 8, max_x: v.x + size_x / 2 + 8, min_y: v.y - size_y / 2 - 8, max_y: v.y + size_y / 2 + 8 })
+		scene = {
+			edges: [{ from: 0, to: 2 }, { from: 1, to: 3 }, { from: 0, to: 1 }],
+			positions,
+			nodes: List.repeat({ width: size_x, height: size_y }, 4),
+			gap,
+			obstacles: RouteIndex.boxes(bounds),
+		}
+		flexible = |_, node| if (move_right) node == 1 else node == 0
+		actual = RouteEnds.separate(routes, scene, flexible)
+		expected = if close {
+			routes
+		} else if move_right {
+			[leg(0, 28, 80, 0), leg(60, 16, -20, gap), blocker]
+		} else {
+			[leg(0, 28, 80, gap), leg(60, 16, -20, 0), blocker]
+		}
+		actual == expected
+	}
+	[False, True].all(
+		|transpose| [False, True].all(
+			|move_right| check(transpose, move_right, True) and check(transpose, move_right, False),
+		),
+	)
 }

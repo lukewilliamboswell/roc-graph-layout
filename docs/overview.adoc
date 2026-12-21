@@ -1,7 +1,7 @@
 [#graph-geometry]
 = Graph geometry, ready for your renderer
 
-With the latest Roc nightly on your path, run the
+With Roc 0.1.0 (or the latest Roc nightly) on your path, run the
 https://github.com/lukewilliamboswell/roc-graph-layout/blob/main/examples/build_pipeline/main.roc[build pipeline example]
 from the repository root. It replaces the example's SVG file.
 

@@ -46,15 +46,15 @@ main! = |args| {
 	check_package!(roc)?
 	# Finish checking the layout package before loading the optional
 	# diagram package and its font dependency.
-	Script.command("scripts/star.roc").run!(["layout"])?
-	check_benchmarks!()?
+	roc_stable.run!(["--specialize=yes", "scripts/star.roc", "layout"])?
+	check_benchmarks!(roc, roc_stable)?
 	match check_node_editor!(roc) {
 		Ok(_) => {}
 		Err(err) => return Script.fail!(Str.inspect(err))
 	}
 	check_mermaid_package!(roc)?
 	check_mermaid_tools!(roc_stable)?
-	Script.command("scripts/star.roc").run!(["mermaid"])?
+	roc_stable.run!(["--specialize=yes", "scripts/star.roc", "mermaid"])?
 	check_examples!(roc)?
 	check_release_artifacts!(roc)?
 	check_site!(roc)?
@@ -164,10 +164,11 @@ check_examples! = |roc| {
 	Script.command("git").run!(["diff", "--exit-code", "--", ":(glob)examples/**/output.svg"])
 }
 
-check_benchmarks! = || {
+check_benchmarks! = |roc, roc_stable| {
 	Script.section!("Benchmarks, smoke rung")?
-	roc = Script.roc!()?
 	roc.run!(["test", "benchmarks/bench_families.roc", "--opt=dev"])?
+	roc.run!(["check", "benchmarks/grouped.roc"])?
+	roc.run!(["check", "benchmarks/probe_host.roc"])?
 	match Headers.dependency(Path.read_utf8!("benchmarks/main.roc")?, Release.shorthand) {
 		Ok("../package/main.roc") => {}
 		_ => return Script.fail!("benchmarks/main.roc: the app header must declare ${Release.shorthand}: \"../package/main.roc\"")
@@ -176,7 +177,7 @@ check_benchmarks! = || {
 	if zig_test.status != Exited(0) {
 		return Script.fail!("${zig_test.stdout_utf8_lossy()}${zig_test.stderr_utf8_lossy()}")
 	}
-	Env.with_temp_dir!(|output| Script.command("scripts/bench.roc").run!(["smoke", "--output", Path.to_os_str(output)]))
+	Env.with_temp_dir!(|output| roc_stable.run!(["--specialize=yes", "scripts/bench.roc", "smoke", "--output", Path.to_os_str(output)]))
 }
 
 # The node editor is a service, so the examples harness only builds it. This

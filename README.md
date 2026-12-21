@@ -40,9 +40,9 @@ entity relationship, class and state diagrams.
 
 [![A build pipeline with seven stages](examples/build_pipeline/output.svg)](examples/build_pipeline/main.roc)
 
-With the latest Roc nightly, run `roc examples/build_pipeline/main.roc` from
-the repository root to regenerate this drawing. See the
-[complete example](examples/build_pipeline/main.roc) or
+With Roc 0.1.0 (or the latest Roc nightly), run
+`roc examples/build_pipeline/main.roc` from the repository root to regenerate
+this drawing. See the [complete example](examples/build_pipeline/main.roc) or
 [browse the gallery](examples/README.md).
 
 Edit a graph in the [playground](https://lukewilliamboswell.github.io/roc-graph-layout/playground/)

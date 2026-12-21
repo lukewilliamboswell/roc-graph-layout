@@ -223,24 +223,45 @@ widest = |constraints, { count, target }| {
 
 bisect : Constraints, List(F64) -> List(F64)
 bisect = |constraints, upper| {
+	bits = |v| (
+		if v <= 0 {
+			0.F64
+		} else {
+			v
+		}
+	).to_bits()
 	count = upper.len()
 	var $upper = upper
 	var $lower = List.repeat(0.F64, count)
 	for _ in 0..<64 {
 		var $test = List.with_capacity(count)
+		var $active = False
 		for i in 0..<count {
-			a = ($lower.get(i) ?? crash "missing lower").to_bits()
-			b = ($upper.get(i) ?? crash "missing upper").to_bits()
-			$test = $test.append(F64.from_bits(a + (b - a + 1) // 2))
+			low = $lower.get(i) ?? crash "missing lower"
+			a = bits(low)
+			b = bits($upper.get(i) ?? crash "missing upper")
+			if b <= a {
+				$test = $test.append(low)
+			} else {
+				$active = True
+				$test = $test.append(F64.from_bits(a + (b - a + 1) // 2))
+			}
+		}
+		if !$active {
+			break
 		}
 		probe = $test
 		cuts = tighten(constraints, probe)
 		for i in 0..<count {
-			x = probe.get(i) ?? crash "missing test"
-			if cuts.get(i) == Ok(x) {
-				$lower = $lower.set(i, x) ?? []
-			} else {
-				$upper = $upper.set(i, F64.from_bits(x.to_bits() - 1)) ?? []
+			a = bits($lower.get(i) ?? crash "missing lower")
+			b = bits($upper.get(i) ?? crash "missing upper")
+			if b > a {
+				x = probe.get(i) ?? crash "missing test"
+				if cuts.get(i) == Ok(x) {
+					$lower = $lower.set(i, x) ?? []
+				} else {
+					$upper = $upper.set(i, F64.from_bits(bits(x) - 1)) ?? []
+				}
 			}
 		}
 	}
@@ -562,4 +583,23 @@ expect {
 	stop = 9007199254740996.F64
 	RouteSeparation.before(stop - 8, { stop, gap: 1 }) == stop - 2
 		and RouteSeparation.before(-stop - 8, { stop: -stop, gap: 1 }) == -stop - 2
+}
+
+## Signed zero and collapsed zero upper bounds terminate immediately
+## without bit underflow, including alongside an active component.
+expect {
+	fixed = |x| { low: x, high: x }
+	free = { low: 0.F64, high: 12.F64 }
+	constraints = {
+		ranges: [fixed(0.F64), fixed(0), fixed(0), free, fixed(8)],
+		links: [
+			{ a: 0.U64, b: 1.U64, floor: 0.F64, adjust: True },
+			{ a: 2, b: 3, floor: 1, adjust: True },
+			{ a: 3, b: 4, floor: 1, adjust: True },
+		],
+		labels: [0.U64, 0, 1, 1, 1],
+	}
+	bisect(constraints, [-0.0, 0.0]) == [0, 0]
+		and bisect(constraints, [-0.0, 6.0]) == [0, 4]
+		and bisect(constraints, [0.0, 6.0]) == [0, 4]
 }

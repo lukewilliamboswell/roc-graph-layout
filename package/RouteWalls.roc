@@ -16,10 +16,12 @@ RouteWalls :: {}.{
 		}
 		# Compress coincident endpoints to the same leaf.
 		values = spans.map(|s| s.low).concat(spans.map(|s| s.high))
+		order = RouteSort.by_value(values)
+		first = order.first() ?? crash "at least one wall"
 		var $ranks = List.repeat(0.U64, values.len())
-		var $prior = values.first() ?? crash "at least one wall"
+		var $prior = values.get(first) ?? crash "missing endpoint"
 		var $rank = 0.U64
-		for i in RouteSort.by_value(values) {
+		for i in order {
 			value = values.get(i) ?? crash "missing endpoint"
 			if value != $prior {
 				$rank = $rank + 1

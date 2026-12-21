@@ -249,7 +249,7 @@ function pump() {
 function throughNode({ nodes, edges }, { positions, routes }) {
   return routes.some((route, edge) => {
     const { from, to } = edges[edge];
-    const points = route.Polyline || route.Line;
+    const points = route.Polyline || route.Line || [];
     for (let i = 1; i < points.length; i++) {
       const a = points[i - 1],
         b = points[i];
@@ -271,7 +271,7 @@ function throughNode({ nodes, edges }, { positions, routes }) {
 }
 function receiveTile(reply, result) {
   const card = lab.active;
-  if (!card || reply !== id) return;
+  if (!card || (reply && reply !== id)) return;
   lab.active = null;
   const { entry, box, metric } = card;
   if (result.Err) {

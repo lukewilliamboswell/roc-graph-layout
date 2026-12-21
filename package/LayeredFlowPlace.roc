@@ -228,15 +228,27 @@ LayeredFlowPlace :: {}.{
 	swap_nodes = |m0, g, a, b| {
 		na = LayeredFlowGraph.node(m0, a)
 		nb = LayeredFlowGraph.node(m0, b)
-		layers = LayeredFlowGraph.graph(m0, g).layers
+		graph = LayeredFlowGraph.graph(m0, g)
+		layers = graph.layers
 		la = layers.get(na.layer) ?? []
 		lb = layers.get(nb.layer) ?? []
 		ia = la.find_first_index(|x| x == a) ?? 0
 		ib = lb.find_first_index(|x| x == b) ?? 0
-		layers1 = layers.set(na.layer, la.set(ia, b) ?? la) ?? layers
+		m_clear = LayeredFlowGraph.set_graph(m0, g, { ..graph, layers: [] })
+		layers1 = if na.layer < layers.len() {
+			next_la = if (ia < la.len()) la.set(ia, b) ?? [] else la
+			layers.set(na.layer, next_la) ?? []
+		} else {
+			layers
+		}
 		lb1 = layers1.get(nb.layer) ?? []
-		layers2 = layers1.set(nb.layer, lb1.set(ib, a) ?? lb1) ?? layers1
-		m1 = LayeredFlowGraph.set_graph(m0, g, { ..LayeredFlowGraph.graph(m0, g), layers: layers2 })
+		layers2 = if nb.layer < layers1.len() {
+			next_lb = if (ib < lb1.len()) lb1.set(ib, a) ?? [] else lb1
+			layers1.set(nb.layer, next_lb) ?? []
+		} else {
+			layers1
+		}
+		m1 = LayeredFlowGraph.set_graph(m_clear, g, { ..graph, layers: layers2 })
 		m2 = LayeredFlowGraph.set_node(LayeredFlowGraph.set_node(m1, a, { ..na, layer: nb.layer }), b, { ..nb, layer: na.layer })
 		in_port = |m, n| (LayeredFlowGraph.node(m, n).ports.find_first(|p| !LayeredFlowGraph.port(m, p).incoming.is_empty())) ?? LayeredFlowPlace.nil
 		out_port = |m, n| (LayeredFlowGraph.node(m, n).ports.find_first(|p| !LayeredFlowGraph.port(m, p).outgoing.is_empty())) ?? LayeredFlowPlace.nil
@@ -385,8 +397,8 @@ LayeredFlowPlace :: {}.{
 			layer = layers.get(l) ?? []
 			for k in 0..<layer.len() {
 				n = layer.get(k) ?? 0
-				$layer = $layer.set(n, l) ?? $layer
-				$index = $index.set(n, k) ?? $index
+				$layer = $layer.set(n, l) ?? []
+				$index = $index.set(n, k) ?? []
 			}
 		}
 		index = $index
@@ -394,8 +406,8 @@ LayeredFlowPlace :: {}.{
 		var $right = List.repeat([], m.nodes.len())
 		for layer in layers {
 			for n in layer {
-				$left = $left.set(n, LayeredFlowPlace.neighbours(m, n, index, True)) ?? $left
-				$right = $right.set(n, LayeredFlowPlace.neighbours(m, n, index, False)) ?? $right
+				$left = $left.set(n, LayeredFlowPlace.neighbours(m, n, index, True)) ?? []
+				$right = $right.set(n, LayeredFlowPlace.neighbours(m, n, index, False)) ?? []
 			}
 		}
 		base = { layer: $layer, index, left: $left, right: $right, layers, marked: List.repeat(False, m.edges.len()) }
@@ -445,7 +457,7 @@ LayeredFlowPlace :: {}.{
 								for u in ni.left.get(vl) ?? [] {
 									k = ni.index.get(u.node) ?? 0
 									if k < $k0 or k > k1 {
-										$marked = $marked.set(u.edge, True) ?? $marked
+										$marked = $marked.set(u.edge, True) ?? []
 									}
 								}
 							}
@@ -492,19 +504,22 @@ LayeredFlowPlace :: {}.{
 
 	vertical_alignment : Model, Info, Layout -> Layout
 	vertical_alignment = |m, ni, bal0| {
-		var $bal = bal0
-		layers = if (bal0.right) ni.layers else ni.layers.rev()
+		var $align = bal0.align
+		var $root = bal0.root
+		var $od = bal0.od
+		base = { ..bal0, align: [], root: [], od: [] }
+		layers = if (base.right) ni.layers else ni.layers.rev()
 		for layer in layers {
-			nodes = if (bal0.down) layer else layer.rev()
-			var $r = if (bal0.down) -1 else 2147483647
+			nodes = if (base.down) layer else layer.rev()
+			var $r = if (base.down) -1 else 2147483647
 			for v in nodes {
-				neighbors = if (bal0.right) ni.left.get(v) ?? [] else ni.right.get(v) ?? []
+				neighbors = if (base.right) ni.left.get(v) ?? [] else ni.right.get(v) ?? []
 				d = neighbors.len()
 				if d > 0 {
-					if ($bal.align.get(v) ?? v) == v {
+					if ($align.get(v) ?? v) == v {
 						chosen = LayeredBalance.select_median(
 							d,
-							bal0.down,
+							base.down,
 							$r,
 							|index| {
 								pair = neighbors.get(index) ?? { node: 0, edge: 0 }
@@ -514,12 +529,12 @@ LayeredFlowPlace :: {}.{
 						match chosen {
 							None => {}
 							Some(choice) => {
-								root_u = $bal.root.get(choice.node) ?? choice.node
-								$bal = { ..$bal, align: $bal.align.set(choice.node, v) ?? $bal.align }
-								$bal = { ..$bal, root: $bal.root.set(v, root_u) ?? $bal.root }
-								$bal = { ..$bal, align: $bal.align.set(v, root_u) ?? $bal.align }
-								od_root = $bal.od.get(root_u) ?? True
-								$bal = { ..$bal, od: $bal.od.set(root_u, od_root and LayeredFlowGraph.node(m, v).kind == LongEdge) ?? $bal.od }
+								root_u = $root.get(choice.node) ?? choice.node
+								$align = $align.set(choice.node, v) ?? []
+								$root = $root.set(v, root_u) ?? []
+								$align = $align.set(v, root_u) ?? []
+								od_root = $od.get(root_u) ?? True
+								$od = $od.set(root_u, od_root and LayeredFlowGraph.node(m, v).kind == LongEdge) ?? []
 								$r = choice.position
 							}
 						}
@@ -527,18 +542,20 @@ LayeredFlowPlace :: {}.{
 				}
 			}
 		}
-		$bal
+		{ ..base, align: $align, root: $root, od: $od }
 	}
 
 	inside_block_shift : Model, Info, Layout -> Layout
 	inside_block_shift = |m, ni, bal0| {
-		var $bal = bal0
+		var $inner = bal0.inner
+		var $block_size = bal0.block_size
+		base = { ..bal0, inner: [], block_size: [] }
 		# Roots in layer order, as the engine's blocks map keeps them.
 		var $roots = []
-		var $seen = List.repeat(False, bal0.root.len())
+		var $seen = List.repeat(False, base.root.len())
 		for layer in ni.layers {
 			for n in layer {
-				r = $bal.root.get(n) ?? n
+				r = base.root.get(n) ?? n
 				if $seen.get(r) == Ok(False) {
 					$seen = $seen.set(r, True) ?? []
 					$roots = $roots.append(r)
@@ -549,20 +566,20 @@ LayeredFlowPlace :: {}.{
 			rn = LayeredFlowGraph.node(m, root)
 			var $above = rn.margin.top
 			var $below = rn.height + rn.margin.bottom
-			$bal = { ..$bal, inner: $bal.inner.set(root, 0) ?? $bal.inner }
+			$inner = $inner.set(root, 0) ?? []
 			var $current = root
 			var $guard = 0
-			while ($bal.align.get($current) ?? root) != root and $guard < m.nodes.len() {
-				next = $bal.align.get($current) ?? root
+			while (base.align.get($current) ?? root) != root and $guard < m.nodes.len() {
+				next = base.align.get($current) ?? root
 				e = LayeredFlowPlace.edge_between(m, $current, next)
 				edge = LayeredFlowGraph.edge(m, e)
-				diff = if $bal.right {
+				diff = if base.right {
 					LayeredFlowPlace.port_y(m, edge.source) - LayeredFlowPlace.port_y(m, edge.target)
 				} else {
 					LayeredFlowPlace.port_y(m, edge.target) - LayeredFlowPlace.port_y(m, edge.source)
 				}
-				next_shift = ($bal.inner.get($current) ?? 0) + diff
-				$bal = { ..$bal, inner: $bal.inner.set(next, next_shift) ?? $bal.inner }
+				next_shift = ($inner.get($current) ?? 0) + diff
+				$inner = $inner.set(next, next_shift) ?? []
 				nn = LayeredFlowGraph.node(m, next)
 				$above = $above.max(nn.margin.top - next_shift)
 				$below = $below.max(next_shift + nn.height + nn.margin.bottom)
@@ -573,16 +590,16 @@ LayeredFlowPlace :: {}.{
 			var $going = True
 			$guard = 0
 			while $going and $guard <= m.nodes.len() {
-				$bal = { ..$bal, inner: $bal.inner.set($current, ($bal.inner.get($current) ?? 0) + $above) ?? $bal.inner }
-				$current = $bal.align.get($current) ?? root
+				$inner = $inner.set($current, ($inner.get($current) ?? 0) + $above) ?? []
+				$current = base.align.get($current) ?? root
 				if $current == root {
 					$going = False
 				}
 				$guard = $guard + 1
 			}
-			$bal = { ..$bal, block_size: $bal.block_size.set(root, $above + $below) ?? $bal.block_size }
+			$block_size = $block_size.set(root, $above + $below) ?? []
 		}
-		$bal
+		{ ..base, inner: $inner, block_size: $block_size }
 	}
 
 	Compaction : {
@@ -612,12 +629,13 @@ LayeredFlowPlace :: {}.{
 	horizontal_compaction : Model, U64, Info, Layout -> Layout
 	horizontal_compaction = |m, g, ni, bal0| {
 		size = m.nodes.len()
-		inf = if (bal0.down) F64.infinity else 0 - F64.infinity
+		down = bal0.down
+		inf = if (down) F64.infinity else 0 - F64.infinity
 		layers = if (bal0.right) ni.layers else ni.layers.rev()
 		spacing = LayeredFlowGraph.graph(m, g).spacing
 		var $c = { bal: bal0, class_of: [], classes: [], finished: List.repeat(False, size), queue: [] }
 		for layer in layers {
-			nodes = if (bal0.down) layer else layer.rev()
+			nodes = if (down) layer else layer.rev()
 			for v in nodes {
 				if ($c.bal.root.get(v) ?? v) == v {
 					$c = LayeredFlowPlace.place_block({ model: m, spacing, info: ni, root: v }, $c)
@@ -626,6 +644,7 @@ LayeredFlowPlace :: {}.{
 		}
 		# Place classes.
 		var $classes = $c.classes
+		$c = { ..$c, classes: [] }
 		var $queue = []
 		for k in 0..<$classes.len() {
 			if (($classes.get(k) ?? { node: 0, out: [], indegree: 0, shift: None }).indegree) == 0 {
@@ -641,43 +660,47 @@ LayeredFlowPlace :: {}.{
 				Some(s) => s
 				None => 0
 			}
-			$classes = $classes.set(k, { ..cls, shift: Some(shift) }) ?? $classes
+			$classes = $classes.set(k, { ..cls, shift: Some(shift) }) ?? []
 			for e in cls.out {
 				t = $classes.get(e.target) ?? cls
 				new_shift = match t.shift {
 					None => shift + e.sep
-					Some(old) => if (bal0.down) old.min(shift + e.sep) else old.max(shift + e.sep)
+					Some(old) => if (down) old.min(shift + e.sep) else old.max(shift + e.sep)
 				}
 				left = t.indegree - 1
-				$classes = $classes.set(e.target, { ..t, shift: Some(new_shift), indegree: left }) ?? $classes
+				$classes = $classes.set(e.target, { ..t, shift: Some(new_shift), indegree: left }) ?? []
 				if left == 0 {
 					$queue = $queue.append(e.target)
 				}
 			}
 		}
-		var $bal = $c.bal
+		bal = $c.bal
+		var $shift = bal.shift
+		var $y = bal.y
+		bal_base = { ..bal, shift: [], y: [] }
+		$c = { ..$c, bal: bal_base }
 		for cls in $classes {
 			match cls.shift {
 				Some(s) => {
-					$bal = { ..$bal, shift: $bal.shift.set(cls.node, s) ?? $bal.shift }
+					$shift = $shift.set(cls.node, s) ?? []
 				}
 				None => {}
 			}
 		}
 		for layer in layers {
 			for v in layer {
-				r = $bal.root.get(v) ?? v
-				base = $bal.y.get(r) ?? 0
+				r = bal_base.root.get(v) ?? v
+				base = $y.get(r) ?? 0
 				value = if v == r {
-					sink_shift = $bal.shift.get($bal.sink.get(v) ?? v) ?? inf
-					if ((bal0.down and sink_shift < F64.infinity) or (!bal0.down and sink_shift > 0 - F64.infinity)) base + sink_shift else base
+					sink_shift = $shift.get(bal_base.sink.get(v) ?? v) ?? inf
+					if ((down and sink_shift < F64.infinity) or (!down and sink_shift > 0 - F64.infinity)) base + sink_shift else base
 				} else {
 					base
 				}
-				$bal = { ..$bal, y: $bal.y.set(v, value) ?? $bal.y }
+				$y = $y.set(v, value) ?? []
 			}
 		}
-		LayeredFlowPlace.post_process(m, ni, { ..$c, bal: $bal })
+		LayeredFlowPlace.post_process(m, ni, { ..$c, bal: { ..bal_base, shift: $shift, y: $y } })
 	}
 
 	place_block : { model : Model, spacing : LayeredFlowGraph.Spacing, info : Info, root : U64 }, Compaction -> Compaction
@@ -1162,9 +1185,9 @@ LayeredFlowPlace :: {}.{
 			if leaf.index == LayeredFlowPlace.nil or sources.get(leaf.index) == Ok(source) {
 				$slots = $slots.set(slot, fresh) ?? []
 			} else {
-				# Split this leaf at a bit where the keys differ. They
-				# agree on every bit above it in the tree, so a lookup
-				# tests at most 64 bits, even in a single bucket.
+				# Split this leaf at a bit where the keys differ. Both keys
+				# agree on every bit tested along the ancestor path, so no
+				# branch repeats a bit and a lookup tests at most 64 bits.
 				previous = sources.get(leaf.index) ?? crash "missing source index"
 				difference = source.bitwise_xor(previous)
 				mask = (1.U64).shl_wrap((63 - difference.count_leading_zero_bits()).to_u8_wrap())
@@ -1337,7 +1360,7 @@ LayeredFlowPlace :: {}.{
 		var $balanced = List.repeat(0, size)
 		for n in all_nodes {
 			value = LayeredBalance.middle_mean(shifted(0, n), shifted(1, n), shifted(2, n), shifted(3, n))
-			$balanced = $balanced.set(n, value) ?? $balanced
+			$balanced = $balanced.set(n, value) ?? []
 		}
 		chosen = if LayeredFlowPlace.feasible(m0, ni, $balanced) {
 			$balanced

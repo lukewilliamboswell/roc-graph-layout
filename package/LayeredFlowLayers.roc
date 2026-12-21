@@ -61,17 +61,18 @@ LayeredFlowLayers :: {}.{
 		node = LayeredFlowGraph.node(m, n)
 		g = node.graph
 		graph = LayeredFlowGraph.graph(m, g)
-		removed = if node.layer != LayeredFlowLayers.nil {
-			graph.layers.set(node.layer, LayeredFlowGraph.without(graph.layers.get(node.layer) ?? [], n)) ?? graph.layers
+		m0 = LayeredFlowGraph.set_graph(m, g, { ..graph, layers: [] })
+		removed = if node.layer < graph.layers.len() {
+			graph.layers.set(node.layer, LayeredFlowGraph.without(graph.layers.get(node.layer) ?? [], n)) ?? []
 		} else {
 			graph.layers
 		}
-		added = if l != LayeredFlowLayers.nil {
-			removed.set(l, (removed.get(l) ?? []).append(n)) ?? removed
+		added = if l < removed.len() {
+			removed.set(l, (removed.get(l) ?? []).append(n)) ?? []
 		} else {
 			removed
 		}
-		m1 = LayeredFlowGraph.set_graph(m, g, { ..graph, layers: added })
+		m1 = LayeredFlowGraph.set_graph(m0, g, { ..graph, layers: added })
 		LayeredFlowGraph.set_node(m1, n, { ..node, layer: l })
 	}
 
@@ -797,14 +798,14 @@ LayeredFlowLayers :: {}.{
 		var $high = $low
 		while $high < ports.len() - 1 and $current < hb {
 			$high = $high + 1
-			$current = ord(ports.get($low) ?? 0)
+			$current = ord(ports.get($high) ?? 0)
 		}
 		{ low: $low, high: $high }
 	}
 
 	reverse_range : List(U64), U64, U64 -> List(U64)
 	reverse_range = |ports, low, high|
-		if high <= low + 2 {
+		if high > ports.len() or low >= high or high - low <= 2 {
 			ports
 		} else {
 			n = (high - low) / 2
@@ -812,8 +813,8 @@ LayeredFlowLayers :: {}.{
 			for i in 0..<n {
 				a = $out.get(low + i) ?? 0
 				b = $out.get(high - i - 1) ?? 0
-				$out = $out.set(low + i, b) ?? $out
-				$out = $out.set(high - i - 1, a) ?? $out
+				$out = $out.set(low + i, b) ?? []
+				$out = $out.set(high - i - 1, a) ?? []
 			}
 			$out
 		}
@@ -1732,3 +1733,17 @@ expect [6.U64, 80].all(
 		after.nodes.take_first(6).map(|node| node.layer_constraint) == [FirstSeparate, LastSeparate, First, Last, Free, Free]
 	},
 )
+
+## Reversing south and west ports stops at each side's boundary instead
+## of mixing south and west ports, while keeping the last west port in place.
+expect {
+	sides_four = [North, North, East, East, South, South, South, West, West, West, West]
+	ports_four = LayeredFlowLayers.upto(sides_four.len())
+	reversed_four = LayeredFlowLayers.reverse_west_and_south(ports_four, |p| sides_four.get(p) ?? Undefined)
+
+	sides_pairs = [North, East, South, South, West, West]
+	ports_pairs = LayeredFlowLayers.upto(sides_pairs.len())
+	reversed_pairs = LayeredFlowLayers.reverse_west_and_south(ports_pairs, |p| sides_pairs.get(p) ?? Undefined)
+
+	reversed_four == [0, 1, 2, 3, 6, 5, 4, 9, 8, 7, 10] and reversed_pairs == [0, 1, 2, 3, 4, 5]
+}

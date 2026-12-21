@@ -694,6 +694,13 @@ try {
       assert.equal(await page.innerText('#error'), '');
       const source = new URL(await page.locator('#source').getAttribute('href'));
       assert.ok(source.pathname.startsWith('/lukewilliamboswell/roc-graph-layout/tree/main/examples/'));
+      if (key === 'Incident') {
+        const buttons = page.locator('#graph g[role="button"]');
+        assert.ok((await buttons.count()) >= 2);
+        await buttons.nth(1).click();
+        assert.match(await page.innerText('#inspect'), /Center|hop/);
+        await buttons.nth(1).click();
+      }
       if (key === 'Pipeline') {
         await page.click('#edit summary');
         const draft = page.locator('#draft');

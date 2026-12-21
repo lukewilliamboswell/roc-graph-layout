@@ -9,7 +9,7 @@ main! = |args| {
 		"entry" => Stdout.line!(args.len().to_str())
 		"measure" => {
 			_ = Measure.start!()
-			Stdout.line!(Measure.finish!(args.len()))
+			Stdout.line!("${Measure.finish!(args.len())}}")
 		}
 		_ => Err(Exit(2))
 	}

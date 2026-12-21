@@ -72,6 +72,9 @@ LayeredExact :: {}.{
 	solve : Plan, List(List(U64)), LayeredOrder.Shape, LayeredRank.Adjacency, List({ from : U64, to : U64 }), U64 -> [Improve(List(U64)), Keep]
 	solve = |table, layers, shape, outgoing, edges, incumbent| {
 		rows = layers.map(LayeredOrder.sort_values)
+		if rows.is_empty() {
+			return Keep
+		}
 		base = |i| table.starts.get(i) ?? crash "missing permutation range"
 		node_start = |i| shape.starts.get(i) ?? crash "missing layer start"
 		count = |i| base(i + 1) - base(i)

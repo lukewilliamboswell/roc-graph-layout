@@ -303,20 +303,24 @@ LayeredFlowLoops :: {}.{
 			# Lanes: loops crossing more of another go further out.
 			activity = |loop| {
 				count = node.ports.len()
-				var $active = List.repeat(False, count)
-				var $idx = (port_id(loop.leftmost) + count - 1) % count.max(1)
-				target = port_id(loop.rightmost)
-				var $guard = 0
-				var $going = count > 0
-				while $going and $guard <= count {
-					$idx = ($idx + 1) % count
-					$active = $active.set($idx, True) ?? $active
-					if $idx == target {
-						$going = False
+				if count == 0 {
+					[]
+				} else {
+					var $active = List.repeat(False, count)
+					var $idx = (port_id(loop.leftmost) + count - 1) % count
+					target = port_id(loop.rightmost)
+					var $guard = 0
+					var $going = True
+					while $going and $guard <= count {
+						$idx = ($idx + 1) % count
+						$active = $active.set($idx, True) ?? []
+						if $idx == target {
+							$going = False
+						}
+						$guard = $guard + 1
 					}
-					$guard = $guard + 1
+					$active
 				}
-				$active
 			}
 			loops = ks.map(|k| LayeredFlowLoops.loop_at($m, k))
 			activities = loops.map(activity)
@@ -353,9 +357,9 @@ LayeredFlowLoops :: {}.{
 				$head = $head + 1
 				for d in deps {
 					if d.target == i {
-						$slot = $slot.set(d.source, ($slot.get(d.source) ?? 0).max(($slot.get(i) ?? 0) + 1)) ?? $slot
+						$slot = $slot.set(d.source, ($slot.get(d.source) ?? 0).max(($slot.get(i) ?? 0) + 1)) ?? []
 						w = ($out_w.get(d.source) ?? 1) - 1
-						$out_w = $out_w.set(d.source, w) ?? $out_w
+						$out_w = $out_w.set(d.source, w) ?? []
 						if w == 0 {
 							$queue = $queue.append(d.source)
 						}
@@ -377,7 +381,8 @@ LayeredFlowLoops :: {}.{
 					for r in 0..<on_side.len() {
 						i = on_side.get(r) ?? 0
 						slots = $side_slots.get(i) ?? [0, 0, 0, 0]
-						$side_slots = $side_slots.set(i, slots.set(si, r) ?? slots) ?? $side_slots
+						$side_slots = $side_slots.set(i, []) ?? []
+						$side_slots = $side_slots.set(i, slots.set(si, r) ?? []) ?? []
 					}
 				} else {
 					lo = port_ids.first() ?? 0
@@ -391,10 +396,11 @@ LayeredFlowLoops :: {}.{
 							}
 						}
 						slots = $side_slots.get(i) ?? [0, 0, 0, 0]
-						$side_slots = $side_slots.set(i, slots.set(si, $lowest) ?? slots) ?? $side_slots
+						$side_slots = $side_slots.set(i, []) ?? []
+						$side_slots = $side_slots.set(i, slots.set(si, $lowest) ?? []) ?? []
 						for p in lo..=hi {
 							if active.get(p) ?? False {
-								$next_free = $next_free.set(p, $lowest + 1) ?? $next_free
+								$next_free = $next_free.set(p, $lowest + 1) ?? []
 							}
 						}
 					}
@@ -409,14 +415,14 @@ LayeredFlowLoops :: {}.{
 				si = LayeredFlowLoops.side_slot(side)
 				count = if (loops.any(|l| l.occupied.contains(side))) slot_count(si) else 0
 				var $label_room = List.repeat(0.0, count)
-				if side == North or side == South {
+				if count > 0 and (side == North or side == South) {
 					for i in 0..<count_l {
 						l = loops.get(i) ?? LayeredFlowLoops.blank
 						match l.label {
 							Some(size) => {
 								if l.label_side == side {
 									s = ($side_slots.get(i) ?? [0, 0, 0, 0]).get(si) ?? 0
-									$label_room = $label_room.set(s, ($label_room.get(s) ?? 0).max(size.height)) ?? $label_room
+									$label_room = $label_room.set(s, ($label_room.get(s) ?? 0).max(size.height)) ?? []
 								}
 							}
 							None => {}
