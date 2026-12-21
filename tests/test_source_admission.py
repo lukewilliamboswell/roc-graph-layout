@@ -107,7 +107,7 @@ class DescriptorTests(unittest.TestCase):
 
     def test_inventory_counts_and_sizes(self):
         for name, count, content in (("font", 53, 8077753),
-                                     ("basic-cli", 217, 89256198), ("legacy-http", 5, 5991)):
+                                     ("basic-cli", 218, 89652930), ("legacy-http", 5, 5991)):
             source = admission.SOURCES[name]
             self.assertEqual(len(source.members), count)
             self.assertEqual(sum(member[1] for member in source.members), content)
@@ -115,7 +115,7 @@ class DescriptorTests(unittest.TestCase):
     def test_published_url_and_bare_unbundle_name_bind_to_same_fixed_source(self):
         for name, repository, tag in (
                 ("font", "roc-font", "0.3.0"),
-                ("basic-cli", "basic-cli", "0.28.1"),
+                ("basic-cli", "basic-cli", "0.29.0"),
                 ("legacy-http", "http", "1.0.0")):
             source = admission.SOURCES[name]
             owner = "roc-lang" if name in ("basic-cli", "legacy-http") else "lukewilliamboswell"
@@ -125,11 +125,11 @@ class DescriptorTests(unittest.TestCase):
 
     def test_platform_caps_and_native_inventory_do_not_increase_other_source_limits(self):
         platform = admission.SOURCES["basic-cli"]
-        self.assertEqual((platform.size, platform.tar_size), (23779196, 89440768))
+        self.assertEqual((platform.size, platform.tar_size), (23916789, 89838080))
         native = [(name, size) for name, size, _ in platform.members if name.endswith((".a", ".o", ".lib"))]
         self.assertEqual(len(native), 12)
-        self.assertEqual(sum(size for _, size in native), 86234724)
-        self.assertEqual(max(size for _, size in native), 17849612)
+        self.assertEqual(sum(size for _, size in native), 86611782)
+        self.assertEqual(max(size for _, size in native), 17920928)
         self.assertEqual(admission.SOURCES["font"].tar_size, 8119296)
         self.assertEqual(admission.SOURCES["legacy-http"].tar_size, 10752)
 

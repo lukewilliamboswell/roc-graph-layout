@@ -33,7 +33,7 @@ config = [
 			# Every bundle the scripts depend on, including dependencies of
 			# dependencies: `roc-stable deps scripts/check.roc` lists them.
 			RocPackages([
-				"https://github.com/roc-lang/basic-cli/releases/download/0.28.1/7brgwR8YUqfeGrkdfF1V4GPPN7DnP7ftqub9KcrTEZtr.tar.zst",
+				"https://github.com/roc-lang/basic-cli/releases/download/0.29.0/9WyaGWRAjfxQYBS6Q1BkXR3F1mauDvLUzQDaQmLVAWWC.tar.zst",
 			]),
 			# Programs the scripts start, beside the package compiler `roc`.
 			Expect(["bash", "chmod", "curl", "gh", "git", "jq", "node", "python3", "roc", "sh", "shasum", "tar", "test", "touch", "uname", "unzip", "zip", "zstd"]),

@@ -16,8 +16,8 @@ Position-independent executables need startup code that relocates stored
 pointers. See the [Roc platform target contract](https://github.com/roc-lang/roc/blob/a520eed/docs/langref/modules.md).
 
 The `rcrt1.o` and `libc.a` files come from the
-[basic-cli 0.28.1 release](https://github.com/roc-lang/basic-cli/releases/tag/0.28.1),
-bundle `7brgwR8YUqfeGrkdfF1V4GPPN7DnP7ftqub9KcrTEZtr`.
+[basic-cli 0.29.0 release](https://github.com/roc-lang/basic-cli/releases/tag/0.29.0),
+bundle `9WyaGWRAjfxQYBS6Q1BkXR3F1mauDvLUzQDaQmLVAWWC`.
 Check both files for each target against the
 [archive inventory](../../scripts/admit_release_sources.py).
 Keep the [runtime licenses](runtime-licenses/) with the files.
