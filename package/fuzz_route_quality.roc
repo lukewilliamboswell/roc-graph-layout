@@ -931,7 +931,11 @@ routes_with = |input, settings| {
 	if result.layout.positions != input.positions or result.layout.routes.len() != input.graph.edges.len() {
 		crash "routes_for lost source alignment"
 	}
-	if Route.layout(input, settings) != Ok(result) {
+	second = match Route.layout(input, settings) {
+		Err(problems) => crash "routes_for rejected on repetition ${Str.inspect(problems)}"
+		Ok(again) => again
+	}
+	if second != result {
 		crash "routes_for changed on repetition"
 	}
 	result.layout.routes
