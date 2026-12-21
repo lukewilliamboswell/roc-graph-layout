@@ -46,32 +46,33 @@ config = [
 	Shell("default", [Use("dev")]),
 	# Everything CI checks: compiler pins, scripts, package tests, fuzz
 	# targets, examples, benchmark smoke, release artifacts and the site.
-	# Roc 0.1.0 can crash in boxy_lowering on Linux while compiling
-	# this runner. Specialize the runner and keep the package checks unchanged.
+	# Roc 0.1.0 can crash with SIGSEGV on Linux while compiling script runners
+	# without specialization. Specialize the script runners and keep the
+	# package checks unchanged.
 	Task("check", [Use("dev"), Run(["roc-stable", "--specialize=yes", "scripts/check.roc"])]),
 	Task("policy", [Use("dev"), Run(["roc-stable", "--specialize=yes", "scripts/check.roc", "policy"])]),
-	Task("star", [Use("dev"), Run(["scripts/star.roc"])]),
+	Task("star", [Use("dev"), Run(["roc-stable", "--specialize=yes", "scripts/star.roc"])]),
 	# Run the examples and compare them with tests/examples.json. Pass
 	# `-- --update` to record their current output instead.
-	Task("examples", [Use("dev"), Run(["scripts/examples.roc"])]),
+	Task("examples", [Use("dev"), Run(["roc-stable", "--specialize=yes", "scripts/examples.roc"])]),
 	# Release steps: each reads RELEASE_VERSION, and writes into dist/.
-	Task("check-version", [Use("dev"), Run(["scripts/check_version.roc"])]),
-	Task("bundle", [Use("dev"), Run(["scripts/bundle.roc"])]),
-	Task("package-examples", [Use("dev"), Run(["scripts/package_examples.roc"])]),
-	Task("test-bundle", [Use("dev"), Run(["scripts/test_bundle.roc"])]),
-	Task("package-docs", [Use("dev"), Run(["scripts/package_docs.roc"])]),
-	Task("release-notes", [Use("dev"), Run(["scripts/release_notes.roc"])]),
+	Task("check-version", [Use("dev"), Run(["roc-stable", "--specialize=yes", "scripts/check_version.roc"])]),
+	Task("bundle", [Use("dev"), Run(["roc-stable", "--specialize=yes", "scripts/bundle.roc"])]),
+	Task("package-examples", [Use("dev"), Run(["roc-stable", "--specialize=yes", "scripts/package_examples.roc"])]),
+	Task("test-bundle", [Use("dev"), Run(["roc-stable", "--specialize=yes", "scripts/test_bundle.roc"])]),
+	Task("package-docs", [Use("dev"), Run(["roc-stable", "--specialize=yes", "scripts/package_docs.roc"])]),
+	Task("release-notes", [Use("dev"), Run(["roc-stable", "--specialize=yes", "scripts/release_notes.roc"])]),
 	# The guides, playground and API reference, into SITE_OUTPUT or dist/site.
-	Task("site", [Use("dev"), Run(["scripts/site.roc"])]),
-	Task("serve", [Use("dev"), Run(["scripts/serve.roc"])]),
+	Task("site", [Use("dev"), Run(["roc-stable", "--specialize=yes", "scripts/site.roc"])]),
+	Task("serve", [Use("dev"), Run(["roc-stable", "--specialize=yes", "scripts/serve.roc"])]),
 	# Native optimized benchmarks: `-- smoke`, `-- scale` or
 	# `-- compare <baseline-dir> <candidate-dir>`, each with `--output <dir>`.
 	# Roc forwards arguments after the app path, including option names.
-	Task("bench", [Use("dev"), Run(["scripts/bench.roc"])]),
+	Task("bench", [Use("dev"), Run(["roc-stable", "--specialize=yes", "scripts/bench.roc"])]),
 	# Build the node editor and run its browser tests. Set
 	# PLAYWRIGHT_WITH_DEPS=1 to let Playwright install Chromium's system
 	# libraries too, as CI does.
-	Task("editor-e2e", [Use("browser"), Run(["scripts/editor_e2e.roc"])]),
+	Task("editor-e2e", [Use("browser"), Run(["roc-stable", "--specialize=yes", "scripts/editor_e2e.roc"])]),
 	Task("tooling-version", [Use("dev"), Run(["roc-stable", "version"])]),
 ]
 
