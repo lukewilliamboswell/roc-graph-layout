@@ -1,5 +1,5 @@
 app [main!] {
-	cli: platform "https://github.com/roc-lang/basic-cli/releases/download/0.28.1/7brgwR8YUqfeGrkdfF1V4GPPN7DnP7ftqub9KcrTEZtr.tar.zst",
+	cli: platform "https://github.com/roc-lang/basic-cli/releases/download/0.29.0/9WyaGWRAjfxQYBS6Q1BkXR3F1mauDvLUzQDaQmLVAWWC.tar.zst",
 	mermaid: "../../package-mermaid/main.roc",
 }
 
@@ -12,7 +12,9 @@ import mermaid.Flowchart
 ## flowchart reader made of it, for comparison with oracle records by
 ## `triage.mjs`. Files that are not UTF-8 are reported as such.
 ##
-##     roc tools/mermaid-oracle/inspect.roc -- file.mmd ...
+## Run in a Blueprint shell with the tooling compiler.
+##
+##     roc-stable tools/mermaid-oracle/inspect.roc tests/mermaid/flowchart/graph-keyword-lr.mmd
 main! = |args| {
 	for arg in args {
 		path = Path.utf8(OsStr.display(arg))

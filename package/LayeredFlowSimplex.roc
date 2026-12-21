@@ -64,63 +64,114 @@ LayeredFlowSimplex :: {}.{
 	lay : State, U64 -> I64
 	lay = |s, v| s.layer.get(v) ?? 0
 
-	without : List(U64), U64 -> List(U64)
-	without = |list, x|
-		match list.find_first_index(|y| y == x) {
-			Ok(i) => list.take_first(i).concat(list.drop_first(i + 1))
-			Err(_) => list
+	## Link edges in reverse so each incidence list follows the supplied order.
+	## Grow one list at a time, even at a node with thousands of children.
+	incident : Problem, List(U64), Bool -> List(List(U64))
+	incident = |problem, order, incoming| {
+		var $heads = List.repeat(LayeredFlowSimplex.nil, problem.node_count)
+		var $links = List.repeat(LayeredFlowSimplex.nil, problem.edges.len())
+		for e in order.rev() {
+			edge = problem.edges.get(e) ?? crash "missing simplex edge"
+			node = if incoming {
+				edge.target
+			} else {
+				edge.source
+			}
+			# The order contains only existing edges with valid endpoints.
+			$links = $links.set(e, $heads.get(node) ?? LayeredFlowSimplex.nil) ?? []
+			$heads = $heads.set(node, e) ?? []
 		}
+		links = $links
+		$heads.map(
+			|head| {
+				var $edge = head
+				var $indices = []
+				while $edge != LayeredFlowSimplex.nil {
+					$indices = $indices.append($edge)
+					$edge = links.get($edge) ?? LayeredFlowSimplex.nil
+				}
+				$indices
+			},
+		)
+	}
+
+	## Remove leaves in queue order. The XOR of the incident edge indices
+	## identifies the last remaining edge when a node becomes a leaf.
+	peel : Problem -> { nodes : List(U64), edges : List(U64), stack : List({ node : U64, edge : U64 }) }
+	peel = |problem| {
+		n = problem.node_count
+		nodes = List.repeat(0, n).map_with_index(|_, i| i)
+		edges = List.repeat(0, problem.edges.len()).map_with_index(|_, i| i).keep_if(
+			|i| {
+				edge = problem.edges.get(i) ?? crash "missing simplex edge"
+				edge.source < n and edge.target < n
+			},
+		)
+		if n < 40 {
+			return { nodes, edges, stack: [] }
+		}
+		var $degree = List.repeat(0.U64, n)
+		var $remaining = List.repeat(0.U64, n)
+		for e in edges {
+			edge = problem.edges.get(e) ?? crash "missing simplex edge"
+			for v in [edge.source, edge.target] {
+				$degree = $degree.set(v, ($degree.get(v) ?? 0) + 1) ?? []
+				$remaining = $remaining.set(v, ($remaining.get(v) ?? 0).bitwise_xor(e)) ?? []
+			}
+		}
+		var $leaves = nodes.keep_if(|v| ($degree.get(v) ?? 0) == 1)
+		var $head = 0
+		var $stack = []
+		var $removed = List.repeat(False, n)
+		while $head < $leaves.len() {
+			v = $leaves.get($head) ?? crash "missing simplex leaf"
+			$head = $head + 1
+			if ($degree.get(v) ?? 0) == 1 {
+				e = $remaining.get(v) ?? crash "missing simplex leaf edge"
+				edge = problem.edges.get(e) ?? crash "missing simplex edge"
+				o = if edge.source == v {
+					edge.target
+				} else {
+					edge.source
+				}
+				left = ($degree.get(o) ?? 1) - 1
+				$degree = $degree.set(o, left) ?? []
+				$remaining = $remaining.set(o, ($remaining.get(o) ?? 0).bitwise_xor(e)) ?? []
+				if left == 1 {
+					$leaves = $leaves.append(o)
+				}
+				$stack = $stack.append({ node: v, edge: e })
+				$removed = $removed.set(v, True) ?? []
+			}
+		}
+		removed = $removed
+		{
+			nodes: nodes.keep_if(|v| !(removed.get(v) ?? True)),
+			edges: edges.keep_if(
+				|e| {
+					edge = problem.edges.get(e) ?? crash "missing simplex edge"
+					!(removed.get(edge.source) ?? True) and !(removed.get(edge.target) ?? True)
+				},
+			),
+			stack: $stack,
+		}
+	}
 
 	run : Problem -> Solution
 	run = |problem| {
 		n = problem.node_count
-		var $incoming = List.repeat([], n)
-		var $outgoing = List.repeat([], n)
-		for e in 0..<problem.edges.len() {
-			edge = problem.edges.get(e) ?? { source: 0, target: 0, weight: 0, delta: 0 }
-			if edge.source < n and edge.target < n {
-				$outgoing = $outgoing.set(edge.source, ($outgoing.get(edge.source) ?? []).append(e)) ?? []
-				$incoming = $incoming.set(edge.target, ($incoming.get(edge.target) ?? []).append(e)) ?? []
-			}
-		}
+		core = LayeredFlowSimplex.peel(problem)
 		var $s = {
 			layer: List.repeat(0, n),
-			incoming: $incoming,
-			outgoing: $outgoing,
-			nodes: List.repeat(0, n).map_with_index(|_, i| i),
+			incoming: LayeredFlowSimplex.incident(problem, core.edges, True),
+			outgoing: LayeredFlowSimplex.incident(problem, core.edges, False),
+			nodes: core.nodes,
 			tree_node: List.repeat(False, n),
 			tree_edge: List.repeat(False, problem.edges.len()),
 			tree_edges: [],
 			edge_visited: List.repeat(False, problem.edges.len()),
 			edges: problem.edges,
 			edge_list: [],
-		}
-		remove_subtrees = n >= 40
-		var $stack = []
-		if remove_subtrees {
-			# Set leaves aside, repeatedly.
-			var $leafs = $s.nodes.keep_if(|v| LayeredFlowSimplex.connected($s, v).len() == 1)
-			var $head = 0
-			while $head < $leafs.len() {
-				v = $leafs.get($head) ?? 0
-				$head = $head + 1
-				conn = LayeredFlowSimplex.connected($s, v)
-				if !conn.is_empty() {
-					e = conn.first() ?? 0
-					is_out = !($s.outgoing.get(v) ?? []).is_empty()
-					o = LayeredFlowSimplex.other($s, e, v)
-					$s = if is_out {
-						{ ..$s, incoming: $s.incoming.set(o, LayeredFlowSimplex.without($s.incoming.get(o) ?? [], e)) ?? [] }
-					} else {
-						{ ..$s, outgoing: $s.outgoing.set(o, LayeredFlowSimplex.without($s.outgoing.get(o) ?? [], e)) ?? [] }
-					}
-					if LayeredFlowSimplex.connected($s, o).len() == 1 {
-						$leafs = $leafs.append(o)
-					}
-					$stack = $stack.append({ node: v, edge: e })
-					$s = { ..$s, nodes: LayeredFlowSimplex.without($s.nodes, v) }
-				}
-			}
 		}
 		# Initialise: sources, edges grouped by source in node order.
 		var $edge_list = []
@@ -135,21 +186,27 @@ LayeredFlowSimplex :: {}.{
 		$s = LayeredFlowSimplex.feasible_tree($s, $sources)
 		refined = NetworkSimplex.refine(n, problem.edges.map(|e| { from: e.source, to: e.target }), problem.edges.map(|e| e.weight), problem.edges.map(|e| e.delta.to_u64_wrap()), $s.layer, $s.tree_edge, { effort_cap: problem.iteration_limit, cut_tolerance: 1e-10, order: Source({ nodes: $s.nodes, edges: $s.edge_list, tree_edges: $s.tree_edges }) })
 		$s = { ..$s, layer: refined }
-		if remove_subtrees {
-			var $k = $stack.len()
-			while $k > 0 {
-				$k = $k - 1
-				item = $stack.get($k) ?? { node: 0, edge: 0 }
-				v = item.node
-				e = item.edge
-				edge = LayeredFlowSimplex.edge_of($s, e)
-				placed = LayeredFlowSimplex.other($s, e, v)
-				$s = if edge.target == v {
-					{ ..$s, outgoing: $s.outgoing.set(placed, ($s.outgoing.get(placed) ?? []).append(e)) ?? [], layer: $s.layer.set(v, LayeredFlowSimplex.lay($s, placed) + edge.delta) ?? [] }
+		if !core.stack.is_empty() {
+			# Restore each parent edge before its children. Balancing observes
+			# incident edge order, including the reversed leaf removal order.
+			restored = core.stack.rev()
+			order = core.edges.concat(restored.map(|item| item.edge))
+			var $levels = $s.layer
+			for item in restored {
+				edge = problem.edges.get(item.edge) ?? crash "missing simplex edge"
+				level = if edge.target == item.node {
+					($levels.get(edge.source) ?? 0) + edge.delta
 				} else {
-					{ ..$s, incoming: $s.incoming.set(placed, ($s.incoming.get(placed) ?? []).append(e)) ?? [], layer: $s.layer.set(v, LayeredFlowSimplex.lay($s, placed) - edge.delta) ?? [] }
+					($levels.get(edge.target) ?? 0) - edge.delta
 				}
-				$s = { ..$s, nodes: $s.nodes.append(v) }
+				$levels = $levels.set(item.node, level) ?? []
+			}
+			$s = {
+				..$s,
+				nodes: $s.nodes.concat(restored.map(|item| item.node)),
+				layer: $levels,
+				incoming: LayeredFlowSimplex.incident(problem, order, True),
+				outgoing: LayeredFlowSimplex.incident(problem, order, False),
 			}
 		}
 		# Normalise and balance.
@@ -158,17 +215,18 @@ LayeredFlowSimplex :: {}.{
 		span = (highest - lowest + 1).max(1).to_u64_wrap()
 		var $filling = List.repeat(0, span)
 		var $layer = $s.layer
+		$s = { ..$s, layer: [] }
 		for v in $s.nodes {
 			l = ($layer.get(v) ?? 0) - lowest
 			$layer = $layer.set(v, l) ?? []
 			li = l.to_u64_wrap()
-			$filling = $filling.set(li, ($filling.get(li) ?? 0) + 1) ?? $filling
+			$filling = $filling.set(li, ($filling.get(li) ?? 0) + 1) ?? []
 		}
 		var $id = 0
 		var $prev_done = False
 		for count in problem.previous {
 			if !$prev_done {
-				$filling = $filling.set($id, ($filling.get($id) ?? 0) + count) ?? $filling
+				$filling = $filling.set($id, ($filling.get($id) ?? 0) + count) ?? []
 				$id = $id + 1
 				if $filling.len() == $id {
 					$prev_done = True
@@ -204,8 +262,8 @@ LayeredFlowSimplex :: {}.{
 						$i = $i + 1
 					}
 					if ($filling.get($new.to_u64_wrap()) ?? 0) < ($filling.get(current.to_u64_wrap()) ?? 0) {
-						$filling = $filling.set(current.to_u64_wrap(), ($filling.get(current.to_u64_wrap()) ?? 0) - 1) ?? $filling
-						$filling = $filling.set($new.to_u64_wrap(), ($filling.get($new.to_u64_wrap()) ?? 0) + 1) ?? $filling
+						$filling = $filling.set(current.to_u64_wrap(), ($filling.get(current.to_u64_wrap()) ?? 0) - 1) ?? []
+						$filling = $filling.set($new.to_u64_wrap(), ($filling.get($new.to_u64_wrap()) ?? 0) + 1) ?? []
 						$layer = $layer.set(v, $new) ?? []
 					}
 				}
@@ -345,4 +403,29 @@ expect {
 	edges = [{ source: 0, target: 1, weight: 1, delta: 1 }, { source: 1, target: 2, weight: 1, delta: 1 }, { source: 2, target: 3, weight: 1, delta: 1 }, { source: 4, target: 3, weight: 1, delta: 1 }]
 	sol = LayeredFlowSimplex.solve({ node_count: 5, edges, iteration_limit: 100, balance: True, previous: [] })
 	sol.layers.get(4) == Ok(2)
+}
+
+## The centre of a fan stays in the core even though it enters the
+## queue just before the last leaf. Leaves return in reverse node order,
+## independently of edge order and direction.
+expect {
+	leaves = List.repeat(0, 39).map_with_index(|_, i| i + 1)
+	edges = leaves.rev().map(
+		|v| if v % 2 == 0 {
+			{ source: 0, target: v, weight: 1, delta: 1 }
+		} else {
+			{ source: v, target: 0, weight: 1, delta: 1 }
+		},
+	)
+	result = LayeredFlowSimplex.solve({ node_count: 40, edges, iteration_limit: 100, balance: True, previous: [] })
+	result.order == [0].concat(leaves.rev()) and result.layers == [1].concat(leaves.map(|v| if (v % 2 == 0) 2 else 0))
+}
+
+## Parallel edges keep their endpoints in the core. Removing a branch
+## exposes a new leaf whose only remaining edge has index zero.
+expect {
+	edge = |a, b| { source: a, target: b, weight: 1, delta: 1 }
+	edges = [edge(0, 2), edge(0, 1), edge(0, 1)].concat(List.repeat(0, 37).map_with_index(|_, i| edge(2, i + 3)))
+	core = LayeredFlowSimplex.peel({ node_count: 40, edges, iteration_limit: 100, balance: True, previous: [] })
+	core.nodes == [0, 1] and core.edges == [1, 2] and core.stack.last() == Ok({ node: 2, edge: 0 })
 }

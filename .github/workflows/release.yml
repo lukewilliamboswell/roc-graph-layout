@@ -4,28 +4,27 @@ name: Release
 # build and tests as a dry run, under a version that is never published.
 #
 # Everything a release holds is built once, tested as those exact files, and
-# only then published. Nothing pins the package compiler: the release is built
-# and tested with the latest Roc nightly, and its notes record which one.
+# only then published. Releases pin the latest versioned Roc release (`0.1.0`),
+# matching `Blueprint.roc`. Nightly compatibility against Roc `main` runs
+# separately in `nightly.yml`.
 on:
   workflow_dispatch:
     inputs:
       release_version:
-        description: "Release version, e.g. 0.2.0, or 0.2.0-rc1 for a release candidate"
+        description: "Release version, e.g. 0.5.0, or 0.5.0-rc1 for a release candidate"
         required: true
         type: string
-      nightly-tag:
-        description: "Exact Roc nightly; empty resolves the current latest once"
+      roc-version:
+        description: "Exact versioned Roc release (default: 0.1.0)"
         required: false
         type: string
-        default: ''
+        default: '0.1.0'
   pull_request:
 
 permissions: {}
 
 env:
-  # TODO: restore the node-editor checks after roc-lang/roc#12677 and the
-  # remaining Datastar inference errors are resolved. Package/release checks run.
-  RUN_NODE_EDITOR_CHECKS: ${{ vars.RUN_NODE_EDITOR_CHECKS || '0' }}
+  ROC_VERSION: "0.1.0"
 
 concurrency:
   group: ${{ github.event_name == 'workflow_dispatch' && format('release-{0}', github.repository) || format('release-dry-run-{0}', github.ref) }}
@@ -42,7 +41,15 @@ jobs:
     outputs:
       release_version: ${{ steps.validate.outputs.release_version }}
       is_prerelease: ${{ steps.validate.outputs.is_prerelease }}
-      nightly_tag: ${{ steps.nightly.outputs.tag }}
+      compiler: ${{ steps.select.outputs.compiler }}
+      attempt: ${{ steps.layout_sbom.outputs.run-attempt }}
+      assets: ${{ steps.evidence.outputs.assets }}
+      subjects: |-
+        ${{ steps.files.outputs.layout }}
+        ${{ steps.files.outputs.mermaid }}
+        ${{ steps.files.outputs.examples }}
+        ${{ steps.files.outputs.docs }}
+        ${{ steps.files.outputs.manual }}
     steps:
       - name: Require the default branch for publication
         if: github.event_name == 'workflow_dispatch'
@@ -56,50 +63,43 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # Resolved once here, so every job of this run uses the same compiler.
-      - name: Resolve the release compiler
-        id: nightly
+      - name: Resolve the pinned versioned Roc release
+        id: select
         env:
           GH_TOKEN: ${{ github.token }}
-          REQUESTED_NIGHTLY: ${{ inputs.nightly-tag }}
+          REQUESTED_VERSION: ${{ inputs.roc-version || env.ROC_VERSION }}
+        shell: bash
         run: |
           python3 - <<'PY'
-          import datetime
-          import json
-          import os
-          import re
-          import subprocess
-
-          tag = os.environ["REQUESTED_NIGHTLY"]
-          if not tag:
-              tag = json.loads(subprocess.check_output([
-                  "gh", "api", "--hostname", "github.com",
-                  "repos/roc-lang/nightlies/releases/latest", "--jq", ".tag_name | tojson",
-              ], text=True))
-          if not isinstance(tag, str) or re.fullmatch(r"nightly-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9a-f]{7,40}", tag) is None:
-              raise SystemExit("Invalid canonical Roc nightly tag")
-          try:
-              datetime.date.fromisoformat(tag[8:18])
-          except ValueError:
-              raise SystemExit("Invalid Roc nightly calendar date")
-          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-              output.write(f"tag={tag}\n")
-          print(f"Selected Roc nightly: {tag}")
+          import os, re
+          tag = os.environ["REQUESTED_VERSION"]
+          if not re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", tag):
+              raise SystemExit(f"Expected a final versioned Roc release, got {tag!r}")
           PY
+          gh api --hostname github.com "repos/roc-lang/roc/releases/tags/${REQUESTED_VERSION}" |
+            python3 scripts/setup_roc_release.py select
 
-      - name: Install the latest Roc nightly
-        uses: lukewilliamboswell/roc-automation/actions/setup-roc-nightly@dd30a5dd576973b6e224db70d96e3e12c96bcc95
+      # An empty tag would make the installer select a nightly.
+      - name: Require a versioned compiler tag
+        if: steps.select.outputs.compiler == '' || !fromJSON(steps.select.outputs.compiler).tag
+        run: exit 1
+
+      - name: Install the pinned Roc release
+        id: release_roc
+        uses: lukewilliamboswell/roc-automation/actions/setup-roc-nightly@c554614bc0fe370558c10845ba94e9ef355fe11e
         with:
-          nightly-tag: ${{ steps.nightly.outputs.tag }}
+          nightly-tag: ${{ fromJSON(steps.select.outputs.compiler).tag }}
 
-      # TODO: https://github.com/lukewilliamboswell/roc-automation/issues/152
-      # Remove this pre-admission and restore the original setup order after
-      # setup-blueprint reliably admits the fixed Core source on cold runners.
-      - name: Admit verified Blueprint Core before setup
-        run: python3 scripts/admit_release_sources.py seed --source core
+      - name: Verify the installed Roc release
+        env:
+          ROC_RELEASE: ${{ steps.select.outputs.compiler }}
+          INSTALLED_TAG: ${{ steps.release_roc.outputs.tag }}
+          INSTALLED_SHA256: ${{ steps.release_roc.outputs.sha256 }}
+          INSTALLED_ROC: ${{ steps.release_roc.outputs.roc }}
+        run: python3 scripts/setup_roc_release.py verify
 
       - name: Install blueprint
-        uses: lukewilliamboswell/roc-automation/actions/setup-blueprint@dd30a5dd576973b6e224db70d96e3e12c96bcc95
+        uses: lukewilliamboswell/roc-automation/actions/setup-blueprint@c554614bc0fe370558c10845ba94e9ef355fe11e
         with:
           cache: 'true'
           cache-workload: dev
@@ -162,17 +162,121 @@ jobs:
           RELEASE_VERSION: ${{ steps.validate.outputs.release_version }}
         run: blueprint run release-notes
 
-      # Everything the release would hold, and its notes: both bundles match
-      # *.tar.zst. Later jobs use these files and build nothing.
+      - name: Describe the five finished release files
+        id: files
+        env:
+          VERSION: ${{ steps.validate.outputs.release_version }}
+          COMPILER_TAG: ${{ steps.release_roc.outputs.tag }}
+          COMPILER_SHA256: ${{ steps.release_roc.outputs.sha256 }}
+        run: |
+          python3 sbom/prepare.py --version "$VERSION" --dist dist --output .sbom \
+            --compiler-tag "$COMPILER_TAG" --compiler-sha256 "$COMPILER_SHA256"
+          {
+            printf 'layout=%s\n' dist/layout-*.tar.zst
+            printf 'mermaid=%s\n' dist/mermaid-*.tar.zst
+            echo "examples=dist/roc-graph-layout-examples-$VERSION.zip"
+            echo "docs=dist/roc-graph-layout-docs-$VERSION.zip"
+            echo "manual=dist/roc-graph-layout-$VERSION.pdf"
+          } >> "$GITHUB_OUTPUT"
+
+      # The manual uses both locked programs. Refuse stale coverage gaps
+      # when either supplier starts publishing its own inventory.
+      - name: Check upstream SBOM availability
+        uses: lukewilliamboswell/roc-automation/actions/fetch-dependency-sboms@c554614bc0fe370558c10845ba94e9ef355fe11e
+        with:
+          target: source
+          composition: .sbom/manual.json
+          output: .sbom/imports.json
+
+      - name: Bind the layout inventory to the release file
+        id: layout_sbom
+        uses: lukewilliamboswell/roc-automation/actions/sbom-sidecars@c554614bc0fe370558c10845ba94e9ef355fe11e
+        with:
+          files: ${{ steps.files.outputs.layout }}
+          version: ${{ steps.validate.outputs.release_version }}
+          target: source
+          author: 'Organization: roc-graph-layout contributors'
+          spdx-2-3: 'true'
+          composition: .sbom/layout.json
+
+      - name: Bind the mermaid inventory to the release file
+        id: mermaid_sbom
+        uses: lukewilliamboswell/roc-automation/actions/sbom-sidecars@c554614bc0fe370558c10845ba94e9ef355fe11e
+        with:
+          files: ${{ steps.files.outputs.mermaid }}
+          version: ${{ steps.validate.outputs.release_version }}
+          target: source
+          author: 'Organization: roc-graph-layout contributors'
+          spdx-2-3: 'true'
+          composition: .sbom/mermaid.json
+
+      - name: Bind the examples inventory to the release file
+        id: examples_sbom
+        uses: lukewilliamboswell/roc-automation/actions/sbom-sidecars@c554614bc0fe370558c10845ba94e9ef355fe11e
+        with:
+          files: ${{ steps.files.outputs.examples }}
+          version: ${{ steps.validate.outputs.release_version }}
+          target: source
+          author: 'Organization: roc-graph-layout contributors'
+          spdx-2-3: 'true'
+          composition: .sbom/examples.json
+
+      - name: Bind the docs inventory to the release file
+        id: docs_sbom
+        uses: lukewilliamboswell/roc-automation/actions/sbom-sidecars@c554614bc0fe370558c10845ba94e9ef355fe11e
+        with:
+          files: ${{ steps.files.outputs.docs }}
+          version: ${{ steps.validate.outputs.release_version }}
+          target: source
+          author: 'Organization: roc-graph-layout contributors'
+          spdx-2-3: 'true'
+          composition: .sbom/docs.json
+
+      - name: Bind the manual inventory to the release file
+        id: manual_sbom
+        uses: lukewilliamboswell/roc-automation/actions/sbom-sidecars@c554614bc0fe370558c10845ba94e9ef355fe11e
+        with:
+          files: ${{ steps.files.outputs.manual }}
+          version: ${{ steps.validate.outputs.release_version }}
+          target: source
+          author: 'Organization: roc-graph-layout contributors'
+          spdx-2-3: 'true'
+          composition: .sbom/manual.json
+
+      - name: Combine evidence from the same generator and build attempt
+        id: evidence
+        env:
+          LAYOUT: ${{ steps.layout_sbom.outputs.evidence }}
+          MERMAID: ${{ steps.mermaid_sbom.outputs.evidence }}
+          EXAMPLES: ${{ steps.examples_sbom.outputs.evidence }}
+          DOCS: ${{ steps.docs_sbom.outputs.evidence }}
+          MANUAL: ${{ steps.manual_sbom.outputs.evidence }}
+          ASSETS: |-
+            ${{ steps.layout_sbom.outputs.assets }}
+            ${{ steps.mermaid_sbom.outputs.assets }}
+            ${{ steps.examples_sbom.outputs.assets }}
+            ${{ steps.docs_sbom.outputs.assets }}
+            ${{ steps.manual_sbom.outputs.assets }}
+        run: |
+          jq -es '
+            if length == 5 and (map({format,source,producer,generator}) | unique | length) == 1
+              and all(.[]; (.subjects | length) == 1)
+            then .[0] + {
+              subjects: map(.subjects[]),
+              dependencies: (map(.dependencies[]) | unique),
+              coverage: (map(.coverage[]) | unique)
+            }
+            else error("inconsistent release inventories") end
+          ' "$LAYOUT" "$MERMAID" "$EXAMPLES" "$DOCS" "$MANUAL" > dist/sbom-evidence.json
+          printf 'assets<<END\n%s\nEND\n' "$ASSETS" >> "$GITHUB_OUTPUT"
+
       - name: Upload the release candidate
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release-candidate
+          name: release-candidate-${{ github.run_attempt }}
           path: |
-            dist/*.tar.zst
-            dist/roc-graph-layout-examples-*.zip
-            dist/roc-graph-layout-docs-*.zip
-            dist/roc-graph-layout-*.pdf
+            ${{ steps.evidence.outputs.assets }}
+            dist/sbom-evidence.json
             dist/release-notes.md
           if-no-files-found: error
           retention-days: 7
@@ -180,30 +284,37 @@ jobs:
   test-bundle:
     # This name is a required status check in the branch ruleset.
     name: Test release examples
-    needs: build
+    needs: [build]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       contents: read
     steps:
+      - name: Require a versioned compiler tag
+        if: needs.build.outputs.compiler == '' || !fromJSON(needs.build.outputs.compiler).tag
+        run: exit 1
+
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Install the Roc nightly this run resolved
-        uses: lukewilliamboswell/roc-automation/actions/setup-roc-nightly@dd30a5dd576973b6e224db70d96e3e12c96bcc95
+      - name: Install the same versioned Roc release
+        id: stable_roc
+        uses: lukewilliamboswell/roc-automation/actions/setup-roc-nightly@c554614bc0fe370558c10845ba94e9ef355fe11e
         with:
-          nightly-tag: ${{ needs.build.outputs.nightly_tag }}
+          nightly-tag: ${{ fromJSON(needs.build.outputs.compiler).tag }}
 
-      # TODO: https://github.com/lukewilliamboswell/roc-automation/issues/152
-      # Remove this pre-admission and restore the original setup order after
-      # setup-blueprint reliably admits the fixed Core source on cold runners.
-      - name: Admit verified Blueprint Core before setup
-        run: python3 scripts/admit_release_sources.py seed --source core
+      - name: Verify the installed Roc release
+        env:
+          ROC_RELEASE: ${{ needs.build.outputs.compiler }}
+          INSTALLED_TAG: ${{ steps.stable_roc.outputs.tag }}
+          INSTALLED_SHA256: ${{ steps.stable_roc.outputs.sha256 }}
+          INSTALLED_ROC: ${{ steps.stable_roc.outputs.roc }}
+        run: python3 scripts/setup_roc_release.py verify
 
       - name: Install blueprint
-        uses: lukewilliamboswell/roc-automation/actions/setup-blueprint@dd30a5dd576973b6e224db70d96e3e12c96bcc95
+        uses: lukewilliamboswell/roc-automation/actions/setup-blueprint@c554614bc0fe370558c10845ba94e9ef355fe11e
         with:
           cache: 'true'
           cache-workload: dev
@@ -218,16 +329,54 @@ jobs:
       - name: Download the release candidate
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: release-candidate
+          name: release-candidate-${{ needs.build.outputs.attempt }}
           path: dist
+
+      - &checkout-verifier
+        name: Check out the pinned release verifier
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: lukewilliamboswell/roc-automation
+          ref: c554614bc0fe370558c10845ba94e9ef355fe11e
+          path: .roc-automation
+          sparse-checkout: actions
+          persist-credentials: false
+
+      - &verify-candidate
+        name: Verify the transferred subjects, inventories and manifests
+        env:
+          INPUT_SUBJECTS: ${{ needs.build.outputs.subjects }}
+          INPUT_ASSETS: ${{ needs.build.outputs.assets }}
+          INPUT_VERSION: ${{ needs.build.outputs.release_version }}
+          INPUT_PRODUCING_ATTEMPT: ${{ needs.build.outputs.attempt }}
+        run: python3 .roc-automation/actions/sbom-sidecars/verify_transferred.py
+
+      - name: Check and test the published modules in both bundles
+        run: |
+          export XDG_CACHE_HOME
+          XDG_CACHE_HOME="$(mktemp -d)"
+          python3 scripts/admit_release_sources.py seed --source font
+          packages="$XDG_CACHE_HOME/roc/packages"
+          # Unbundle layout first, so Mermaid can resolve its exact release URL.
+          for file in dist/layout-*.tar.zst dist/mermaid-*.tar.zst; do
+            archive="${file#*-}"
+            cp "$file" "$packages/$archive"
+            (
+              cd "$packages"
+              roc unbundle "$archive"
+              cd "${archive%.tar.zst}"
+              roc check main.roc
+              roc test main.roc --opt=dev
+            )
+          done
 
       # The archive names the release URLs of the bundles, which do not exist
       # yet: the bundles are served from a loopback address in their place.
       - name: Test the examples archive, unchanged, against the bundles
         run: blueprint run test-bundle
 
-  # Holds the write token, checks out nothing, and runs no code from this
-  # repository: it publishes the files the jobs above built and tested.
+  # Only the pinned shared verifier and actions run with write permissions.
+  # The candidate contains data only. Never check out this repository here.
   publish:
     name: Publish GitHub release
     needs:
@@ -238,28 +387,35 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     environment:
       name: release
     steps:
       - name: Download the release candidate
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: release-candidate
-          path: candidate
+          name: release-candidate-${{ needs.build.outputs.attempt }}
+          path: dist
+
+      - *checkout-verifier
+      - *verify-candidate
+
+      - name: Attest the tested release files and their inventories
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ needs.build.outputs.assets }}
+          create-storage-record: false
 
       # Stages a draft, downloads every asset back and compares it with the
       # tested file, and only then publishes the release.
       - name: Publish the tested assets
-        uses: lukewilliamboswell/roc-automation/actions/publish-release@dd30a5dd576973b6e224db70d96e3e12c96bcc95
+        uses: lukewilliamboswell/roc-automation/actions/publish-release@c554614bc0fe370558c10845ba94e9ef355fe11e
         with:
           version: ${{ needs.build.outputs.release_version }}
           prerelease: ${{ needs.build.outputs.is_prerelease }}
-          notes-file: candidate/release-notes.md
-          assets: |
-            candidate/*.tar.zst
-            candidate/roc-graph-layout-examples-*.zip
-            candidate/roc-graph-layout-docs-*.zip
-            candidate/roc-graph-layout-*.pdf
+          notes-file: dist/release-notes.md
+          assets: ${{ needs.build.outputs.assets }}
 
   # A final release changes which release the API reference leads with, so
   # the site is rebuilt. A release candidate does not change the site.
@@ -275,4 +431,4 @@ jobs:
       id-token: write
     uses: ./.github/workflows/docs.yml
     with:
-      nightly-tag: ${{ needs.build.outputs.nightly_tag }}
+      roc-version: ${{ fromJSON(needs.build.outputs.compiler).tag }}

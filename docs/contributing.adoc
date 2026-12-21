@@ -1,0 +1,136 @@
+[#contributing]
+= Check a change
+
+Install the https://github.com/lukewilliamboswell/roc-blueprint/releases[Blueprint release]
+named in `Blueprint.roc` and put Roc 0.1.0 on your path as `roc`. Blueprint
+supplies Roc 0.1.0 as `roc-stable` for the build scripts, Mermaid corpus
+inspector, and playground. Pull requests and releases target the pinned
+versioned Roc release (`0.1.0`); the scheduled *Nightly compatibility* workflow
+tests published releases against the latest Roc nightly separately so upstream
+regressions can be reported. Run the commands below from the repository root.
+The example checks regenerate the committed SVG drawings, so save any local
+edits to those files first.
+
+[source,sh]
+----
+blueprint check
+blueprint run check
+----
+
+For a smaller check during development, use `blueprint run policy` to check
+repository conventions or `blueprint run star` to exercise the roc-star
+targets. Use `blueprint run star -- layout` or `blueprint run star -- mermaid`
+to limit the smoke checks to one package. Run `blueprint run bench -- smoke` to test the native benchmark
+harness. See the
+https://github.com/lukewilliamboswell/roc-graph-layout/blob/main/benchmarks/README.md[benchmark guide]
+to measure growth.
+
+[#test-a-layout-change]
+== Test a layout change
+
+Start with the module you changed. For example, these commands format
+Layered, run its tests and check the public package.
+
+[source,sh]
+----
+roc fmt package/Layered.roc
+roc test package/Layered.roc --opt=dev
+roc check package/main.roc
+----
+
+Check source order, empty and degenerate inputs, and independent validation
+errors. For an algorithm with reusable preparation, test that the one-call
+path returns the same geometry as the prepared path. Build and run an
+example as a native executable as well.
+
+[source,sh]
+----
+roc build examples/build_pipeline/main.roc --opt=dev --output=build-pipeline
+./build-pipeline
+----
+
+`blueprint run examples` checks output against `tests/examples.json`. Inspect
+the changed drawings. If the changes are intentional, run
+`blueprint run examples -- --update` and review the recorded differences
+before committing.
+
+[#check-routing-quality]
+== Check routing quality
+
+Open the https://lukewilliamboswell.github.io/roc-graph-layout/playground/#routing/v1/1[routing stress test],
+flag any flawed drawings, and choose *Copy flags* to share reproducible seeds
+along with the commit and any graph or setting edits.
+
+Run `roc test package/fuzz_route_quality.roc --opt=dev` to verify small
+drawings with known solutions. These tests reject crossings, shared tracks,
+box penetrations, collapsed loops, misordered ports, and missed waypoints.
+For two to four alternating walls, an independent oracle checks every clear
+wall-boundary row and accepts any valid path with minimum travel plus bend
+cost, including a single detour around all walls. When a route looks wrong, add
+a fixture with a feasible alternative, test both orientations, and reverse the
+edge order.
+
+When checking multi-edge approaches into a box, measure the straight run from
+the last turn to each port—pulling a turn too close to a box can hide it under
+an arrowhead without changing bend or crossing counts. Likewise, inspect the
+bend and crossing assertions in the complete example tests before accepting an
+updated SVG, because a lower bend count can mask a loop that folded back on
+itself.
+
+The *Routing quality* workflow runs on Mondays at 05:47 UTC and on demand on
+the default branch, searching for five minutes per target across six jobs
+(layout, quality, ports, lanes, spatial queries, and path search). Download
+the affected job's evidence artifact for the failing input and compiler
+version.
+
+[#reproduce-a-fuzz-finding]
+== Reproduce a fuzz finding
+
+`blueprint run star` runs the named examples and a short seeded campaign
+in a fresh directory for each target. Use `blueprint run star -- full` for
+200 attempts per fuzz target with seed 1 and a ten-minute limit each.
+
+Use a roc-star build with coverage instrumentation to search for inputs
+on a supported host. For example, this command tests geometry for up to
+60 seconds and stores its corpus separately from other targets.
+
+[source,sh]
+----
+roc build --fuzz package/fuzz_geom.roc --output=fuzz_geom
+mkdir -p .roc-star/corpus/geom
+./fuzz_geom run .roc-star/corpus/geom --time=60
+----
+
+Save the failing bytes, compiler version and command. For a finding
+saved as `finding.bin`, replay the original and keep it while you reduce
+the case. Give the example a name that describes the failure.
+
+[source,sh]
+----
+./fuzz_geom replay finding.bin
+./fuzz_geom retain finding.bin --name narrow-gap --output .roc-star/retained
+./fuzz_geom minimize finding.bin .roc-star/small.bin
+----
+
+Add the `Fuzz.saved` value printed by `retain` to the target's `examples`
+list. It preserves the original bytes and checks the decoded input.
+Use the reduced case for a permanent `expect` with a `## fuzz regression:`
+comment beside the affected code. Rebuild the target and run
+`./fuzz_geom check` to replay the examples without exploring new inputs. Include the smallest reproducer when
+https://github.com/lukewilliamboswell/roc-graph-layout/issues[reporting a bug].
+
+[#preview-documentation]
+== Preview documentation
+
+Edit the chapters included by `docs/index.adoc`. Keep release changes in
+`docs/releases/` and describe each public operation in its Roc module.
+Follow the
+https://lukewilliamboswell.github.io/roc-automation/documentation.html#write-project-documentation[shared documentation guidance]
+and the
+https://gist.github.com/lukewilliamboswell/d233264c1285f907d3442e5a923a9888[writing guide].
+
+`blueprint run site` replaces `dist/site` by default. Inspect the HTML,
+Markdown, PDF, playground and both API references. Use `blueprint run serve`
+for a local preview. Follow the playground link from the home page, edit a
+graph and open a routing seed. Check that chapter links work in each
+format and that code blocks and tables fit on the page.

@@ -1,6 +1,6 @@
-app [target] { fuzz: platform "https://github.com/lukewilliamboswell/roc-fuzz/releases/download/0.6.2/3kyiehxxzwAsjM23uCQGJ3Hx7dAAdzSGtK3k9Jq7Egtu.tar.zst" }
+app [target] { star: platform "https://github.com/lukewilliamboswell/roc-star/releases/download/0.10.0/HvZo5etN2kJru2755g1baLos2sRtLGWk4YAsX8k6Lokp.tar.zst" }
 
-import fuzz.Fuzz
+import star.Fuzz
 import Pack
 
 byte_at = |bytes, i| bytes.get(i) ?? 0
@@ -54,7 +54,10 @@ test = |bytes| {
 }
 
 target = Fuzz.target_with({
-	examples: [],
+	examples: [
+		Fuzz.example({ name: "tall and wide boxes with gaps", revision: "1", make: || [4, 30, 4, 5, 27, 5, 27, 30, 4].concat(List.repeat(0, 15)).concat([6, 7]) }),
+		Fuzz.example({ name: "zero width and height among squares", revision: "1", make: || [5, 12, 12, 0, 6, 9, 0, 0, 0, 12, 12] }),
+	],
 	name: "graph-layout-pack",
 	generator: Fuzz.list(Fuzz.u8, 28),
 	test,

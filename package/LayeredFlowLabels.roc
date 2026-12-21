@@ -1,3 +1,5 @@
+import LabelStrip
+import RouteSort
 import Geom
 import LayeredFlowGraph
 import LayeredFlowPlace
@@ -44,14 +46,19 @@ LayeredFlowLabels :: {}.{
 
 	node_cells : LayeredFlowGraph.Model, LayeredFlowGraph.Node, List(Ends), Bool, F64, F64 -> List(PlacedCell)
 	node_cells = |model, node, labels, vertical, edge_label, label_label| {
-		var $cells = []
+		var $cells = List.with_capacity(node.ports.len())
 		for p in node.ports {
 			port = LayeredFlowGraph.port(model, p)
 			var $along = 0.0
 			var $cross = 0.0
 			var $thickness = 0.0
-			var $parts = []
-			for e in port.outgoing.concat(port.incoming) {
+			var $parts = List.with_capacity(port.outgoing.len() + port.incoming.len())
+			for k in 0..<(port.outgoing.len() + port.incoming.len()) {
+				e = if k < port.outgoing.len() {
+					port.outgoing.get(k) ?? crash "missing outgoing edge"
+				} else {
+					port.incoming.get(k - port.outgoing.len()) ?? crash "missing incoming edge"
+				}
 				edge = LayeredFlowGraph.edge(model, e)
 				ends = labels.get(edge.origin) ?? { from: None, to: None }
 				is_from = (edge.source == p) != edge.reversed
@@ -99,93 +106,104 @@ LayeredFlowLabels :: {}.{
 				$cells = $cells.append({ port, along: $along, cross: $cross, thickness: $thickness, parts: $parts })
 			}
 		}
-		var $placed = []
+		if $cells.is_empty() {
+			return []
+		}
+		var $placed = List.with_capacity($cells.len())
 		for side in [North, East, South, West] {
-			side_cells = $cells.keep_if(|cell| cell.port.side == side)
-			for c in 0..<side_cells.len() {
-				cell = side_cells.get(c) ?? crash "proven cell index"
-				above = side_cells.len() == 2 and (
-					if side == North or side == East {
-						c == 0
+			first = $placed.len()
+			pair = $cells.count_if(|cell| cell.port.side == side) == 2
+			for cell in $cells {
+				if cell.port.side == side {
+					c = $placed.len() - first
+					above = pair and (
+						if side == North or side == East {
+							c == 0
+						} else {
+							c == 1
+						}
+					)
+					gap = cell.thickness + edge_label
+					anchor_x = cell.port.x + cell.port.anchor_x
+					anchor_y = cell.port.y + cell.port.anchor_y
+					cross_low = if above {
+						anchor_y - gap - cell.cross
 					} else {
-						c == 1
+						anchor_y + gap
 					}
-				)
-				gap = cell.thickness + edge_label
-				anchor_x = cell.port.x + cell.port.anchor_x
-				anchor_y = cell.port.y + cell.port.anchor_y
-				cross_low = if above {
-					anchor_y - gap - cell.cross
-				} else {
-					anchor_y + gap
+					along_low = if above {
+						anchor_x - gap - cell.along
+					} else {
+						anchor_x + gap
+					}
+					box = match side {
+						East => { x: node.width + node.margin.right + edge_label, y: cross_low, width: cell.along, height: cell.cross }
+						West => { x: -node.margin.left - edge_label - cell.along, y: cross_low, width: cell.along, height: cell.cross }
+						North => { x: along_low, y: -node.margin.top - edge_label - cell.cross, width: cell.along, height: cell.cross }
+						South => { x: along_low, y: node.height + node.margin.bottom + edge_label, width: cell.along, height: cell.cross }
+						Undefined => { x: 0, y: 0, width: 0, height: 0 }
+					}
+					$placed = $placed.append({ cell, box })
 				}
-				along_low = if above {
-					anchor_x - gap - cell.along
-				} else {
-					anchor_x + gap
-				}
-				box = match side {
-					East => { x: node.width + node.margin.right + edge_label, y: cross_low, width: cell.along, height: cell.cross }
-					West => { x: -node.margin.left - edge_label - cell.along, y: cross_low, width: cell.along, height: cell.cross }
-					North => { x: along_low, y: -node.margin.top - edge_label - cell.cross, width: cell.along, height: cell.cross }
-					South => { x: along_low, y: node.height + node.margin.bottom + edge_label, width: cell.along, height: cell.cross }
-					Undefined => { x: 0, y: 0, width: 0, height: 0 }
-				}
-				$placed = $placed.append({ cell, box })
 			}
 		}
-		$placed = LayeredFlowLabels.strip($placed, node, edge_label, label_label, vertical)
-		$placed
+		if $placed.len() < 2 {
+			$placed
+		} else {
+			LayeredFlowLabels.strip($placed, node, edge_label, label_label, vertical)
+		}
 	}
 
 	Key : { key : F64, index : U64 }
 
-	## Stable bottom-up merge avoids the pinned compiler's quadratic sorted
-	## builtin path. Equal coordinates preserve source port order.
+	## Keep the port order at equal coordinates. Most port lists already
+	## follow the side in ascending order.
 	sort : List(Key) -> List(Key)
 	sort = |keys| {
-		var $source = keys
-		var $target = List.repeat({ key: 0, index: 0 }, keys.len())
-		var $width = 1
-		while $width < keys.len() {
-			var $start = 0
-			while $start < keys.len() {
-				middle = ($start + $width).min(keys.len())
-				end = (middle + $width).min(keys.len())
-				var $a = $start
-				var $b = middle
-				for out in $start..<end {
-					left = $source.get($a) ?? { key: 0, index: 0 }
-					right = $source.get($b) ?? { key: 0, index: 0 }
-					use_left = $a < middle and ($b >= end or left.key <= right.key)
-					$target = $target.set(
-						out,
-						if use_left {
-							left
-						} else {
-							right
-						},
-					) ?? []
-					if use_left {
-						$a = $a + 1
-					} else {
-						$b = $b + 1
-					}
-				}
-				$start = end
+		first = keys.first() ?? return keys
+		var $ordered = True
+		var $reverse = True
+		var $ties = False
+		var $previous = first.key
+		for i in 1..<keys.len() {
+			entry = keys.get(i) ?? crash "missing label key"
+			$ordered = $ordered and entry.key >= $previous
+			$reverse = $reverse and entry.key <= $previous
+			if !$ordered and !$reverse {
+				break
 			}
-			previous = $source
-			$source = $target
-			$target = previous
-			$width = $width * 2
+			$ties = $ties or entry.key == $previous
+			$previous = entry.key
 		}
-		$source
+		if $ordered {
+			return keys
+		}
+		if $reverse {
+			if !$ties {
+				return keys.rev()
+			}
+			# Reverse runs without reversing ties within each run.
+			var $sorted = List.with_capacity(keys.len())
+			var $end = keys.len()
+			while $end > 0 {
+				var $start = $end - 1
+				last = keys.get($start) ?? crash "missing descending key"
+				while $start > 0 and (keys.get($start - 1) ?? crash "missing earlier key").key == last.key {
+					$start = $start - 1
+				}
+				for i in $start..<$end {
+					$sorted = $sorted.append(keys.get(i) ?? crash "missing tied key")
+				}
+				$end = $start
+			}
+			return $sorted
+		}
+		# Coordinate sorting preserves the order of ties, including
+		# both signs of zero. Carry the cell index through unchanged.
+		RouteSort.by_value(keys.map(|entry| entry.key)).map(|i| keys.get(i) ?? crash "missing label key")
 	}
 
-	## ELK's rectangle-strip first-fit placement. The overlap graph itself
-	## may be quadratic when every measured label occupies the same strip.
-	## Lists stay flat and indexed; only genuine cross-interval intersections
-	## participate in first-fit placement, ordered by their current strip depth.
+	## Pack each side independently, then put the cells back in port order.
 	strip : List(PlacedCell), LayeredFlowGraph.Node, F64, F64, Bool -> List(PlacedCell)
 	strip = |cells, node, edge_label, gap, vertical| {
 		var $result = cells
@@ -196,71 +214,47 @@ LayeredFlowLabels :: {}.{
 				[North, South]
 			}
 		) {
-			keys = cells.map_with_index(
-				|cell, index| {
-					key: if vertical {
-						cell.box.y
-					} else {
-						cell.box.x
-					},
-					index,
-				},
-			).keep_if(|key| (cells.get(key.index) ?? crash "cell index").cell.port.side == side)
-			order = LayeredFlowLabels.sort(keys)
-			var $offsets = List.repeat(0.0, cells.len())
-			var $placed = []
-			for key in order {
-				current = cells.get(key.index) ?? crash "cell index"
-				cross_size = if vertical {
-					current.box.height
-				} else {
-					current.box.width
-				}
-				depth = if vertical {
-					current.box.width
-				} else {
-					current.box.height
-				}
-				overlaps = $placed.keep_if(
-					|old| {
-						box = (cells.get(old) ?? crash "cell index").box
-						low = if vertical {
-							box.y
+			var $keys = List.with_capacity(cells.count_if(|entry| entry.cell.port.side == side))
+			for index in 0..<cells.len() {
+				cell = cells.get(index) ?? crash "missing label cell"
+				if cell.cell.port.side == side {
+					$keys = $keys.append({
+						key: if vertical {
+							cell.box.y
 						} else {
-							box.x
+							cell.box.x
+						},
+						index,
+					})
+				}
+			}
+			order = LayeredFlowLabels.sort($keys)
+			if order.len() > 1 {
+				boxes = order.map(
+					|key| {
+						box = (cells.get(key.index) ?? crash "missing label cell").box
+						if vertical {
+							{ low: key.key, high: key.key + box.height, depth: box.width }
+						} else {
+							{ low: key.key, high: key.key + box.width, depth: box.height }
 						}
-						high = low + (
-							if vertical {
-								box.height
-							} else {
-								box.width
-							}
-						)
-						low <= key.key + cross_size and high >= key.key
 					},
-				).map(|index| { key: $offsets.get(index) ?? 0, index })
-				var $offset = 0.0
-				for old in LayeredFlowLabels.sort(overlaps) {
-					box = (cells.get(old.index) ?? crash "cell index").box
-					old_depth = if vertical {
-						box.width
-					} else {
-						box.height
+				)
+				offsets = LabelStrip.offsets(boxes, gap)
+				for i in 0..<order.len() {
+					key = order.get(i) ?? crash "missing cell key"
+					current = cells.get(key.index) ?? crash "missing label cell"
+					depth = (boxes.get(i) ?? crash "missing label box").depth
+					offset = offsets.get(i) ?? crash "missing strip offset"
+					box = match side {
+						East => { ..current.box, x: node.width + node.margin.right + edge_label + offset }
+						West => { ..current.box, x: -node.margin.left - edge_label - depth - offset }
+						North => { ..current.box, y: -node.margin.top - edge_label - depth - offset }
+						South => { ..current.box, y: node.height + node.margin.bottom + edge_label + offset }
+						Undefined => current.box
 					}
-					if $offset < old.key + old_depth + gap and $offset + depth + gap > old.key {
-						$offset = old.key + old_depth + gap
-					}
+					$result = $result.set(key.index, { ..current, box }) ?? []
 				}
-				$offsets = $offsets.set(key.index, $offset) ?? []
-				$placed = $placed.append(key.index)
-				box = match side {
-					East => { ..current.box, x: node.width + node.margin.right + edge_label + $offset }
-					West => { ..current.box, x: -node.margin.left - edge_label - depth - $offset }
-					North => { ..current.box, y: -node.margin.top - edge_label - depth - $offset }
-					South => { ..current.box, y: node.height + node.margin.bottom + edge_label + $offset }
-					Undefined => current.box
-				}
-				$result = $result.set(key.index, { ..current, box }) ?? []
 			}
 		}
 		$result
@@ -315,4 +309,27 @@ LayeredFlowLabels :: {}.{
 		}
 		$result
 	}
+}
+
+## Descending keys can reverse directly only when no pair ties.
+expect {
+	keys = [{ key: 3.F64, index: 0.U64 }, { key: 2, index: 1 }, { key: 2, index: 2 }, { key: 1, index: 3 }]
+	LayeredFlowLabels.sort(keys).map(|k| k.index) == [3, 1, 2, 0]
+		and LayeredFlowLabels.sort(keys.drop_first(2)).map(|k| k.index) == [3, 2]
+}
+
+## A distant coordinate sends a descending group with ties through
+## the clustered-coordinate path. Each tied pair retains port order.
+expect {
+	keys = List.repeat(0, 512).map_with_index(
+		|_, i| { key: ((511 - i) // 2).to_f64(), index: i },
+	).append({ key: 1e30, index: 512 })
+	order = LayeredFlowLabels.sort(keys)
+	order.map_with_index(
+		|entry, i| if i == 512 {
+			entry.index == i
+		} else {
+			entry.index == 510 - 2 * (i // 2) + i % 2
+		},
+	).all(|ordered| ordered)
 }

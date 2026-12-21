@@ -180,3 +180,19 @@ expect
 		Ok(picture) => Drawing.is_finite(picture) and picture.view.width >= 0 and picture.view.height >= 0
 		Err(_) => False
 	}
+
+## Opaque label backgrounds hide connectors without redrawing them
+## across the text. The family defaults still show the tinted stroke.
+expect {
+	options = Mermaid.Options.{ theme: Theme.Options.{ label_background: Drawing.white, label_background_opacity: 1 } }
+	[
+		("flowchart LR\nA -->|yes| B\n", "#666666"),
+		("stateDiagram-v2\nIdle --> Working : yes\n", "#808080"),
+	].all(
+		|(source, tint)| match (Mermaid.svg(source), Mermaid.svg_with(source, options)) {
+			(Ok(normal), Ok(opaque)) => normal.contains(tint) and !opaque.contains(tint)
+				and opaque.contains(">yes</text>") and !opaque.contains("stroke=\"#ffffff\"")
+			_ => False
+		},
+	)
+}

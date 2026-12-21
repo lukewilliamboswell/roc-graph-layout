@@ -1,11 +1,12 @@
 #!/usr/bin/env roc-stable
 app [main!] {
-	cli: platform "https://github.com/roc-lang/basic-cli/releases/download/0.28.1/7brgwR8YUqfeGrkdfF1V4GPPN7DnP7ftqub9KcrTEZtr.tar.zst",
-	roc: "nightly-2026-11-18-a520eed",
+	cli: platform "https://github.com/roc-lang/basic-cli/releases/download/0.29.0/9WyaGWRAjfxQYBS6Q1BkXR3F1mauDvLUzQDaQmLVAWWC.tar.zst",
+	roc: "0.1.0",
 }
 
 import cli.Cmd
 import cli.Duration
+import cli.Env
 import cli.OsStr
 import cli.Path
 import cli.Stdout
@@ -26,12 +27,11 @@ import src/Script
 ## `benchmarks/cases/<tier>.jsonl` in a fresh process per sample, and write
 ## `samples.jsonl`, `summary.csv` and `summary.md` to DIR, by default
 ## `benchmarks/results/<tier>`. After a sample times out or fails, the later
-## cases of its series are skipped. The smoke tier also fails unless every
-## sample succeeded and each case's telemetry is identical across samples.
+## cases of its series are skipped. Both tiers require matching results
+## and allocation counters across samples of each case.
 ##
-## `scale` builds with `--opt=speed`, so its times mean something. `smoke`
-## only shows the harness and every case still work, so it builds with
-## `--opt=dev`, which compiles in seconds; its times are not comparable.
+## Use `scale` for optimized timings and allocation growth checks.
+## `smoke` uses a development build to check the harness quickly.
 ##
 ## `compare` prints the change in time and in bytes requested for each case
 ## that two sample files, or directories holding `samples.jsonl`, both
@@ -58,7 +58,11 @@ benchmarks = Path.utf8("benchmarks")
 build_timeout_seconds : U64
 build_timeout_seconds = 600
 
-execute! = |tier, output| {
+# Each sample starts a new process. A concurrent smoke build must never
+# replace the optimized executable between samples of a scale run.
+execute! = |tier, output| Env.with_temp_dir!(|directory| run_cases!(tier, output, directory))
+
+run_cases! = |tier, output, build_dir| {
 	if !Path.is_dir!(Path.join(benchmarks, "cases"))? {
 		return Script.fail!("benchmarks/cases does not exist: run from the repository root")
 	}
@@ -68,10 +72,11 @@ execute! = |tier, output| {
 		Err(InvalidCases(problem)) => return Script.fail!(problem)
 	}
 	opt = if (tier == "smoke") "dev" else "speed"
-	binary = build!(opt)?
+	binary = build!(opt, build_dir)?
 	meta = metadata!(opt)?
 	var $rows = []
 	var $stopped = []
+	var $failures = []
 	for case in cases {
 		if $stopped.contains(case.series) {
 			$rows = $rows.append(with_meta(Obj([("case_id", Text(case.id)), ("series", Text(case.series)), ("status", Text("skipped_after_failure"))]), meta))
@@ -88,8 +93,12 @@ execute! = |tier, output| {
 				$case_rows = $case_rows.append(with_meta(row, meta))
 			}
 			$rows = $rows.concat($case_rows)
-			if $case_rows.any(|row| status(row) == "timeout" or status(row) == "error") {
-				$stopped = $stopped.append(case.series)
+			match BenchReport.check_samples(case, $case_rows) {
+				Ok({}) => {}
+				Err(InvalidSamples(problem)) => {
+					$failures = $failures.append(problem)
+					$stopped = $stopped.append(case.series)
+				}
 			}
 			Stdout.line!("${case.id}: ${Str.join_with($case_rows.map(status), ", ")}")?
 		}
@@ -105,24 +114,22 @@ execute! = |tier, output| {
 	}
 	Path.write_utf8!(Path.join(directory, "summary.csv"), summary.csv)?
 	Path.write_utf8!(Path.join(directory, "summary.md"), summary.markdown)?
-	if tier == "smoke" {
-		match BenchReport.smoke_problem(cases, rows) {
-			Ok({}) => {}
-			Err(SmokeFailed(problem)) => return Script.fail!(problem)
-		}
+	if !$failures.is_empty() {
+		return Script.fail!(Str.join_with($failures.append("See ${output}/samples.jsonl"), "\n"))
+	}
+	if tier == "scale" and !summary.allocation_failures.is_empty() {
+		return Script.fail!(Str.join_with(summary.allocation_failures, "\n"))
 	}
 	Ok({})
 }
 
 # Build the platform host, then the benchmark executable with `opt`.
-build! = |opt| {
+build! = |opt, build_dir| {
 	zig = Script.command("zig").cmd(["build", "-Doptimize=ReleaseFast"]).cwd(Path.join(benchmarks, "platform")).run!()?
 	if zig.status != Exited(0) {
 		return Script.fail!("${zig.stdout_utf8_lossy()}${zig.stderr_utf8_lossy()}")
 	}
-	cache = Path.join(benchmarks, ".cache")
-	Path.create_all!(cache)?
-	binary = Path.join(Path.absolute!(cache)?, "layout-bench")
+	binary = Path.join(Path.absolute!(build_dir)?, "layout-bench")
 	roc = Script.roc!()?
 	built = roc
 		.cmd(["build", "main.roc", OsStr.from_str("--output=${Path.display(binary)}"), OsStr.from_str("--opt=${opt}")])
@@ -204,8 +211,8 @@ sample! = |binary, case, index| {
 		Ok(value) => value
 		Err(Missing) => return malformed("the measurement has no observation")
 	}
-	# The observation is computed from the complete result after the timed
-	# operation; it is also recorded as `digest`, the field comparisons use.
+	# Keep the result count in both fields for readers of existing
+	# reports. Geometry-producing operations also return geometry_hash.
 	Ok(
 		[
 			("digest", observation),

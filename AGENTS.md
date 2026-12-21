@@ -128,12 +128,10 @@ stack use can change the observed cost. Preserve these rules in hot paths:
   carry lazy offsets when possible. Do not map or concatenate the complete
   remaining depth at every ancestor; a chain must not materialize
   `1 + 2 + ... + n` intermediate entries.
-- Know the cost of builtins on the current nightly. In particular, the
-  `List.sort_with` chooses the first item as its quicksort pivot and allocates
-  both partitions, so sorted, reverse-sorted, and equal-key inputs can be
-  quadratic. Before sorting a hot list, consider whether its producer already
-  guarantees order, add a linear monotonic fast path when appropriate, or use
-  a deterministic index/table algorithm with a justified bound.
+- Check builtin costs on the current nightly. Measure `List.sort_with` on
+  sorted, reverse-sorted, and equal keys before relying on its complexity.
+  Skip sorting when the producer guarantees order. Use a monotonic fast
+  path or a deterministic index sort when the measurements justify it.
 - Build reusable structural indices once per phase. Maintain inverse maps or
   incident-edge tables across candidate evaluations, compute local deltas, and
   avoid rebuilding global positions or rescanning every edge for a local
@@ -162,8 +160,8 @@ When changing a hot path:
 - retain at least three practical rungs in `benchmarks/cases/scale.jsonl` after
   the fix, extending the ladder only as each preceding rung completes reliably.
 
-Keep current measurements, compiler-specific observations, and investigation
-status in performance notes such as `TODO_INVESTIGATE_PERF.md`; keep only these
+Track ongoing performance investigations and compiler-specific observations in
+issues rather than adding scratch logs to the repository; keep only these
 enduring practices in this file.
 
 ## Preserve totality, determinism, and numerical safety
@@ -220,10 +218,12 @@ For a public API change or new algorithm:
 - test that successfully prepared layout cannot fail; and
 - run `git diff --check`.
 
-`blueprint run check` runs all of the repository's automated checks. The
-package compiler is not pinned: it is the latest Roc nightly on `PATH`, and
-only the scripts name a compiler, the `roc-stable` release in `Blueprint.roc`.
-If the full task cannot run, still run the individual checks that are
+`blueprint run check` runs all of the repository's automated checks. Both the
+package compiler (`roc`) and build tooling (`roc-stable`) pin the latest
+versioned Roc release (`0.1.0`), matching `Blueprint.roc`; nightly compatibility
+against Roc `main` runs separately in `.github/workflows/nightly.yml` so
+upstream regressions can be spotted and reported without blocking PRs or
+releases. If the full task cannot run, still run the individual checks that are
 available and report which ones were skipped and why.
 
 ## Parallel work
@@ -253,8 +253,11 @@ When several agents or sessions work concurrently:
 
 ## Documentation
 
-Documentation serves current users and contributors. Every paragraph must help a
-current task; delete obsolete or duplicated material. Keep implementation history
-in Git, unfinished work in issues, and release changes in release records. Preserve
+Retain only information that serves a current user or maintainer task. Delete
+scratch logs, one-off investigation dumps, superseded snapshots, and unused
+probes rather than leaving them in the repository where they add noise or
+confuse later maintainers. Keep implementation history in Git, unfinished work
+and investigations in issues, and release changes in release records. Preserve
 required public anchors without explaining their history. Follow the
-[shared documentation guidance](https://lukewilliamboswell.github.io/roc-automation/documentation.html#write-project-documentation).
+[shared documentation guidance](https://lukewilliamboswell.github.io/roc-automation/documentation.html#write-project-documentation)
+and the [writing guide](https://gist.github.com/lukewilliamboswell/d233264c1285f907d3442e5a923a9888).

@@ -56,10 +56,14 @@ def main():
                     argv + case["args"], cwd=(root / app["path"]).parent,
                     env=environment, input=case["stdin"].encode(), capture_output=True, timeout=10,
                 )
-                assert result.returncode == case["exit_code"], (app["path"], result.stderr)
+                assert result.returncode == case["exit_code"], (
+                    app["path"], result.returncode, case["exit_code"], result.stderr,
+                )
                 assert result.stdout == case["stdout"].encode(), app["path"]
                 assert result.stderr == case["stderr"].encode(), app["path"]
                 cases += 1
+            # Only the current app needs its executable. Keep the shared cache.
+            Path(executable).unlink()
     print(f"PASS canonical application-directory archive contract: {checks} cold checks, {builds} cold builds, {cases} exact runtime cases")
 
 

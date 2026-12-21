@@ -1,91 +1,150 @@
 [#graph-geometry]
 = Graph geometry, ready for your renderer
 
-roc-graph-layout computes deterministic node positions, edge routes, and drawing
-bounds. Your application supplies the graph and the actual sizes of its nodes;
-the package does not choose fonts, measure labels, or render the result.
+With Roc 0.1.0 on your path, run the
+https://github.com/lukewilliamboswell/roc-graph-layout/blob/main/examples/build_pipeline/main.roc[build pipeline example]
+from the repository root. It replaces the example's SVG file.
 
-https://lukewilliamboswell.github.io/roc-graph-layout/assets/build-pipeline.svg[See a build pipeline arranged into directed
-stages by Layered layout.]
+[source,sh]
+----
+roc examples/build_pipeline/main.roc
+----
 
-https://lukewilliamboswell.github.io/roc-graph-layout/docs/[Read the API reference] for every layout family, its settings, and
-the geometry it returns.
+[source,text]
+----
+Laid out 7 nodes and 9 edges -> examples/build_pipeline/output.svg
+----
 
-== Start with the structure you know
+Open the file in a browser. The
+https://lukewilliamboswell.github.io/roc-graph-layout/assets/build-pipeline.svg[finished drawing]
+places compile and lint on the same layer. Follow the long connection
+from fetch to package to see how the route passes the intermediate stages.
 
-* A directed pipeline or dependency graph: start with *Layered*.
-* An existing hierarchy: use *Tree*.
-* A general network: explore *Graph* layouts.
-* Domain-specific alignment and separation rules: use *Constrained*.
-* Nested groups: use *Compound*.
+[#start-with-the-structure-you-know]
+== Use the layout package in your app
 
-Read xref:choosing-a-layout.adoc#choosing-a-layout[Choosing a layout] for the
-differences, or browse the https://lukewilliamboswell.github.io/roc-graph-layout/docs/[versioned API reference] for complete
-inputs and settings.
+Choose a https://github.com/lukewilliamboswell/roc-graph-layout/releases[release]
+and use the Roc compiler named in its notes. Copy the full layout bundle URL
+into your app header under `layout`, keeping the content hash in its filename.
+Import `layout.Layered` for a directed flow like this pipeline.
+See xref:choosing-a-layout.adoc#choosing-a-layout[Choosing a layout] for other inputs.
 
+Use the same units for sizes, gaps and coordinates. The example gives each
+stage a box 90 units wide and 40 high. Each edge names two zero-based node
+indices. For example, `{ from: 0, to: 1 }` connects fetch to compile.
+
+Pass the example's `nodes` and `edges` to this function. It leaves 25 units
+between boxes on one layer and 70 between layers.
+
+[source,roc]
+----
+draw = |nodes, edges| {
+	input = { ..Layered.default_input, graph: { nodes, edges } }
+	settings = { ..Layered.default_settings, node_gap: 25, layer_gap: 70 }
+	match Layered.prepare(input, settings) {
+		Ok(prepared) => Ok(Layered.layout_prepared(prepared, Layered.default_run))
+		Err(problems) => Err(problems)
+	}
+}
+----
+
+Preparation reports all independent input and settings problems together, so
+a missing edge endpoint and a negative gap can appear in the same list. Pass
+each problem to `Layered.problem_to_str` to display an actionable message, and
+fix every listed problem before calling `prepare` again.
+
+.Preparation and layout lifecycle
+[mermaid]
+....
+flowchart LR
+    Input[Graph, sizes, settings] --> Prepare[prepare]
+    Prepare -->|Err| Problems[All validation problems]
+    Prepare -->|Ok| Prepared[Prepared value]
+    Prepared --> Layout[layout_prepared]
+    Layout --> Result[Positions, routes, bounds]
+....
+
+[#read-the-result]
 == Read the result
 
-Positions are node centers and follow the input node order. Edge routes follow
-the input edge order. A route can be a straight line, a polyline, or a chain of
-cubic curves. Use the returned bounds to frame the drawing rather than assuming
-all coordinates are positive.
+On `Ok(result)`, center each box at `result.layout.positions`. Both positions
+and `result.layers` follow input node order, while `result.layout.routes`
+follows edge order. Depending on the layout, each route is a line, a polyline,
+or a chain of cubic curves. Frame the drawing with both the origin and extent
+of `result.layout.bounds`, since pinned nodes can place part of the graph at
+negative coordinates.
 
-For repeated solves of unchanged input and preparation settings, the prepared
-APIs let you retain reusable work. Prepare again when the graph changes.
+If you only need one drawing, `Layered.layout(input, settings, Layered.default_run)`
+validates the input and returns the same result in one call. Reuse `prepared`
+when changing only run arguments such as position hints; call `prepare` again
+after editing the graph, box sizes, or settings.
 
+Each release on GitHub publishes SBOM sidecars and attestations alongside its
+package bundles. Verify a downloaded archive with
+`gh attestation verify FILE --repo lukewilliamboswell/roc-graph-layout`.
+
+[#draw-mermaid-text]
 == Draw Mermaid text
 
-The separate Mermaid package reads text, measures labels in Inter, computes
-geometry and returns a picture or standalone SVG. The layout package remains
-usable on its own with caller-supplied node sizes.
+Use the Mermaid bundle URL from the release notes under `mermaid` and
+import `mermaid.Mermaid`. The
+https://github.com/lukewilliamboswell/roc-graph-layout/blob/main/examples/mermaid_svg/main.roc[Mermaid example]
+accepts a source file or uses its own flowchart. Run it from the repository
+root to replace `examples/mermaid_svg/output.svg`.
+
+[source,sh]
+----
+roc examples/mermaid_svg/main.roc
+----
+
+[source,text]
+----
+Drew a Mermaid flowchart -> examples/mermaid_svg/output.svg
+----
+
+`Mermaid.svg(source)` selects a diagram family from its declaration and
+returns a standalone SVG. To keep lines from showing through edge labels,
+use `Mermaid.svg_with` with `Theme.Options.{ label_background: Drawing.white,
+label_background_opacity: 1 }`, as in the example.
+Use `Mermaid.draw(source)` for outlines and text
+you can draw yourself. Each family also provides `parse` to inspect its model
+in source order.
 
 [cols="1,2",options="header"]
 |===
 |Declaration |Supported content
-|`flowchart` or `graph` |Nodes, groups, labelled connections, cycles, directions and style classes.
-|`sequenceDiagram` |Participants and actors, messages and replies, notes, activations and nested interaction blocks.
-|`erDiagram` |Entities, attribute rows, keys and comments, identifying and non-identifying relationships, and cardinalities.
-|`classDiagram` |Classes, attributes, methods, annotations, multiplicities and distinct relationship markers.
-|`stateDiagram` or `stateDiagram-v2` |States, initial/final markers, transitions, composite states, choice/fork/join markers and notes.
+|`flowchart` or `graph` |Nodes, groups, labeled edges, cycles and styles
+|`sequenceDiagram` |Actors, messages, notes and nested interactions
+|`erDiagram` |Entities, keys, relationships and cardinalities
+|`classDiagram` |Classes, attributes, methods and relationships
+|`stateDiagram` or `stateDiagram-v2` |States, transitions, choices, forks and joins
 |===
 
-`Mermaid.svg(source)` selects the diagram family from its declaration.
-`Mermaid.draw(source)` returns the same drawing as paths and text for a custom
-vector renderer. Each family also exposes `parse` for inspecting its
-source-ordered model. Unknown or unsupported syntax returns problems rather
-than a partially interpreted drawing. The family API documentation lists
-its supported syntax and limitations; this is not full Mermaid compatibility.
+Check the returned problems for unsupported features and syntax errors.
+The https://lukewilliamboswell.github.io/roc-graph-layout/docs/[API reference]
+describes each family's syntax limits.
 
-== Choose appearance without repeating defaults
+[#choose-appearance-without-repeating-defaults]
+== Adjust labels and colors
 
-Import `mermaid.Mermaid` and `mermaid.Theme`, then supply only the properties
-you want to change:
+Import `mermaid.Theme` alongside `mermaid.Mermaid`. This fragment sets the
+base font size to 16 pixels and wraps long labels at 180 pixels.
 
 [source,roc]
 ----
 options = Mermaid.Options.{
-    theme: Theme.Options.{ font_size: 16, max_label_width: 180 },
+	theme: Theme.Options.{
+		font_size: 16,
+		wrapping: Wrap,
+		max_label_width: 180,
+	},
 }
 svg = Mermaid.svg_with(source, options)
 ----
 
-The defaults follow pinned Mermaid 12.2.0: white flowchart/state nodes,
-coloured actor/table palettes, dark outlines and subtle shadows. The shared
-14px font base preserves family proportions, including 16px sequence messages.
-Colours, outlines, padding, corner radius and shadows can be overridden.
-`wrapping: FamilyDefault` follows the diagram role; `Wrap` uses
-`max_label_width`, and `NoWrap` keeps explicit source line breaks only.
-`corners` likewise selects family defaults, rounded or square nodes. An empty
-`node_palette` uses the family palette; a one-entry list selects flat colours.
-Sequence line/note/control colours use `message_colors`; transition and
-relationship backings use `transition_label_background`. Flowchart label
-backings use `label_background` and `label_background_opacity`.
+The default base size is 14 pixels. The package measures text with Inter
+before placement. Display the SVG with Inter available and include
+`Mermaid.font_licence` when distributing font data.
 
-Sizing happens before placement with the selected typography. Source styles
-are interpreted where supported; raw declarations remain in the parsed model,
-including reference renderer quirks documented by each family. Arbitrary CSS
-and alternate font families are not interpreted.
-
-Invalid numeric theme properties are reported together. Display SVG with
-Inter available so visible text matches the measured advances. The package
-provides `Mermaid.font_licence` for distributions that include the font data.
+To override actor, table or state container colors, supply a single
+`node_palette` entry. An empty list uses the family's palette.

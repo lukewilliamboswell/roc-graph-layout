@@ -21,53 +21,113 @@ Paths :: {}.{
 	## defensively so every well-typed input yields a valid structure.
 	adjacency : U64, List({ from : U64, to : U64 }) -> Paths.Adjacency
 	adjacency = |node_count, edges| {
-		kept = edges.fold(
-			[],
-			|acc, edge| {
-				if edge.from < node_count and edge.to < node_count and edge.from != edge.to {
-					acc.append(edge)
-				} else {
-					acc
+		# Store each node's degree in its end slot. Replace it with
+		# the start of the node's range, then advance it once for
+		# each neighbor. The final cursors are the offsets we return.
+		var $offsets = List.repeat(0.U64, node_count + 1)
+		for edge in edges {
+			if edge.from < node_count and edge.to < node_count and edge.from != edge.to {
+				a = edge.from + 1
+				b = edge.to + 1
+				$offsets = $offsets.set(a, ($offsets.get(a) ?? 0) + 1) ?? []
+				$offsets = $offsets.set(b, ($offsets.get(b) ?? 0) + 1) ?? []
+			}
+		}
+		var $total = 0.U64
+		for i in 1..<(node_count + 1) {
+			degree = $offsets.get(i) ?? crash "missing degree"
+			$offsets = $offsets.set(i, $total) ?? []
+			$total = $total + degree
+		}
+		var $neighbors = List.repeat(0.U64, $total)
+		# Both passes admit the same edges in source order. Every
+		# write therefore consumes a slot reserved by the first pass.
+		for edge in edges {
+			if edge.from < node_count and edge.to < node_count and edge.from != edge.to {
+				a = edge.from + 1
+				b = edge.to + 1
+				from_slot = $offsets.get(a) ?? crash "missing source cursor"
+				to_slot = $offsets.get(b) ?? crash "missing destination cursor"
+				$neighbors = $neighbors.set(from_slot, edge.to) ?? []
+				$neighbors = $neighbors.set(to_slot, edge.from) ?? []
+				$offsets = $offsets.set(a, from_slot + 1) ?? []
+				$offsets = $offsets.set(b, to_slot + 1) ?? []
+			}
+		}
+		{ offsets: $offsets, neighbors: $neighbors }
+	}
+
+	# Parallel edges affect the physical unit, which the caller has
+	# already computed. For hop distances a neighbor is needed only
+	# once. Avoid allocating another graph when all neighbors differ.
+	distinct_neighbors : Paths.Adjacency -> Paths.Adjacency
+	distinct_neighbors = |adj| {
+		n = Paths.node_count_of(adj)
+		var $seen = List.repeat(n, n)
+		var $count = 0.U64
+		for i in 0..<n {
+			start = adj.offsets.get(i) ?? 0
+			stop = adj.offsets.get(i + 1) ?? 0
+			for k in start..<stop {
+				j = adj.neighbors.get(k) ?? crash "missing neighbor"
+				if $seen.get(j) != Ok(i) {
+					$seen = $seen.set(j, i) ?? []
+					$count = $count + 1
 				}
-			},
-		)
+			}
+		}
+		if $count == adj.neighbors.len() {
+			return adj
+		}
+		# Use a fresh generation for each row. All neighbors are
+		# valid source indices, so every marker has an allocated slot.
+		var $offsets = List.with_capacity(n + 1)
+		var $neighbors = List.with_capacity($count)
+		for i in 0..<n {
+			$offsets = $offsets.append($neighbors.len())
+			start = adj.offsets.get(i) ?? 0
+			stop = adj.offsets.get(i + 1) ?? 0
+			for k in start..<stop {
+				j = adj.neighbors.get(k) ?? crash "missing neighbor"
+				if $seen.get(j) != Ok(n + 1 + i) {
+					$seen = $seen.set(j, n + 1 + i) ?? []
+					$neighbors = $neighbors.append(j)
+				}
+			}
+		}
+		{ offsets: $offsets.append($neighbors.len()), neighbors: $neighbors }
+	}
 
-		degrees = kept.fold(
-			List.repeat(0, node_count),
-			|acc, edge| {
-				from_degree = (acc.get(edge.from) ?? 0) + 1
-				bumped = acc.set(edge.from, from_degree) ?? []
-				to_degree = (bumped.get(edge.to) ?? 0) + 1
-				bumped.set(edge.to, to_degree) ?? []
-			},
-		)
+	# Count every vertex, even when a caller only measures distances
+	# between some of them. The index must have distinct neighbors.
+	HopBound : { count : U64, minimum : U64 }
+	hop_bounds : Adjacency, { labels : List(U64), count : U64 } -> List(HopBound)
+	hop_bounds = |adj, parts| {
+		n = parts.labels.len()
+		var $bounds = List.repeat({ count: 0.U64, minimum: n }, parts.count)
+		for i in 0..<n {
+			c = parts.labels.get(i) ?? crash "missing component"
+			bound = $bounds.get(c) ?? crash "missing component bound"
+			degree = (adj.offsets.get(i + 1) ?? 0) - (adj.offsets.get(i) ?? 0)
+			$bounds = $bounds.set(c, { count: bound.count + 1, minimum: bound.minimum.min(degree) }) ?? []
+		}
+		$bounds
+	}
 
-		offsets = degrees.fold(
-			{ list: [0], total: 0 },
-			|acc, degree| {
-				total = acc.total + degree
-				{ list: acc.list.append(total), total: total }
-			},
-		).list
-
-		# Cursors start at each node's offset and advance as its slots fill.
-		start_cursors = Paths.indices_up_to(node_count).map(|i| offsets.get(i) ?? 0)
-		total_slots = offsets.get(node_count) ?? 0
-
-		filled = kept.fold(
-			{ slots: List.repeat(0, total_slots), cursors: start_cursors },
-			|state, edge| {
-				from_slot = state.cursors.get(edge.from) ?? 0
-				slots_a = state.slots.set(from_slot, edge.to) ?? []
-				cursors_a = state.cursors.set(edge.from, from_slot + 1) ?? []
-				to_slot = cursors_a.get(edge.to) ?? 0
-				slots_b = slots_a.set(to_slot, edge.from) ?? []
-				cursors_b = cursors_a.set(edge.to, to_slot + 1) ?? []
-				{ slots: slots_b, cursors: cursors_b }
-			},
-		)
-
-		{ offsets: offsets, neighbors: filled.slots }
+	# Two nonadjacent vertices can only have neighbors among the
+	# other count-2 vertices. If their degrees sum to more, they
+	# share a neighbor. Visiting just the source then suffices:
+	# every other member still unseen is exactly two hops away.
+	search_limit : Adjacency, { bounds : List(HopBound), labels : List(U64), source : U64 } -> U64
+	search_limit = |adj, { bounds, labels, source }| {
+		c = labels.get(source) ?? crash "missing component"
+		bound = bounds.get(c) ?? crash "missing component bound"
+		degree = (adj.offsets.get(source + 1) ?? 0) - (adj.offsets.get(source) ?? 0)
+		if degree + bound.minimum >= bound.count - 1 {
+			1
+		} else {
+			bound.count
+		}
 	}
 
 	## Node count recovered from the offsets list, tolerating an empty list.
@@ -94,93 +154,66 @@ Paths :: {}.{
 	bfs_distances : Paths.Adjacency, U64 -> List(F64)
 	bfs_distances = |adj, source| {
 		node_count = Paths.node_count_of(adj)
-		unreached = List.repeat(F64.infinity, node_count)
+		var $distances = List.repeat(F64.infinity, node_count)
 		if source >= node_count {
-			unreached
-		} else {
-			sentinel = node_count
-			entries0 = List.repeat({ distance: F64.infinity, next: sentinel }, node_count)
-			var $entries = entries0.set(source, { distance: 0, next: sentinel }) ?? []
-			var $current = source
-			var $tail = source
-			var $done = False
-			for _ in Paths.indices_up_to(node_count) {
-				if $done == False {
-					node = $current
-					level = ($entries.get(node) ?? { distance: 0, next: sentinel }).distance + 1
-					for neighbor in Paths.neighbors_of(adj, node) {
-						if ($entries.get(neighbor) ?? { distance: 0, next: sentinel }).distance == F64.infinity {
-							$entries = $entries.set(neighbor, { distance: level, next: sentinel }) ?? []
-							tail_entry = $entries.get($tail) ?? { distance: 0, next: sentinel }
-							$entries = $entries.set($tail, { ..tail_entry, next: neighbor }) ?? []
-							$tail = neighbor
-						}
-					}
-					next = ($entries.get(node) ?? { distance: 0, next: sentinel }).next
-					$current = next
-					$done = next == sentinel
+			return $distances
+		}
+		# Mark on enqueue. Every neighbor in the adjacency is a node
+		# index and enters the queue at most once.
+		var $queue = List.with_capacity(node_count)
+		$queue = $queue.append(source)
+		$distances = $distances.set(source, 0) ?? []
+		var $cursor = 0.U64
+		while $cursor < $queue.len() {
+			node = $queue.get($cursor) ?? crash "missing queued node"
+			$cursor = $cursor + 1
+			level = ($distances.get(node) ?? crash "missing queue distance") + 1
+			start = adj.offsets.get(node) ?? crash "missing neighbor start"
+			end = adj.offsets.get(node + 1) ?? crash "missing neighbor end"
+			for i in start..<end {
+				neighbor = adj.neighbors.get(i) ?? crash "missing neighbor"
+				if $distances.get(neighbor) == Ok(F64.infinity) {
+					$distances = $distances.set(neighbor, level) ?? []
+					$queue = $queue.append(neighbor)
 				}
 			}
-			$entries.map(|entry| entry.distance)
 		}
+		$distances
 	}
 
-	## Flood one component label outward from a frontier, marking only
-	## nodes still carrying the sentinel. Fuel bounds the recursion by the
-	## node count.
-	flood_label : Paths.Adjacency, List(U64), List(U64), U64, U64, U64 -> List(U64)
-	flood_label = |adj, labels, frontier, label, sentinel, fuel| {
-		if frontier.is_empty() or fuel == 0 {
-			labels
-		} else {
-			queue0 = List.repeat(0, fuel)
-			seeded_queue = frontier.fold_with_index(queue0, |queue, node, index| queue.set(index, node) ?? [])
-			Paths.indices_up_to(fuel).fold(
-				{ labels, queue: seeded_queue, tail: frontier.len() },
-				|state, cursor| if cursor >= state.tail {
-					state
-				} else {
-					node = state.queue.get(cursor) ?? 0
-					Paths.neighbors_of(adj, node).fold(
-						state,
-						|inner, neighbor| if (inner.labels.get(neighbor) ?? 0) == sentinel {
-							{
-								labels: inner.labels.set(neighbor, label) ?? [],
-								queue: inner.queue.set(inner.tail, neighbor) ?? [],
-								tail: inner.tail + 1,
-							}
-						} else {
-							inner
-						},
-					)
-				},
-			).labels
-		}
-	}
-
-	## Connected-component labels under the undirected reading, in O(n + m).
-	## Labels are assigned 0, 1, 2, .. in order of each component's lowest
-	## node index, so the labeling is deterministic for a given adjacency.
+	## Connected components in order of the first node in each component.
+	## Mark nodes on enqueue, so one queue of n slots handles every component
+	## and each undirected edge is visited twice in total.
 	components : Paths.Adjacency -> { labels : List(U64), count : U64 }
 	components = |adj| {
-		node_count = Paths.node_count_of(adj)
-		# Real labels are always below the component count, which is at
-		# most the node count, so the node count itself is a safe sentinel.
-		sentinel = node_count
-		Paths.indices_up_to(node_count).fold(
-			{ labels: List.repeat(sentinel, node_count), count: 0 },
-			|state, node| {
-				if (state.labels.get(node) ?? 0) != sentinel {
-					state
-				} else {
-					seeded = state.labels.set(node, state.count) ?? state.labels
-					{
-						labels: Paths.flood_label(adj, seeded, [node], state.count, sentinel, node_count),
-						count: state.count + 1,
+		n = Paths.node_count_of(adj)
+		var $labels = List.repeat(n, n)
+		var $queue = List.with_capacity(n)
+		var $cursor = 0.U64
+		var $count = 0.U64
+		var $root = 0.U64
+		while $root < n {
+			if $labels.get($root) == Ok(n) {
+				$labels = $labels.set($root, $count) ?? []
+				$queue = $queue.append($root)
+				while $cursor < $queue.len() {
+					node = $queue.get($cursor) ?? crash "missing queued node"
+					$cursor = $cursor + 1
+					var $slot = adj.offsets.get(node) ?? 0
+					while $slot < (adj.offsets.get(node + 1) ?? 0) {
+						neighbor = adj.neighbors.get($slot) ?? n
+						if $labels.get(neighbor) == Ok(n) {
+							$labels = $labels.set(neighbor, $count) ?? []
+							$queue = $queue.append(neighbor)
+						}
+						$slot = $slot + 1
 					}
 				}
-			},
-		)
+				$count = $count + 1
+			}
+			$root = $root + 1
+		}
+		{ labels: $labels, count: $count }
 	}
 
 	## `min(k, node_count)` pivots by farthest-point sampling in
@@ -189,46 +222,33 @@ Paths :: {}.{
 	## BFS distance to all chosen pivots, ties broken toward the lowest
 	## index. Unreachable (infinite) distances count as farthest, so later
 	## pivots reach into disconnected components.
-	pivots : Paths.Adjacency, U64 -> List(U64)
-	pivots = |adj, k| {
-		node_count = Paths.node_count_of(adj)
-		target = if k < node_count {
-			k
-		} else {
-			node_count
+	## Keep each traversal for the solver. Choosing the next pivot needs
+	## the unscaled distances even when the drawing has a zero unit length.
+	pivot_rows : Paths.Adjacency, U64 -> { nodes : List(U64), hops : List(List(F64)) }
+	pivot_rows = |adj, k| {
+		n = Paths.node_count_of(adj)
+		count = k.min(n)
+		var $nodes = List.with_capacity(count)
+		var $rows = List.with_capacity(count)
+		var $nearest = List.repeat(F64.infinity, n)
+		var $source = 0.U64
+		for i in 0..<count {
+			row = Paths.bfs_distances(adj, $source)
+			$nodes = $nodes.append($source)
+			$rows = $rows.append(row)
+			if i + 1 < count {
+				var $best = 0 - 1.F64
+				for j in 0..<n {
+					d = ($nearest.get(j) ?? F64.infinity).min(row.get(j) ?? F64.infinity)
+					$nearest = $nearest.set(j, d) ?? []
+					if d > $best {
+						$best = d
+						$source = j
+					}
+				}
+			}
 		}
-		if target == 0 {
-			[]
-		} else {
-			result = Paths.indices_up_to(target - 1).fold(
-				{ chosen: [0], min_distances: Paths.bfs_distances(adj, 0) },
-				|state, _| {
-					best = state.min_distances.fold_with_index(
-						{ index: 0, value: 0 - 1.0 },
-						|acc, distance, index| {
-							if distance > acc.value {
-								{ index: index, value: distance }
-							} else {
-								acc
-							}
-						},
-					)
-					fresh = Paths.bfs_distances(adj, best.index)
-					merged = state.min_distances.map_with_index(
-						|distance, index| {
-							alternative = fresh.get(index) ?? F64.infinity
-							if alternative < distance {
-								alternative
-							} else {
-								distance
-							}
-						},
-					)
-					{ chosen: state.chosen.append(best.index), min_distances: merged }
-				},
-			)
-			result.chosen
-		}
+		{ nodes: $nodes, hops: $rows }
 	}
 }
 
@@ -260,7 +280,7 @@ expect {
 		and adj.neighbors == []
 		and Paths.bfs_distances(adj, 0) == []
 		and Paths.components(adj) == { labels: [], count: 0 }
-		and Paths.pivots(adj, 3) == []
+		and Paths.pivot_rows(adj, 3).nodes == []
 }
 
 ## BFS on a path graph counts hops from the source.
@@ -308,27 +328,41 @@ expect {
 ## Farthest-point sampling on a path graph picks the far end second.
 expect {
 	adj = Paths.adjacency(5, [{ from: 0, to: 1 }, { from: 1, to: 2 }, { from: 2, to: 3 }, { from: 3, to: 4 }])
-	Paths.pivots(adj, 2) == [0, 4]
+	Paths.pivot_rows(adj, 2).nodes == [0, 4]
 }
 
 ## Requesting more pivots than nodes returns one pivot per node, and zero
 ## pivots returns none.
 expect {
 	adj = Paths.adjacency(3, [{ from: 0, to: 1 }, { from: 1, to: 2 }])
-	Paths.pivots(adj, 10).len() == 3
-		and Paths.pivots(adj, 0) == []
+	Paths.pivot_rows(adj, 10).nodes.len() == 3
+		and Paths.pivot_rows(adj, 0).nodes == []
 }
 
 ## On a disconnected graph the second pivot lands in the unreachable
 ## component, because infinite min-distance counts as farthest.
 expect {
 	adj = Paths.adjacency(4, [{ from: 0, to: 1 }, { from: 2, to: 3 }])
-	Paths.pivots(adj, 2) == [0, 2]
+	Paths.pivot_rows(adj, 2).nodes == [0, 2]
 }
 
 ## Pivot selection is deterministic, with ties toward the lowest index.
 expect {
 	adj = Paths.adjacency(3, [{ from: 0, to: 1 }, { from: 0, to: 2 }])
-	Paths.pivots(adj, 2) == Paths.pivots(adj, 2)
-		and Paths.pivots(adj, 2) == [0, 1]
+	Paths.pivot_rows(adj, 2).nodes == Paths.pivot_rows(adj, 2).nodes
+		and Paths.pivot_rows(adj, 2).nodes == [0, 1]
+}
+
+## Skipping a node already in the queue preserves component numbering.
+expect {
+	adj = Paths.adjacency(8, [{ from: 6, to: 2 }, { from: 2, to: 0 }, { from: 0, to: 6 }, { from: 1, to: 7 }, { from: 7, to: 1 }])
+	Paths.components(adj) == { labels: [0, 1, 0, 2, 3, 4, 0, 1], count: 5 }
+}
+
+## Reverse endpoints, duplicates and skipped edges must leave the
+## same neighbor order at each endpoint, including empty ranges.
+expect {
+	edges = [{ from: 3, to: 0 }, { from: 3, to: 5 }, { from: 0, to: 0 }, { from: 2, to: 3 }, { from: 4, to: 0 }, { from: 0, to: 3 }, { from: 9, to: 2 }]
+	Paths.adjacency(5, edges) == { offsets: [0, 3, 3, 4, 7, 8], neighbors: [3, 4, 3, 3, 0, 2, 0, 0] }
+		and Paths.adjacency(0, edges) == { offsets: [0], neighbors: [] }
 }

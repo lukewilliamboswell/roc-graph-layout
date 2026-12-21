@@ -515,7 +515,7 @@ EntityDraw :: {}.{
 	## points to the rounded borders actually painted by the table renderer.
 	clip_points : List(Drawing.Point), Edge, List(Measured), List(Drawing.Point), F64 -> List(Drawing.Point)
 	clip_points = |points, edge, boxes, centers, corner| {
-		if points.len() < 2 or corner <= 0 {
+		if points.len() < 2 {
 			return points
 		}
 		match (boxes.get(edge.from), centers.get(edge.from), boxes.get(edge.to), centers.get(edge.to)) {
@@ -524,14 +524,55 @@ EntityDraw :: {}.{
 				to_rect = { x: q.x - b.shape_width / 2, y: q.y - b.height / 2, width: b.shape_width, height: b.height }
 				first = points.first() ?? p
 				last = points.last() ?? q
-				from = FlowTheme.rounded_point(from_rect, corner, first, points.get(1) ?? first)
-				to = FlowTheme.rounded_point(to_rect, corner, last, points.get(points.len() - 2) ?? last)
+				# Table widths include space for the relationship ends. Start
+				# each foot at the actual border, including on square tables.
+				on_border = |rect, end, inside, kind| {
+					point = match kind {
+						Cardinality(_) if end.y == inside.y => { ..end, x: if (end.x < inside.x) rect.x + rect.width else rect.x }
+						Cardinality(_) if end.x == inside.x => { ..end, y: if (end.y < inside.y) rect.y + rect.height else rect.y }
+						_ => end
+					}
+					FlowTheme.rounded_point(rect, corner, point, inside)
+				}
+				from = on_border(from_rect, first, points.get(1) ?? first, edge.from_mark)
+				to = on_border(to_rect, last, points.get(points.len() - 2) ?? last, edge.to_mark)
 				# len >= 2 proves both endpoint indices are in bounds.
 				last_index = points.len() - 1
-				(points.set(0, from) ?? []).set(last_index, to) ?? []
+				ends = (points.set(0, from) ?? []).set(last_index, to) ?? []
+				match (edge.from_mark, edge.to_mark) {
+					(Cardinality(_), Cardinality(_)) => EntityDraw.marker_room(ends)
+					_ => ends
+				}
 			}
 			_ => points
 		}
+	}
+
+	# Keep a two-bend connector straight through the symbol, the
+	# optional circle and the start of the rounded turn. Slide both
+	# bends together only when the opposite leg has room to spare.
+	marker_room : List(Drawing.Point) -> List(Drawing.Point)
+	marker_room = |points| match points {
+		[a, b, c, d] => {
+			horizontal = a.y == b.y and b.x == c.x and c.y == d.y
+			vertical = a.x == b.x and b.y == c.y and c.x == d.x
+			if !horizontal and !vertical {
+				return points
+			}
+			low = if (horizontal) a.x.min(d.x) else a.y.min(d.y)
+			high = if (horizontal) a.x.max(d.x) else a.y.max(d.y)
+			current = if (horizontal) b.x else b.y
+			if high - low < 88 or current <= low or current >= high {
+				return points
+			}
+			at = current.max(low + 44).min(high - 44)
+			if horizontal {
+				[a, { ..b, x: at }, { ..c, x: at }, d]
+			} else {
+				[a, { ..b, y: at }, { ..c, y: at }, d]
+			}
+		}
+		_ => points
 	}
 
 	route : List(Drawing.Point), Bool, Theme.Options -> List(Drawing.Item)
@@ -648,8 +689,9 @@ EntityDraw :: {}.{
 				many = card == ZeroMany or card == OneMany
 				zero = card == ZeroMany or card == ZeroOne
 				branch = if many {
-					# Two exact quadratic curves, represented as equivalent cubics.
-					[Shape({ path: [MoveTo(at(-18, 0)), CubicTo({ control_1: at(-6, -12), control_2: at(6, -12), end: at(18, 0) }), CubicTo({ control_1: at(6, 12), control_2: at(-6, 12), end: at(-18, 0) })], paint: { fill: NoFill, stroke: Stroke({ color: theme.line, width: theme.line_width }) } })]
+					# A crow's foot has three strokes meeting at one point.
+					# Keep its stem solid even on a dashed relationship.
+					[Shape({ path: [MoveTo(at(0, -9)), LineTo(at(18, 0)), LineTo(at(0, 9)), MoveTo(at(0, 0)), LineTo(at(if (zero) 22 else 24, 0))], paint: { fill: NoFill, stroke: Stroke({ color: theme.line, width: theme.line_width }) } })]
 				} else {
 					[stroke_line(at(9, -9), at(9, 9))]
 				}
@@ -805,3 +847,11 @@ expect {
 ## Regression: exactly-one uses two full-height bars rather than a
 ## directionless endpoint symbol; their positions are source-aligned.
 expect EntityDraw.mark({ x: 0, y: 0 }, { x: 0, y: 100 }, From, Cardinality(ExactlyOne), Theme.Options.{}) == [EntityDraw.line({ x: 9, y: 9 }, { x: -9, y: 9 }, Drawing.black, 2), EntityDraw.line({ x: 9, y: 15 }, { x: -9, y: 15 }, Drawing.black, 2)]
+
+## Both cardinalities and the rounded elbow fit on their own runs.
+expect {
+	points = [{ x: 0, y: 0 }, { x: 134, y: 0 }, { x: 134, y: 66 }, { x: 160, y: 66 }]
+	shifted = [{ x: 0, y: 0 }, { x: 116, y: 0 }, { x: 116, y: 66 }, { x: 160, y: 66 }]
+	swap = |p| { x: p.y, y: p.x }
+	EntityDraw.marker_room(points) == shifted and EntityDraw.marker_room(points.rev().map(swap)) == shifted.rev().map(swap)
+}

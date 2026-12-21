@@ -81,6 +81,12 @@ links = |version, urls| {
 			reference,
 			"- [Examples](${download}/${Release.examples_archive(version)}), each depending on this release",
 			"",
+			"## Verify a download",
+			"",
+			"Append `.spdx.json`, `.spdx-2.3.json` or `.cdx.json` to a file name to find its software bill of materials. The companion `.sbom-manifest.json` lists the digests. Check the coverage gaps before relying on the inventory.",
+			"",
+			"Verify the file against its [GitHub attestation](https://github.com/${Release.repository}/attestations) with `gh attestation verify FILE --repo ${Release.repository}`.",
+			"",
 			"",
 		],
 		"\n",
@@ -96,6 +102,7 @@ rendered = Notes.render(source, { notes_version: "0.2.0", version: "0.2.0", urls
 expect rendered.map_ok(|text| text.starts_with("Add `https://example.com/A.tar.zst` to your header.\n\n## Links\n")) == Ok(Bool.True)
 expect rendered.map_ok(|text| text.contains("/docs/0.2.0/)") and text.contains("/docs/0.2.0/mermaid/)")) == Ok(Bool.True)
 expect rendered.map_ok(|text| text.contains("- Mermaid package: `https://example.com/M.tar.zst`\n")) == Ok(Bool.True)
+expect rendered.map_ok(|text| text.contains(".sbom-manifest.json") and text.contains("gh attestation verify FILE --repo ${Release.repository}")) == Ok(Bool.True)
 expect Notes.render("# roc-graph-layout 0.3.0\n\n`{package-url}` and `{mermaid-url}`\n", { notes_version: "0.3.0", version: "0.3.0", urls }).map_ok(|text| text.starts_with("`https://example.com/A.tar.zst` and `https://example.com/M.tar.zst`\n")) == Ok(Bool.True)
 expect Notes.render(source, { notes_version: "0.3.0", version: "0.3.0", urls }) == Err(WrongTitle("# roc-graph-layout 0.2.0"))
 expect Notes.render("# roc-graph-layout 0.2.0\n\nNo URL.\n", { notes_version: "0.2.0", version: "0.2.0", urls }) == Err(UnusedPlaceholder)

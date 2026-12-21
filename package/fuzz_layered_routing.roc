@@ -1,6 +1,6 @@
-app [target] { fuzz: platform "https://github.com/lukewilliamboswell/roc-fuzz/releases/download/0.6.2/3kyiehxxzwAsjM23uCQGJ3Hx7dAAdzSGtK3k9Jq7Egtu.tar.zst" }
+app [target] { star: platform "https://github.com/lukewilliamboswell/roc-star/releases/download/0.10.0/HvZo5etN2kJru2755g1baLos2sRtLGWk4YAsX8k6Lokp.tar.zst" }
 
-import fuzz.Fuzz
+import star.Fuzz
 import Layered
 import Route
 
@@ -100,7 +100,9 @@ test = |bytes| {
 }
 
 target = Fuzz.target_with({
-	examples: [],
+	examples: [
+		Fuzz.example({ name: "cycle with parallel shortcuts and a loop", revision: "1", make: || [4, 24, 12, 20, 18, 0, 0, 0, 0, 0, 0, 16, 10, 12, 14, 0, 0, 0, 0, 0, 0, 7, 0, 1, 1, 2, 2, 3, 3, 0, 0, 3, 0, 3, 1, 1] }),
+	],
 	name: "graph-layout-layered-routing",
 	generator: Fuzz.list(Fuzz.u8, 64),
 	test,

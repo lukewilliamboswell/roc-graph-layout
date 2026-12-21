@@ -163,6 +163,18 @@ test('a server disconnect preserves the canvas and pauses mutations', async ({ p
   await expect(page.locator('body')).toHaveAttribute('data-server-state', 'online');
 });
 
+test('selecting a node leaves the document and undo history alone', async ({ page }) => {
+  const canvas = page.locator('node-editor-canvas');
+  await canvas.evaluate(element => {
+    window.sentCommands = [];
+    element.addEventListener('node-editor-command', event => window.sentCommands.push(event.detail.kind));
+  });
+  await page.locator('.node[data-node-id="1"] .node-title').click();
+  await expect(page.locator('.port-editor')).toHaveCount(2);
+  expect(await page.evaluate(() => window.sentCommands)).toEqual([]);
+  expect(await canvas.evaluate(element => element.history.length)).toBe(0);
+});
+
 test('port and connection properties persist through the server and reload', async ({ page }) => {
   await page.locator('.node[data-node-id="1"] .node-title').click();
   await expect(page.locator('.port-editor')).toHaveCount(2);

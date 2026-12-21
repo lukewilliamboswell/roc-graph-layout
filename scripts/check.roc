@@ -1,7 +1,7 @@
 #!/usr/bin/env roc-stable
 app [main!] {
-	cli: platform "https://github.com/roc-lang/basic-cli/releases/download/0.28.1/7brgwR8YUqfeGrkdfF1V4GPPN7DnP7ftqub9KcrTEZtr.tar.zst",
-	roc: "nightly-2026-11-18-a520eed",
+	cli: platform "https://github.com/roc-lang/basic-cli/releases/download/0.29.0/9WyaGWRAjfxQYBS6Q1BkXR3F1mauDvLUzQDaQmLVAWWC.tar.zst",
+	roc: "0.1.0",
 }
 
 import cli.Cmd
@@ -18,46 +18,44 @@ import src/Headers
 import src/Release
 import src/Script
 import src/Site
-import src/Text
-
-# TODO: restore the node-editor checks after roc-lang/roc#12677 and the
-# remaining Datastar inference errors are resolved; their cause is unconfirmed.
-node_editor_skip_reason = "TODO: node editor compiler/Datastar inference failures; restore after https://github.com/roc-lang/roc/issues/12677 and the remaining Datastar errors are resolved"
 
 ## Everything CI checks, in one command.
 ##
 ##     blueprint run check
 ##
-## Every Roc build and test uses `--opt=dev`, and benchmarks and fuzz targets
-## get smoke runs that only show they still work.
+## The native checks use `--opt=dev`. The playground uses the production
+## Wasm build. Benchmarks and fuzz targets get smoke runs.
 ##
-## Two compilers take part. `roc-stable`, pinned by Blueprint.roc, runs this
-## script and checks the other scripts. The package, the examples, the site,
-## the benchmarks and what a release would publish are checked with the `roc`
-## on PATH, which is meant to be the latest nightly.
-##
-## RUN_NODE_EDITOR_CHECKS=1 retries the temporarily excluded node-editor checks.
-main! = |_args| {
+## `roc-stable`, pinned to Roc 0.1.0 by Blueprint.roc, runs this script,
+## checks the other scripts, and builds the playground. The packages, examples,
+## API references, benchmarks, and release artifacts use `roc` on PATH, which
+## CI also pins to Roc 0.1.0.
+main! = |args| {
+	if args.map(OsStr.display) == ["policy"] {
+		return check_policy!()
+	}
 	roc_stable = Script.roc_stable!()?
 	roc = Script.roc!()?
-	node_editor_checks_enabled = Script.env_or!("RUN_NODE_EDITOR_CHECKS", "0")? == "1"
 
 	Script.section!("Compilers")?
 	roc_stable.run!(["version"])?
 	roc.run!(["version"])?
 
-	check_compiler_pins!()?
+	check_policy!()?
 	check_scripts!(roc_stable)?
 	check_package!(roc)?
-	check_mermaid_package!(roc)?
-	check_examples!(roc, node_editor_checks_enabled)?
-	if node_editor_checks_enabled {
-		check_node_editor!(roc)?
-	} else {
-		Script.info!("SKIP node editor native smoke", node_editor_skip_reason)?
+	# Finish checking the layout package before loading the optional
+	# diagram package and its font dependency.
+	roc_stable.run!(["--specialize=yes", "scripts/star.roc", "layout"])?
+	check_benchmarks!(roc, roc_stable)?
+	match check_node_editor!(roc) {
+		Ok(_) => {}
+		Err(err) => return Script.fail!(Str.inspect(err))
 	}
-	check_fuzz_targets!(roc)?
-	check_benchmarks!()?
+	check_mermaid_package!(roc)?
+	check_mermaid_tools!(roc_stable)?
+	roc_stable.run!(["--specialize=yes", "scripts/star.roc", "mermaid"])?
+	check_examples!(roc)?
 	check_release_artifacts!(roc)?
 	check_site!(roc)?
 
@@ -65,33 +63,11 @@ main! = |_args| {
 	Script.command("git").run!(["diff", "--check"])
 }
 
-# The package compiler floats, so nothing outside scripts/ names a compiler.
-# Each script names the tooling compiler, and Blueprint.roc is the authority:
-# someone who runs a script with another `roc` is then told why it misbehaves.
-check_compiler_pins! = || {
-	Script.section!("Compiler pins")?
-	for stale in [".roc-version", ".github/roc-nightly.json"] {
-		if Path.exists!(Path.utf8(stale))? {
-			return Script.fail!("${stale} must not exist: this repository does not pin the package compiler")
-		}
-	}
-	# Only tracked sources: installed dependencies such as node_modules are not ours.
-	tracked = Script.command("git").capture_utf8!(["ls-files", "--", "*.roc"], ".")?
-	for name in Text.lines(tracked).keep_if(|path| !path.starts_with("scripts/")) {
-		if Headers.has_roc_pin(Path.read_utf8!(Path.utf8(name))?) {
-			return Script.fail!("${name}: remove the `roc:` header field")
-		}
-	}
-	tag = match Headers.stable_tag(Path.read_utf8!("Blueprint.roc")?) {
-		Ok(value) => value
-		Err(NoStableCompiler) => return Script.fail!("Blueprint.roc does not name roc-stable with Fetch(\"roc-stable\", Recipes.roc_nightly(\"<tag>\"))")
-	}
-	for file in Files.roc_sources!("scripts")?.keep_if(|script| Headers.is_app(script.source)) {
-		if Headers.roc_pin(file.source) != Ok(tag) {
-			return Script.fail!("${Path.display(file.path)}: the app header must declare roc: \"${tag}\", the roc-stable release in Blueprint.roc")
-		}
-	}
-	Script.pass!("only the scripts name a compiler, and it is ${tag}")
+check_policy! = || {
+	# A local compiler symlink named roc is outside the source tree.
+	Script.command("roc-policy").run!(["check-pins", "--root", ".", "--exclude", "roc"])?
+	Script.command("roc-policy").run!(["check", "--root", "."])?
+	Script.command("roc-policy").run!(["check", "--root", ".", "--definition", "prose_policy"])
 }
 
 check_scripts! = |roc_stable| {
@@ -122,7 +98,8 @@ check_package! = |roc| {
 	# Each fuzz target's expects hold its contract and its distilled corpus
 	# regressions. The cache keeps the package's own tests from running again.
 	for target in Files.direct_roc_files!("package")? {
-		if Script.file_name(target)?.starts_with("fuzz_") {
+		name = Script.file_name(target)?
+		if name.starts_with("fuzz_") or name.starts_with("bench_") or name.starts_with("measure_") {
 			roc.run!(["test", Path.to_os_str(target), "--opt=dev"])?
 		}
 	}
@@ -132,8 +109,8 @@ check_package! = |roc| {
 check_mermaid_package! = |roc| {
 	Script.section!("Mermaid package")?
 	Script.command("node").run!(["--test", "tools/mermaid-oracle/boundaries.test.mjs"])?
-	roc.run!(["fmt", "--check", "package-mermaid", "tools/mermaid-oracle"])?
-	roc.run!(["check", "package-mermaid/main.roc"])?
+	roc.run!(["fmt", "--check", "package-mermaid"])?
+	check_mermaid_entry!(roc)?
 	roc.run!(["test", "package-mermaid/main.roc", "--opt=dev"])?
 	# Fuzz targets hold their contracts; the generated Oracle modules hold what
 	# Mermaid did with each recorded case.
@@ -147,13 +124,19 @@ check_mermaid_package! = |roc| {
 			roc.run!(["test", Path.to_os_str(target), "--main=package-mermaid/main.roc", "--opt=dev"])?
 		}
 	}
+	Ok({})
+}
+
+check_mermaid_tools! = |roc_stable| {
+	Script.section!("Mermaid corpus tools, with the tooling compiler")?
+	roc_stable.run!(["fmt", "--check", "tools/mermaid-oracle"])?
 	for tool in Files.direct_roc_files!("tools/mermaid-oracle")? {
-		roc.run!(["check", Path.to_os_str(tool)])?
+		roc_stable.run!(["check", Path.to_os_str(tool)])?
 	}
 	Ok({})
 }
 
-check_examples! = |roc, node_editor_checks_enabled| {
+check_examples! = |roc| {
 	Script.section!("Examples, against the working tree")?
 	# Committed examples must exercise the working tree, never a published bundle.
 	working_tree = { layout: "../../package/main.roc", mermaid: "../../package-mermaid/main.roc" }
@@ -165,24 +148,27 @@ check_examples! = |roc, node_editor_checks_enabled| {
 				if Headers.is_app(source) and !Archive.depends_on(source, working_tree) {
 					return Script.fail!("${Path.display(main)}: the app header must declare ${Release.shorthand}: \"${working_tree.layout}\" or ${Release.mermaid_shorthand}: \"${working_tree.mermaid}\"")
 				}
-				# An interactive service is not run, but must still build.
 				if source.contains("## scripts: service") {
-					if Path.display(main) == "examples/node_editor/main.roc" and !node_editor_checks_enabled {
-						Script.info!("SKIP node editor service check", node_editor_skip_reason)?
-					} else {
-						roc.run!(["check", Path.to_os_str(main)])?
-					}
+					roc.run!(["check", Path.to_os_str(main)])?
 				}
 			}
 		}
+	}
+	# Measure the paths before rendering. A regenerated SVG alone cannot
+	# tell us whether a connection gained a crossing or an avoidable jog.
+	for example in ["build_pipeline", "cloud_deployment", "uml_component"] {
+		roc.run!(["test", OsStr.from_str("examples/${example}/main.roc"), "--opt=dev"])?
 	}
 	Examples.run!(roc, { root: ".", source: Direct, spec: Archive.cases, mode: Compare, roc_args: |_| [] })?
 	# Each example rewrote its drawing; the committed one must be what it drew.
 	Script.command("git").run!(["diff", "--exit-code", "--", ":(glob)examples/**/output.svg"])
 }
 
-check_benchmarks! = || {
+check_benchmarks! = |roc, roc_stable| {
 	Script.section!("Benchmarks, smoke rung")?
+	roc.run!(["test", "benchmarks/bench_families.roc", "--opt=dev"])?
+	roc.run!(["check", "benchmarks/grouped.roc"])?
+	roc.run!(["check", "benchmarks/probe_host.roc"])?
 	match Headers.dependency(Path.read_utf8!("benchmarks/main.roc")?, Release.shorthand) {
 		Ok("../package/main.roc") => {}
 		_ => return Script.fail!("benchmarks/main.roc: the app header must declare ${Release.shorthand}: \"../package/main.roc\"")
@@ -191,40 +177,7 @@ check_benchmarks! = || {
 	if zig_test.status != Exited(0) {
 		return Script.fail!("${zig_test.stdout_utf8_lossy()}${zig_test.stderr_utf8_lossy()}")
 	}
-	Env.with_temp_dir!(|output| Script.command("scripts/bench.roc").run!(["smoke", "--output", Path.to_os_str(output)]))
-}
-
-# A target that is never built goes stale, and its expects alone do not run
-# the generated inputs. Each one gets a smoke run: a dev build without coverage
-# instrumentation (`--fuzz` needs LLVM, which takes minutes per target) and a
-# few hundred seeded inputs, enough to show the target and its generator still
-# work. A coverage-guided search is `roc build --fuzz` and `<target> run`,
-# outside CI.
-check_fuzz_targets! = |roc| {
-	Script.section!("Fuzz targets, smoke runs")?
-	system = Script.command("uname").capture_utf8!(["-sm"], ".")?.trim()
-	if system != "Linux x86_64" and system != "Darwin arm64" {
-		return Script.info!("SKIP", "roc-fuzz builds only for Linux x86-64 and Apple Silicon macOS, not ${system}")
-	}
-	Env.with_temp_dir!(
-		|build| {
-			sources = Files.direct_roc_files!("package")?.concat(Files.direct_roc_files!("package-mermaid")?)
-			for target in sources {
-				name = Script.file_name(target)?
-				if name.starts_with("fuzz_") {
-					executable = Path.join(build, name.drop_suffix(".roc"))
-					roc.run!(["build", "--opt=dev", Path.to_os_str(target), OsStr.from_str("--output=${Path.display(executable)}")])?
-					# A fresh corpus each time: `run` otherwise grows ./.roc-fuzz/corpus,
-					# and the next seeded run would start from different inputs.
-					corpus = Path.join(Path.join(build, "corpus"), name)
-					Path.create_all!(corpus)?
-					report = OsStr.from_str("--report-dir=${Path.display(Path.join(Path.join(build, "reports"), name))}")
-					Script.command(Path.to_os_str(executable)).run!(["run", Path.to_os_str(corpus), "--runs=200", "--seed=1", report])?
-				}
-			}
-			Ok({})
-		},
-	)
+	Env.with_temp_dir!(|output| roc_stable.run!(["--specialize=yes", "scripts/bench.roc", "smoke", "--output", Path.to_os_str(output)]))
 }
 
 # The node editor is a service, so the examples harness only builds it. This
@@ -233,6 +186,7 @@ check_fuzz_targets! = |roc| {
 # and routing code.
 check_node_editor! = |roc| {
 	Script.section!("Node editor, native smoke run")?
+	roc.run!(["test", "examples/node_editor/main.roc", "--opt=dev"])?
 	Env.with_temp_dir!(
 		|temporary| {
 			executable = Path.join(temporary, "node-editor")
@@ -326,4 +280,15 @@ check_site! = |roc| {
 			Script.pass!("documentation archive is reproducible and restores")
 		},
 	)
+}
+
+check_mermaid_entry! = |roc| {
+	# Report the status here. Passing the whole failed command through the
+	# check runner can crash roc-stable while printing the error.
+	match roc.run!(["check", "package-mermaid/main.roc"]) {
+		Ok(_) => {}
+		Err(BadExitStatus(output)) => return Script.fail!("Mermaid package check failed with ${Str.inspect(output.status)}")
+		Err(err) => return Err(err)
+	}
+	Ok({})
 }

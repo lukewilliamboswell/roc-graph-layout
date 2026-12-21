@@ -1,6 +1,6 @@
-app [target] { fuzz: platform "https://github.com/lukewilliamboswell/roc-fuzz/releases/download/0.6.2/3kyiehxxzwAsjM23uCQGJ3Hx7dAAdzSGtK3k9Jq7Egtu.tar.zst" }
+app [target] { star: platform "https://github.com/lukewilliamboswell/roc-star/releases/download/0.10.0/HvZo5etN2kJru2755g1baLos2sRtLGWk4YAsX8k6Lokp.tar.zst" }
 
-import fuzz.Fuzz
+import star.Fuzz
 import Compound
 
 byte_at : List(U8), U64 -> U8
@@ -41,6 +41,12 @@ test = |bytes| {
 		},
 	)
 	base = group_spec(Compound.default_group)
+	# Vary preorder independently of source node order.
+	source_node = |i| if byte_at(bytes, 33) % 2 == 0 {
+		i
+	} else {
+		count - 1 - i
+	}
 	child_specs = List.repeat(base, count).map_with_index(
 		|_, i| {
 			insets = {
@@ -54,7 +60,7 @@ test = |bytes| {
 			} else {
 				Reserve({ height: (byte_at(bytes, 94 + i) % 13).to_f64() })
 			}
-			{ ..base, insets, header, children: [Node(i)] }
+			{ ..base, insets, header, children: [Node(source_node(i))] }
 		},
 	)
 	children = child_specs.map(|spec| Nested(Group(spec)))
@@ -140,8 +146,9 @@ test = |bytes| {
 					True,
 					|ok, spec, i| {
 						geometry = layout.groups.get(i + 1) ?? root_geometry
-						node = nodes.get(i) ?? { width: 0, height: 0 }
-						position = layout.layout.positions.get(i) ?? { x: 0, y: 0 }
+						index = source_node(i)
+						node = nodes.get(index) ?? { width: 0, height: 0 }
+						position = layout.layout.positions.get(index) ?? { x: 0, y: 0 }
 						node_rect = { x: position.x - node.width / 2, y: position.y - node.height / 2, width: node.width, height: node.height }
 						ok and geometry_matches(geometry, spec.insets, spec.header) and contains(root_geometry.content, geometry.rect) and contains(geometry.content, node_rect)
 					},
@@ -156,7 +163,10 @@ test = |bytes| {
 }
 
 target = Fuzz.target_with({
-	examples: [],
+	examples: [
+		Fuzz.example({ name: "siblings in reverse node order", revision: "1", make: || [2, 24, 16, 8, 32].concat(List.repeat(0, 26)).concat([1, 0, 1, 2, 3, 4, 5]).concat(List.repeat(0, 10)).concat([0, 1]) }),
+		Fuzz.example({ name: "rows with reserved headers", revision: "1", make: || [3, 6, 14, 20, 6, 0, 0].concat(List.repeat(0, 23)).concat([6, 0, 1]).concat(List.repeat(0, 49)).concat([1, 0, 1]).concat(List.repeat(0, 9)).concat([8, 0, 3]) }),
+	],
 	name: "graph-layout-compound",
 	generator: Fuzz.list(Fuzz.u8, 128),
 	test,

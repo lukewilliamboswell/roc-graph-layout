@@ -108,6 +108,9 @@ LayeredFlowOrder :: {}.{
 		node_count = m.nodes.len()
 		root_random = LayeredFlowRandom.from_seed(seed_arg)
 		(r1, seed) = LayeredFlowRandom.next_long(root_random)
+		# Graph, node and port indices come from this fixed model.
+		# Their tables stay index-aligned during every sweep. Retaining
+		# the old list on a failed write would force copies on success.
 		var $s = {
 			model: m,
 			holders: [],
@@ -136,6 +139,7 @@ LayeredFlowOrder :: {}.{
 		var $graphs = [root]
 		var $i = 0
 		var $sweep_on = []
+		var $paths = []
 		while $i < $graphs.len() {
 			g = $graphs.get($i) ?? 0
 			$i = $i + 1
@@ -145,10 +149,16 @@ LayeredFlowOrder :: {}.{
 			$s = LayeredFlowOrder.note($s, "rand 1 ${if (relative) "1" else "0"}")
 			children = order.fold([], |acc, layer| acc.concat(layer.keep_if(|n| LayeredFlowGraph.node($s.model, n).nested != LayeredFlowOrder.nil).map(|n| LayeredFlowGraph.node($s.model, n).nested)))
 			parent = if (g == root) LayeredFlowOrder.nil else LayeredFlowGraph.graph($s.model, g).parent
+			(independent, paths) = if g == root {
+				(True, $paths)
+			} else {
+				LayeredFlowOrder.bottom_up({ model: $s.model, graph: g, order }, $paths)
+			}
+			$paths = paths
 			holder_value = {
 				graph: g,
 				parent,
-				bottom_up: g == root or LayeredFlowOrder.bottom_up($s.model, g, order),
+				bottom_up: independent,
 				children,
 				external_ports: LayeredFlowGraph.graph($s.model, g).external_ports,
 				distributor: if (relative) NodeRelative else LayerTotal,
@@ -160,20 +170,20 @@ LayeredFlowOrder :: {}.{
 			if g == root {
 				$s = { ..$s, minimizer_random: random1 }
 			}
-			$s = { ..$s, holder_of: $s.holder_of.set(g, $s.holders.len()) ?? $s.holder_of, holders: $s.holders.append(holder_value) }
+			$s = { ..$s, holder_of: $s.holder_of.set(g, $s.holders.len()) ?? [], holders: $s.holders.append(holder_value) }
 			$graphs = $graphs.concat(children)
 			# Initial node positions are indices within layers.
 			for layer in order {
 				for k in 0..<layer.len() {
 					n = layer.get(k) ?? 0
-					$s = { ..$s, node_pos: $s.node_pos.set(n, k) ?? $s.node_pos }
+					$s = { ..$s, node_pos: $s.node_pos.set(n, k) ?? [] }
 				}
 			}
 			if holder_value.bottom_up {
-				$sweep_on = [g].concat($sweep_on)
+				$sweep_on = $sweep_on.append(g)
 			}
 		}
-		for g in $sweep_on {
+		for g in $sweep_on.rev() {
 			h = LayeredFlowOrder.holder($s, g)
 			if !h.order.is_empty() {
 				$s = LayeredFlowOrder.compare_randomized($s, g)
@@ -208,29 +218,35 @@ LayeredFlowOrder :: {}.{
 		if (k < s.holders.len()) { ..s, holders: s.holders.set(k, h) ?? [] } else s
 	}
 
+	Paths : { graph : U64, edges : I64, hier : I64, random : I64 }
+
 	## Whether a subgraph is ordered on its own before its parent (the engine's
 	## "bottom up" decision) rather than swept into from the parent.
-	bottom_up : Model, U64, List(List(U64)) -> Bool
-	bottom_up = |m, g, order| {
+	bottom_up : { model : Model, graph : U64, order : List(List(U64)) }, List(Paths) -> (Bool, List(Paths))
+	bottom_up = |{ model: m, graph: g, order }, paths| {
 		parent = LayeredFlowGraph.graph(m, g).parent
 		if parent == LayeredFlowOrder.nil {
-			True
+			(True, paths)
 		} else {
 			pnode = LayeredFlowGraph.node(m, parent)
 			east = pnode.ports.count_if(|p| LayeredFlowGraph.port(m, p).side == East)
 			west = pnode.ports.count_if(|p| LayeredFlowGraph.port(m, p).side == West)
 			if pnode.port_constraints == FixedOrder or pnode.port_constraints == FixedPos or (east < 2 and west < 2) {
-				True
+				(True, paths)
 			} else {
 				# Paths from nodes the engine would place at random versus paths from
 				# the subgraph's border.
-				var $info = []
-				get = |table, n|
-					match table.find_first(|x| x.node == n) {
-						Ok(x) => x
-						Err(_) => { node: n, edges: 0, hier: 0, random: 0 }
-					}
-				put = |table, x| table.drop_if(|y| y.node == x.node).append(x)
+				# Reuse a single node-indexed table across subgraphs. A graph
+				# stamp makes stale entries read as zero without clearing the
+				# entire model for every subgraph.
+				zero = { graph: g, edges: 0, hier: 0, random: 0 }
+				var $info = if paths.is_empty() {
+					List.repeat(zero, m.nodes.len())
+				} else paths
+				get = |table, n| {
+					entry = table.get(n) ?? zero
+					if (entry.graph == g) entry else zero
+				}
 				var $to_random = 0.I64
 				var $to_hier = 0
 				has_connected = |n, side| LayeredFlowGraph.ports_on(m, n, side).any(|p| LayeredFlowGraph.degree(LayeredFlowGraph.port(m, p)) > 0)
@@ -252,23 +268,27 @@ LayeredFlowOrder :: {}.{
 						} else if !has_connected(n, East) {
 							$to_random = $to_random + $cur.edges
 						}
-						$info = put($info, $cur)
+						# Layer nodes are indices in the fixed model.
+						$info = $info.set(n, $cur) ?? []
 						for e in LayeredFlowGraph.outgoing(m, n) {
 							$to_random = $to_random + $cur.random
 							$to_hier = $to_hier + $cur.hier
 							t = LayeredFlowGraph.target_node(m, e)
-							ti = get($info, t)
-							$info = put($info, { ..ti, hier: ti.hier + $cur.hier, random: ti.random + $cur.random, edges: ti.edges + $cur.edges + 1 })
+							if t < $info.len() {
+								ti = get($info, t)
+								$info = $info.set(t, { ..ti, hier: ti.hier + $cur.hier, random: ti.random + $cur.random, edges: ti.edges + $cur.edges + 1 }) ?? []
+							}
 						}
 					}
 				}
 				all = $to_random + $to_hier
-				if all == 0 {
+				decision = if all == 0 {
 					True
 				} else {
 					normalized = ($to_random.to_f64() - $to_hier.to_f64()) / all.to_f64()
 					normalized >= 0.1.F64
 				}
+				(decision, $info)
 			}
 		}
 	}
@@ -384,7 +404,9 @@ LayeredFlowOrder :: {}.{
 	count_current = |s0, g| {
 		h = LayeredFlowOrder.holder(s0, g)
 		var $s = s0
-		var $total = LayeredFlowOrder.count_all(s0, h.order)
+		(positions, count) = LayeredFlowOrder.count_all($s.model, $s.cross_pos, h.order)
+		$s = { ..$s, cross_pos: positions }
+		var $total = count
 		for c in h.children {
 			if !LayeredFlowOrder.holder($s, c).bottom_up {
 				(s1, v) = LayeredFlowOrder.count_current($s, c)
@@ -455,12 +477,15 @@ LayeredFlowOrder :: {}.{
 			if LayeredFlowGraph.node($s.model, first_node).kind == ExternalPort {
 				side = if (forward) West else East
 				sorted = LayeredFlowOrder.dummies_by_port_positions($s.model, n, side)
-				$s = LayeredFlowOrder.set_holder($s, nested, { ..h, order: h.order.set(start, sorted) ?? h.order })
+				# Clear the holder's order first so `h` holds the only reference.
+				$s = LayeredFlowOrder.set_holder($s, nested, { ..h, order: [] })
+				$s = LayeredFlowOrder.set_holder($s, nested, { ..h, order: h.order.set(start, sorted) ?? [] })
 			} else {
 				$s = LayeredFlowOrder.set_first_layer_order($s, nested, forward)
 			}
 			$s = LayeredFlowOrder.sweep($s, nested, forward, first_sweep)
-			LayeredFlowOrder.ports_by_dummy_positions($s, LayeredFlowOrder.holder($s, nested).order, n, forward)
+			order = LayeredFlowOrder.holder($s, nested).order
+			LayeredFlowOrder.ports_by_dummy_positions($s, order, n, forward)
 		}
 	}
 
@@ -481,6 +506,9 @@ LayeredFlowOrder :: {}.{
 	## them in the subgraph's last (or first) layer.
 	ports_by_dummy_positions : State, List(List(U64)), U64, Bool -> State
 	ports_by_dummy_positions = |s, order, parent, right_most| {
+		if order.is_empty() {
+			return s
+		}
 		end = if (right_most) order.len() - 1 else 0
 		last_layer = order.get(end) ?? []
 		start = if (right_most) 0 else last_layer.len().to_i64_wrap() - 1
@@ -501,11 +529,15 @@ LayeredFlowOrder :: {}.{
 						PortDummy(q) => q
 						_ => p
 					}
-					$ports = $ports.set(i, origin) ?? $ports
+					$ports = $ports.set(i, origin) ?? []
 					$j = if (right_most) $j + 1 else $j - 1
 				}
 			}
-			{ ..s, model: LayeredFlowGraph.set_node(s.model, parent, { ..pnode, ports: $ports }) }
+			if pnode.ports == $ports {
+				s
+			} else {
+				LayeredFlowOrder.set_ordered_node(s, parent, { ..pnode, ports: $ports })
+			}
 		}
 	}
 
@@ -522,7 +554,7 @@ LayeredFlowOrder :: {}.{
 					s1 = LayeredFlowOrder.ports_by_dummy_positions(s0, best.layers, h.parent, True)
 					s2 = LayeredFlowOrder.ports_by_dummy_positions(s1, best.layers, h.parent, False)
 					pnode = LayeredFlowGraph.node(s2.model, h.parent)
-					{ ..s2, model: LayeredFlowGraph.set_node(s2.model, h.parent, { ..pnode, port_constraints: FixedOrder }) }
+					LayeredFlowOrder.set_ordered_node(s2, h.parent, { ..pnode, port_constraints: FixedOrder })
 				}
 				None => s0
 			}
@@ -544,12 +576,13 @@ LayeredFlowOrder :: {}.{
 			(r, d) = LayeredFlowRandom.next_double($random)
 			$random = r
 			$s = LayeredFlowOrder.note($s, "rand 26")
-			$s = { ..$s, bary: $s.bary.set(n, Some(d)) ?? $s.bary, summed: $s.summed.set(n, d) ?? $s.summed, degree: $s.degree.set(n, 1) ?? $s.degree }
+			$s = { ..$s, bary: $s.bary.set(n, Some(d)) ?? [], summed: $s.summed.set(n, d) ?? [], degree: $s.degree.set(n, 1) ?? [] }
 		}
 		$s = LayeredFlowOrder.set_graph_random($s, g, $random)
 		sorted = LayeredFlowOrder.sort_by_bary($s, nodes)
 		h2 = LayeredFlowOrder.holder($s, g)
-		LayeredFlowOrder.set_holder($s, g, { ..h2, order: h2.order.set(start, sorted) ?? h2.order })
+		cleared = LayeredFlowOrder.set_holder($s, g, { ..h2, order: [] })
+		LayeredFlowOrder.set_holder(cleared, g, { ..h2, order: h2.order.set(start, sorted) ?? [] })
 	}
 
 	set_graph_random : State, U64, Random -> State
@@ -588,17 +621,23 @@ LayeredFlowOrder :: {}.{
 		s3 = LayeredFlowOrder.fill_unknown(s2, g, nodes, pre_ordered)
 		sorted = if (nodes.len() > 1) LayeredFlowOrder.sort_by_bary(s3, nodes) else nodes
 		h3 = LayeredFlowOrder.holder(s3, g)
-		LayeredFlowOrder.set_holder(s3, g, { ..h3, order: h3.order.set(l, sorted) ?? h3.order })
+		cleared = LayeredFlowOrder.set_holder(s3, g, { ..h3, order: [] })
+		LayeredFlowOrder.set_holder(cleared, g, { ..h3, order: h3.order.set(l, sorted) ?? [] })
 	}
 
 	calculate_barycenters : State, U64, List(U64), Bool -> State
 	calculate_barycenters = |s0, g, nodes, forward| {
 		var $s = s0
 		for n in nodes {
-			$s = { ..$s, visited: $s.visited.set(n, False) ?? $s.visited }
+			$s = { ..$s, visited: $s.visited.set(n, False) ?? [] }
 		}
+		# Mark before descending so the recursive call receives the
+		# only reference to the visited table.
 		for n in nodes {
-			$s = LayeredFlowOrder.calculate_barycenter($s, g, n, forward)
+			if !($s.visited.get(n) ?? True) {
+				$s = { ..$s, visited: $s.visited.set(n, True) ?? [] }
+				$s = LayeredFlowOrder.calculate_barycenter($s, g, n, forward)
+			}
 		}
 		$s
 	}
@@ -616,45 +655,47 @@ LayeredFlowOrder :: {}.{
 	}
 
 	calculate_barycenter : State, U64, U64, Bool -> State
-	calculate_barycenter = |s0, g, n, forward|
-		if s0.visited.get(n) ?? True {
-			s0
-		} else {
-			var $s = { ..s0, visited: s0.visited.set(n, True) ?? s0.visited }
-			var $degree = 0
-			var $summed = 0.0
-			layer = LayeredFlowGraph.node($s.model, n).layer
-			for p in LayeredFlowGraph.node($s.model, n).ports {
-				for fp in LayeredFlowOrder.fixed_ports($s.model, p, forward) {
-					fixed_node = LayeredFlowGraph.port($s.model, fp).node
-					if LayeredFlowGraph.node($s.model, fixed_node).layer == layer {
-						if fixed_node != n {
+	calculate_barycenter = |s0, g, n, forward| {
+		var $s = s0
+		var $degree = 0
+		var $summed = 0.0
+		layer = LayeredFlowGraph.node($s.model, n).layer
+		for p in LayeredFlowGraph.node($s.model, n).ports {
+			for fp in LayeredFlowOrder.fixed_ports($s.model, p, forward) {
+				fixed_node = LayeredFlowGraph.port($s.model, fp).node
+				if LayeredFlowGraph.node($s.model, fixed_node).layer == layer {
+					if fixed_node != n {
+						if !($s.visited.get(fixed_node) ?? True) {
+							$s = { ..$s, visited: $s.visited.set(fixed_node, True) ?? [] }
 							$s = LayeredFlowOrder.calculate_barycenter($s, g, fixed_node, forward)
-							$degree = $degree + ($s.degree.get(fixed_node) ?? 0)
-							$summed = $summed + ($s.summed.get(fixed_node) ?? 0)
 						}
-					} else {
-						$summed = $summed + ($s.port_ranks.get(fp) ?? 0)
-						$degree = $degree + 1
+						$degree = $degree + ($s.degree.get(fixed_node) ?? 0)
+						$summed = $summed + ($s.summed.get(fixed_node) ?? 0)
 					}
+				} else {
+					$summed = $summed + ($s.port_ranks.get(fp) ?? 0)
+					$degree = $degree + 1
 				}
 			}
-			if $degree > 0 {
-				(r, f) = LayeredFlowRandom.next_float(LayeredFlowOrder.graph_random($s, g))
-				$s = LayeredFlowOrder.set_graph_random($s, g, r)
-				$summed = $summed + (f * 0.07000000029802322 - 0.03500000014901161)
-				$s = { ..$s, bary: $s.bary.set(n, Some($summed / $degree.to_f64())) ?? $s.bary }
-			} else {
-				$s = { ..$s, bary: $s.bary.set(n, None) ?? $s.bary }
-			}
-			{ ..$s, summed: $s.summed.set(n, $summed) ?? $s.summed, degree: $s.degree.set(n, $degree) ?? $s.degree }
 		}
+		if $degree > 0 {
+			(r, f) = LayeredFlowRandom.next_float(LayeredFlowOrder.graph_random($s, g))
+			$s = LayeredFlowOrder.set_graph_random($s, g, r)
+			$summed = $summed + (f * 0.07000000029802322 - 0.03500000014901161)
+			$s = { ..$s, bary: $s.bary.set(n, Some($summed / $degree.to_f64())) ?? [] }
+		} else {
+			$s = { ..$s, bary: $s.bary.set(n, None) ?? [] }
+		}
+		{ ..$s, summed: $s.summed.set(n, $summed) ?? [], degree: $s.degree.set(n, $degree) ?? [] }
+	}
 
 	fill_unknown : State, U64, List(U64), Bool -> State
 	fill_unknown = |s0, g, nodes, pre_ordered| {
 		var $s = s0
 		if pre_ordered {
 			var $last = -1.0
+			# Reuse the next known position across a run of unknowns.
+			var $j = 0.U64
 			for k in 0..<nodes.len() {
 				n = nodes.get(k) ?? 0
 				value = match $s.bary.get(n) ?? None {
@@ -662,19 +703,20 @@ LayeredFlowOrder :: {}.{
 					None => {
 						var $next = $last + 1
 						var $searching = True
-						var $j = k + 1
+						$j = $j.max(k + 1)
 						while $searching and $j < nodes.len() {
 							match $s.bary.get(nodes.get($j) ?? 0) ?? None {
 								Some(x) => {
 									$next = x
 									$searching = False
 								}
-								None => {}
+								None => {
+									$j = $j + 1
+								}
 							}
-							$j = $j + 1
 						}
 						v = ($last + $next) / 2
-						$s = { ..$s, bary: $s.bary.set(n, Some(v)) ?? $s.bary, summed: $s.summed.set(n, v) ?? $s.summed, degree: $s.degree.set(n, 1) ?? $s.degree }
+						$s = { ..$s, bary: $s.bary.set(n, Some(v)) ?? [], summed: $s.summed.set(n, v) ?? [], degree: $s.degree.set(n, 1) ?? [] }
 						v
 					}
 				}
@@ -695,7 +737,7 @@ LayeredFlowOrder :: {}.{
 					(r, f) = LayeredFlowRandom.next_float(LayeredFlowOrder.graph_random($s, g))
 					$s = LayeredFlowOrder.set_graph_random($s, g, r)
 					v = f * max_bary - 1
-					$s = { ..$s, bary: $s.bary.set(n, Some(v)) ?? $s.bary, summed: $s.summed.set(n, v) ?? $s.summed, degree: $s.degree.set(n, 1) ?? $s.degree }
+					$s = { ..$s, bary: $s.bary.set(n, Some(v)) ?? [], summed: $s.summed.set(n, v) ?? [], degree: $s.degree.set(n, 1) ?? [] }
 				}
 			}
 			$s
@@ -719,7 +761,7 @@ LayeredFlowOrder :: {}.{
 						incr = 1.0 / (outs.len().to_f64() + 1)
 						var $pos = $consumed + incr
 						for p in outs {
-							$s = { ..$s, port_ranks: $s.port_ranks.set(p, $pos) ?? $s.port_ranks }
+							$s = { ..$s, port_ranks: $s.port_ranks.set(p, $pos) ?? [] }
 							$pos = $pos + incr
 						}
 						$consumed = $consumed + 1
@@ -728,7 +770,7 @@ LayeredFlowOrder :: {}.{
 						var $pos = 0.0
 						for p in outs {
 							$pos = $pos + 1
-							$s = { ..$s, port_ranks: $s.port_ranks.set(p, $consumed + $pos) ?? $s.port_ranks }
+							$s = { ..$s, port_ranks: $s.port_ranks.set(p, $consumed + $pos) ?? [] }
 						}
 						$consumed = $consumed + $pos
 					}
@@ -743,10 +785,10 @@ LayeredFlowOrder :: {}.{
 						var $rest_pos = $consumed + 1 - incr
 						for p in ins {
 							if LayeredFlowGraph.port($s.model, p).side == North {
-								$s = { ..$s, port_ranks: $s.port_ranks.set(p, $north_pos) ?? $s.port_ranks }
+								$s = { ..$s, port_ranks: $s.port_ranks.set(p, $north_pos) ?? [] }
 								$north_pos = $north_pos - incr
 							} else {
-								$s = { ..$s, port_ranks: $s.port_ranks.set(p, $rest_pos) ?? $s.port_ranks }
+								$s = { ..$s, port_ranks: $s.port_ranks.set(p, $rest_pos) ?? [] }
 								$rest_pos = $rest_pos - incr
 							}
 						}
@@ -757,10 +799,10 @@ LayeredFlowOrder :: {}.{
 						var $rest_pos = $consumed + ins.len().to_f64()
 						for p in ins {
 							if LayeredFlowGraph.port($s.model, p).side == North {
-								$s = { ..$s, port_ranks: $s.port_ranks.set(p, $north_pos) ?? $s.port_ranks }
+								$s = { ..$s, port_ranks: $s.port_ranks.set(p, $north_pos) ?? [] }
 								$north_pos = $north_pos - 1
 							} else {
-								$s = { ..$s, port_ranks: $s.port_ranks.set(p, $rest_pos) ?? $s.port_ranks }
+								$s = { ..$s, port_ranks: $s.port_ranks.set(p, $rest_pos) ?? [] }
 								$rest_pos = $rest_pos - 1
 							}
 						}
@@ -779,7 +821,7 @@ LayeredFlowOrder :: {}.{
 		var $s = s0
 		for k in 0..<free_layer.len() {
 			n = free_layer.get(k) ?? 0
-			$s = { ..$s, node_pos: $s.node_pos.set(n, k) ?? $s.node_pos }
+			$s = { ..$s, node_pos: $s.node_pos.set(n, k) ?? [] }
 		}
 		side = if (forward) West else East
 		not_first = if (forward) l != 0 else l + 1 != h.order.len()
@@ -854,7 +896,7 @@ LayeredFlowOrder :: {}.{
 				deg = LayeredFlowGraph.degree(port)
 				if deg > 0 {
 					b = $sum / deg.to_f64()
-					$s = { ..$s, port_bary: $s.port_bary.set(p, b) ?? $s.port_bary }
+					$s = { ..$s, port_bary: $s.port_bary.set(p, b) ?? [] }
 					$min = $min.min(b)
 					$max = $max.max(b)
 				}
@@ -886,7 +928,7 @@ LayeredFlowOrder :: {}.{
 					West => if (b < node_index.to_f64()) $max + b else $min - (layer_size.to_f64() - b)
 					_ => $s.port_bary.get(p) ?? 0
 				}
-				$s = { ..$s, port_bary: $s.port_bary.set(p, value) ?? $s.port_bary }
+				$s = { ..$s, port_bary: $s.port_bary.set(p, value) ?? [] }
 			}
 			$s
 		}
@@ -923,31 +965,55 @@ LayeredFlowOrder :: {}.{
 				}
 			},
 		)
-		{ ..s, model: LayeredFlowGraph.set_node(s.model, n, { ..node, ports: sorted }) }
+		if sorted == node.ports {
+			s
+		} else {
+			LayeredFlowOrder.set_ordered_node(s, n, { ..node, ports: sorted })
+		}
+	}
+
+	# Release the model's reference before writing a changed port order.
+	set_ordered_node : State, U64, LayeredFlowGraph.Node -> State
+	set_ordered_node = |s, n, node| {
+		var $nodes = s.model.nodes
+		rest = { ..s, model: { ..s.model, nodes: [] } }
+		if n < $nodes.len() {
+			$nodes = $nodes.set(n, node) ?? []
+		}
+		{ ..rest, model: { ..rest.model, nodes: $nodes } }
 	}
 
 	# ---------------------------------------------------------------- crossings
 
 	## All crossings of a graph's current order: between each pair of
 	## neighbouring layers, plus edges within the first and last layers.
-	count_all : State, List(List(U64)) -> I64
-	count_all = |s, order|
+	count_all : Model, List(I64), List(List(U64)) -> (List(I64), I64)
+	count_all = |model, cross_pos, order|
 		if order.is_empty() {
-			0
+			(cross_pos, 0)
 		} else {
-			var $pos = s.cross_pos
+			var $pos = cross_pos
 			first = order.first() ?? []
 			last = order.last() ?? []
-			(p1, c1) = LayeredFlowOrder.in_layer_crossings(s.model, $pos, first, West)
-			(p2, c2) = LayeredFlowOrder.in_layer_crossings(s.model, p1, last, East)
+			(p1, c1) = LayeredFlowOrder.in_layer_crossings(model, $pos, first, West)
+			(p2, c2) = LayeredFlowOrder.in_layer_crossings(model, p1, last, East)
 			$pos = p2
 			var $total = c1 + c2
 			for l in 0..<(order.len() - 1) {
-				(p3, c3) = LayeredFlowOrder.between_layers(s.model, $pos, order.get(l) ?? [], order.get(l + 1) ?? [])
+				(p3, c3) = LayeredFlowOrder.between_layers(model, $pos, order.get(l) ?? [], order.get(l + 1) ?? [])
 				$pos = p3
 				$total = $total + c3
 			}
-			$total
+			# Reset just this graph's ports. The next graph must see a
+			# zero table without copying all the other graphs' entries.
+			for layer in order {
+				for n in layer {
+					for p in LayeredFlowGraph.node(model, n).ports {
+						$pos = $pos.set(p, 0) ?? []
+					}
+				}
+			}
+			($pos, $total)
 		}
 
 	## Ports of a node on one side, in the order the counter lists them.
@@ -969,7 +1035,7 @@ LayeredFlowOrder :: {}.{
 		var $ports = []
 		for n in left {
 			for p in LayeredFlowOrder.side_ports(m, n, East, True) {
-				$pos = $pos.set(p, $ports.len().to_i64_wrap()) ?? $pos
+				$pos = $pos.set(p, $ports.len().to_i64_wrap()) ?? []
 				$ports = $ports.append(p)
 			}
 		}
@@ -978,7 +1044,7 @@ LayeredFlowOrder :: {}.{
 			$k = $k - 1
 			n = right.get($k) ?? 0
 			for p in LayeredFlowOrder.side_ports(m, n, West, False) {
-				$pos = $pos.set(p, $ports.len().to_i64_wrap()) ?? $pos
+				$pos = $pos.set(p, $ports.len().to_i64_wrap()) ?? []
 				$ports = $ports.append(p)
 			}
 		}
@@ -1000,7 +1066,7 @@ LayeredFlowOrder :: {}.{
 			# Remove all open edges ending here.
 			count_here = $per_index.get(idx) ?? 0
 			if count_here > 0 {
-				$per_index = $per_index.set(idx, 0) ?? $per_index
+				$per_index = $per_index.set(idx, 0) ?? []
 				$tree = PrefixCounts.add($tree, idx, 0 - count_here)
 			}
 			port = LayeredFlowGraph.port(m, p)
@@ -1020,7 +1086,7 @@ LayeredFlowOrder :: {}.{
 			for end in $ends {
 				ei = end.to_u64_wrap()
 				if ei < size {
-					$per_index = $per_index.set(ei, ($per_index.get(ei) ?? 0) + 1) ?? $per_index
+					$per_index = $per_index.set(ei, ($per_index.get(ei) ?? 0) + 1) ?? []
 					$tree = PrefixCounts.add($tree, ei, 1)
 				}
 			}
@@ -1034,19 +1100,21 @@ LayeredFlowOrder :: {}.{
 		var $ports = []
 		for n in nodes {
 			for p in LayeredFlowOrder.side_ports(m, n, side, True) {
-				$pos = $pos.set(p, $ports.len().to_i64_wrap()) ?? $pos
+				$pos = $pos.set(p, $ports.len().to_i64_wrap()) ?? []
 				$ports = $ports.append(p)
 			}
 		}
 		positions = $pos
 		size = $ports.len()
 		var $open = List.repeat(0, size)
+		var $open_total = 0
 		var $crossings = 0
 		position_of = |p| positions.get(p) ?? 0
 		same_layer = |e| LayeredFlowGraph.node(m, LayeredFlowGraph.source_node(m, e)).layer == LayeredFlowGraph.node(m, LayeredFlowGraph.target_node(m, e)).layer
 		for p in $ports {
 			idx = position_of(p).max(0).to_u64_wrap()
-			$open = $open.set(idx, 0) ?? $open
+			$open_total = $open_total - ($open.get(idx) ?? 0)
+			$open = $open.set(idx, 0) ?? []
 			port = LayeredFlowGraph.port(m, p)
 			var $between = 0
 			var $ends = []
@@ -1067,11 +1135,13 @@ LayeredFlowOrder :: {}.{
 					$between = $between + 1
 				}
 			}
-			open_total = $open.fold(0, |a, x| a + x)
-			$crossings = $crossings + open_total * $between
+			$crossings = $crossings + $open_total * $between
 			for end in $ends {
 				ei = end.to_u64_wrap()
-				$open = $open.set(ei, ($open.get(ei) ?? 0) + 1) ?? $open
+				if ei < size {
+					$open = $open.set(ei, ($open.get(ei) ?? 0) + 1) ?? []
+					$open_total = $open_total + 1
+				}
 			}
 		}
 		(positions, $crossings)
@@ -1146,4 +1216,23 @@ expect {
 	before = test_ids(r.setup, r.model)
 	after = test_ids(r.setup, LayeredFlowOrder.minimize(r.model, True))
 	before.len() == after.len() and List.map2(before, after, |x, y| x.len() == y.len() and x.all(|n| y.contains(n))).all(|ok| ok)
+}
+
+## A previous subgraph's path counts cannot influence the next decision,
+## even when a destination has two incoming edges from the same port.
+expect {
+	parent = { ..LayeredFlowGraph.blank_node, ports: [0, 1] }
+	source = { ..LayeredFlowGraph.blank_node, graph: 1, ports: [2] }
+	target = { ..LayeredFlowGraph.blank_node, graph: 1, ports: [3] }
+	east = { ..LayeredFlowGraph.blank_port, side: East, node: 0 }
+	model = {
+		graphs: [LayeredFlowGraph.blank_graph, { ..LayeredFlowGraph.blank_graph, parent: 0 }],
+		nodes: [parent, source, target],
+		ports: [east, east, { ..east, node: 1, outgoing: [0, 1] }, { ..LayeredFlowGraph.blank_port, side: West, node: 2, incoming: [0, 1] }],
+		edges: List.repeat({ ..LayeredFlowGraph.blank_edge, source: 2, target: 3 }, 2),
+		loops: [],
+	}
+	stale = List.repeat({ graph: 0, edges: 9, hier: 10, random: 0 }, 3)
+	(decision, counts) = LayeredFlowOrder.bottom_up({ model, graph: 1, order: [[1], [2]] }, stale)
+	decision and counts.get(2) == Ok({ graph: 1, edges: 2, hier: 0, random: 2 })
 }

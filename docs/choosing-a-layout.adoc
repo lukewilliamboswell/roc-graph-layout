@@ -1,44 +1,117 @@
 [#choosing-a-layout]
 = Choosing a layout
 
-Choose by what the connections mean, not just by the shape you want to draw.
+Start with the structure your application already knows. A hierarchy gives each
+child one parent, a dependency graph lets several edges converge on one node,
+and a general network may have no preferred direction at all.
 
-== Directed flows: Layered
+.Matching input structure to a layout family
+[mermaid]
+....
+flowchart LR
+    Start[Input structure] -->|One parent per child| Tree[Tree]
+    Start -->|Directed flow| Layered[Layered]
+    Start -->|Axis or band rules| Constrained[Constrained]
+    Start -->|Nested groups| Compound[Compound]
+    Start -->|General network| Graph[Graph]
+....
 
-Use Layered for pipelines, dependencies, and process diagrams. Direction, node
-gap, and layer gap control the reading direction and spacing. Cycles are
-supported. The exact crossing-reduction option has an effort limit and reports
-whether it proved optimality; "exact" does not mean unlimited search.
+[#directed-flows-layered]
+== Directed flows with Layered
 
-== Hierarchies: Tree
+Use `Layered.layout` for pipelines, dependencies, and processes. It assigns
+nodes to layers and reports which edges run against the flow, including cycles.
+Change `direction` to rotate the flow, `node_gap` to separate neighbors on a
+layer, and `layer_gap` to separate stages. The default router draws right
+angles; switch to `Straight` to draw segments yourself or skip obstacle
+routing.
 
-Use Tree when your input already describes a hierarchy. The level-by-level
-layout emphasizes depth; the radial layout places the root at the center.
-Do not turn an arbitrary network into a tree by silently dropping connections.
+If an arrowhead hides the last turn, give the edge a longer straight approach
+by pinning source and target sides in `attachments` (for example, `On(Right)`
+to `On(Left)` in a left-to-right pipeline). With a 74-unit layer gap,
+`Orthogonal({ ..Route.default_settings, obstacle_gap: 37 })` places bends
+halfway across an open gap between facing nodes. When several edges share a
+side, that midpoint can collapse their turns onto one track; reserve room for
+parallel lanes instead (such as `obstacle_gap: 31` with `edge_gap: 12` in the
+same 74-unit gap) and check for shared segments alongside crossings, since two
+paths can overlap without crossing.
 
-== General networks: Graph
+Use `Layered.layout_grouped` if a child flow has its own direction or a group
+needs padding and a minimum size. See the
+https://github.com/lukewilliamboswell/roc-graph-layout/blob/main/examples/grouped_flow/main.roc[grouped example].
 
-* *Circular* places nodes on a ring, seating neighbors together.
-* *Force* uses a seeded simulation to expose organic clusters.
-* *Stress* makes drawn distances track graph distances.
-* *Radial* emphasizes distance in hops from a selected root.
+Use `Layered.layout_exact` to minimize crossings between adjacent layers.
+The search works well on long graphs with narrow layers. Wide layers can
+exhaust the `effort_cap` budget. Check `proven_optimal` before claiming a
+minimum. It is false if the search stops early without a proof or if hard
+ordering rules apply after the search. Use `Metrics.crossings` to count
+intersections along the final routes.
 
-Keep seeds and settings fixed when comparing graph edits. Iteration limits
-bound simulation work; more iterations are not a substitute for choosing the
-right meaning for the input.
+[#hierarchies-tree]
+== Hierarchies with Tree
 
+Pass the root and its nested children to `Tree.layout` to align each
+generation on a level. Use `Tree.layout_radial` to center the root and put
+each generation on a ring. Both preserve sibling order. Match positions
+and depths to your nodes by walking the input depth first, parent before
+children.
+
+[#general-networks-graph]
+== General networks with Graph
+
+[cols="1,2",options="header"]
+|===
+|Operation |Use it when
+|`Graph.layout_circular` |You want a single ring with neighbors seated together.
+|`Graph.layout_force` |You want clusters of connected nodes to stand out.
+|`Graph.layout_stress` |Distances on the page should reflect path lengths in the graph.
+|`Graph.layout_radial` |You want rings to show the number of hops from a root in each component.
+|===
+
+For a radial layout, choose `root: Node(i)` to measure distance from a
+specific node. `Auto` centers each component on a node with the most
+incident edges. Outer rings turn toward their inward neighbors to reduce
+crossings. Edges can still cross, especially when a node has several
+neighbors on an inner ring.
+
+Keep the seed fixed to compare changes in force or stress layouts.
+`max_iterations` limits the work and `convergence` reports whether the
+layout settled. The default stress mode, `Exact`, considers every pair
+of nodes in each connected component. Doubling the size of one large
+component roughly quadruples the number of pairs per iteration.
+Use `Pivots(k)` to measure distances from at most `k` selected nodes.
+
+[#domain-rules-and-nested-groups]
 == Domain rules and nested groups
 
-*Constrained* combines stress layout with axis separation, alignment, and
-containment bands. *Compound* arranges nested groups from their completed
-child boxes and routes connections across group boundaries.
+Use `Constrained.layout` to keep nodes aligned, require a minimum distance
+along an axis or keep nodes in bands. Check `unsatisfied` for the indices
+of rules the result still violates.
 
+For larger inputs, try `{ ..Constrained.default_settings, mode: Pivots(16) }`.
+This limits the distance table to 16 rows. Every rule still applies, but a
+component without a selected node relies on its starting positions and
+rules alone. Keep `Exact` when all connected pairs should contribute.
+
+Use `Compound.layout` when each group arranges its own children and the
+parent needs the finished child boxes. Edges can cross group boundaries.
+See the https://github.com/lukewilliamboswell/roc-graph-layout/blob/main/examples/cloud_deployment/main.roc[cloud deployment example].
+
+[#geometry-after-placement]
 == Geometry after placement
 
-Pack, Overlap, and Route are placement-independent passes. Metrics lets you
-compare crossings, bends, stress, separation violations, and displacement.
-Consult the https://lukewilliamboswell.github.io/roc-graph-layout/docs/[API reference] for each pass's contract before
-composing it with a layout.
+Use `Pack` to arrange disconnected drawings and `Overlap` to move
+overlapping boxes apart. After moving nodes, recompute their edge routes.
+`Route.layout` keeps node centers fixed and returns right-angled paths.
+Use `Route.validate` to check an edit before computing routes. It returns
+the same problems in the same order as `Route.layout`. If you need routes
+immediately, call `Route.layout` once.
 
-https://lukewilliamboswell.github.io/roc-graph-layout/docs/[Read the API reference] or return to the
-xref:overview.adoc#graph-geometry[introduction].
+Supply exact waypoints only when a path must pass through them. A point
+inside an obstacle can make a clear path impossible.
+
+Compare alternatives with `Metrics`. For example, check both crossings
+and node displacement when deciding whether to keep the order of a
+previous drawing. See the
+https://lukewilliamboswell.github.io/roc-graph-layout/docs/[API reference]
+for the inputs each measurement needs.

@@ -16,6 +16,6 @@ main! = |args| {
 	size = U64.from_str(args.get(3) ?? "100") ?? 100
 	seed = U64.from_str(args.get(4) ?? "1") ?? 1
 	graph = Generators.graph(shape, size, seed)
-	telemetry = GroupedBench.run!(graph, operation, seed)
+	telemetry = GroupedBench.run!(graph, shape, operation, seed)
 	Stdout.line!("${telemetry},\"family\":\"layered_grouped\",\"operation\":\"${operation}\",\"fixture\":\"${shape}\",\"n\":${size.to_str()},\"m\":${graph.edges.len().to_str()}}")
 }

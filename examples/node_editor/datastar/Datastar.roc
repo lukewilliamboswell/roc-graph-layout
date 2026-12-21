@@ -2,6 +2,7 @@ import pf.Sse
 import pf.MultipartFormData
 import pf.Server
 import http.Response
+import http.Header
 
 ## Typed constructors for the Datastar SSE protocol. Applications provide
 ## domain HTML or signal JSON; this module owns canonical event names and
@@ -257,7 +258,7 @@ signals_from_body! = |request, max_bytes| {
 	}
 }
 
-has_datastar_header : List({ name : Str, value : Str }) -> Bool
+has_datastar_header : List(Header) -> Bool
 has_datastar_header = |headers|
 	match headers {
 		[] => Bool.False

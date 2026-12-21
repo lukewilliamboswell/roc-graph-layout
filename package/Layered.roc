@@ -1,24 +1,27 @@
 import LayeredBalance
 import CompoundRouting
+import EdgeIndex
 import Geom
 import LayeredGroup
+import LayeredExact
 import LayeredGrouped
 import LayeredOrder
 import LayeredPlace
+import LayeredPreferences
 import LayeredRank
+import Paths
 import Route
 import Solver
 
 ## Layered layouts for directed graphs read as flow — a complete
 ## Sugiyama-style pipeline: break cycles with a greedy vertex-ordering
-## heuristic that preserves the caller's acyclic structure, rank nodes to the
-## exact minimum total edge span by network simplex, insert virtual chains,
+## heuristic that preserves acyclic input, reduce total edge span with a
+## bounded network simplex, insert virtual chains,
 ## order layers by scored median sweeps with transpose polishing, assign
 ## coordinates by the Brandes-Kopf four-alignment median extended for node
 ## widths, and route edges as lines, polylines, or smooth curve chains whose
-## endpoints clip to the node boundaries. A branch-and-bound layer ordering
-## with lower-bound pruning under an explicit effort budget backs the exact
-## variant of the public API; every other phase is shared with the sweep.
+## endpoints clip to the node boundaries. The exact variant spends an
+## explicit effort budget on ordering and shares all other phases.
 ##
 ## The public API has a build/run witness and reports edges drawn against the
 ## flow. Each phase below is a pure helper with bounded iteration and
@@ -47,18 +50,16 @@ LayeredInternals :: {}.{
 	rank_nodes_spec : U64, List({ from : U64, to : U64 }), List(F64), List(U64) -> List(U64)
 	rank_nodes_spec = |node_count, edges, weights, min_spans| LayeredRank.rank(node_count, edges, weights, min_spans)
 
-	## Exact ranking: assign each node an integer layer minimizing the total
-	## number of layers all edges span, with every edge spanning at least one
-	## layer. Feasible longest-path ranks seed a tight spanning forest, and
-	## network-simplex pivots with cut values walk to the optimum; each
-	## component then normalizes to start at layer 0. Self-loops are ignored.
-	## Input must be acyclic — `orient_edges` runs first in the pipeline —
-	## though bounded iteration keeps even bad input from hanging.
+	## Start with feasible longest-path ranks and shorten the total edge
+	## span by exchanging edges of a tight spanning forest. The exchange
+	## limit can stop the search before it reaches the minimum. Every
+	## component starts at layer zero. Ignore self-loops. The pipeline
+	## orients the other edges to make the graph acyclic first.
 	rank_nodes : U64, List({ from : U64, to : U64 }) -> List(U64)
 	rank_nodes = |node_count, edges| LayeredRank.rank(node_count, edges, [], [])
 
 	## The total number of layers all edges span under a ranking, self-loops
-	## ignored — the quantity `rank_nodes` minimizes.
+	## ignored. Lower values mean shorter edges.
 	total_span : List(U64), List({ from : U64, to : U64 }) -> U64
 	total_span = |ranks, edges|
 		edges.fold(
@@ -73,7 +74,7 @@ LayeredInternals :: {}.{
 	## Test oracle only: the smallest total edge span over every rank
 	## assignment with ranks below `depth`, or `None` when none is feasible.
 	## Exponential enumeration — the expects below run it on tiny graphs to
-	## verify that `rank_nodes` is exact.
+	## check whether `rank_nodes` reaches the minimum on small inputs.
 	brute_force_min_span : U64, U64, List({ from : U64, to : U64 }) -> [Some(U64), None]
 	brute_force_min_span = |node_count, depth, edges| {
 		combo_count = LayeredInternals.indices_up_to(node_count).fold(1, |acc, _i| acc * depth)
@@ -103,13 +104,10 @@ LayeredInternals :: {}.{
 		)
 	}
 
-	## Splits every edge spanning more than one rank into a chain of unit-span
-	## edges through virtual waypoint nodes (zero size), appended after the
-	## real nodes. Returns the extended per-node rank list (real ++ virtual),
-	## the unit-span edge list over the extended index space, and — index
-	## aligned to the original `edges` list — each original edge's full chain
-	## of node indices from `from` to `to` inclusive.
-	insert_virtual_chains : List(U64), List({ from : U64, to : U64 }) -> { ranks : List(U64), unit_edges : List({ from : U64, to : U64 }), chains : List(List(U64)) }
+	## Split long edges at each intervening layer. The added waypoints
+	## follow the real nodes. Each edge keeps the first waypoint index
+	## and the number of consecutive waypoints in rank order.
+	insert_virtual_chains : List(U64), List({ from : U64, to : U64 }) -> { ranks : List(U64), unit_edges : List({ from : U64, to : U64 }), interiors : List({ first : U64, count : U64 }) }
 	insert_virtual_chains = |real_ranks, edges| LayeredOrder.insert_virtual_chains(real_ranks, edges)
 
 	## Groups node indices by rank, in ascending rank then ascending index
@@ -119,59 +117,50 @@ LayeredInternals :: {}.{
 
 	## Seeds real-node order from a finite node-indexed hint table. Virtual waypoints
 	## interpolate their owning edge's endpoints before each layer is sorted.
-	hinted_layers : List(List(U64)), List(List(U64)), List({ x : F64, y : F64 }), List(Bool) -> List(List(U64))
-	hinted_layers = |layers, chains, hints, reversed_flags| {
-		real_count = hints.len()
-		virtual_keys = chains.fold_with_index(
-			List.repeat(0, layers.fold(0, |n, layer| n + layer.len())),
-			|keys, chain, edge_index| {
-				oriented = if reversed_flags.get(edge_index) ?? False {
-					chain.rev()
-				} else {
-					chain
-				}
-				start = hints.get(oriented.first() ?? 0) ?? Geom.point(0, 0)
-				end = hints.get(oriented.last() ?? 0) ?? start
-				denom = (oriented.len() - 1).to_f64()
-				oriented.fold_with_index(
-					keys,
-					|acc, node, i| if node < real_count {
-						acc.set(node, (hints.get(node) ?? Geom.point(0, 0)).x) ?? acc
-					} else {
-						fraction = i.to_f64() / denom
-						acc.set(node, start.x + (end.x - start.x) * fraction) ?? acc
-					},
-				)
-			},
-		)
-		layers.map(
-			|layer| layer.sort_with(
-				|a, b| {
-					ak = virtual_keys.get(a) ?? 0
-					bk = virtual_keys.get(b) ?? 0
-					if ak < bk {
-						Before
-					} else if ak > bk {
-						After
-					} else if a < b {
-						Before
-					} else if a > b {
-						After
-					} else {
-						Same
+	hinted_layers : List(List(U64)), List({ first : U64, count : U64 }), List({ from : U64, to : U64 }), List({ x : F64, y : F64 }), List(Bool) -> List(List(U64))
+	hinted_layers = |layers, interiors, edges, hints, reversed_flags| {
+		# A real node can be isolated or have only non-ranking edges.
+		# Give each one its key before interpolating virtual waypoints.
+		# Every node appears once and virtual indices follow real ones.
+		count = layers.fold(0, |n, layer| n + layer.len())
+		var $keys = List.repeat(0.F64, count)
+		for i in 0..<hints.len() {
+			$keys = $keys.set(i, (hints.get(i) ?? crash "missing hint").x) ?? []
+		}
+		if count > hints.len() {
+			for i in 0..<interiors.len() {
+				range = interiors.get(i) ?? crash "missing interior range"
+				if range.count > 0 {
+					last = range.count + 1
+					reverse = reversed_flags.get(i) ?? False
+					edge = edges.get(i) ?? crash "missing edge"
+					start = (hints.get(edge.from) ?? crash "missing start").x
+					end = (hints.get(edge.to) ?? crash "missing end").x
+					# Keep the same direction of interpolation for reversed
+					# edges to preserve floating-point rounding.
+					for j in 1..<last {
+						node = range.first + (j - 1)
+						step = if reverse {
+							last - j
+						} else {
+							j
+						}
+						fraction = step.to_f64() / last.to_f64()
+						$keys = $keys.set(node, start + (end - start) * fraction) ?? []
 					}
-				},
-			),
-		)
+				}
+			}
+		}
+		LayeredOrder.by_hint(layers, $keys)
 	}
 
-	canonical_hints : List({ node : U64, x : F64, y : F64 }), U64, [Down, Up, Left, Right] -> [Some({ points : List({ x : F64, y : F64 }), nodes : List(U64) }), None]
+	canonical_hints : List({ node : U64, x : F64, y : F64 }), U64, [Down, Up, Left, Right] -> [Some({ points : List({ x : F64, y : F64 }), by_node : List([Some({ node : U64, x : F64, y : F64 }), None]) }), None]
 	canonical_hints = |hints, node_count, direction| {
-		base = LayeredInternals.indices_up_to(node_count).map(|node| Geom.point(node.to_f64(), 0))
 		valid = hints.keep_if(|hint| hint.node < node_count and F64.is_finite(hint.x) and F64.is_finite(hint.y))
 		if valid.is_empty() {
 			None
 		} else {
+			base = LayeredInternals.indices_up_to(node_count).map(|node| Geom.point(node.to_f64(), 0))
 			canonical = valid.fold(
 				base,
 				|points, hint| {
@@ -184,93 +173,185 @@ LayeredInternals :: {}.{
 					points.set(hint.node, point) ?? []
 				},
 			)
-			nodes = valid.fold(
-				[],
-				|found, hint| if found.contains(hint.node) {
-					found
-				} else {
-					found.append(hint.node)
-				},
-			)
-			Some({ points: canonical, nodes })
+			# Invalid hints were filtered out above. The last valid hint
+			# wins for both ordering and the two placement axes.
+			by_node = valid.fold(List.repeat(None, node_count), |table, hint| table.set(hint.node, Some(hint)) ?? [])
+			Some({ points: canonical, by_node })
 		}
 	}
 
-	## Applies caller-facing layer relationships as bounded lower-bound
-	## relaxations. Graph edges and `BeforeLayer` rules establish flow; same,
-	## first, and last rules add zero-span relationships. Passes repeat until
-	## one changes nothing, at most `(node_count + rules + 1) * (node_count + 1)`
-	## times. The caller-facing validation below rejects a result that cannot
-	## satisfy every rule.
+	## In declaration order a single pass often suffices. Each raise
+	## is forced in every solution, so a feasible result is already
+	## the least extension. Check both original edges and all rules.
+	ordered_ranks = |initial, edges, min_spans, constraints| {
+		var $candidate = initial
+		for rule in constraints {
+			match rule {
+				BeforeLayer(item) => {
+					base = $candidate.get(item.first) ?? 0
+					wanted = base.plus_wrap(item.minimum_span)
+					if wanted < base {
+						return None
+					}
+					if wanted > ($candidate.get(item.second) ?? 0) {
+						$candidate = $candidate.set(item.second, wanted) ?? []
+					}
+				}
+				_ => {}
+			}
+		}
+		ranks = $candidate
+		lowest = ranks.min() ?? 0
+		highest = ranks.max() ?? 0
+		at = |node| ranks.get(node) ?? crash "missing layer rank"
+		fits = |a, b, gap| at(b) >= at(a) and at(b) - at(a) >= gap
+		for rule in constraints {
+			holds = match rule {
+				SameLayer(pair) => at(pair.first) == at(pair.second)
+				BeforeLayer(item) => fits(item.first, item.second, item.minimum_span)
+				FirstLayer(node) => at(node) == lowest
+				LastLayer(node) => at(node) == highest
+			}
+			if !holds {
+				return None
+			}
+		}
+		for i in 0..<edges.len() {
+			e = edges.get(i) ?? crash "missing ranked edge"
+			if e.from != e.to and !fits(e.from, e.to, min_spans.get(i) ?? 1) {
+				return None
+			}
+		}
+		Some(
+			if lowest == 0 {
+				ranks
+			} else {
+				ranks.map(|rank| rank - lowest)
+			},
+		)
+	}
+
+	## Same-layer rules join nodes into groups. Two extra nodes collect
+	## all first and all last nodes, even when the rules interleave.
+	## Every remaining link has a positive span, so a cycle is impossible
+	## to satisfy. In topological order each group needs only one visit.
 	constrain_ranks = |node_count, edges, min_spans, initial, constraints| {
-		cap = (node_count + constraints.len() + 1) * (node_count + 1)
-		var $ranks = initial
-		var $pass = 0
-		var $changed = True
-		while $changed and $pass < cap {
-			previous = $ranks
-			with_edges = edges.fold_with_index(
-				previous,
-				|acc, edge, i| if edge.from == edge.to {
-					acc
-				} else {
-					wanted = (acc.get(edge.from) ?? 0) + (min_spans.get(i) ?? 1)
-					if wanted > (acc.get(edge.to) ?? 0) {
-						acc.set(edge.to, wanted) ?? []
-					} else {
-						acc
-					}
-				},
-			)
-			$ranks = constraints.fold(
-				with_edges,
-				|acc, rule| match rule {
-					SameLayer(pair) => {
-						value = (acc.get(pair.first) ?? 0).max(acc.get(pair.second) ?? 0)
-						(acc.set(pair.first, value) ?? []).set(pair.second, value) ?? []
-					}
-					BeforeLayer(item) => {
-						wanted = (acc.get(item.first) ?? 0) + item.minimum_span
-						if wanted > (acc.get(item.second) ?? 0) {
-							acc.set(item.second, wanted) ?? []
-						} else {
-							acc
-						}
-					}
-					FirstLayer(node) => {
-						base = acc.get(node) ?? 0
-						acc.map(|rank| rank.max(base))
-					}
-					LastLayer(node) => {
-						last = acc.fold(0, |highest, rank| highest.max(rank))
-						if last > (acc.get(node) ?? 0) {
-							acc.set(node, last) ?? []
-						} else {
-							acc
-						}
-					}
-				},
-			)
-			$changed = $ranks != previous
-			$pass = $pass + 1
+		if constraints.is_empty() {
+			return Some(initial)
 		}
-		raw = $ranks
-		lowest = raw.fold(raw.first() ?? 0, |acc, rank| acc.min(rank))
-		raw.map(|rank| rank - lowest)
+		match LayeredInternals.ordered_ranks(initial, edges, min_spans, constraints) {
+			Some(ready) => return Some(ready)
+			None => {}
+		}
+		var $equalities = []
+		for rule in constraints {
+			match rule {
+				SameLayer(pair) => {
+					$equalities = $equalities.append({ from: pair.first, to: pair.second })
+				}
+				FirstLayer(node) => {
+					$equalities = $equalities.append({ from: node_count, to: node })
+				}
+				LastLayer(node) => {
+					$equalities = $equalities.append({ from: node_count + 1, to: node })
+				}
+				BeforeLayer(_) => {}
+			}
+		}
+		groups = Paths.components(Paths.adjacency(node_count + 2, $equalities))
+		group = |node| groups.labels.get(node) ?? crash "missing layer group"
+		first = group(node_count)
+		last = group(node_count + 1)
+		var $links = List.with_capacity(edges.len() + constraints.len())
+		var $spans = List.with_capacity(edges.len() + constraints.len())
+		for i in 0..<edges.len() {
+			edge = edges.get(i) ?? crash "missing ranked edge"
+			if edge.from != edge.to {
+				$links = $links.append({ from: group(edge.from), to: group(edge.to) })
+				$spans = $spans.append(min_spans.get(i) ?? 1)
+			}
+		}
+		for rule in constraints {
+			match rule {
+				BeforeLayer(item) => {
+					$links = $links.append({ from: group(item.first), to: group(item.second) })
+					$spans = $spans.append(item.minimum_span)
+				}
+				_ => {}
+			}
+		}
+		links = $links
+		spans = $spans
+		# No positive link can end at a first node, start at a last
+		# node or stay within a group. Sharing both extremes forces
+		# the entire drawing onto one layer.
+		if first == last {
+			return if links.is_empty() {
+				Some(List.repeat(0.U64, node_count))
+			} else {
+				None
+			}
+		}
+		if links.any(|e| e.from == e.to or e.to == first or e.from == last) {
+			return None
+		}
+		outgoing = EdgeIndex.build(groups.count, links, True)
+		order = match EdgeIndex.topological_order(groups.count, links, outgoing) {
+			Err(Cyclic) => return None
+			Ok(sorted) => sorted
+		}
+		# Preserve the least feasible extension of the original ranks.
+		# First groups have no predecessors. Last groups have no
+		# successors, so they can take the final maximum in one step.
+		var $ranks = List.repeat(0.U64, groups.count)
+		for i in 0..<node_count {
+			key = group(i)
+			base = initial.get(i) ?? crash "missing base rank"
+			$ranks = $ranks.set(key, base.max($ranks.get(key) ?? 0)) ?? []
+		}
+		floor_rank = $ranks.get(first) ?? 0
+		var $highest = floor_rank
+		for key in order {
+			rank = floor_rank.max($ranks.get(key) ?? 0)
+			$highest = $highest.max(rank)
+			$ranks = $ranks.set(key, rank) ?? []
+			for i in EdgeIndex.items(outgoing, key) {
+				edge = links.get(i) ?? crash "missing layer link"
+				span = spans.get(i) ?? crash "missing layer span"
+				wanted = rank.plus_wrap(span)
+				if wanted < rank {
+					return None
+				}
+				if wanted > ($ranks.get(edge.to) ?? 0) {
+					$ranks = $ranks.set(edge.to, wanted) ?? []
+				}
+			}
+		}
+		ranks = $ranks.set(last, $highest) ?? []
+		raw = initial.map_with_index(|_, i| ranks.get(group(i)) ?? crash "missing group rank")
+		lowest = raw.min() ?? 0
+		Some(
+			if lowest == 0 {
+				raw
+			} else {
+				raw.map(|rank| rank - lowest)
+			},
+		)
 	}
-
-	layer_constraints_hold = |ranks, constraints| constraints.all(
-		|rule| match rule {
-			SameLayer(pair) => (ranks.get(pair.first) ?? 0) == (ranks.get(pair.second) ?? 0)
-			BeforeLayer(item) => (ranks.get(item.second) ?? 0) >= (ranks.get(item.first) ?? 0) + item.minimum_span
-			FirstLayer(node) => (ranks.get(node) ?? 0) == (ranks.fold(ranks.first() ?? 0, |acc, rank| acc.min(rank)))
-			LastLayer(node) => (ranks.get(node) ?? 0) == (ranks.fold(0, |acc, rank| acc.max(rank)))
-		},
-	)
-
-	ranking_holds = |ranks, edges, min_spans| edges.fold_with_index(True, |valid, edge, i| valid and (edge.from == edge.to or (ranks.get(edge.to) ?? 0) >= (ranks.get(edge.from) ?? 0) + (min_spans.get(i) ?? 1)))
 
 	explicit_precedences = |rules| rules.map(|rule| { before: rule.before, after: rule.after })
+
+	# Check every explicit order rule once real ranks are known.
+	# Rejected input needs no waypoints, even when edges span many layers.
+	cross_layer_problems : List(U64), List({ before : U64, after : U64 }) -> List(Prepared.Problem)
+	cross_layer_problems = |ranks, rules| rules.fold_with_index(
+		[],
+		|acc, rule, i| if ranks.get(rule.before) != ranks.get(rule.after) {
+			acc.append(OrderConstraintAcrossLayers(i))
+		} else {
+			acc
+		},
+	)
 
 	## Public ordering follows the displayed cross-axis, which is the canonical
 	## x axis for every direction transform.
@@ -278,192 +359,109 @@ LayeredInternals :: {}.{
 		Down | Up | Right | Left => rules
 	}
 
-	precedences_hold = |layers, precedences| precedences.all(
-		|rule| layers.all(
-			|layer| {
-				before = layer.find_first_index(|node| node == rule.before)
-				after = layer.find_first_index(|node| node == rule.after)
-				match (before, after) {
-					(Ok(a), Ok(b)) => a < b
-					_ => True
-				}
-			},
-		),
-	)
-
-	## Whether `to` is reachable from `from` in the precedence graph. The
-	## node-sized bound is sufficient for a simple path and makes malformed
-	## cyclic input total.
-	precedence_reaches = |node_count, precedences, from, to| {
-		walked = LayeredInternals.indices_up_to(node_count).fold(
-			{ reached: [from], found: from == to },
-			|state, _| if state.found {
-				state
-			} else {
-				next = precedences.fold(
-					state.reached,
-					|seen, rule| if seen.contains(rule.before) and !seen.contains(rule.after) {
-						seen.append(rule.after)
-					} else {
-						seen
-					},
-				)
-				{ reached: next, found: next.contains(to) }
-			},
-		)
-		walked.found
+	precedences_hold = |layers, precedences| {
+		if precedences.is_empty() {
+			return True
+		}
+		# Every real and virtual node occurs exactly once.
+		count = layers.fold(0, |total, layer| total + layer.len())
+		LayeredInternals.precedences_hold_at(LayeredPlace.positions(count, layers), precedences)
 	}
 
-	## Stability is best-effort. Add each hint-derived relationship only when
-	## it cannot contradict the hard relationships proven during preparation.
-	compatible_precedences = |node_count, hard, preferred| preferred.fold(
-		hard,
-		|accepted, rule| if rule.before == rule.after or LayeredInternals.precedence_reaches(node_count, accepted, rule.after, rule.before) {
-			accepted
-		} else {
-			accepted.append(rule)
-		},
-	)
+	precedences_hold_at = |at, precedences| {
+		precedences.all(
+			|rule| at.layer_of.get(rule.before) != at.layer_of.get(rule.after)
+				or (at.pos.get(rule.before) ?? 0) < (at.pos.get(rule.after) ?? 0),
+		)
+	}
 
 	## Hard ordering constraints induced by attachment-rule declaration order. For two
 	## consecutive rules on one node, their opposite endpoints must appear
-	## in the same order whenever they share a layer. Repeated stable adjacent
-	## swaps compute the deterministic closure; crossings are optimized only
-	## inside the remaining unconstrained choices.
-	attachment_precedences = |graph, attachments| graph.nodes.fold_with_index(
-		[],
-		|all, _node, node| {
-			ordered = attachments.keep_if(
-				|rule| match graph.edges.get(rule.edge) {
-					Ok(edge) => match rule.endpoint {
-						From => edge.from == node
-						To => edge.to == node
-					}
-					Err(_) => False
-				},
-			)
-			if ordered.len() < 2 {
-				all
-			} else {
-				LayeredInternals.indices_up_to(ordered.len() - 1).fold(
-					all,
-					|acc, i| {
-						a = ordered.get(i) ?? { edge: 0, endpoint: From, attachment: Automatic }
-						b = ordered.get(i + 1) ?? a
-						ea = graph.edges.get(a.edge) ?? { from: 0, to: 0 }
-						eb = graph.edges.get(b.edge) ?? { from: 0, to: 0 }
-						before = if ea.from == node {
-							ea.to
-						} else {
-							ea.from
-						}
-						after = if eb.from == node {
-							eb.to
-						} else {
-							eb.from
-						}
-						if before == after {
-							acc
-						} else {
-							acc.append({ before, after })
-						}
-					},
-				)
+	## in the same order whenever they share a layer.
+	attachment_precedences = |graph, attachments| {
+		if attachments.len() < 2 {
+			return []
+		}
+		# Orient each validated attachment from the node that owns it,
+		# then group by node while retaining declaration order.
+		ends = attachments.map(
+			|rule| {
+				edge = graph.edges.get(rule.edge) ?? crash "validated attachment"
+				if rule.endpoint == From {
+					edge
+				} else { from: edge.to, to: edge.from }
+			},
+		)
+		by_node = EdgeIndex.build(graph.nodes.len(), ends, True)
+		var $rules = []
+		for n in 0..<graph.nodes.len() {
+			var $previous = graph.nodes.len()
+			for i in EdgeIndex.items(by_node, n) {
+				next = (ends.get(i) ?? crash "attachment index").to
+				if $previous != graph.nodes.len() and $previous != next {
+					$rules = $rules.append({ before: $previous, after: next })
+				}
+				$previous = next
 			}
-		},
-	)
+		}
+		$rules
+	}
 
-	## Moves nodes within each layer until every precedence rule whose two
-	## nodes share that layer holds: repeated passes over the rules in order,
-	## each moving a misplaced `before` node to just ahead of its `after`
-	## node, at most `len * len` passes and stopping once a pass changes
-	## nothing. Rules between other layers leave a layer untouched.
+	## Reproduce repeated passes that move a misplaced predecessor
+	## immediately before its successor. The first node can only be
+	## overtaken by its predecessors and their own predecessors. The
+	## first rule to insert a node there makes it the new first node,
+	## so its predecessors get the same treatment starting *after*
+	## that rule, wrapping at the end of the pass. Other predecessors
+	## of the original node follow in rule order.
+	##
+	## Visit those groups depth first, emitting each node on return.
+	## An already visited node belongs to an earlier group. Each rule
+	## is inspected at most twice. A cycle has no valid permutation
+	## and is rejected by the precedence check during preparation.
 	enforce_precedences = |layers, precedences| {
 		if precedences.is_empty() {
-			layers
-		} else {
-			size = layers.fold(0, |acc, layer| layer.fold(acc, |inner, v| inner.max(v + 1)))
-			layer_of = layers.fold_with_index(List.repeat(layers.len(), size), |table, layer, i| layer.fold(table, |acc, v| acc.set(v, i) ?? []))
-			layers.map_with_index(
-				|layer, i| {
-					relevant = precedences.keep_if(|rule| (layer_of.get(rule.before) ?? layers.len()) == i and (layer_of.get(rule.after) ?? layers.len()) == i)
-					if relevant.is_empty() {
-						layer
-					} else {
-						passes = layer.len() * layer.len()
-						var $cur = layer
-						var $pass = 0
-						var $changed = True
-						while $changed and $pass < passes {
-							previous = $cur
-							$cur = relevant.fold(
-								previous,
-								|acc, rule| {
-									before_pos = acc.find_first_index(|n| n == rule.before)
-									after_pos = acc.find_first_index(|n| n == rule.after)
-									match (before_pos, after_pos) {
-										(Ok(a), Ok(b)) => if a > b {
-											value = acc.get(a) ?? rule.before
-											without = acc.take_first(a).concat(acc.drop_first(a + 1))
-											without.take_first(b).append(value).concat(without.drop_first(b))
-										} else {
-											acc
-										}
-										_ => acc
-									}
-								},
-							)
-							$changed = $cur != previous
-							$pass = $pass + 1
-						}
-						$cur
-					}
-				},
-			)
+			return layers
 		}
-	}
-
-	## Position of every node inside one layer, or `None` for nodes that live
-	## elsewhere — the lookup table the crossing counter needs.
-	layer_positions : U64, List(U64) -> List([Some(U64), None])
-	layer_positions = |node_total, layer| {
-		base = List.repeat(None, node_total)
-		layer.fold_with_index(base, |acc, node, pos| acc.set(node, Some(pos)) ?? acc)
-	}
-
-	## Counts edge crossings between one adjacent layer pair: two edges from
-	## `upper` to `lower` cross exactly when their endpoint orders invert.
-	## O(e^2) over the bilayer's edges — deterministic and cheap at this scale.
-	crossings_between : U64, List(U64), List(U64), List({ from : U64, to : U64 }) -> U64
-	crossings_between = |node_total, upper, lower, unit_edges| {
-		upper_pos = LayeredInternals.layer_positions(node_total, upper)
-		lower_pos = LayeredInternals.layer_positions(node_total, lower)
-
-		pairs = unit_edges.fold(
-			[],
-			|acc, edge|
-				match upper_pos.get(edge.from) ?? None {
-					None => acc
-					Some(a) =>
-						match lower_pos.get(edge.to) ?? None {
-							None => acc
-							Some(b) => acc.append({ a, b })
+		size = layers.fold(0, |acc, layer| layer.fold(acc, |inner, v| inner.max(v + 1)))
+		at = LayeredPlace.positions(size, layers)
+		if LayeredInternals.precedences_hold_at(at, precedences) {
+			return layers
+		}
+		incoming = EdgeIndex.build(size, precedences.map(|rule| { from: rule.before, to: rule.after }), False)
+		var $seen = List.repeat(False, size)
+		var $ordered = List.with_capacity(layers.len())
+		for layer in layers {
+			var $result = List.with_capacity(layer.len())
+			var $stack = layer.rev().map(|v| Visit(v, 0))
+			while !$stack.is_empty() {
+				frame = $stack.last() ?? crash "pending precedence"
+				$stack = $stack.drop_last(1)
+				match frame {
+					Finish(v) => {
+						$result = $result.append(v)
+					}
+					Visit(v, _) if ($seen.get(v) ?? False) => {}
+					Visit(v, start) => {
+						$seen = $seen.set(v, True) ?? []
+						$stack = $stack.append(Finish(v))
+						row = EdgeIndex.items(incoming, v)
+						split = row.find_first_index(|j| j >= start) ?? 0
+						# Push the rotated row backwards for LIFO traversal.
+						for k in 0..<row.len() {
+							slot = (split + row.len() - 1 - k) % row.len()
+							j = row.get(slot) ?? crash "incoming rule"
+							u = (precedences.get(j) ?? crash "rule index").before
+							if at.layer_of.get(u) == at.layer_of.get(v) {
+								$stack = $stack.append(Visit(u, j + 1))
+							}
 						}
-				},
-		)
-
-		pairs.fold_with_index(
-			0,
-			|acc, p, i|
-				pairs.drop_first(i + 1).fold(
-					acc,
-					|inner, q| if (p.a < q.a and p.b > q.b) or (p.a > q.a and p.b < q.b) {
-						inner + 1
-					} else {
-						inner
-					},
-				),
-		)
+					}
+				}
+			}
+			$ordered = $ordered.append($result)
+		}
+		$ordered
 	}
 
 	## Total crossings of a complete ordering — the score the ordering phase
@@ -486,120 +484,117 @@ LayeredInternals :: {}.{
 	order_layers_by : List(List(U64)), List({ from : U64, to : U64 }), U64, [Median, Average] -> List(List(U64))
 	order_layers_by = |layers, unit_edges, rounds, method| LayeredOrder.order(layers, unit_edges, rounds, method)
 
-	## Deterministic ascending copy of one layer's node indices — the
-	## canonical first permutation, so the exact search below enumerates each
-	## layer's orderings in lexicographic index order.
-	ascending_indices : List(U64) -> List(U64)
-	ascending_indices = |values|
-		values.sort_with(
-			|a, b| if a < b {
-				Before
-			} else if a > b {
-				After
-			} else {
-				Same
-			},
-		)
-
-	## Exact crossing minimization by branch and bound: minimizes the total
-	## number of edge crossings between adjacent layers over every per-layer
-	## ordering. The scored sweep above provides the incumbent ordering and
-	## its crossing count; layers are then fixed top to bottom, each layer's
-	## permutations enumerated lexicographically over node indices, and a
-	## branch is pruned once the crossings among its fully fixed layer pairs
-	## reach the incumbent's count. Every permutation step tried spends one
-	## unit of `effort_cap`, so a cap of 0 returns the sweep's ordering
-	## unsearched. `proven_optimal` is `True` when the search space was
-	## exhausted within the cap or the best ordering reached zero crossings
-	## (trivially optimal), and `False` when the cap ended the search first —
-	## the best ordering seen, never worse than the sweep's, is still
-	## returned. Fixed enumeration order and no randomness keep the search
-	## deterministic.
+	## Minimize strict inversions on adjacent layers. When the table
+	## fits, solve each suffix once per order of its first layer.
+	## Otherwise explore prefixes in node-index order, pruning when
+	## the fixed gaps already cost as much as the incumbent. Both
+	## methods charge the same unit of effort per permutation step.
 	exact_order_layers : List(List(U64)), List({ from : U64, to : U64 }), U64 -> { layers : List(List(U64)), proven_optimal : Bool }
 	exact_order_layers = |layers, unit_edges, effort_cap| {
-		node_total = layers.fold(0, |acc, layer| acc + layer.len())
 		incumbent = LayeredInternals.order_layers(layers, unit_edges, 4)
-		incumbent_cost = LayeredInternals.total_crossings(node_total, incumbent, unit_edges)
-
-		searched = LayeredInternals.search_layer(
-			node_total,
-			unit_edges,
-			layers,
-			0,
-			[],
-			0,
-			{ effort_left: effort_cap, capped: False, best_layers: incumbent, best_cost: incumbent_cost },
-		)
-
-		{ layers: searched.best_layers, proven_optimal: searched.best_cost == 0 or !searched.capped }
-	}
-
-	## One layer of the branch-and-bound search: abandon the branch when the
-	## budget is already spent, the incumbent is already perfect, or the fixed
-	## pairs' crossings reach the incumbent's count; adopt a completed
-	## ordering (all layers fixed) as the new incumbent; otherwise permute the
-	## next layer's nodes.
-	search_layer : U64, List({ from : U64, to : U64 }), List(List(U64)), U64, List(List(U64)), U64, { effort_left : U64, capped : Bool, best_layers : List(List(U64)), best_cost : U64 } -> { effort_left : U64, capped : Bool, best_layers : List(List(U64)), best_cost : U64 }
-	search_layer = |node_total, unit_edges, layers, depth, fixed, cost, state| {
-		if state.capped or state.best_cost == 0 or cost >= state.best_cost {
-			state
-		} else if depth == layers.len() {
-			{ ..state, best_layers: fixed, best_cost: cost }
-		} else {
-			LayeredInternals.search_permutations(
-				node_total,
-				unit_edges,
-				layers,
-				depth,
-				fixed,
-				cost,
-				[],
-				LayeredInternals.ascending_indices(layers.get(depth) ?? []),
-				state,
-			)
+		initial = LayeredOrder.flatten(incumbent, unit_edges)
+		shape = initial.shape
+		outgoing = LayeredRank.adjacency(shape.size, unit_edges, True)
+		var $best = initial.order.flat
+		var $least = LayeredOrder.total_flat(shape, initial.order, outgoing, unit_edges)
+		if $least == 0 or effort_cap == 0 {
+			return { layers: incumbent, proven_optimal: $least == 0 }
 		}
-	}
 
-	## Lexicographic permutation enumeration for one layer, recursing on the
-	## list of remaining choices: each choice expanded spends one unit of
-	## effort (checked before every expansion, so exhaustion stops the search
-	## mid-layer), and a finished permutation adds its crossings against the
-	## layer fixed above it before the search descends to the next layer.
-	search_permutations : U64, List({ from : U64, to : U64 }), List(List(U64)), U64, List(List(U64)), U64, List(U64), List(U64), { effort_left : U64, capped : Bool, best_layers : List(List(U64)), best_cost : U64 } -> { effort_left : U64, capped : Bool, best_layers : List(List(U64)), best_cost : U64 }
-	search_permutations = |node_total, unit_edges, layers, depth, fixed, cost, prefix, remaining, state| {
-		if state.capped or state.best_cost == 0 {
-			state
-		} else if remaining.is_empty() {
-			pair_cost = if depth == 0 {
-				0
-			} else {
-				LayeredInternals.crossings_between(node_total, fixed.get(depth - 1) ?? [], prefix, unit_edges)
+		match LayeredExact.plan(layers, initial.order.flat.len(), effort_cap) {
+			Fit(table) => {
+				chosen = match LayeredExact.solve(table, layers, shape, outgoing, unit_edges, $least) {
+					Keep => incumbent
+					Improve(flat) => LayeredOrder.unflatten(shape, flat)
+				}
+				return { layers: chosen, proven_optimal: True }
 			}
-			LayeredInternals.search_layer(node_total, unit_edges, layers, depth + 1, fixed.append(prefix), cost + pair_cost, state)
-		} else {
-			remaining.fold_with_index(
-				state,
-				|acc, choice, i| {
-					if acc.capped or acc.best_cost == 0 {
-						acc
-					} else if acc.effort_left == 0 {
-						{ ..acc, capped: True }
-					} else {
-						LayeredInternals.search_permutations(
-							node_total,
-							unit_edges,
-							layers,
-							depth,
-							fixed,
-							cost,
-							prefix.append(choice),
-							remaining.take_first(i).concat(remaining.drop_first(i + 1)),
-							{ ..acc, effort_left: acc.effort_left - 1 },
-						)
-					}
-				},
-			)
+			TooLarge => {}
 		}
+
+		# Each layer has a circular list of unused nodes, with a sentinel
+		# after the node IDs. Append in ID order for lexicographic search.
+		# A removed node keeps its two links until we undo its choice.
+		n = initial.order.flat.len()
+		var $next = LayeredOrder.indices(shape.size + layers.len())
+		var $prev = LayeredOrder.indices(shape.size + layers.len())
+		for v in 0..<shape.size {
+			layer = shape.layer_of.get(v) ?? crash "missing node layer"
+			if layer < layers.len() {
+				head = shape.size + layer
+				tail = $prev.get(head) ?? crash "missing layer sentinel"
+				$next = $next.set(tail, v) ?? []
+				$prev = $prev.set(v, tail) ?? []
+				$next = $next.set(v, head) ?? []
+				$prev = $prev.set(head, v) ?? []
+			}
+		}
+
+		# The first depth entries hold the chosen prefix. A full layer
+		# fixes the next gap, so score just its outgoing edges with the
+		# same strict inversion counter used by the sweep.
+		var $flat = List.repeat(0.U64, n)
+		var $pos = List.repeat(0.U64, shape.size)
+		var $cost = List.repeat(0.U64, n + 1)
+		var $depth = 0.U64
+		var $left = effort_cap
+		first = initial.order.flat.first() ?? crash "a crossing requires nodes"
+		var $cursor = $next.get(shape.size + (shape.layer_of.get(first) ?? crash "missing first layer")) ?? crash "missing first choice"
+		while $least != 0 {
+			if $cursor >= shape.size {
+				# No more siblings. Restore the parent and resume at its
+				# successor. Backtracking never consumes effort.
+				if $depth == 0 {
+					break
+				}
+				$depth = $depth - 1
+				v = $flat.get($depth) ?? crash "missing previous choice"
+				a = $prev.get(v) ?? crash "missing predecessor"
+				b = $next.get(v) ?? crash "missing successor"
+				$next = $next.set(a, v) ?? []
+				$prev = $prev.set(b, v) ?? []
+				$cursor = b
+			} else {
+				if $left == 0 {
+					return { layers: LayeredOrder.unflatten(shape, $best), proven_optimal: False }
+				}
+				$left = $left - 1
+				v = $cursor
+				a = $prev.get(v) ?? crash "missing predecessor"
+				b = $next.get(v) ?? crash "missing successor"
+				$next = $next.set(a, b) ?? []
+				$prev = $prev.set(b, a) ?? []
+				layer = shape.layer_of.get(v) ?? crash "missing layer"
+				start = shape.starts.get(layer) ?? crash "missing layer start"
+				end = shape.starts.get(layer + 1) ?? crash "missing layer end"
+				$flat = $flat.set($depth, v) ?? []
+				$pos = $pos.set(v, $depth - start) ?? []
+				prefix = $cost.get($depth) ?? crash "missing prefix cost"
+				$depth = $depth + 1
+				complete = $depth == end
+				added = if complete and layer > 0 {
+					LayeredOrder.gap_crossings(shape, { flat: $flat, pos: $pos }, outgoing, unit_edges, layer - 1)
+				} else {
+					0
+				}
+				total = prefix + added
+				$cost = $cost.set($depth, total) ?? []
+				if $depth == n {
+					if total < $least {
+						$least = total
+						$best = $flat
+					}
+					$cursor = shape.size
+				} else if complete and total >= $least {
+					$cursor = shape.size
+				} else {
+					node = initial.order.flat.get($depth) ?? crash "missing layer slot"
+					row = shape.layer_of.get(node) ?? crash "missing slot layer"
+					$cursor = $next.get(shape.size + row) ?? crash "missing layer choice"
+				}
+			}
+		}
+		{ layers: LayeredOrder.unflatten(shape, $best), proven_optimal: True }
 	}
 
 	## One median sweep: reorders every layer but the first by the median
@@ -623,16 +618,6 @@ LayeredInternals :: {}.{
 			},
 		)
 
-	## One Brandes-Kopf vertical alignment in transformed space: layers arrive
-	## top to bottom with nodes ordered left to right for the favored corner.
-	## Each node aligns to the median of its upper neighbors when that segment
-	## is not a type-1 conflict (an ordinary segment crossing an inner segment
-	## between two virtual waypoints) and alignment stays left-to-right
-	## monotone within the layer, chaining nodes into vertical blocks. Returns
-	## each node's block root (the block's topmost node in transformed space).
-	block_roots : U64, List(List(U64)), U64, List({ from : U64, to : U64 }) -> List(U64)
-	block_roots = |node_total, layers, real_count, unit_edges| LayeredPlace.block_roots(node_total, layers, real_count, unit_edges)
-
 	## Left-compacts one alignment: every block sits as far left as the
 	## separation constraints between horizontally adjacent nodes allow —
 	## centers at least (width_u + width_v) / 2 + node_gap apart — the
@@ -645,15 +630,15 @@ LayeredInternals :: {}.{
 	## same upper-left core: reversing each layer favors the right corner
 	## (flip x back by negation), reversing the layer list favors the lower
 	## one.
-	alignment_candidate : U64, List(List(U64)), U64, List({ from : U64, to : U64 }), List(F64), F64, [UpperLeft, UpperRight, LowerLeft, LowerRight] -> List(F64)
-	alignment_candidate = |node_total, layers, real_count, unit_edges, widths, node_gap, corner| {
+	alignment_candidate : U64, List(List(U64)), LayeredPlace.Alignment, List(F64), F64, [UpperLeft, UpperRight, LowerLeft, LowerRight] -> List(F64)
+	alignment_candidate = |node_total, layers, alignment, widths, node_gap, corner| {
 		transformed = match corner {
 			UpperLeft => layers
 			UpperRight => layers.map(|layer| layer.rev())
 			LowerLeft => layers.rev()
 			LowerRight => layers.rev().map(|layer| layer.rev())
 		}
-		roots = LayeredInternals.block_roots(node_total, transformed, real_count, unit_edges)
+		roots = LayeredPlace.align(node_total, transformed, alignment)
 		xs = LayeredInternals.compact_blocks(node_total, transformed, roots, widths, node_gap)
 		match corner {
 			UpperLeft => xs
@@ -664,12 +649,11 @@ LayeredInternals :: {}.{
 	}
 
 	## Horizontal extent of a candidate assignment, node widths included.
-	candidate_extent : U64, List(F64), List(F64) -> { lo : F64, hi : F64 }
-	candidate_extent = |node_total, xs, widths|
-		match LayeredInternals.indices_up_to(node_total).fold(
+	candidate_extent : List(F64), List(F64) -> { lo : F64, hi : F64 }
+	candidate_extent = |xs, widths|
+		match xs.fold_with_index(
 			None,
-			|acc, v| {
-				x = xs.get(v) ?? 0
+			|acc, x, v| {
 				w = widths.get(v) ?? 0
 				left = x - w / 2
 				right = x + w / 2
@@ -690,12 +674,18 @@ LayeredInternals :: {}.{
 	## candidate satisfies it.
 	balanced_median_x : U64, List(List(U64)), U64, List({ from : U64, to : U64 }), List(F64), F64 -> List(F64)
 	balanced_median_x = |node_total, layers, real_count, unit_edges, widths, node_gap| {
-		ul = LayeredInternals.alignment_candidate(node_total, layers, real_count, unit_edges, widths, node_gap, UpperLeft)
-		ur = LayeredInternals.alignment_candidate(node_total, layers, real_count, unit_edges, widths, node_gap, UpperRight)
-		ll = LayeredInternals.alignment_candidate(node_total, layers, real_count, unit_edges, widths, node_gap, LowerLeft)
-		lr = LayeredInternals.alignment_candidate(node_total, layers, real_count, unit_edges, widths, node_gap, LowerRight)
+		# With at most one node per layer there are no horizontal
+		# constraints. All four corners put every block at zero.
+		if layers.all(|layer| layer.len() <= 1) {
+			return List.repeat(0.F64, node_total)
+		}
+		alignment = LayeredPlace.alignment(node_total, layers, real_count, unit_edges)
+		ul = LayeredInternals.alignment_candidate(node_total, layers, alignment, widths, node_gap, UpperLeft)
+		ur = LayeredInternals.alignment_candidate(node_total, layers, alignment, widths, node_gap, UpperRight)
+		ll = LayeredInternals.alignment_candidate(node_total, layers, alignment, widths, node_gap, LowerLeft)
+		lr = LayeredInternals.alignment_candidate(node_total, layers, alignment, widths, node_gap, LowerRight)
 
-		extents = [ul, ur, ll, lr].map(|xs| LayeredInternals.candidate_extent(node_total, xs, widths))
+		extents = [ul, ur, ll, lr].map(|xs| LayeredInternals.candidate_extent(xs, widths))
 		first_extent = extents.get(0) ?? { lo: 0, hi: 0 }
 		narrowest = extents.fold_with_index(
 			{ index: 0, width: first_extent.hi - first_extent.lo },
@@ -718,11 +708,17 @@ LayeredInternals :: {}.{
 			},
 		)
 
-		LayeredInternals.indices_up_to(node_total).map(
-			|v| {
-				values = [ul, ur, ll, lr].map_with_index(|xs, i| (xs.get(v) ?? 0) + (shifts.get(i) ?? 0))
-				LayeredBalance.middle_mean(values)
-			},
+		ul_shift = shifts.get(0) ?? 0
+		ur_shift = shifts.get(1) ?? 0
+		ll_shift = shifts.get(2) ?? 0
+		lr_shift = shifts.get(3) ?? 0
+		ul.map_with_index(
+			|x, v| LayeredBalance.middle_mean(
+				x + ul_shift,
+				(ur.get(v) ?? 0) + ur_shift,
+				(ll.get(v) ?? 0) + ll_shift,
+				(lr.get(v) ?? 0) + lr_shift,
+			),
 		)
 	}
 
@@ -736,7 +732,7 @@ LayeredInternals :: {}.{
 	assign_coordinates = |layers, unit_edges, real_count, widths, heights, node_gap, layer_gap| {
 		node_total = widths.len()
 		xs = LayeredInternals.balanced_median_x(node_total, layers, real_count, unit_edges, widths, node_gap)
-		left_edge = LayeredInternals.candidate_extent(node_total, xs, widths).lo
+		left_edge = LayeredInternals.candidate_extent(xs, widths).lo
 		var $positions = List.repeat(Geom.point(0, 0), node_total)
 		var $y_cursor = 0
 		for layer in layers {
@@ -778,8 +774,9 @@ LayeredInternals :: {}.{
 			clipped_first = Geom.clip_to_node(first, source_size, second)
 			clipped_last = Geom.clip_to_node(last, target_size, second_last)
 
-			with_first = points.set(0, clipped_first) ?? points
-			with_first.set(count - 1, clipped_last) ?? with_first
+			# Both indices exist because count is at least two.
+			with_first = points.set(0, clipped_first) ?? []
+			with_first.set(count - 1, clipped_last) ?? []
 		}
 	}
 
@@ -856,6 +853,11 @@ LayeredInternals :: {}.{
 		)
 	}
 
+	# An edge without interior points needs no temporary list. Clip
+	# each end toward the other node's original center.
+	clipped_line : Geom.Point, Geom.Point, { width : F64, height : F64 }, { width : F64, height : F64 } -> Geom.Route
+	clipped_line = |from, to, source_size, target_size| Line(Geom.clip_to_node(from, source_size, to), Geom.clip_to_node(to, target_size, from))
+
 	## Builds one route from an already clipped source-to-target point list.
 	## Two points always draw a straight `Line`; longer chains keep their
 	## bends as a `Polyline` or smooth them into a `Curves` chain, per the
@@ -870,6 +872,13 @@ LayeredInternals :: {}.{
 					Curved => Curves(LayeredInternals.curve_through(points))
 				}
 		}
+
+	# Fold the two endpoints of a line in place. Keep the same order
+	# as a walk over the full list, including control points on curves.
+	fold_route = |route, initial, visit| match route {
+		Line(a, b) => visit(visit(initial, a), b)
+		_ => LayeredInternals.route_extent_points(route).fold(initial, visit)
+	}
 
 	## Every point a route can reach, control points included — the set a
 	## bounding box must cover.
@@ -948,22 +957,39 @@ LayeredInternals :: {}.{
 		Left | Right => { ..point, y: value }
 	}
 
-	apply_pins = |positions, ranks, pins, direction| positions.map_with_index(
-		|position, node| {
-			rank = ranks.get(node) ?? 0
-			flow_pin = pins.find_first(|pin| (ranks.get(pin.node) ?? 0) == rank)
-			flowed = match flow_pin {
-				Ok(pin) => LayeredInternals.with_flow(position, LayeredInternals.flow_coordinate(pin, direction), direction)
-				Err(_) => position
+	apply_pins = |positions, ranks, pins, direction| {
+		if pins.is_empty() {
+			return positions
+		}
+		# Preserve the first pin's flow coordinate on each layer, including
+		# the sign of zero. Ranks are bounded by the prepared layer count.
+		var $flows = List.repeat(None, (ranks.max() ?? 0) + 1)
+		for pin in pins {
+			rank = ranks.get(pin.node) ?? crash "validated pin"
+			if ($flows.get(rank) ?? None) == None {
+				$flows = $flows.set(rank, Some(LayeredInternals.flow_coordinate(pin, direction))) ?? []
 			}
-			match pins.find_first(|pin| pin.node == node) {
-				Ok(pin) => LayeredInternals.with_cross(flowed, LayeredInternals.cross_coordinate(pin, direction), direction)
-				Err(_) => flowed
-			}
-		},
-	)
+		}
+		flows = $flows
+		flowed = positions.map_with_index(
+			|position, node| match flows.get(ranks.get(node) ?? 0) ?? None {
+				Some(value) => LayeredInternals.with_flow(position, value, direction)
+				None => position
+			},
+		)
+		pins.fold(
+			flowed,
+			|placed, pin| {
+				point = placed.get(pin.node) ?? crash "validated pin"
+				placed.set(pin.node, LayeredInternals.with_cross(point, LayeredInternals.cross_coordinate(pin, direction), direction)) ?? []
+			},
+		)
+	}
 
-	valid_hint_for = |hints, node| hints.rev().find_first(|hint| hint.node == node and F64.is_finite(hint.x) and F64.is_finite(hint.y))
+	valid_hint_for = |hints, node| match hints.get(node) ?? None {
+		Some(hint) => Ok(hint)
+		None => Err(Missing)
+	}
 
 	apply_hints = |positions, ordered_layers, nodes, hints, direction, node_gap, layer_gap| {
 		real_layers = ordered_layers.map(|layer| layer.keep_if(|node| node < nodes.len())).keep_if(|layer| !layer.is_empty())
@@ -1058,61 +1084,92 @@ LayeredInternals :: {}.{
 		)
 	}
 
-	pin_geometry_conflict = |ranks, layers, nodes, pins, direction, node_gap, layer_gap| {
-		pins.fold_with_index(
-			False,
-			|conflict, pin, i| pins.take_first(i).fold(
-				conflict,
-				|found, other| {
-					pin_rank = ranks.get(pin.node) ?? 0
-					other_rank = ranks.get(other.node) ?? 0
-					if pin_rank == other_rank {
-						flow_conflict = LayeredInternals.flow_coordinate(pin, direction) != LayeredInternals.flow_coordinate(other, direction)
-						layer = layers.find_first(|item| item.contains(pin.node)) ?? []
-						pin_before = (layer.find_first_index(|node| node == pin.node) ?? 0) < (layer.find_first_index(|node| node == other.node) ?? 0)
-						first = if pin_before {
-							pin
-						} else {
-							other
+	pin_geometry_conflict = |ordered_layers, nodes, pins, direction, node_gap, layer_gap| {
+		if pins.len() < 2 {
+			return False
+		}
+		layers = ordered_layers.map(|layer| layer.keep_if(|node| node < nodes.len())).keep_if(|layer| !layer.is_empty())
+		# Every accepted pin names a different node. The real layers are
+		# in flow order and each layer is in cross-axis order.
+		by_node = pins.fold(List.repeat(None, nodes.len()), |table, pin| table.set(pin.node, Some(pin)) ?? [])
+		var $last_flow = None
+		for layer in layers {
+			var $previous = []
+			var $widest = 0.F64
+			for node in layer {
+				match by_node.get(node) ?? None {
+					None => {}
+					Some(pin) => {
+						flow = LayeredInternals.flow_coordinate(pin, direction)
+						match $last_flow {
+							Some(last) if $previous.is_empty() => {
+								delta = match direction {
+									Down | Right => flow - last
+									Up | Left => last - flow
+								}
+								if delta < layer_gap {
+									return True
+								}
+							}
+							Some(last) if last != flow => return True
+							_ => {}
 						}
-						second = if pin_before {
-							other
-						} else {
-							pin
+						$last_flow = Some(flow)
+						item = nodes.get(node) ?? crash "real layer node"
+						width = match direction {
+							Down | Up => item.width
+							Left | Right => item.height
 						}
-						first_node = nodes.get(first.node) ?? { width: 0, height: 0 }
-						second_node = nodes.get(second.node) ?? { width: 0, height: 0 }
-						first_size = match direction {
-							Down | Up => first_node.width
-							Left | Right => first_node.height
+						cross = LayeredInternals.cross_coordinate(pin, direction)
+						half = width / 2
+						# A later, equally wide or wider pin dominates an earlier
+						# one. The remaining stack has decreasing half-widths.
+						# A band starts whenever the leader's half-width halves.
+						# If the nearest gap fits the leader, skip the whole band.
+						var $i = $previous.len()
+						while $i > 0 {
+							other = $previous.get($i - 1) ?? crash "earlier pin"
+							gap = cross - other.cross
+							if gap < other.half + half + node_gap {
+								return True
+							}
+							if gap >= $widest + half + node_gap {
+								break
+							}
+							leader = $previous.get(other.start) ?? crash "pin band"
+							$i = if gap >= leader.half + half + node_gap {
+								other.start
+							} else {
+								$i - 1
+							}
 						}
-						second_size = match direction {
-							Down | Up => second_node.width
-							Left | Right => second_node.height
+						# Only pop after testing. Even if both adjacent gaps fit,
+						# subtraction between nonadjacent pins can round down.
+						while !$previous.is_empty() {
+							last = $previous.last() ?? crash "previous pin"
+							if last.half > half {
+								break
+							}
+							$previous = $previous.drop_last(1)
 						}
-						cross_gap = LayeredInternals.cross_coordinate(second, direction) - LayeredInternals.cross_coordinate(first, direction)
-						found or flow_conflict or cross_gap < first_size / 2 + second_size / 2 + node_gap
-					} else {
-						first = if pin_rank < other_rank {
-							pin
-						} else {
-							other
+						start = match $previous.last() {
+							Err(_) => 0
+							Ok(last) => {
+								leader = $previous.get(last.start) ?? crash "pin band"
+								if half + half <= leader.half {
+									$previous.len()
+								} else {
+									last.start
+								}
+							}
 						}
-						second = if pin_rank < other_rank {
-							other
-						} else {
-							pin
-						}
-						delta = LayeredInternals.flow_coordinate(second, direction) - LayeredInternals.flow_coordinate(first, direction)
-						actual = match direction {
-							Down | Right => delta
-							Up | Left => 0 - delta
-						}
-						found or actual < layer_gap
+						$widest = $widest.max(half)
+						$previous = $previous.append({ cross, half, start })
 					}
-				},
-			),
-		)
+				}
+			}
+		}
+		False
 	}
 
 	move_waypoints = |routes, old_positions, new_positions, edges, direction| routes.map_with_index(
@@ -1123,6 +1180,13 @@ LayeredInternals :: {}.{
 			to_old = old_positions.get(edge.to) ?? from_old
 			from_new = new_positions.get(edge.from) ?? from_old
 			to_new = new_positions.get(edge.to) ?? to_old
+			# Placement reserved an opening at each intermediate point.
+			# Moving a layer along the flow preserves those openings.
+			# Clip only if an endpoint moved across the flow, otherwise
+			# a bypass can land inside the node it should go around.
+			from_cross = LayeredInternals.cross_coordinate(from_new, direction)
+			to_cross = LayeredInternals.cross_coordinate(to_new, direction)
+			moved = from_cross != LayeredInternals.cross_coordinate(from_old, direction) or to_cross != LayeredInternals.cross_coordinate(to_old, direction)
 			count = old.len() + 1
 			old.map_with_index(
 				|point, i| {
@@ -1131,10 +1195,8 @@ LayeredInternals :: {}.{
 					to_delta = LayeredInternals.flow_coordinate(to_new, direction) - LayeredInternals.flow_coordinate(to_old, direction)
 					delta = from_delta * (1 - fraction) + to_delta * fraction
 					flowed = LayeredInternals.with_flow(point, LayeredInternals.flow_coordinate(point, direction) + delta, direction)
-					from_cross = LayeredInternals.cross_coordinate(from_new, direction)
-					to_cross = LayeredInternals.cross_coordinate(to_new, direction)
 					cross = LayeredInternals.cross_coordinate(flowed, direction)
-					bounded_cross = if from_cross == to_cross {
+					bounded_cross = if !moved or from_cross == to_cross {
 						cross
 					} else {
 						cross.max(from_cross.min(to_cross)).min(from_cross.max(to_cross))
@@ -1144,6 +1206,37 @@ LayeredInternals :: {}.{
 			)
 		},
 	)
+
+	# Walk the consecutive interior positions in the original edge direction.
+	chain_points : List(Geom.Point), { from : U64, to : U64 }, { first : U64, count : U64 }, Bool -> List(Geom.Point)
+	chain_points = |positions, edge, range, reverse| {
+		var $points = List.with_capacity(range.count + 2)
+		$points = $points.append(positions.get(edge.from) ?? crash "missing source")
+		for step in 0..<range.count {
+			offset = if reverse {
+				range.count - 1 - step
+			} else {
+				step
+			}
+			$points = $points.append(positions.get(range.first + offset) ?? crash "missing waypoint")
+		}
+		$points.append(positions.get(edge.to) ?? crash "missing target")
+	}
+
+	# The middle is taken in rank order, even for reversed edges.
+	chain_middle = |prepared, index| {
+		range = prepared.interiors.get(index) ?? crash "missing label edge"
+		if range.count > 0 {
+			range.first + range.count // 2
+		} else {
+			edge = prepared.edges.get(index) ?? crash "missing label edge"
+			if prepared.reversed_flags.get(index) ?? False {
+				edge.from
+			} else {
+				edge.to
+			}
+		}
+	}
 
 	## Full minimal Sugiyama pipeline: rank, split long edges into virtual
 	## chains, order layers by median sweeps, assign coordinates, then route
@@ -1175,12 +1268,15 @@ LayeredInternals :: {}.{
 
 			positions = all_positions.take_first(nodes.len())
 
-			routes = extended.chains.map(
-				|chain|
-					match chain {
-						[a, b] => Line(all_positions.get(a) ?? Geom.point(0, 0), all_positions.get(b) ?? Geom.point(0, 0))
-						_ => Polyline(chain.keep_oks(|idx| all_positions.get(idx)))
-					},
+			routes = edges.map_with_index(
+				|edge, i| {
+					range = extended.interiors.get(i) ?? crash "missing interior range"
+					if range.count == 0 {
+						Line(all_positions.get(edge.from) ?? crash "missing source", all_positions.get(edge.to) ?? crash "missing target")
+					} else {
+						Polyline(LayeredInternals.chain_points(all_positions, edge, range, False))
+					}
+				},
 			)
 
 			max_right = positions.fold_with_index(
@@ -1256,7 +1352,7 @@ LayeredInternals :: {}.{
 		reversed_flags : List(Bool),
 		real_ranks : List(U64),
 		extended_ranks : List(U64),
-		chains : List(List(U64)),
+		interiors : List({ first : U64, count : U64 }),
 		unit_edges : List({ from : U64, to : U64 }),
 		ordered_layers : List(List(U64)),
 		direction : [Down, Up, Left, Right],
@@ -1290,8 +1386,7 @@ LayeredInternals :: {}.{
 			|state, label| match label.placement {
 				Near(_) => state
 				Center => {
-					chain = prepared.chains.get(label.edge) ?? []
-					middle = chain.get(chain.len() // 2) ?? 0
+					middle = LayeredInternals.chain_middle(prepared, label.edge)
 					canonical_label = match prepared.direction {
 						Down | Up => { width: label.width, height: label.height }
 						Left | Right => { width: label.height, height: label.width }
@@ -1307,19 +1402,22 @@ LayeredInternals :: {}.{
 		all_positions = LayeredInternals.assign_coordinates(prepared.ordered_layers, prepared.unit_edges, prepared.nodes.len(), widths, heights, prepared.node_gap, prepared.layer_gap)
 		positions = all_positions.take_first(prepared.nodes.len())
 
-		routes = prepared.chains.map_with_index(
-			|chain, edge_index| {
-				points = chain.keep_oks(|index| all_positions.get(index))
-				oriented_points = if prepared.reversed_flags.get(edge_index) ?? False {
-					points.rev()
-				} else {
-					points
-				}
-				edge = prepared.edges.get(edge_index) ?? { from: 0, to: 0 }
+		routes = prepared.edges.map_with_index(
+			|edge, edge_index| {
+				range = prepared.interiors.get(edge_index) ?? crash "missing interior range"
 				source_size = canonical_nodes.get(edge.from) ?? { width: 0, height: 0 }
 				target_size = canonical_nodes.get(edge.to) ?? { width: 0, height: 0 }
-				clipped = LayeredInternals.clip_route_ends(oriented_points, source_size, target_size)
-				LayeredInternals.make_route(clipped, prepared.route_style)
+				if range.count == 0 {
+					# The original edge already has the source-to-target
+					# direction, even when ranking reversed its chain.
+					from = all_positions.get(edge.from) ?? crash "missing source position"
+					to = all_positions.get(edge.to) ?? crash "missing target position"
+					LayeredInternals.clipped_line(from, to, source_size, target_size)
+				} else {
+					oriented_points = LayeredInternals.chain_points(all_positions, edge, range, prepared.reversed_flags.get(edge_index) ?? False)
+					clipped = LayeredInternals.clip_route_ends(oriented_points, source_size, target_size)
+					LayeredInternals.make_route(clipped, prepared.route_style)
+				}
 			},
 		)
 
@@ -1356,7 +1454,8 @@ LayeredInternals :: {}.{
 		extent = routes.fold(
 			{ min_x: 0, min_y: 0, max_x: max_right, max_y: max_bottom },
 			|acc, route|
-				LayeredInternals.route_extent_points(route).fold(
+				LayeredInternals.fold_route(
+					route,
 					acc,
 					|inner, point| {
 						min_x: if point.x < inner.min_x {
@@ -1410,8 +1509,7 @@ LayeredInternals :: {}.{
 		transformed_routes = canonical.layout.routes.map(|r| LayeredInternals.transform_route(r, prepared.direction))
 		label_points = prepared.edge_labels.map(
 			|label| {
-				chain = prepared.chains.get(label.edge) ?? []
-				middle = chain.get(chain.len() // 2) ?? 0
+				middle = LayeredInternals.chain_middle(prepared, label.edge)
 				point = all_positions.get(middle) ?? Geom.point(0, 0)
 				LayeredInternals.transform_point(Geom.point(point.x + shift_x, point.y + shift_y), prepared.direction)
 			},
@@ -1431,7 +1529,8 @@ LayeredInternals :: {}.{
 		)
 		extent2 = transformed_routes.fold(
 			node_extent,
-			|acc, route| LayeredInternals.route_extent_points(route).fold(
+			|acc, route| LayeredInternals.fold_route(
+				route,
 				acc,
 				|inner, p| {
 					min_x: inner.min_x.min(p.x),
@@ -1458,6 +1557,20 @@ LayeredInternals :: {}.{
 				bounds: { ..Geom.empty_bounds, width: label_extent.max_x - label_extent.min_x, height: label_extent.max_y - label_extent.min_y },
 			},
 		}
+	}
+
+	# Alignment also centers mixed-size nodes within each layer when
+	# there are no hints. Keep both orderings on the same geometry path.
+	draw_ordered = |prepared, rules, pins, hints| {
+		finished = LayeredInternals.finish_layout(prepared)
+		aligned = LayeredInternals.apply_hints(finished.layout.positions, prepared.ordered_layers, prepared.nodes, hints, prepared.direction, prepared.node_gap, prepared.layer_gap)
+		positions = LayeredInternals.apply_pins(aligned, prepared.real_ranks, pins, prepared.direction)
+		delivered = LayeredInternals.deliver(
+			{ nodes: prepared.nodes, edges: prepared.edges, reversed_flags: prepared.reversed_flags, attachments: rules.attachments, boundaries: rules.boundaries, edge_labels: prepared.edge_labels, direction: prepared.direction, routing: rules.routing },
+			finished.layout,
+			positions,
+		)
+		{ layout: delivered.layout, label_anchors: delivered.label_anchors, attachments: delivered.attachments, layer_points: delivered.layer_points, layers: finished.layers, backward_edges: finished.backward_edges }
 	}
 
 	## The finished drawing's edges: the points each edge passes on the layers
@@ -1495,28 +1608,55 @@ LayeredInternals :: {}.{
 			|edge, i| {
 				from = positions.get(edge.from) ?? Geom.point(0, 0)
 				to = positions.get(edge.to) ?? from
-				points = [from].concat(layer_points.get(i) ?? []).append(to)
-				LayeredInternals.make_route(LayeredInternals.clip_route_ends(points, spec.nodes.get(edge.from) ?? zero, spec.nodes.get(edge.to) ?? zero), Straight)
-			},
-		)
-		anchors = spec.edge_labels.map(
-			|label| {
-				route = routes.get(label.edge) ?? Polyline([])
-				count = (spec.chains.get(label.edge) ?? []).len()
-				middle = count // 2
-				match label.placement {
-					Center if count >= 3 => {
-						k = if spec.reversed_flags.get(label.edge) ?? False {
-							count - 2 - middle
-						} else {
-							middle - 1
-						}
-						(layer_points.get(label.edge) ?? []).get(k) ?? CompoundRouting.route_anchor(route, Center)
-					}
-					placement => CompoundRouting.route_anchor(route, placement)
+				source_size = spec.nodes.get(edge.from) ?? zero
+				target_size = spec.nodes.get(edge.to) ?? zero
+				middle = layer_points.get(i) ?? []
+				if middle.is_empty() {
+					LayeredInternals.clipped_line(from, to, source_size, target_size)
+				} else {
+					points = [from].concat(middle).append(to)
+					LayeredInternals.make_route(LayeredInternals.clip_route_ends(points, source_size, target_size), Straight)
 				}
 			},
 		)
+		# For straight routes each end has one anchor regardless of label
+		# size. Remember its first result index so repeated labels never
+		# rescan a long polyline. Lines take constant time without a table.
+		var $first = []
+		var $anchors = List.with_capacity(spec.edge_labels.len())
+		for label in spec.edge_labels {
+			route = routes.get(label.edge) ?? crash "validated label edge"
+			points = layer_points.get(label.edge) ?? crash "missing label edge"
+			anchor = match label.placement {
+				Center if !points.is_empty() => {
+					count = points.len() + 2
+					middle = count // 2
+					k = if spec.reversed_flags.get(label.edge) ?? False {
+						count - 2 - middle
+					} else {
+						middle - 1
+					}
+					points.get(k) ?? crash "missing middle waypoint"
+				}
+				Near(end) if !points.is_empty() and spec.edge_labels.len() > 1 => {
+					none = spec.edge_labels.len()
+					if $first.is_empty() {
+						$first = List.repeat(none, 2 * routes.len())
+					}
+					key = 2 * label.edge + (if (end == From) 0 else 1)
+					index = $first.get(key) ?? crash "validated label end"
+					if index == none {
+						$first = $first.set(key, $anchors.len()) ?? []
+						CompoundRouting.route_anchor(route, Near(end))
+					} else {
+						$anchors.get(index) ?? crash "missing earlier anchor"
+					}
+				}
+				placement => CompoundRouting.route_anchor(route, placement)
+			}
+			$anchors = $anchors.append(anchor)
+		}
+		anchors = $anchors
 		grow = |box, min_x, min_y, max_x, max_y| match box {
 			None => Some({ min_x, min_y, max_x, max_y })
 			Some(b) => Some({ min_x: b.min_x.min(min_x), min_y: b.min_y.min(min_y), max_x: b.max_x.max(max_x), max_y: b.max_y.max(max_y) })
@@ -1528,7 +1668,7 @@ LayeredInternals :: {}.{
 				grow(box, p.x - n.width / 2, p.y - n.height / 2, p.x + n.width / 2, p.y + n.height / 2)
 			},
 		)
-		with_routes = routes.fold(with_nodes, |box, route| LayeredInternals.route_extent_points(route).fold(box, |inner, p| grow(inner, p.x, p.y, p.x, p.y)))
+		with_routes = routes.fold(with_nodes, |box, route| LayeredInternals.fold_route(route, box, |inner, p| grow(inner, p.x, p.y, p.x, p.y)))
 		with_labels = spec.edge_labels.fold_with_index(
 			with_routes,
 			|box, label, i| {
@@ -1541,53 +1681,6 @@ LayeredInternals :: {}.{
 			Some(b) => { x: b.min_x, y: b.min_y, width: Geom.saturate(b.max_x - b.min_x), height: Geom.saturate(b.max_y - b.min_y) }
 		}
 		{ layout: { positions, routes, bounds }, label_anchors: anchors, attachments: [], layer_points }
-	}
-
-	attachment_order_violations = |input, positions| {
-		input.graph.nodes.fold_with_index(
-			[],
-			|all, _node, node_index| {
-				incident = input.attachments.keep_if(
-					|rule| match input.graph.edges.get(rule.edge) {
-						Ok(edge) => match rule.endpoint {
-							From => edge.from == node_index
-							To => edge.to == node_index
-						}
-						Err(_) => False
-					},
-				)
-				if incident.len() < 2 {
-					all
-				} else {
-					LayeredInternals.indices_up_to(incident.len() - 1).fold(
-						all,
-						|acc, i| {
-							a = incident.get(i) ?? { edge: 0, endpoint: From, attachment: Automatic }
-							b = incident.get(i + 1) ?? a
-							ea = input.graph.edges.get(a.edge) ?? { from: 0, to: 0 }
-							eb = input.graph.edges.get(b.edge) ?? { from: 0, to: 0 }
-							oa = if ea.from == node_index {
-								ea.to
-							} else {
-								ea.from
-							}
-							ob = if eb.from == node_index {
-								eb.to
-							} else {
-								eb.from
-							}
-							pa = positions.get(oa) ?? Geom.point(0, 0)
-							pb = positions.get(ob) ?? Geom.point(0, 0)
-							if pa.x > pb.x {
-								acc.append({ node: node_index, before_edge: a.edge, after_edge: b.edge })
-							} else {
-								acc
-							}
-						},
-					)
-				}
-			},
-		)
 	}
 
 	label_anchors = |labels, routes| labels.map(
@@ -1603,6 +1696,24 @@ LayeredInternals :: {}.{
 			}
 		},
 	)
+
+	# Keep invalid references out of the table. A valid reference whose
+	# payload is invalid still counts as the first occurrence.
+	duplicates : U64, List(U64) -> List(Bool)
+	duplicates = |count, indices| {
+		if indices.is_empty() {
+			return []
+		}
+		var $seen = List.repeat(False, count)
+		var $duplicates = List.with_capacity(indices.len())
+		for index in indices {
+			$duplicates = $duplicates.append($seen.get(index) ?? False)
+			if index < count {
+				$seen = $seen.set(index, True) ?? []
+			}
+		}
+		$duplicates
+	}
 
 	validation_problems = |spec, config| {
 		node_problems = spec.graph.nodes.fold_with_index(
@@ -1648,6 +1759,19 @@ LayeredInternals :: {}.{
 		if !F64.is_finite(config.layer_gap) or config.layer_gap < 0 {
 			gap_problems.append(InvalidLayerGap)
 		} else {
+			edge_count = spec.graph.edges.len()
+			duplicate_ends = LayeredInternals.duplicates(
+				2 * edge_count,
+				spec.attachments.map(
+					|rule| if rule.edge >= edge_count {
+						2 * edge_count
+					} else if rule.endpoint == From {
+						rule.edge
+					} else {
+						edge_count + rule.edge
+					},
+				),
+			)
 			metadata = spec.attachments.fold_with_index(
 				gap_problems,
 				|acc, rule, i| if rule.edge >= spec.graph.edges.len() {
@@ -1657,7 +1781,7 @@ LayeredInternals :: {}.{
 						Fixed(payload) => F64.is_finite(payload.offset) and payload.offset >= 0 and payload.offset <= 1
 						_ => True
 					}
-					duplicate = spec.attachments.take_first(i).count_if(|other| other.edge == rule.edge and other.endpoint == rule.endpoint) > 0
+					duplicate = duplicate_ends.get(i) ?? False
 					if !valid {
 						acc.append(InvalidAttachmentOffset(i))
 					} else if duplicate {
@@ -1679,23 +1803,25 @@ LayeredInternals :: {}.{
 					acc
 				},
 			)
+			duplicate_nodes = LayeredInternals.duplicates(spec.graph.nodes.len(), spec.boundaries.map(|rule| rule.node))
 			boundaries = spec.boundaries.fold_with_index(
 				labels,
 				|acc, rule, i| if rule.node >= spec.graph.nodes.len() {
 					acc.append(InvalidBoundaryNode(i))
-				} else if spec.boundaries.take_first(i).count_if(|other| other.node == rule.node) > 0 {
+				} else if duplicate_nodes.get(i) ?? False {
 					acc.append(DuplicateBoundary(i))
 				} else {
 					acc
 				},
 			)
+			duplicate_pins = LayeredInternals.duplicates(spec.graph.nodes.len(), config.pins.map(|pin| pin.node))
 			pin_problems = config.pins.fold_with_index(
 				boundaries,
 				|acc, pin, i| if pin.node >= spec.graph.nodes.len() {
 					acc.append(MissingPinNode(i, pin.node))
 				} else if !F64.is_finite(pin.x) or !F64.is_finite(pin.y) {
 					acc.append(InvalidPin(i))
-				} else if config.pins.take_first(i).any(|other| other.node == pin.node) {
+				} else if duplicate_pins.get(i) ?? False {
 					acc.append(DuplicatePin(i))
 				} else {
 					acc
@@ -1742,11 +1868,17 @@ LayeredInternals :: {}.{
 					acc
 				},
 			)
+			duplicate_edges = LayeredInternals.duplicates(edge_count, spec.non_ranking_edges)
+			non_ranking_flags = if spec.non_ranking_edges.is_empty() {
+				[]
+			} else {
+				LayeredInternals.membership_flags(edge_count, spec.non_ranking_edges)
+			}
 			non_ranking = spec.non_ranking_edges.fold_with_index(
 				order_rules,
 				|acc, edge, i| if edge >= spec.graph.edges.len() {
 					acc.append(MissingNonRankingEdge(i, edge))
-				} else if spec.non_ranking_edges.take_first(i).contains(edge) {
+				} else if duplicate_edges.get(i) ?? False {
 					acc.append(DuplicateNonRankingEdge(i))
 				} else {
 					acc
@@ -1758,7 +1890,7 @@ LayeredInternals :: {}.{
 					acc.append(MissingEdgeWeightEdge(item.edge))
 				} else if !F64.is_finite(item.weight) or item.weight < 0 {
 					acc.append(InvalidEdgeWeight(item.edge))
-				} else if spec.non_ranking_edges.contains(item.edge) {
+				} else if non_ranking_flags.get(item.edge) ?? False {
 					acc.append(NonRankingEdgeWeight(index, item.edge))
 				} else {
 					acc
@@ -1770,7 +1902,7 @@ LayeredInternals :: {}.{
 						acc.append(MissingMinimumSpanEdge(item.edge))
 					} else if item.span < 1 {
 						acc.append(InvalidMinimumSpan(item.edge))
-					} else if spec.non_ranking_edges.contains(item.edge) {
+					} else if non_ranking_flags.get(item.edge) ?? False {
 						acc.append(NonRankingMinimumSpan(index, item.edge))
 					} else {
 						acc
@@ -1793,7 +1925,7 @@ Prepared := {
 	reversed_flags : List(Bool),
 	real_ranks : List(U64),
 	extended_ranks : List(U64),
-	chains : List(List(U64)),
+	interiors : List({ first : U64, count : U64 }),
 	unit_edges : List({ from : U64, to : U64 }),
 	ordered_layers : List(List(U64)),
 	direction : [Down, Up, Left, Right],
@@ -1940,8 +2072,8 @@ Prepared := {
 					edge
 				},
 			)
-			weights = spec.edge_weights.fold(List.repeat(1, spec.graph.edges.len()), |acc, item| acc.set(item.edge, item.weight) ?? acc)
-			base_spans = spec.min_spans.fold(List.repeat(1, spec.graph.edges.len()), |acc, item| acc.set(item.edge, item.span) ?? acc)
+			weights = spec.edge_weights.fold(List.repeat(1, spec.graph.edges.len()), |acc, item| acc.set(item.edge, item.weight) ?? [])
+			base_spans = spec.min_spans.fold(List.repeat(1, spec.graph.edges.len()), |acc, item| acc.set(item.edge, item.span) ?? [])
 			spans = spec.edge_labels.fold(
 				base_spans,
 				|acc, label| match label.placement {
@@ -1952,55 +2084,47 @@ Prepared := {
 			active_weights = active_indices.map(|i| weights.get(i) ?? 1)
 			active_spans = active_indices.map(|i| spans.get(i) ?? 1)
 			base_ranks = LayeredInternals.rank_nodes_spec(spec.graph.nodes.len(), active_oriented.edges, active_weights, active_spans)
-			real_ranks = LayeredInternals.constrain_ranks(spec.graph.nodes.len(), active_oriented.edges, active_spans, base_ranks, spec.layer_constraints)
-			if !LayeredInternals.layer_constraints_hold(real_ranks, spec.layer_constraints) or !LayeredInternals.ranking_holds(real_ranks, active_oriented.edges, active_spans) {
-				Err([ConflictingLayerConstraints])
+			real_ranks = match LayeredInternals.constrain_ranks(spec.graph.nodes.len(), active_oriented.edges, active_spans, base_ranks, spec.layer_constraints) {
+				Some(values) => values
+				None => return Err([ConflictingLayerConstraints])
+			}
+			order_problems = LayeredInternals.cross_layer_problems(real_ranks, spec.order_constraints)
+			if !order_problems.is_empty() {
+				return Err(order_problems)
+			}
+			extended = LayeredInternals.insert_virtual_chains(real_ranks, oriented_edges)
+			ordered_layers = LayeredInternals.order_layers_by(LayeredInternals.group_by_rank(extended.ranks), extended.unit_edges, config.max_sweeps, config.ordering)
+			precedences = LayeredInternals.canonical_precedences(LayeredInternals.attachment_precedences(spec.graph, spec.attachments).concat(LayeredInternals.explicit_precedences(spec.order_constraints)), config.direction)
+			legal_layers = LayeredInternals.enforce_precedences(ordered_layers, precedences)
+			if !LayeredInternals.precedences_hold(legal_layers, precedences) {
+				Err([ConflictingOrderConstraints])
 			} else {
-				extended = LayeredInternals.insert_virtual_chains(real_ranks, oriented_edges)
-				ordered_layers = LayeredInternals.order_layers_by(LayeredInternals.group_by_rank(extended.ranks), extended.unit_edges, config.max_sweeps, config.ordering)
-				precedences = LayeredInternals.canonical_precedences(LayeredInternals.attachment_precedences(spec.graph, spec.attachments).concat(LayeredInternals.explicit_precedences(spec.order_constraints)), config.direction)
-				order_problems = spec.order_constraints.fold_with_index(
-					[],
-					|acc, rule, i| if (real_ranks.get(rule.before) ?? 0) != (real_ranks.get(rule.after) ?? 0) {
-						acc.append(OrderConstraintAcrossLayers(i))
-					} else {
-						acc
-					},
-				)
-				legal_layers = LayeredInternals.enforce_precedences(ordered_layers, precedences)
-				if !order_problems.is_empty() {
-					Err(order_problems)
-				} else if !LayeredInternals.precedences_hold(legal_layers, precedences) {
-					Err([ConflictingOrderConstraints])
+				candidate = {
+					nodes: spec.graph.nodes,
+					edges: spec.graph.edges,
+					reversed: active_reversed,
+					reversed_flags: active_flags,
+					real_ranks,
+					extended_ranks: extended.ranks,
+					interiors: extended.interiors,
+					unit_edges: extended.unit_edges,
+					ordered_layers,
+					precedences,
+					direction: config.direction,
+					max_sweeps: config.max_sweeps,
+					ordering: config.ordering,
+					node_gap: config.node_gap,
+					layer_gap: config.layer_gap,
+					routing: config.routing,
+					attachments: spec.attachments,
+					boundaries: spec.boundaries,
+					edge_labels: spec.edge_labels,
+					pins: config.pins,
+				}
+				if LayeredInternals.pin_geometry_conflict(candidate.ordered_layers, candidate.nodes, candidate.pins, candidate.direction, candidate.node_gap, candidate.layer_gap) {
+					Err([ConflictingPins])
 				} else {
-					candidate = {
-						nodes: spec.graph.nodes,
-						edges: spec.graph.edges,
-						reversed: active_reversed,
-						reversed_flags: active_flags,
-						real_ranks,
-						extended_ranks: extended.ranks,
-						chains: extended.chains,
-						unit_edges: extended.unit_edges,
-						ordered_layers,
-						precedences,
-						direction: config.direction,
-						max_sweeps: config.max_sweeps,
-						ordering: config.ordering,
-						node_gap: config.node_gap,
-						layer_gap: config.layer_gap,
-						routing: config.routing,
-						attachments: spec.attachments,
-						boundaries: spec.boundaries,
-						edge_labels: spec.edge_labels,
-						pins: config.pins,
-					}
-					real_layers = candidate.ordered_layers.map(|layer| layer.keep_if(|node| node < candidate.nodes.len())).keep_if(|layer| !layer.is_empty())
-					if LayeredInternals.pin_geometry_conflict(candidate.real_ranks, real_layers, candidate.nodes, candidate.pins, candidate.direction, candidate.node_gap, candidate.layer_gap) {
-						Err([ConflictingPins])
-					} else {
-						Ok(candidate)
-					}
+					Ok(candidate)
 				}
 			}
 		}
@@ -2028,13 +2152,14 @@ Prepared := {
 	run = |sweep, args| {
 		canonical = LayeredInternals.canonical_hints(args.hints, sweep.nodes.len(), sweep.direction)
 		seeded = match canonical {
+			None if sweep.precedences.is_empty() => sweep.ordered_layers
 			None => LayeredInternals.group_by_rank(sweep.extended_ranks)
-			Some(hints) => LayeredInternals.hinted_layers(LayeredInternals.group_by_rank(sweep.extended_ranks), sweep.chains, hints.points, sweep.reversed_flags)
+			Some(hints) => LayeredInternals.hinted_layers(LayeredInternals.group_by_rank(sweep.extended_ranks), sweep.interiors, sweep.edges, hints.points, sweep.reversed_flags)
 		}
 		stable = match (args.stability, canonical) {
 			(PreserveOrder, Some(hints)) => seeded.map(
 				|layer| {
-					hinted = layer.keep_if(|node| hints.nodes.contains(node))
+					hinted = layer.keep_if(|node| (hints.by_node.get(node) ?? None) != None)
 					if hinted.len() < 2 {
 						[]
 					} else {
@@ -2044,37 +2169,38 @@ Prepared := {
 			).join()
 			_ => []
 		}
-		precedences = LayeredInternals.compatible_precedences(sweep.extended_ranks.len(), sweep.precedences, stable)
+		precedences = LayeredPreferences.accept(sweep.extended_ranks.len(), sweep.precedences, stable)
 		# Without hints or ordering rules, the ordering is exactly the one
 		# preparation already computed from the same rank grouping.
 		ordered = match canonical {
-			None if precedences.is_empty() => sweep.ordered_layers
+			None if precedences.is_empty() => seeded
 			_ => LayeredInternals.enforce_precedences(LayeredInternals.order_layers_by(LayeredInternals.enforce_precedences(seeded, precedences), sweep.unit_edges, sweep.max_sweeps, sweep.ordering), precedences)
 		}
-		finished = LayeredInternals.finish_layout({
-			nodes: sweep.nodes,
-			edges: sweep.edges,
-			reversed: sweep.reversed,
-			reversed_flags: sweep.reversed_flags,
-			real_ranks: sweep.real_ranks,
-			extended_ranks: sweep.extended_ranks,
-			chains: sweep.chains,
-			unit_edges: sweep.unit_edges,
-			ordered_layers: ordered,
-			direction: sweep.direction,
-			edge_labels: sweep.edge_labels,
-			node_gap: sweep.node_gap,
-			layer_gap: sweep.layer_gap,
-			route_style: Straight,
-		})
-		hinted_positions = LayeredInternals.apply_hints(finished.layout.positions, ordered, sweep.nodes, args.hints, sweep.direction, sweep.node_gap, sweep.layer_gap)
-		positions = LayeredInternals.apply_pins(hinted_positions, sweep.real_ranks, sweep.pins, sweep.direction)
-		delivered = LayeredInternals.deliver(
-			{ nodes: sweep.nodes, edges: sweep.edges, chains: sweep.chains, reversed_flags: sweep.reversed_flags, attachments: sweep.attachments, boundaries: sweep.boundaries, edge_labels: sweep.edge_labels, direction: sweep.direction, routing: sweep.routing },
-			finished.layout,
-			positions,
+		by_node = match canonical {
+			Some(hints) => hints.by_node
+			None => []
+		}
+		LayeredInternals.draw_ordered(
+			{
+				nodes: sweep.nodes,
+				edges: sweep.edges,
+				reversed: sweep.reversed,
+				reversed_flags: sweep.reversed_flags,
+				real_ranks: sweep.real_ranks,
+				extended_ranks: sweep.extended_ranks,
+				interiors: sweep.interiors,
+				unit_edges: sweep.unit_edges,
+				ordered_layers: ordered,
+				direction: sweep.direction,
+				edge_labels: sweep.edge_labels,
+				node_gap: sweep.node_gap,
+				layer_gap: sweep.layer_gap,
+				route_style: Straight,
+			},
+			{ attachments: sweep.attachments, boundaries: sweep.boundaries, routing: sweep.routing },
+			sweep.pins,
+			by_node,
 		)
-		{ layout: delivered.layout, layers: finished.layers, backward_edges: finished.backward_edges, label_anchors: delivered.label_anchors, attachments: delivered.attachments, layer_points: delivered.layer_points }
 	}
 
 	layout : Spec,
@@ -2116,7 +2242,7 @@ ExactPrepared := {
 	reversed_flags : List(Bool),
 	real_ranks : List(U64),
 	extended_ranks : List(U64),
-	chains : List(List(U64)),
+	interiors : List({ first : U64, count : U64 }),
 	unit_edges : List({ from : U64, to : U64 }),
 	ordered_layers : List(List(U64)),
 	direction : [Down, Up, Left, Right],
@@ -2223,8 +2349,8 @@ ExactPrepared := {
 					edge
 				},
 			)
-			weights = spec.edge_weights.fold(List.repeat(1, spec.graph.edges.len()), |acc, item| acc.set(item.edge, item.weight) ?? acc)
-			base_spans = spec.min_spans.fold(List.repeat(1, spec.graph.edges.len()), |acc, item| acc.set(item.edge, item.span) ?? acc)
+			weights = spec.edge_weights.fold(List.repeat(1, spec.graph.edges.len()), |acc, item| acc.set(item.edge, item.weight) ?? [])
+			base_spans = spec.min_spans.fold(List.repeat(1, spec.graph.edges.len()), |acc, item| acc.set(item.edge, item.span) ?? [])
 			spans = spec.edge_labels.fold(
 				base_spans,
 				|acc, label| match label.placement {
@@ -2235,68 +2361,62 @@ ExactPrepared := {
 			active_weights = active_indices.map(|i| weights.get(i) ?? 1)
 			active_spans = active_indices.map(|i| spans.get(i) ?? 1)
 			base_ranks = LayeredInternals.rank_nodes_spec(spec.graph.nodes.len(), active_oriented.edges, active_weights, active_spans)
-			real_ranks = LayeredInternals.constrain_ranks(spec.graph.nodes.len(), active_oriented.edges, active_spans, base_ranks, spec.layer_constraints)
-			if !LayeredInternals.layer_constraints_hold(real_ranks, spec.layer_constraints) or !LayeredInternals.ranking_holds(real_ranks, active_oriented.edges, active_spans) {
-				Err([ConflictingLayerConstraints])
+			real_ranks = match LayeredInternals.constrain_ranks(spec.graph.nodes.len(), active_oriented.edges, active_spans, base_ranks, spec.layer_constraints) {
+				Some(values) => values
+				None => return Err([ConflictingLayerConstraints])
+			}
+			order_problems = LayeredInternals.cross_layer_problems(real_ranks, spec.order_constraints)
+			if !order_problems.is_empty() {
+				return Err(order_problems)
+			}
+			extended = LayeredInternals.insert_virtual_chains(real_ranks, oriented_edges)
+			precedences = LayeredInternals.canonical_precedences(LayeredInternals.attachment_precedences(spec.graph, spec.attachments).concat(LayeredInternals.explicit_precedences(spec.order_constraints)), config.direction)
+			legal_layers = LayeredInternals.enforce_precedences(LayeredInternals.group_by_rank(extended.ranks), precedences)
+			if !LayeredInternals.precedences_hold(legal_layers, precedences) {
+				Err([ConflictingOrderConstraints])
 			} else {
-				extended = LayeredInternals.insert_virtual_chains(real_ranks, oriented_edges)
-				precedences = LayeredInternals.canonical_precedences(LayeredInternals.attachment_precedences(spec.graph, spec.attachments).concat(LayeredInternals.explicit_precedences(spec.order_constraints)), config.direction)
-				order_problems = spec.order_constraints.fold_with_index(
-					[],
-					|acc, rule, i| if (real_ranks.get(rule.before) ?? 0) != (real_ranks.get(rule.after) ?? 0) {
-						acc.append(OrderConstraintAcrossLayers(i))
-					} else {
-						acc
-					},
-				)
-				legal_layers = LayeredInternals.enforce_precedences(LayeredInternals.group_by_rank(extended.ranks), precedences)
-				if !order_problems.is_empty() {
-					Err(order_problems)
-				} else if !LayeredInternals.precedences_hold(legal_layers, precedences) {
-					Err([ConflictingOrderConstraints])
+				constrained_layers = legal_layers
+				searched = LayeredInternals.exact_order_layers(constrained_layers, extended.unit_edges, config.effort_cap)
+				# Search starts with the same four sweeps. Compare again
+				# only if hard constraints can change either result.
+				chosen = if precedences.is_empty() {
+					searched.layers
 				} else {
-					constrained_layers = legal_layers
-					searched = LayeredInternals.exact_order_layers(constrained_layers, extended.unit_edges, config.effort_cap)
 					exact_legal = LayeredInternals.enforce_precedences(searched.layers, precedences)
 					sweep_legal = LayeredInternals.enforce_precedences(LayeredInternals.order_layers(constrained_layers, extended.unit_edges, 4), precedences)
 					exact_cost = LayeredInternals.total_crossings(extended.ranks.len(), exact_legal, extended.unit_edges)
 					sweep_cost = LayeredInternals.total_crossings(extended.ranks.len(), sweep_legal, extended.unit_edges)
-					chosen = if exact_cost <= sweep_cost {
-						exact_legal
-					} else {
-						sweep_legal
-					}
+					if (exact_cost <= sweep_cost) exact_legal else sweep_legal
+				}
 
-					candidate = {
-						nodes: spec.graph.nodes,
-						edges: spec.graph.edges,
-						reversed: active_reversed,
-						reversed_flags: active_flags,
-						real_ranks,
-						extended_ranks: extended.ranks,
-						chains: extended.chains,
-						unit_edges: extended.unit_edges,
-						ordered_layers: chosen,
-						precedences,
-						direction: config.direction,
-						# The current exhaustive search enumerates unconstrained permutations;
-						# post-enforcement is deterministic but cannot certify constrained
-						# optimality until the search enumerates linear extensions directly.
-						proven_optimal: searched.proven_optimal and precedences.is_empty(),
-						node_gap: config.node_gap,
-						layer_gap: config.layer_gap,
-						routing: config.routing,
-						attachments: spec.attachments,
-						boundaries: spec.boundaries,
-						edge_labels: spec.edge_labels,
-						pins: config.pins,
-					}
-					real_layers = candidate.ordered_layers.map(|layer| layer.keep_if(|node| node < candidate.nodes.len())).keep_if(|layer| !layer.is_empty())
-					if LayeredInternals.pin_geometry_conflict(candidate.real_ranks, real_layers, candidate.nodes, candidate.pins, candidate.direction, candidate.node_gap, candidate.layer_gap) {
-						Err([ConflictingPins])
-					} else {
-						Ok(candidate)
-					}
+				candidate = {
+					nodes: spec.graph.nodes,
+					edges: spec.graph.edges,
+					reversed: active_reversed,
+					reversed_flags: active_flags,
+					real_ranks,
+					extended_ranks: extended.ranks,
+					interiors: extended.interiors,
+					unit_edges: extended.unit_edges,
+					ordered_layers: chosen,
+					precedences,
+					direction: config.direction,
+					# The current exhaustive search enumerates unconstrained permutations;
+					# post-enforcement is deterministic but cannot certify constrained
+					# optimality until the search enumerates linear extensions directly.
+					proven_optimal: searched.proven_optimal and precedences.is_empty(),
+					node_gap: config.node_gap,
+					layer_gap: config.layer_gap,
+					routing: config.routing,
+					attachments: spec.attachments,
+					boundaries: spec.boundaries,
+					edge_labels: spec.edge_labels,
+					pins: config.pins,
+				}
+				if LayeredInternals.pin_geometry_conflict(candidate.ordered_layers, candidate.nodes, candidate.pins, candidate.direction, candidate.node_gap, candidate.layer_gap) {
+					Err([ConflictingPins])
+				} else {
+					Ok(candidate)
 				}
 			}
 		}
@@ -2316,38 +2436,28 @@ ExactPrepared := {
 		layer_points : List(List({ x : F64, y : F64 })),
 	}
 	run = |exact| {
-		finished = LayeredInternals.finish_layout({
-			nodes: exact.nodes,
-			edges: exact.edges,
-			reversed: exact.reversed,
-			reversed_flags: exact.reversed_flags,
-			real_ranks: exact.real_ranks,
-			extended_ranks: exact.extended_ranks,
-			chains: exact.chains,
-			unit_edges: exact.unit_edges,
-			ordered_layers: exact.ordered_layers,
-			direction: exact.direction,
-			edge_labels: exact.edge_labels,
-			node_gap: exact.node_gap,
-			layer_gap: exact.layer_gap,
-			route_style: Straight,
-		})
-
-		positions = LayeredInternals.apply_pins(finished.layout.positions, exact.real_ranks, exact.pins, exact.direction)
-		delivered = LayeredInternals.deliver(
-			{ nodes: exact.nodes, edges: exact.edges, chains: exact.chains, reversed_flags: exact.reversed_flags, attachments: exact.attachments, boundaries: exact.boundaries, edge_labels: exact.edge_labels, direction: exact.direction, routing: exact.routing },
-			finished.layout,
-			positions,
+		result = LayeredInternals.draw_ordered(
+			{
+				nodes: exact.nodes,
+				edges: exact.edges,
+				reversed: exact.reversed,
+				reversed_flags: exact.reversed_flags,
+				real_ranks: exact.real_ranks,
+				extended_ranks: exact.extended_ranks,
+				interiors: exact.interiors,
+				unit_edges: exact.unit_edges,
+				ordered_layers: exact.ordered_layers,
+				direction: exact.direction,
+				edge_labels: exact.edge_labels,
+				node_gap: exact.node_gap,
+				layer_gap: exact.layer_gap,
+				route_style: Straight,
+			},
+			{ attachments: exact.attachments, boundaries: exact.boundaries, routing: exact.routing },
+			exact.pins,
+			[],
 		)
-		{
-			layout: delivered.layout,
-			layers: finished.layers,
-			backward_edges: finished.backward_edges,
-			proven_optimal: exact.proven_optimal,
-			label_anchors: delivered.label_anchors,
-			attachments: delivered.attachments,
-			layer_points: delivered.layer_points,
-		}
+		{ layout: result.layout, label_anchors: result.label_anchors, attachments: result.attachments, layer_points: result.layer_points, layers: result.layers, backward_edges: result.backward_edges, proven_optimal: exact.proven_optimal }
 	}
 
 	layout : Spec,
@@ -2656,21 +2766,18 @@ Layered := [].{
 	layout : Input, Settings, RunArgs -> [Ok(Result), Err(List(Problem))]
 	layout = |input, settings, args| Prepared.layout(input, settings, args)
 
-	## Settings for `layout_exact`: spacing and routing exactly as in
-	## `Settings`, plus `effort_cap` — the most ordering choices the crossing
-	## search may try before stopping with the best ordering found so far.
-	## Higher caps prove optimality on wider layers at higher cost; a cap of
-	## zero still returns a deterministic best-known order. Pins have the same
-	## exact-coordinate and preparation-conflict behavior as `Settings`.
-	## `0` skips the search entirely and keeps the ordering `layout` would
-	## produce.
+	## Set `effort_cap` to limit how many ordering choices the search
+	## may explore. A cap of zero keeps the order from four median sweeps.
+	## Higher caps can prove optimality for wider layers at higher cost.
+	## Spacing, routing, direction and pins work as in `Settings`.
 	ExactSettings : { node_gap : F64, layer_gap : F64, routing : Routing, effort_cap : U64, direction : [Down, Up, Left, Right], pins : List({ node : U64, x : F64, y : F64 }) }
 
-	## Everything `Result` reports, plus whether the crossing search proved
-	## its ordering has the fewest crossings any ordering can achieve:
-	## `True` when the search finished within the effort cap or the ordering
-	## is crossing-free, `False` when the cap stopped the search early or hard
-	## ordering rules were applied after the unconstrained search.
+	## `proven_optimal` certifies the fewest crossings between adjacent
+	## layers at the chosen ranks. A long edge has a slot in each layer
+	## it passes through. Two edges cross in this count when their slots
+	## switch order across a gap. The final routes can cross elsewhere.
+	## The flag is `False` if the search runs out of effort before proving
+	## a minimum or if hard ordering rules apply after the search.
 	ExactResult : {
 		layout : {
 			positions : List({ x : F64, y : F64 }),
@@ -2699,13 +2806,11 @@ Layered := [].{
 	layout_exact_prepared : ExactPrepared -> ExactResult
 	layout_exact_prepared = |prepared| prepared.run()
 
-	## Check and lay out input with the fewest edge crossings the effort cap
-	## allows, in one call. Direction handling, layer assignment, spacing,
-	## and routes are exactly as in `layout`; only the ordering of nodes
-	## within each layer differs, chosen by exhaustive search rather than
-	## heuristic sweeps. The search cost grows steeply with layer width, so
-	## the effort cap bounds it: at the cap the best ordering found — never
-	## worse than `layout`'s — is returned with `proven_optimal: False`.
+	## Use this when you want to minimize crossings between adjacent
+	## layers and check whether the minimum was proved. Narrow layers
+	## can share search results across many rows. Wide layers can take
+	## much longer. When the effort runs out, you still get the best
+	## order found. See `ExactResult` for what the proof covers.
 	layout_exact : Input, ExactSettings -> [Ok(ExactResult), Err(List(Problem))]
 	layout_exact = |input, settings| ExactPrepared.layout(input, settings)
 }
@@ -2773,7 +2878,7 @@ expect {
 	result == {
 		ranks: [0, 2, 1],
 		unit_edges: [{ from: 0, to: 2 }, { from: 2, to: 1 }],
-		chains: [[0, 2, 1]],
+		interiors: [{ first: 2, count: 1 }],
 	}
 }
 
@@ -2783,7 +2888,7 @@ expect {
 	result == {
 		ranks: [0, 1],
 		unit_edges: [{ from: 0, to: 1 }],
-		chains: [[0, 1]],
+		interiors: [{ first: 2, count: 0 }],
 	}
 }
 
@@ -2794,8 +2899,8 @@ expect LayeredInternals.group_by_rank([0, 1, 1, 2]) == [[0], [1, 2], [3]]
 ## (non-inverting) edges count none.
 expect {
 	x_layers = [[0, 1], [2, 3]]
-	crossed = LayeredInternals.crossings_between(4, [0, 1], [2, 3], [{ from: 0, to: 3 }, { from: 1, to: 2 }])
-	parallel = LayeredInternals.crossings_between(4, [0, 1], [2, 3], [{ from: 0, to: 2 }, { from: 1, to: 3 }])
+	crossed = LayeredOrder.total_crossings(x_layers, [{ from: 0, to: 3 }, { from: 1, to: 2 }])
+	parallel = LayeredOrder.total_crossings(x_layers, [{ from: 0, to: 2 }, { from: 1, to: 3 }])
 	total = LayeredInternals.total_crossings(4, x_layers, [{ from: 0, to: 3 }, { from: 1, to: 2 }])
 	crossed == 1 and parallel == 0 and total == 1
 }
@@ -3130,6 +3235,69 @@ expect {
 	Layered.layout(input, Layered.default_settings, Layered.default_run) == Layered.layout(input, Layered.default_settings, Layered.default_run)
 }
 
+## Report every order rule that crosses layers, in input order. These
+## problems take priority over a cycle among the same-layer rules.
+expect {
+	input = {
+		..Layered.default_input,
+		graph: { nodes: List.repeat({ width: 10, height: 6 }, 3), edges: [{ from: 0, to: 1 }] },
+		min_spans: [{ edge: 0, span: 128 }],
+		order_constraints: [{ before: 0, after: 2 }, { before: 0, after: 1 }, { before: 2, after: 0 }, { before: 1, after: 2 }],
+	}
+	match (Layered.prepare(input, Layered.default_settings), Layered.prepare_exact(input, Layered.default_exact_settings)) {
+		(Err(a), Err(b)) => a == [OrderConstraintAcrossLayers(1), OrderConstraintAcrossLayers(3)] and b == a
+		_ => False
+	}
+}
+
+## Both ordering modes must keep equal nodes together while propagating
+## spans through a mixture of graph edges and reverse-ordered rules.
+expect {
+	input = {
+		..Layered.default_input,
+		graph: { nodes: List.repeat({ width: 10, height: 6 }, 6), edges: [{ from: 1, to: 2 }, { from: 3, to: 3 }] },
+		layer_constraints: [
+			LastLayer(5),
+			BeforeLayer({ first: 3, second: 4, minimum_span: 2 }),
+			SameLayer({ first: 2, second: 3 }),
+			BeforeLayer({ first: 0, second: 1, minimum_span: 3 }),
+			FirstLayer(0),
+			LastLayer(4),
+		],
+	}
+	match (Layered.layout(input, Layered.default_settings, Layered.default_run), Layered.layout_exact(input, Layered.default_exact_settings)) {
+		(Ok(a), Ok(b)) => a.layers == [0, 3, 4, 4, 6, 6] and b.layers == a.layers
+		_ => False
+	}
+}
+
+## Reject contradictions even when the positive link only becomes
+## a loop after several equalities have joined its endpoints.
+expect {
+	graph = { nodes: List.repeat({ width: 10, height: 6 }, 3), edges: [{ from: 0, to: 1 }] }
+	[
+		[FirstLayer(1)],
+		[LastLayer(0)],
+		[SameLayer({ first: 0, second: 2 }), SameLayer({ first: 2, second: 1 })],
+		[BeforeLayer({ first: 1, second: 2, minimum_span: 1 }), BeforeLayer({ first: 2, second: 0, minimum_span: 1 })],
+		[FirstLayer(2), LastLayer(2)],
+	].all(
+		|layer_constraints| {
+			input = { ..Layered.default_input, graph, layer_constraints }
+			match (Layered.prepare(input, Layered.default_settings), Layered.prepare_exact(input, Layered.default_exact_settings)) {
+				(Err([ConflictingLayerConstraints]), Err([ConflictingLayerConstraints])) => True
+				_ => False
+			}
+		},
+	)
+}
+
+expect {
+	LayeredInternals.constrain_ranks(3, [], [], [0.U64, 2, 4], [LastLayer(1), FirstLayer(1)]) == Some([0, 0, 0])
+		and LayeredInternals.constrain_ranks(3, [], [], [0.U64, 2, 4], [FirstLayer(1)]) == Some([0, 0, 2])
+		and LayeredInternals.constrain_ranks(3, [], [], [0.U64, 2, 4], [LastLayer(0)]) == Some([2, 0, 2])
+}
+
 ## Caller constraints use flow-relative language and remain hard through the
 ## crossing sweeps: nodes 0 and 1 share the first layer in the requested order.
 expect {
@@ -3231,6 +3399,28 @@ expect {
 	}
 	match Layered.layout(input, Layered.default_settings, Layered.default_run) {
 		Ok(result) => result.layers == [0, 2] and result.label_anchors.len() == 2
+		Err(_) => False
+	}
+}
+
+## Repeated endpoint labels on long straight routes reuse only the
+## matching edge and end. Dimensions affect bounds but never the anchor.
+expect {
+	from = { edge: 0.U64, width: 5.F64, height: 1.F64, placement: Near(From) }
+	to = { ..from, placement: Near(To) }
+	other = { ..to, edge: 1 }
+	labels = [to, from, other, { ..to, width: 91 }, { ..other, height: 12 }, from]
+	input = {
+		..Layered.default_input,
+		graph: { nodes: List.repeat({ width: 10, height: 6 }, 3), edges: [{ from: 0, to: 1 }, { from: 0, to: 2 }] },
+		min_spans: [{ edge: 0, span: 5 }, { edge: 1, span: 5 }],
+		edge_labels: labels,
+	}
+	match Layered.layout(input, { ..Layered.default_settings, routing: Straight }, Layered.default_run) {
+		Ok(result) => {
+			expected = labels.map(|label| CompoundRouting.route_anchor(result.layout.routes.get(label.edge) ?? crash "expected route", label.placement))
+			result.label_anchors == expected and expected.get(0) != expected.get(1) and expected.get(0) != expected.get(2)
+		}
 		Err(_) => False
 	}
 }
@@ -3426,6 +3616,53 @@ expect {
 	layers = LayeredInternals.group_by_rank(LayeredInternals.rank_nodes(4, edges))
 	searched = LayeredInternals.exact_order_layers(layers, edges, 100_000)
 	LayeredInternals.total_crossings(4, searched.layers, edges) == 1 and searched.proven_optimal
+}
+
+## With two nodes in each layer, expanding every permutation takes
+## twelve choices. The last one proves the unavoidable crossing.
+expect {
+	edges = List.repeat([{ from: 0.U64, to: 2.U64 }, { from: 0, to: 3 }, { from: 1, to: 2 }, { from: 1, to: 3 }], 32).join_map(|gap| gap)
+	layers = [[1.U64, 0], [3, 2]]
+	partial = LayeredInternals.exact_order_layers(layers, edges, 11)
+	full = LayeredInternals.exact_order_layers(layers, edges, 12)
+	!partial.proven_optimal and full.proven_optimal and partial.layers == full.layers and LayeredOrder.total_crossings(full.layers, edges) == 1024
+}
+
+## Complete two-by-two gaps have one crossing each. Sharing suffixes
+## charges four choices on the first layer and eight on every later
+## layer. One fewer choice leaves the depth-first proof unfinished.
+expect {
+	layers = LayeredInternals.indices_up_to(32).map(|i| [2 * i + 1, 2 * i])
+	edges = LayeredInternals.indices_up_to(31 * 4).map(
+		|i| {
+			start = 2 * (i // 4)
+			{ from: start + i % 2, to: start + 2 + i // 2 % 2 }
+		},
+	)
+	limited = LayeredInternals.exact_order_layers(layers, edges, 251)
+	full = LayeredInternals.exact_order_layers(layers, edges, 252)
+	full.proven_optimal and !limited.proven_optimal and full.layers == limited.layers and LayeredOrder.total_crossings(full.layers, edges) == 31
+}
+
+## With the same order both paths center unequal boxes on their layer,
+## even with no position hints. Test both axes and reflections.
+expect {
+	input = {
+		..Layered.default_input,
+		graph: {
+			nodes: [{ width: 54, height: 40 }, { width: 48, height: 40 }, { width: 80, height: 28 }],
+			edges: [{ from: 0, to: 1 }, { from: 0, to: 2 }],
+		},
+	}
+	[Down, Up, Left, Right].all(
+		|direction| match (
+			Layered.layout(input, { ..Layered.default_settings, direction }, Layered.default_run),
+			Layered.layout_exact(input, { ..Layered.default_exact_settings, direction }),
+		) {
+			(Ok(sweep), Ok(exact)) => exact.proven_optimal and exact.layout == sweep.layout and exact.attachments == sweep.attachments
+			_ => False
+		},
+	)
 }
 
 ## Exact and sweep share every phase but ordering: on a cycle both report the
@@ -3668,6 +3905,176 @@ expect {
 	straight = Layered.layout(Layered.default_input, { ..Layered.default_settings, routing: Straight }, Layered.default_run)
 	match straight {
 		Ok(result) => result.layout.positions == [] and result.layer_points == [] and result.layout.bounds == Geom.empty_bounds
+		Err(_) => False
+	}
+}
+
+## A malformed payload still claims its valid attachment endpoint.
+## Invalid references never shadow a valid endpoint or node.
+expect {
+	input = {
+		..Layered.default_input,
+		graph: { nodes: List.repeat({ width: 4, height: 4 }, 2), edges: [{ from: 0, to: 1 }] },
+		attachments: [
+			{ edge: U64.highest, endpoint: From, attachment: Automatic },
+			{ edge: 0, endpoint: From, attachment: Fixed({ side: Bottom, offset: 2 }) },
+			{ edge: 0, endpoint: To, attachment: Automatic },
+			{ edge: 0, endpoint: From, attachment: Automatic },
+		],
+		boundaries: [{ node: 0, outline: Ellipse }, { node: 2, outline: Rectangle }, { node: 0, outline: Rectangle }],
+		non_ranking_edges: [0, 1, 0],
+		edge_weights: [{ edge: 0, weight: 0 }],
+		min_spans: [{ edge: 0, span: 1 }],
+	}
+	match Layered.prepare(input, Layered.default_settings) {
+		Ok(_) => False
+		Err(problems) => problems == [
+			InvalidAttachmentEdge(0),
+			InvalidAttachmentOffset(1),
+			DuplicateAttachment(3),
+			InvalidBoundaryNode(1),
+			DuplicateBoundary(2),
+			MissingNonRankingEdge(1, 1),
+			DuplicateNonRankingEdge(2),
+			NonRankingEdgeWeight(0, 0),
+			NonRankingMinimumSpan(0, 0),
+		]
+	}
+}
+
+## Attachments can alternate ends and owners. Group rules by owner
+## index, keep declaration order within each group and skip repeats.
+expect {
+	graph = { nodes: List.repeat({ width: 1, height: 1 }, 4), edges: [{ from: 1, to: 3 }, { from: 1, to: 0 }, { from: 2, to: 3 }, { from: 2, to: 1 }, { from: 1, to: 2 }] }
+	rules = [(2, To), (3, To), (0, To), (4, From), (1, From)].map(|(edge, endpoint)| { edge, endpoint, attachment: Automatic })
+	LayeredInternals.attachment_precedences(graph, rules) == [{ before: 2, after: 0 }, { before: 2, after: 1 }]
+}
+
+## Check pins in layer order even when supplied in reverse order.
+## A gap exactly at the configured minimum is enough.
+expect {
+	nodes = [{ width: 1, height: 12 }, { width: 2, height: 4 }, { width: 3, height: 6 }, { width: 4, height: 8 }]
+	pins = [{ node: 3, x: 50, y: 0 }, { node: 2, x: 60, y: 14 }, { node: 0, x: 60, y: 4 }]
+	conflict = |ps| LayeredInternals.pin_geometry_conflict([[0, 1, 2], [3]], nodes, ps, Left, 1, 10)
+	!conflict(pins) and conflict(pins.append({ node: 1, x: 60, y: 10 })) and conflict([{ node: 3, x: 51, y: 0 }].concat(pins.drop_first(1)))
+}
+
+## Both adjacent gaps round to the required 3 and 5. Across the
+## zero-width pin, 8.11 - 0.11 rounds below the required 8.
+expect {
+	nodes = [6.F64, 0, 10].map(|width| { width, height: 1.F64 })
+	conflict = |last| {
+		pins = [0.11.F64, 3.11, last].map_with_index(|x, node| { node, x, y: 0.F64 })
+		LayeredInternals.pin_geometry_conflict([[0, 1, 2]], nodes, pins, Down, 0, 0)
+	}
+	conflict(8.11) and !conflict(8.12)
+}
+
+## Invalid or out-of-bounds hints never hide an earlier finite position.
+## Ordering and placement use the last valid entry for each real node.
+expect {
+	input = { ..Layered.default_input, graph: { nodes: List.repeat({ width: 10, height: 5 }, 4), edges: [{ from: 0, to: 1 }, { from: 0, to: 2 }, { from: 1, to: 3 }, { from: 2, to: 3 }] } }
+	settings = { ..Layered.default_settings, routing: Straight }
+	last = [{ node: 1, x: 300, y: 10 }, { node: 2, x: 40, y: 10 }]
+	all = [{ node: 1, x: 10, y: 10 }, { node: 8, x: 20, y: 10 }].concat(last).append({ node: 1, x: F64.nan, y: 15 })
+	[Reflow, PreserveOrder].all(
+		|stability| match Layered.layout(input, settings, { hints: all, stability }) {
+			Ok(result) => Layered.layout(input, settings, { hints: last, stability }) == Ok(result)
+			Err(_) => False
+		},
+	)
+}
+
+## A preferred chain can close a cycle through hard rules. Reject only
+## the offending link, preserving the order of the other preferences.
+expect {
+	hard = [{ before: 0, after: 3 }]
+	preferred = [{ before: 3, after: 2 }, { before: 2, after: 1 }, { before: 1, after: 0 }, { before: 0, after: 4 }]
+	accepted = LayeredPreferences.accept(5, hard, preferred)
+	accepted == hard.concat(preferred.take_first(2)).append({ before: 0, after: 4 }) and
+		LayeredInternals.enforce_precedences([[4, 1, 2, 3, 0]], accepted) == [[0, 4, 3, 2, 1]]
+}
+
+## Pulling 1 before 0 starts with the next rule, 3 before 1, then
+## wraps to 2 before 1. Node 2 is also needed by 0 and appears once.
+expect {
+	rules = [
+		{ before: 2, after: 1 },
+		{ before: 1, after: 0 },
+		{ before: 3, after: 1 },
+		{ before: 2, after: 0 },
+		{ before: 6, after: 1 },
+		{ before: 4, after: 0 },
+		{ before: 5, after: 2 },
+	]
+	LayeredInternals.enforce_precedences([[0, 1, 2, 3, 4, 5], [6]], rules) == [[3, 5, 2, 1, 4, 0], [6]]
+}
+
+## Attachment rules across layers can cycle without contradicting a
+## layer's order. Check each preference against the whole reachable set.
+expect {
+	hard = [{ before: 0, after: 1 }, { before: 1, after: 0 }, { before: 1, after: 2 }]
+	preferred = [{ before: 2, after: 0 }, { before: 0, after: 3 }]
+	accepted = LayeredPreferences.accept(4, hard, preferred)
+	accepted == hard.append({ before: 0, after: 3 }) and
+		LayeredInternals.enforce_precedences([[3, 0, 2], [1]], accepted) == [[0, 3, 2], [1]]
+}
+
+## fuzz regression: isolated nodes have no edge chains to carry their
+## hints. Preserve their requested order on either drawing axis.
+expect {
+	input = { ..Layered.default_input, graph: { nodes: List.repeat({ width: 10, height: 6 }, 3), edges: [] } }
+	hints = [2.U64, 0, 1].map_with_index(|node, i| { node, x: i.to_f64() * 50, y: i.to_f64() * 50 })
+	[Down, Up, Left, Right].all(
+		|direction| match Layered.layout(input, { ..Layered.default_settings, direction, routing: Straight }, { hints, stability: PreserveOrder }) {
+			Err(_) => False
+			Ok(r) => {
+				at = |i| LayeredInternals.cross_coordinate(r.layout.positions.get(i) ?? crash "missing isolated node", direction)
+				at(2) < at(0) and at(0) < at(1)
+			}
+		},
+	)
+}
+
+## Two branches merge into one box. Automatic ports should leave
+## half the open layer gap at each end in every flow direction.
+expect {
+	graph = { nodes: List.repeat({ width: 90, height: 40 }, 3), edges: [{ from: 0, to: 2 }, { from: 1, to: 2 }] }
+	[Right, Left, Down, Up].all(
+		|direction| {
+			settings = { ..Layered.default_settings, direction, node_gap: 52, layer_gap: 74 }
+			along = |p| if direction == Right or direction == Left {
+				p.x
+			} else {
+				p.y
+			}
+			match Layered.layout({ ..Layered.default_input, graph }, settings, Layered.default_run) {
+				Err(_) => False
+				Ok(result) => result.layout.routes.len() == 2 and result.layout.routes.all(
+					|route| match route {
+						Polyline([a, b, c, d]) => along(b) == along(c) and (along(b) - along(a)).abs() == 37 and (along(d) - along(c)).abs() == 37
+						_ => False
+					},
+				)
+			}
+		},
+	)
+}
+
+## A bypass has its own gap beside the intermediate layer. Clamping the
+## guide between the two end centers puts it inside node 2 in this graph.
+expect {
+	graph = {
+		nodes: [{ width: 54, height: 40 }, { width: 48, height: 28 }, { width: 80, height: 34 }, { width: 36, height: 28 }],
+		edges: [{ from: 0, to: 1 }, { from: 0, to: 2 }, { from: 1, to: 3 }, { from: 2, to: 3 }, { from: 0, to: 3 }, { from: 1, to: 3 }],
+	}
+	input = { ..Layered.default_input, graph }
+	settings = { ..Layered.default_settings, direction: Down, node_gap: 20, layer_gap: 72 }
+	match Layered.layout(input, settings, Layered.default_run) {
+		Ok(value) => match (value.layer_points.get(4), value.layout.positions.get(2)) {
+			(Ok([guide]), Ok(center)) => (guide.x - center.x).abs() >= 40 + settings.node_gap
+			_ => False
+		}
 		Err(_) => False
 	}
 }

@@ -1,6 +1,7 @@
-app [target] { fuzz: platform "https://github.com/lukewilliamboswell/roc-fuzz/releases/download/0.6.2/3kyiehxxzwAsjM23uCQGJ3Hx7dAAdzSGtK3k9Jq7Egtu.tar.zst" }
+app [target] { star: platform "https://github.com/lukewilliamboswell/roc-star/releases/download/0.10.0/HvZo5etN2kJru2755g1baLos2sRtLGWk4YAsX8k6Lokp.tar.zst" }
 
-import fuzz.Fuzz
+import star.Fuzz
+import star.Star
 import EdgeRoutes
 import RoutePorts
 
@@ -132,24 +133,24 @@ test! = |bytes| {
 		crash "port ranks disagree with their definition"
 	}
 	small_pairs = pairs(bytes, 1)
-	if EdgeRoutes.parallel_ranks(small_pairs) != reference_parallel(small_pairs) {
+	if EdgeRoutes.parallel_ranks(5, small_pairs) != reference_parallel(small_pairs) {
 		crash "parallel ranks disagree with their definition"
 	}
 	large = ends(bytes, 8)
 	large_pairs = pairs(bytes, 8)
-	small_cost = allocation_calls(Fuzz.measure!("allocations", || ranked(small)).stats) + allocation_calls(Fuzz.measure!("allocations", || EdgeRoutes.parallel_ranks(small_pairs)).stats)
-	large_cost = allocation_calls(Fuzz.measure!("allocations", || ranked(large)).stats) + allocation_calls(Fuzz.measure!("allocations", || EdgeRoutes.parallel_ranks(large_pairs)).stats)
+	small_cost = allocation_calls(Star.measure!("allocations", || ranked(small)).stats) + allocation_calls(Star.measure!("allocations", || EdgeRoutes.parallel_ranks(5, small_pairs)).stats)
+	large_cost = allocation_calls(Star.measure!("allocations", || ranked(large)).stats) + allocation_calls(Star.measure!("allocations", || EdgeRoutes.parallel_ranks(40, large_pairs)).stats)
 	# Results are dropped inside each closure: the dev backend keeps a value
 	# bound to `_` alive until its block ends, which would read as a leak.
-	Fuzz.expect_no_leaks!(
+	Star.expect_no_leaks!(
 		|| {
 			_ = ranked(large)
 			{}
 		},
 	)
-	Fuzz.expect_no_leaks!(
+	Star.expect_no_leaks!(
 		|| {
-			_ = EdgeRoutes.parallel_ranks(large_pairs)
+			_ = EdgeRoutes.parallel_ranks(40, large_pairs)
 			{}
 		},
 	)
@@ -160,12 +161,24 @@ test! = |bytes| {
 }
 
 target = Fuzz.target_with!({
-	examples: [],
+	examples: [
+		Fuzz.example({ name: "sorted-shared-port", revision: "1", make: || [93] }),
+	],
 	name: "graph-layout-route-ports",
 	generator: Fuzz.raw_bytes,
 	test!,
 	show: |bytes| Str.inspect({ ends: ends(bytes, 1), pairs: pairs(bytes, 1) }),
 })
+
+## fuzz regression: eight consecutive groups of 29 sorted ends need no merge.
+expect {
+	[1.U64, 8].all(
+		|copies| {
+			items = ends([93], copies)
+			ranked(items) == reference_ranks(items)
+		},
+	)
+}
 
 expect {
 	List.repeat(0, 96).map_with_index(|_, i| i).all(
@@ -173,12 +186,12 @@ expect {
 			bytes = List.repeat(0, 200).map_with_index(|_, i| ((i * 41 + seed * 59 + (i * seed) % 13) % 256).to_u8_wrap())
 			items = ends(bytes, 2)
 			edges = pairs(bytes, 2)
-			ranked(items) == reference_ranks(items) and EdgeRoutes.parallel_ranks(edges) == reference_parallel(edges)
+			ranked(items) == reference_ranks(items) and EdgeRoutes.parallel_ranks(10, edges) == reference_parallel(edges)
 		},
 	)
 }
 
 # The previous counter included both allocation and reallocation calls.
 # Keep the existing growth bounds on that same quantity.
-allocation_calls : Fuzz.Stats -> U64
+allocation_calls : Star.Stats -> U64
 allocation_calls = |stats| stats.allocs + stats.reallocs

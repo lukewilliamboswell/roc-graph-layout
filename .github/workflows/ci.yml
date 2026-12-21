@@ -1,8 +1,8 @@
 name: CI
 
 # Every pull request runs the checks a contributor runs locally with
-# `blueprint run check`, against the latest Roc nightly: dev builds, with smoke
-# runs of the benchmarks and fuzz targets.
+# `blueprint run check`, pinned to the latest versioned Roc release (`0.1.0`).
+# Nightly compatibility against Roc `main` runs separately in `nightly.yml`.
 on:
   pull_request:
   push:
@@ -12,9 +12,7 @@ on:
 permissions: {}
 
 env:
-  # TODO: remove this temporary opt-in after roc-lang/roc#12677 and the
-  # remaining Datastar inference errors are resolved. Other checks stay on.
-  RUN_NODE_EDITOR_CHECKS: ${{ vars.RUN_NODE_EDITOR_CHECKS || '0' }}
+  ROC_VERSION: "0.1.0"
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -38,17 +36,13 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install the latest Roc nightly
-        uses: lukewilliamboswell/roc-automation/actions/setup-roc-nightly@dd30a5dd576973b6e224db70d96e3e12c96bcc95
-
-      # TODO: https://github.com/lukewilliamboswell/roc-automation/issues/152
-      # Remove this pre-admission and restore the original setup order after
-      # setup-blueprint reliably admits the fixed Core source on cold runners.
-      - name: Admit verified Blueprint Core before setup
-        run: python3 scripts/admit_release_sources.py seed --source core
+      - name: Install pinned Roc ${{ env.ROC_VERSION }}
+        uses: lukewilliamboswell/roc-automation/actions/setup-roc-nightly@c554614bc0fe370558c10845ba94e9ef355fe11e
+        with:
+          nightly-tag: ${{ env.ROC_VERSION }}
 
       - name: Install blueprint
-        uses: lukewilliamboswell/roc-automation/actions/setup-blueprint@dd30a5dd576973b6e224db70d96e3e12c96bcc95
+        uses: lukewilliamboswell/roc-automation/actions/setup-blueprint@c554614bc0fe370558c10845ba94e9ef355fe11e
         with:
           cache: 'true'
           cache-workload: dev
@@ -67,10 +61,6 @@ jobs:
         run: blueprint run check
 
   editor-e2e:
-    # TODO: restore after roc-lang/roc#12677 and the remaining Datastar
-    # inference errors are resolved; their common cause is not yet confirmed.
-    # Keep the required check name, with an explicit skipped conclusion.
-    if: ${{ vars.RUN_NODE_EDITOR_CHECKS == '1' }}
     # This name is a required status check in the branch ruleset.
     name: Node editor browser tests
     runs-on: ubuntu-24.04
@@ -83,20 +73,19 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install the latest Roc nightly
-        uses: lukewilliamboswell/roc-automation/actions/setup-roc-nightly@dd30a5dd576973b6e224db70d96e3e12c96bcc95
-
-      # TODO: https://github.com/lukewilliamboswell/roc-automation/issues/152
-      # Remove this pre-admission and restore the original setup order after
-      # setup-blueprint reliably admits the fixed Core source on cold runners.
-      - name: Admit verified Blueprint Core before setup
-        run: python3 scripts/admit_release_sources.py seed --source core
+      - name: Install pinned Roc ${{ env.ROC_VERSION }}
+        uses: lukewilliamboswell/roc-automation/actions/setup-roc-nightly@c554614bc0fe370558c10845ba94e9ef355fe11e
+        with:
+          nightly-tag: ${{ env.ROC_VERSION }}
 
       - name: Install blueprint
-        uses: lukewilliamboswell/roc-automation/actions/setup-blueprint@dd30a5dd576973b6e224db70d96e3e12c96bcc95
+        uses: lukewilliamboswell/roc-automation/actions/setup-blueprint@c554614bc0fe370558c10845ba94e9ef355fe11e
         with:
           cache: 'true'
           cache-workload: dev
+
+      - name: Admit the build script dependencies
+        run: python3 scripts/admit_release_sources.py seed --source basic-cli --source legacy-http
 
       - name: Build the node editor and run its browser tests
         env:
@@ -115,8 +104,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install the latest Roc nightly
-        uses: lukewilliamboswell/roc-automation/actions/setup-roc-nightly@dd30a5dd576973b6e224db70d96e3e12c96bcc95
+      - name: Install pinned Roc ${{ env.ROC_VERSION }}
+        uses: lukewilliamboswell/roc-automation/actions/setup-roc-nightly@c554614bc0fe370558c10845ba94e9ef355fe11e
+        with:
+          nightly-tag: ${{ env.ROC_VERSION }}
 
       - name: Admit the fixed dependencies for the native oracle
         run: python3 scripts/admit_release_sources.py seed --source font --source basic-cli --source legacy-http

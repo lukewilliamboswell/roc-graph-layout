@@ -624,11 +624,11 @@ FlowDb :: {}.{
 link_info : FlowParser.LinkInfo
 link_info = { type: Point, stroke: Normal, length: 1, text: None, id: None }
 
-vertex : Str -> FlowParser.Event
-vertex = |id| Vertex({ id, text: None, shape: None })
+vertex_event : Str -> FlowParser.Event
+vertex_event = |id| Vertex({ id, text: None, shape: None })
 
-title : Str -> FlowParser.Text
-title = |text| { text, quoted: False }
+test_title : Str -> FlowParser.Text
+test_title = |text| { text, quoted: False }
 
 applied : List(FlowParser.Event) -> FlowDb.State
 applied = |events|
@@ -650,7 +650,7 @@ problem_of = |events|
 ## Parallel edges number 0, then 2, 3: the second counter skips 1.
 expect {
 	link = Link({ starts: ["A"], ends: ["B"], info: link_info })
-	edge_ids([vertex("A"), vertex("B"), link, link, link]) == ["L_A_B_0", "L_A_B_2", "L_A_B_3"]
+	edge_ids([vertex_event("A"), vertex_event("B"), link, link, link]) == ["L_A_B_0", "L_A_B_2", "L_A_B_3"]
 }
 
 ## A link id names only the edge from the last start to the first end.
@@ -666,12 +666,12 @@ expect {
 expect FlowDb.without_first_at("a@b@") == "ab@"
 
 ## A vertex whose id is an edge's id is that edge's metadata, not a node.
-expect !applied([Link({ starts: ["A"], ends: ["B"], info: { ..link_info, id: Some("e1@") } }), vertex("e1")]).vertex_index.contains("e1")
+expect !applied([Link({ starts: ["A"], ends: ["B"], info: { ..link_info, id: Some("e1@") } }), vertex_event("e1")]).vertex_index.contains("e1")
 
 ## A label defaults to the id; later text replaces it, trimmed, with one pair
 ## of surrounding quotes and any NUL removed.
 expect {
-	state = applied([vertex("A"), Vertex({ id: "A", text: Some({ text: "  \"He\u(0)llo\"  ", quoted: True }), shape: Some("round") })])
+	state = applied([vertex_event("A"), Vertex({ id: "A", text: Some({ text: "  \"He\u(0)llo\"  ", quoted: True }), shape: Some("round") })])
 	state.vertices.map(|v| { text: v.text, shape: v.shape }) == [{ text: "Hello", shape: Some("round") }]
 }
 
@@ -710,16 +710,16 @@ expect {
 expect {
 	state = applied([
 		Link({ starts: ["A"], ends: ["B"], info: { ..link_info, id: Some("e1@") } }),
-		Subgraph({ header: Named({ id: "S", title: title("T") }), items: [Ids(["A"])] }),
+		Subgraph({ header: Named({ id: "S", title: test_title("T") }), items: [Ids(["A"])] }),
 		SetClass({ ids: "e1,S,later", class: "hot" }),
-		Subgraph({ header: Named({ id: "later", title: title("L") }), items: [Ids(["B"])] }),
+		Subgraph({ header: Named({ id: "later", title: test_title("L") }), items: [Ids(["B"])] }),
 	])
 	state.edges.map(|e| e.classes) == [["hot"]] and state.subgraphs.map(|s| s.classes) == [["hot"], []]
 }
 
 ## A plain subgraph name with white space has no id; an unnamed one is rejected.
 expect {
-	state = applied([Subgraph({ header: Plain(title("My Group")), items: [] })])
+	state = applied([Subgraph({ header: Plain(test_title("My Group")), items: [] })])
 	state.subgraphs.map(|s| { id: s.id, title: s.title }) == [{ id: "subGraph0", title: "My Group" }]
 		and problem_of([Subgraph({ header: Anonymous, items: [] })]) == Some(UnnamedGroup)
 }
@@ -728,22 +728,22 @@ expect {
 ## lists itself, and a repeated subgraph merges into the first, keeping its title.
 expect {
 	state = applied([
-		Subgraph({ header: Named({ id: "one", title: title("First") }), items: [Ids(["a"])] }),
-		Subgraph({ header: Named({ id: "two", title: title("Second") }), items: [Ids(["b", "a", "two"])] }),
-		Subgraph({ header: Named({ id: "one", title: title("Again") }), items: [Ids(["c"])] }),
+		Subgraph({ header: Named({ id: "one", title: test_title("First") }), items: [Ids(["a"])] }),
+		Subgraph({ header: Named({ id: "two", title: test_title("Second") }), items: [Ids(["b", "a", "two"])] }),
+		Subgraph({ header: Named({ id: "one", title: test_title("Again") }), items: [Ids(["c"])] }),
 	])
 	state.subgraphs.map(|s| { id: s.id, nodes: s.nodes, title: s.title }) == [{ id: "one", nodes: ["a", "c"], title: "First" }, { id: "two", nodes: ["b"], title: "Second" }]
 }
 
 ## The last direction statement in a subgraph wins.
-expect applied([Subgraph({ header: Named({ id: "S", title: title("S") }), items: [Direction("LR"), Ids(["a"]), Direction("BT")] })]).subgraphs.map(|s| s.dir) == [Some("BT")]
+expect applied([Subgraph({ header: Named({ id: "S", title: test_title("S") }), items: [Direction("LR"), Ids(["a"]), Direction("BT")] })]).subgraphs.map(|s| s.dir) == [Some("BT")]
 
 ## Groups that contain each other cannot be drawn.
 expect {
 	state = applied([
-		Subgraph({ header: Named({ id: "A", title: title("A") }), items: [Ids(["x"])] }),
-		Subgraph({ header: Named({ id: "B", title: title("B") }), items: [Ids(["A"])] }),
-		Subgraph({ header: Named({ id: "A", title: title("A") }), items: [Ids(["B"])] }),
+		Subgraph({ header: Named({ id: "A", title: test_title("A") }), items: [Ids(["x"])] }),
+		Subgraph({ header: Named({ id: "B", title: test_title("B") }), items: [Ids(["A"])] }),
+		Subgraph({ header: Named({ id: "A", title: test_title("A") }), items: [Ids(["B"])] }),
 	])
 	FlowDb.group_order(state) == Err(Unsupported("groups that contain each other"))
 }
@@ -751,8 +751,8 @@ expect {
 ## Groups come out in declaration order: outer before inner.
 expect {
 	state = applied([
-		Subgraph({ header: Named({ id: "inner", title: title("i") }), items: [Ids(["x"])] }),
-		Subgraph({ header: Named({ id: "outer", title: title("o") }), items: [Closed(0)] }),
+		Subgraph({ header: Named({ id: "inner", title: test_title("i") }), items: [Ids(["x"])] }),
+		Subgraph({ header: Named({ id: "outer", title: test_title("o") }), items: [Closed(0)] }),
 	])
 	match FlowDb.group_order(state) {
 		Ok(found) => found.order == [1, 0]

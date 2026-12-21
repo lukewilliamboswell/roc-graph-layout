@@ -102,38 +102,35 @@ class DescriptorTests(unittest.TestCase):
 
     def test_wrong_descriptor_is_rejected_before_io(self):
         with mock.patch.object(admission, "safe_directory") as mkdir, self.assertRaises(admission.AdmissionError):
-            admission.seed(replace(admission.SOURCES["core"], asset_id=5), "/unused", "/unused")
+            admission.seed(replace(admission.SOURCES["font"], asset_id=5), "/unused", "/unused")
         mkdir.assert_not_called()
 
     def test_inventory_counts_and_sizes(self):
-        for name, count, content in (("core", 25, 511858), ("font", 43, 7986382),
-                                     ("basic-cli", 217, 89256198), ("legacy-http", 5, 5991)):
+        for name, count, content in (("font", 53, 8077753),
+                                     ("basic-cli", 218, 89652930), ("legacy-http", 5, 5991)):
             source = admission.SOURCES[name]
             self.assertEqual(len(source.members), count)
             self.assertEqual(sum(member[1] for member in source.members), content)
 
     def test_published_url_and_bare_unbundle_name_bind_to_same_fixed_source(self):
-        for name, prefix, repository, tag in (
-                ("core", "roc-blueprint-core-", "roc-blueprint", "0.12.0"),
-                ("font", "", "roc-font", "0.1.2"),
-                ("basic-cli", "", "basic-cli", "0.28.1"),
-                ("legacy-http", "", "http", "1.0.0")):
+        for name, repository, tag in (
+                ("font", "roc-font", "0.3.0"),
+                ("basic-cli", "basic-cli", "0.29.0"),
+                ("legacy-http", "http", "1.0.0")):
             source = admission.SOURCES[name]
-            self.assertEqual(source.published_asset_name, prefix + source.archive_name)
             owner = "roc-lang" if name in ("basic-cli", "legacy-http") else "lukewilliamboswell"
             self.assertEqual(source.canonical_url,
-                             f"https://github.com/{owner}/{repository}/releases/download/{tag}/{prefix}{source.archive_name}")
+                             f"https://github.com/{owner}/{repository}/releases/download/{tag}/{source.archive_name}")
             self.assertEqual(source.archive_name, source.content_hash + ".tar.zst")
 
     def test_platform_caps_and_native_inventory_do_not_increase_other_source_limits(self):
         platform = admission.SOURCES["basic-cli"]
-        self.assertEqual((platform.size, platform.tar_size), (23779196, 89440768))
+        self.assertEqual((platform.size, platform.tar_size), (23916789, 89838080))
         native = [(name, size) for name, size, _ in platform.members if name.endswith((".a", ".o", ".lib"))]
         self.assertEqual(len(native), 12)
-        self.assertEqual(sum(size for _, size in native), 86234724)
-        self.assertEqual(max(size for _, size in native), 17849612)
-        self.assertEqual(admission.SOURCES["core"].tar_size, 531968)
-        self.assertEqual(admission.SOURCES["font"].tar_size, 8019456)
+        self.assertEqual(sum(size for _, size in native), 86611782)
+        self.assertEqual(max(size for _, size in native), 17920928)
+        self.assertEqual(admission.SOURCES["font"].tar_size, 8119296)
         self.assertEqual(admission.SOURCES["legacy-http"].tar_size, 10752)
 
     def test_legacy_input_cannot_claim_immutable_authority(self):
@@ -202,7 +199,7 @@ class TarTests(Fixture):
 
 class RawTests(Fixture):
     def test_download_refusal_reports_fixed_source_without_leaking_credentials(self):
-        source = admission.SOURCES["core"]
+        source = admission.SOURCES["font"]
         binary = self.root / "bin"
         binary.mkdir()
         curl = binary / "curl"
@@ -212,7 +209,7 @@ class RawTests(Fixture):
             with self.assertRaises(admission.AdmissionError) as failure:
                 admission.prepare(source, self.root / "raw")
         message = str(failure.exception)
-        self.assertIn("prepare source=core asset=725946981", message)
+        self.assertIn("prepare source=font asset=872344528", message)
         self.assertIn("code=56", message)
         self.assertIn("HTTP 403", message)
         self.assertIn("[REDACTED]", message)
@@ -238,8 +235,7 @@ class RawTests(Fixture):
             admission.prepare(self.source, self.root / "raw")
         self.process.assert_not_called()
 
-    def test_core_uses_fixed_canonical_transport_with_existing_bounds(self):
-        self.source = replace(self.source, key="core")
+    def test_source_uses_fixed_canonical_transport_with_existing_bounds(self):
         self.mocks()
         path = admission.prepare(self.source, self.root / "raw")
         command = self.process.call_args.args[0]
@@ -257,8 +253,7 @@ class RawTests(Fixture):
             admission.prepare(self.source, self.root / "raw")
         self.process.assert_not_called()
 
-    def test_core_transport_corruption_fails_closed_without_another_download(self):
-        self.source = replace(self.source, key="core")
+    def test_source_transport_corruption_fails_closed_without_another_download(self):
         self.mocks()
         for data in (self.raw + b"x", b"X" * self.source.size):
             with self.subTest(size=len(data)), mock.patch.object(admission, "run_bounded", return_value=data) as process:

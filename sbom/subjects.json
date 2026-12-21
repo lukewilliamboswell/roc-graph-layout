@@ -1,0 +1,35 @@
+{
+  "layout": {
+    "dependencies": {
+      "compiler": "The pinned versioned Roc release bundles the layout sources."
+    }
+  },
+  "mermaid": {
+    "dependencies": {
+      "compiler": "The pinned versioned Roc release bundles the Mermaid sources.",
+      "layout": "The release rewrites the layout import to the sibling bundle.",
+      "roc-font": "Mermaid uses roc-font to measure text."
+    }
+  },
+  "examples": {
+    "archive": "roc-graph-layout-examples-{version}.zip",
+    "dependencies": {
+      "basic-cli": "The packaging script and the archived example apps use this platform.",
+      "layout": "The examples import the layout bundle from this release.",
+      "mermaid": "The diagram examples import the Mermaid bundle from this release."
+    },
+    "transitive": "mermaid"
+  },
+  "docs": {
+    "archive": "roc-graph-layout-docs-{version}.zip",
+    "dependencies": {
+      "compiler": "Roc generates the HTML, styles and scripts for both API references."
+    }
+  },
+  "manual": {
+    "dependencies": {
+      "roc-docs": "The shared documentation renderer produces the manual PDF."
+    },
+    "contains": ["inter-regular", "inter-bold", "merriweather-bold", "fira-code-regular"]
+  }
+}

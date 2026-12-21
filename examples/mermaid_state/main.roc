@@ -1,7 +1,7 @@
 #!/usr/bin/env roc
 app [main!] {
 	mermaid: "../../package-mermaid/main.roc",
-	pf: platform "https://github.com/roc-lang/basic-cli/releases/download/0.28.1/7brgwR8YUqfeGrkdfF1V4GPPN7DnP7ftqub9KcrTEZtr.tar.zst",
+	pf: platform "https://github.com/roc-lang/basic-cli/releases/download/0.29.0/9WyaGWRAjfxQYBS6Q1BkXR3F1mauDvLUzQDaQmLVAWWC.tar.zst",
 }
 
 import pf.OsStr
@@ -14,14 +14,13 @@ import mermaid.Theme
 import "lifecycle.mmd" as source : Str
 
 ## State syntax, composite groups and state-specific geometry through the
-## public API and the family defaults. Shared record properties allow
-## callers to override only the appearance settings they want to change.
+## public API. An opaque background keeps the transition labels legible.
 main! = |args| {
 	text = match args {
 		[file] => Path.read_utf8!(Path.utf8(OsStr.display(file)))?
 		_ => source
 	}
-	picture = match StateDiagram.draw(text, Theme.Options.{}) {
+	picture = match StateDiagram.draw(text, Theme.Options.{ label_background_opacity: 1 }) {
 		Ok(value) => value
 		Err(problems) => return Err(StateProblems(problems))
 	}

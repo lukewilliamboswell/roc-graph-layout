@@ -1,14 +1,223 @@
-app [target] { fuzz: platform "https://github.com/lukewilliamboswell/roc-fuzz/releases/download/0.6.2/3kyiehxxzwAsjM23uCQGJ3Hx7dAAdzSGtK3k9Jq7Egtu.tar.zst" }
+app [target] { star: platform "https://github.com/lukewilliamboswell/roc-star/releases/download/0.10.0/HvZo5etN2kJru2755g1baLos2sRtLGWk4YAsX8k6Lokp.tar.zst" }
 
-import fuzz.Fuzz
+import star.Fuzz
 import Layered
+import LayeredPreferences
+import LayeredOrder
 import Route
 
 byte_at : List(U8), U64 -> U8
 byte_at = |bytes, index| bytes.get(index) ?? 0
 
+# Each graph edge joins consecutive nodes, so the unconstrained
+# ranks are the shortest feasible extension of all-zero ranks.
+# Expand every extreme rule explicitly on these tiny graphs. A
+# change after n - 1 synchronous passes proves a positive cycle.
+check_rules : List(U8) -> {}
+check_rules = |bytes| {
+	n = 2 + (byte_at(bytes, 0) % 6).to_u64()
+	ids = List.repeat({}, n).map_with_index(|_, i| i)
+	edges = ids.drop_last(1).keep_if(|i| byte_at(bytes, i + 1) % 2 == 1).map(|i| { from: i, to: i + 1 })
+	rules = List.repeat({}, (bytes.len() - bytes.len().min(7)) // 3).map_with_index(
+		|_, i| {
+			kind = byte_at(bytes, 7 + 3 * i)
+			first = byte_at(bytes, 8 + 3 * i).to_u64() % n
+			second = byte_at(bytes, 9 + 3 * i).to_u64() % n
+			match kind % 5 {
+				0 => FirstLayer(first)
+				1 => LastLayer(first)
+				2 => SameLayer({ first, second })
+				_ => BeforeLayer({ first, second, minimum_span: 1 + kind.to_u64() % 3 })
+			}
+		},
+	)
+	links = edges.map(|e| { from: e.from, to: e.to, gap: 1.U64 }).concat(
+		rules.join_map(
+			|rule| match rule {
+				FirstLayer(node) => ids.map(|i| { from: node, to: i, gap: 0 })
+				LastLayer(node) => ids.map(|i| { from: i, to: node, gap: 0 })
+				SameLayer(p) => [{ from: p.first, to: p.second, gap: 0 }, { from: p.second, to: p.first, gap: 0 }]
+				BeforeLayer(p) => [{ from: p.first, to: p.second, gap: p.minimum_span }]
+			},
+		),
+	)
+	var $levels = List.repeat(0.U64, n)
+	var $changed = False
+	for _ in ids {
+		previous = $levels
+		$levels = previous.map_with_index(
+			|base, i| links.fold(
+				base,
+				|value, link| if link.to == i {
+					value.max((previous.get(link.from) ?? 0) + link.gap)
+				} else {
+					value
+				},
+			),
+		)
+		$changed = $levels != previous
+	}
+	input = { ..Layered.default_input, graph: { nodes: List.repeat({ width: 10, height: 6 }, n), edges }, layer_constraints: rules }
+	match Layered.layout(input, { ..Layered.default_settings, routing: Straight }, Layered.default_run) {
+		Err([ConflictingLayerConstraints]) if $changed => {}
+		Ok(result) if !$changed and result.layers == $levels => {}
+		_ => crash "layer constraints disagree with repeated relaxation"
+	}
+}
+
+# A small transitive closure checks whether each preferred neighbor
+# can follow the previous one. A new link lets every predecessor
+# of its start reach every successor of its end.
+check_links : List(U64), List(LayeredPreferences.Rule), List(LayeredPreferences.Rule) -> List(LayeredPreferences.Rule)
+check_links = |ids, hard, links| {
+	n = ids.len()
+	bit = |i| (1.U64).shl_wrap(i.to_u8_wrap())
+	var $reach = ids.map(bit)
+	var $accepted = []
+	for edge in hard.concat(links) {
+		from = bit(edge.before)
+		dest = $reach.get(edge.after) ?? crash "missing destination"
+		if dest.bitwise_and(from) == 0 {
+			$accepted = $accepted.append(edge)
+			for i in ids {
+				reachable = $reach.get(i) ?? crash "missing source"
+				if reachable.bitwise_and(from) != 0 {
+					$reach = $reach.set(i, reachable.bitwise_or(dest)) ?? []
+				}
+			}
+		}
+	}
+	# A disjoint star has more leaves than the chain index can hold.
+	# Its edges cannot change which hints the small graph accepts.
+	# Compare every accepted link in order, including redundant ones.
+	star_edges = List.repeat({}, 65).map_with_index(|_, i| { before: n, after: n + 1 + i })
+	if LayeredPreferences.accept(n, hard, links) != $accepted or LayeredPreferences.accept(n + 66, star_edges.concat(hard), links) != star_edges.concat($accepted) {
+		crash "preference search differs from transitive closure"
+	}
+	$accepted
+}
+
+check_preferences : List(U8) -> {}
+check_preferences = |bytes| {
+	count = 3 + (byte_at(bytes, 0) % 6).to_u64()
+	n = count * 2
+	ids = List.repeat({}, n).map_with_index(|_, i| i)
+	pairs = ids.take_first(count).map(|i| { before: i, after: i + count })
+	hard = match byte_at(bytes, n + 1) % 3 {
+		0 => pairs
+		1 => ids.drop_first(1).map(|i| { before: byte_at(bytes, n + 1 + i).to_u64() % i, after: i })
+		_ => pairs.concat(ids.take_first(count).map(|i| { before: (i + 1) % count, after: i + count }))
+	}
+	key = |node| byte_at(bytes, node + 1).to_u64() * n + node
+	order = ids.sort_with(
+		|a, b| if key(a) < key(b) {
+			Before
+		} else if a == b {
+			Same
+		} else {
+			After
+		},
+	)
+	links = order.drop_first(1).map_with_index(|after, i| { before: order.get(i) ?? crash "missing predecessor", after })
+	accepted = check_links(ids, hard, links)
+	# Removing a link starts a new path. Hard rules can still cross
+	# the break and a later hint must respect any path back through it.
+	split = byte_at(bytes, n + 2).to_u64() % (n - 3) + 1
+	_ = check_links(ids, hard, links.take_first(split).concat(links.drop_first(split + 1)))
+	input = { ..Layered.default_input, graph: { nodes: List.repeat({ width: 10, height: 6 }, n), edges: [] }, order_constraints: hard }
+	hints = order.map_with_index(|node, i| { node, x: i.to_f64() * 50, y: 0.F64 })
+	draw = Layered.layout(input, { ..Layered.default_settings, routing: Straight }, { hints, stability: PreserveOrder })
+	match draw {
+		Err(_) => crash "valid order rejected"
+		Ok(r) => {
+			x = |i| (r.layout.positions.get(i) ?? crash "missing ordered node").x
+			for edge in accepted {
+				if x(edge.before) >= x(edge.after) {
+					crash "hinted order differs from transitive closure"
+				}
+			}
+		}
+	}
+}
+
+# On one layer, compare every pair in node order. Generate
+# touching pins and small perturbations on either side of a tie.
+check_pins : List(U8) -> {}
+check_pins = |bytes| {
+	n = 3 + (byte_at(bytes, 0) % 16).to_u64()
+	swap = byte_at(bytes, 1) % 2 == 1
+	gap = (byte_at(bytes, 2) % 4).to_f64()
+	ids = List.repeat({}, n).map_with_index(|_, i| i)
+	width = |i| byte_at(bytes, i + 4).to_f64()
+	nodes = ids.map(|i| if (swap) { width: 1.F64, height: width(i) } else { width: width(i), height: 1.F64 })
+	var $coords = [byte_at(bytes, 3).to_f64() / 100]
+	var $conflict = False
+	for i in 1..<n {
+		prior = $coords.last() ?? crash "missing pin"
+		offset = match byte_at(bytes, n + 3 + i) % 4 {
+			1 => -0.01.F64
+			2 => 0.01
+			_ => 0
+		}
+		x = prior + (width(i - 1) / 2 + width(i) / 2 + gap) + offset
+		for j in 0..<i {
+			if x - ($coords.get(j) ?? crash "missing earlier pin") < width(j) / 2 + width(i) / 2 + gap {
+				$conflict = True
+			}
+		}
+		$coords = $coords.append(x)
+	}
+	pins = $coords.map_with_index(|at, node| if (swap) { node, x: 0.F64, y: at } else { node, x: at, y: 0.F64 }).rev()
+	input = { ..Layered.default_input, graph: { nodes, edges: [] } }
+	settings = { ..Layered.default_settings, pins, node_gap: gap, direction: if (swap) Right else Down }
+	match Layered.prepare(input, settings) {
+		Ok(_) if !$conflict => {}
+		Err([ConflictingPins]) if $conflict => {}
+		_ => crash "pin validation differs from all pairs"
+	}
+}
+
+# Compare with the direct two-key order, including layers wider
+# than the coordinate sort's small input limit. Each layer starts
+# in source order. Missing ranks and duplicate coordinates are legal.
+check_hint_order : List(U8) -> {}
+check_hint_order = |bytes| {
+	flag = byte_at(bytes, 0)
+	n = if (flag % 8 == 7) 256 + byte_at(bytes, 1).to_u64() else (flag % 24).to_u64()
+	ids = List.repeat({}, n).map_with_index(|_, i| i)
+	keys = ids.map(
+		|i| {
+			value = byte_at(bytes, 2 + i % 16).to_f64()
+			if (flag >= 128 and i + 1 == n) F64.highest else value - 128
+		},
+	)
+	layers = if flag % 2 == 1 {
+		[ids]
+	} else LayeredOrder.group_by_rank(ids.map(|i| byte_at(bytes, 2 + i).to_u64() % 4))
+	expected = layers.map(
+		|layer| layer.sort_with(
+			|a, b| {
+				x = keys.get(a) ?? crash "missing hint"
+				y = keys.get(b) ?? crash "missing hint"
+				if x < y or (x == y and a < b) {
+					Before
+				} else if x > y or (x == y and a > b) {
+					After
+				} else Same
+			},
+		),
+	)
+	if LayeredOrder.by_hint(layers, keys) != expected {
+		crash "hinted layer lost coordinate or index order"
+	}
+}
+
 test : List(U8) -> Fuzz.Outcome
 test = |bytes| {
+	check_pins(bytes)
+	check_hint_order(bytes)
+	check_rules(bytes)
+	check_preferences(bytes)
 	node_count = (byte_at(bytes, 0) % 8).to_u64()
 	nodes = List.repeat({}, node_count).map_with_index(
 		|_, index| {
@@ -175,7 +384,15 @@ LayeredInternalsForFuzz :: {}.{
 }
 
 target = Fuzz.target_with({
-	examples: [],
+	examples: [
+		Fuzz.example({ name: "tied coordinates beside an outlier", revision: "1", make: || [135, 255, 21, 21, 2, 17] }),
+		Fuzz.example({ name: "rounded gap across a zero width pin", revision: "1", make: || [0, 0, 0, 11, 6, 0, 10] }),
+		Fuzz.example({ name: "hint closes three chains", revision: "1", make: || [0, 5, 1, 3, 0, 2, 4] }),
+		Fuzz.example({ name: "reverse layer rules with both extremes", revision: "1", make: || [2, 0, 0, 0, 0, 0, 0, 1, 3, 0, 4, 2, 3, 2, 1, 2, 3, 0, 1, 0, 0, 0] }),
+		Fuzz.example({ name: "cycle through equal layers", revision: "1", make: || [1, 1, 0, 0, 0, 0, 0, 2, 1, 2, 3, 2, 0] }),
+		Fuzz.example({ name: "ordered pair on the first layer", revision: "1", make: || [2, 20, 12, 24, 8] }),
+		Fuzz.example({ name: "three layers with a straight shortcut", revision: "1", make: || [3, 16, 8, 24, 12, 20, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 1, 0, 0, 1] }),
+	],
 	name: "graph-layout-layered-contract",
 	generator: Fuzz.list(Fuzz.u8, 64),
 	test,

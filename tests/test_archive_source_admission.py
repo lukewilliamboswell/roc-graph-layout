@@ -37,6 +37,8 @@ class ArchiveSourceAdmissionTests(unittest.TestCase):
             calls = []
             def execute(argv, **kwargs):
                 calls.append((argv, kwargs))
+                if argv[1] == "build":
+                    Path(argv[-1].removeprefix("--output=")).touch()
                 return subprocess.CompletedProcess(argv, 0, b"ok" if len(calls) == 4 else b"", b"")
             with patch.object(sys, "argv", ["check", str(root), "roc", "http://127.0.0.1:1"]), patch.object(checker.subprocess, "run", side_effect=execute), patch.dict(os.environ, {"XDG_CACHE_HOME": "/caller/cache", "PATH": str(root / "bin") + os.pathsep + os.environ["PATH"]}):
                 checker.main()
@@ -67,6 +69,31 @@ class ArchiveSourceAdmissionTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "archive compiler is unavailable"):
                     checker.main()
             execute.assert_not_called()
+
+    def test_only_the_current_app_keeps_its_executable_across_cases(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            self.suite(root)
+            spec = json.loads((root / "spec.json").read_text())
+            spec["apps"][0]["cases"] *= 2
+            spec["apps"] *= 2
+            (root / "spec.json").write_text(json.dumps(spec))
+            runs = []
+
+            def execute(argv, **kwargs):
+                if argv[1] == "build":
+                    if runs:
+                        self.assertFalse(runs[-1].exists())
+                    Path(argv[-1].removeprefix("--output=")).touch()
+                if argv[0] == "python3":
+                    runs.append(Path(argv[3]))
+                    self.assertTrue(runs[-1].is_file())
+                return subprocess.CompletedProcess(argv, 0, b"ok", b"")
+
+            with patch.object(sys, "argv", ["check", str(root), self.compiler, "http://127.0.0.1:1"]), \
+                    patch.object(checker.subprocess, "run", side_effect=execute):
+                checker.main()
+            self.assertEqual(len(runs), 4)
 
     def test_failed_admission_prevents_all_candidate_execution(self):
         with tempfile.TemporaryDirectory() as temporary:

@@ -8,11 +8,10 @@ Geom :: {}.{
 	## An axis-aligned box: top-left corner plus full extents.
 	Rect : { x : F64, y : F64, width : F64, height : F64 }
 
-	## The one shape every edge route takes, in every family: a straight
-	## line, a chain of straight segments, or a chain of cubic curve
-	## segments. The union is closed by design — these three forms express
-	## every planar curve a renderer can draw, so new algorithms never force
-	## consumers to handle new route forms.
+	## `Line` connects two endpoints. `Polyline` joins each consecutive pair
+	## of points with a straight segment. `Curves` lists cubic Bézier segments
+	## in route order. Each runs from `from` to `to` with control points
+	## `ctl_a` and `ctl_b` in that order.
 	Route : [
 		Line({ x : F64, y : F64 }, { x : F64, y : F64 }),
 		Polyline(List({ x : F64, y : F64 })),
@@ -31,12 +30,8 @@ Geom :: {}.{
 	point : F64, F64 -> Point
 	point = |x, y| { x, y }
 
-	## A finite copy of a derived value: infinities saturate at the largest
-	## finite magnitude of their sign, and NaN — which derived arithmetic on
-	## finite inputs can only reach through an unguarded infinity — falls
-	## back to 0. Layout arithmetic applies this at its output seams so
-	## finite accepted input always produces finite geometry, however
-	## extreme.
+	## Keep finite values unchanged. Replace positive infinity with
+	## `F64.highest`, negative infinity with `F64.lowest` and NaN with zero.
 	saturate : F64 -> F64
 	saturate = |value|
 		if F64.is_finite(value) {
@@ -77,35 +72,54 @@ Geom :: {}.{
 	empty_bounds : Rect
 	empty_bounds = { x: 0, y: 0, width: 0, height: 0 }
 
-	## Where the segment from a node's center toward `toward` crosses the
-	## node's rectangular boundary — the attachment point a route endpoint
-	## should use, so arrowheads land on the box rather than inside it.
-	##
-	## Defined for every input: a zero-size node clips to its own center, as
-	## does a `toward` equal to the center. The result always lies on the
-	## node's boundary (or at its center), whatever the distance to `toward`.
+	## Find where a ray from `center` through `toward` meets the boundary
+	## of the rectangular node. The ray extends beyond `toward` if that
+	## point lies inside the box. Return `center` when both points coincide
+	## or both node dimensions are zero. An unrepresentably large scale
+	## also returns the center. If a boundary coordinate overflows, return
+	## the nearest finite value on that axis.
 	clip_to_node : { x : F64, y : F64 }, { width : F64, height : F64 }, { x : F64, y : F64 } -> Point
 	clip_to_node = |center, size, toward| {
-		dx = toward.x - center.x
-		dy = toward.y - center.y
+		clip = |dx, dy| {
+			sx = if dx == 0 {
+				F64.infinity
+			} else {
+				(size.width / 2) / dx.abs()
+			}
+			sy = if dy == 0 {
+				F64.infinity
+			} else {
+				(size.height / 2) / dy.abs()
+			}
+			s = sx.min(sy)
 
-		sx = if dx == 0 {
-			F64.infinity
-		} else {
-			(size.width / 2) / dx.abs()
+			if F64.is_finite(s) {
+				{ x: center.x + dx * s, y: center.y + dy * s }
+			} else {
+				center
+			}
 		}
-		sy = if dy == 0 {
-			F64.infinity
-		} else {
-			(size.height / 2) / dy.abs()
+		raw_dx = toward.x - center.x
+		raw_dy = toward.y - center.y
+		hit = clip(raw_dx, raw_dy)
+		# A finite sum proves both coordinates are finite. If just the
+		# sum overflows, saturate below preserves both original values.
+		if F64.is_finite(hit.x + hit.y) {
+			return hit
 		}
-		s = sx.min(sy)
 
-		if F64.is_finite(s) {
-			{ x: center.x + dx * s, y: center.y + dy * s }
+		boundary = if F64.is_finite(raw_dx) and F64.is_finite(raw_dy) {
+			hit
 		} else {
-			center
+			# Opposite finite extremes can overflow a subtraction. Halve both
+			# axes before subtracting to preserve the direction of the ray.
+			# A tiny nonzero delta can round to zero when halved.
+			if (size.width == 0 and raw_dx != 0) or (size.height == 0 and raw_dy != 0) {
+				return center
+			}
+			clip(toward.x / 2 - center.x / 2, toward.y / 2 - center.y / 2)
 		}
+		{ x: Geom.saturate(boundary.x), y: Geom.saturate(boundary.y) }
 	}
 }
 
@@ -148,3 +162,55 @@ expect Geom.clip_to_node({ x: 0, y: 0 }, { width: 10, height: 10 }, { x: 8, y: 8
 ## center.
 expect Geom.clip_to_node({ x: 3, y: 4 }, { width: 0, height: 0 }, { x: 9, y: 9 }) == { x: 3, y: 4 }
 expect Geom.clip_to_node({ x: 3, y: 4 }, { width: 10, height: 10 }, { x: 3, y: 4 }) == { x: 3, y: 4 }
+
+## Opposite extreme coordinates can overflow both direction components.
+expect {
+	hi = F64.highest
+	lo = F64.lowest
+	center = { x: lo, y: hi }
+	toward = { x: hi, y: lo }
+	Geom.clip_to_node(center, { width: hi, height: hi }, toward) == { x: lo / 2, y: hi / 2 }
+}
+
+## Only x overflows. The y component must keep the slope of the ray.
+expect Geom.clip_to_node({ x: F64.lowest, y: 0 }, { width: F64.highest, height: 8 }, { x: F64.highest, y: 8 }) == { x: F64.lowest / 2, y: 2 }
+
+## Only y overflows. The smaller x extent limits travel on both axes.
+expect Geom.clip_to_node({ x: 0, y: F64.highest }, { width: 2, height: F64.highest }, { x: 8, y: F64.lowest }) == { x: 1, y: F64.highest * 0.75 }
+
+## Rays that originate near the representable limit can leave a box
+## beyond that limit even when the direction itself is finite.
+expect {
+	center = { x: 1.5e308, y: 0 - 1.5e308 }
+	toward = { x: 1.6e308, y: 0 - 1.6e308 }
+	Geom.clip_to_node(center, { width: 1.0e308, height: 1.0e308 }, toward) == { x: F64.highest, y: F64.lowest }
+}
+
+## A tiny direction still reaches the edge when its scale is representable.
+expect {
+	point = Geom.clip_to_node({ x: 0, y: 0 }, { width: 8, height: 8 }, { x: 1.0e-300, y: 2.0e-300 })
+	(point.x - 2).abs() < 1.0e-15 and (point.y - 4).abs() < 1.0e-15
+}
+
+## A zero width or height stops a ray leaving that axis immediately,
+## including a nearly horizontal ray with an overflowing x component.
+expect {
+	center = { x: F64.lowest, y: 0 }
+	toward = { x: F64.highest, y: F64.from_bits(1) }
+	Geom.clip_to_node(center, { width: 0, height: 2 }, toward) == center
+		and Geom.clip_to_node(center, { width: F64.highest, height: 0 }, toward) == center
+		and Geom.clip_to_node(center, { width: 0, height: 0 }, toward) == center
+}
+
+## Finite coordinates whose sum overflows must retain both components.
+expect {
+	hi = F64.highest
+	center = { x: hi, y: hi }
+	Geom.clip_to_node(center, { width: hi / 2, height: hi / 2 }, { x: 0, y: 0 }) == { x: hi * 0.75, y: hi * 0.75 }
+}
+
+## A scale larger than F64 can represent keeps the original center.
+expect {
+	center = { x: 0, y: 0 }
+	Geom.clip_to_node(center, { width: 1.0e300, height: 1.0e300 }, { x: 1.0e-300, y: 0 }) == center
+}

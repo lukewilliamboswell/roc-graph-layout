@@ -1,11 +1,12 @@
 app [target] {
-	font: "https://github.com/lukewilliamboswell/roc-font/releases/download/0.1.2/3JcFLxX7P572R7BwYN1rNMm8kZh6HQnrVQL1oXetMmMX.tar.zst",
-	fuzz: platform "https://github.com/lukewilliamboswell/roc-fuzz/releases/download/0.6.2/3kyiehxxzwAsjM23uCQGJ3Hx7dAAdzSGtK3k9Jq7Egtu.tar.zst",
+	font: "https://github.com/lukewilliamboswell/roc-font/releases/download/0.3.0/2ofTgesjS6payq9QQBJF3azSxoDW4EEjmvLVYDC8xJN8.tar.zst",
 	layout: "../package/main.roc",
+	star: platform "https://github.com/lukewilliamboswell/roc-star/releases/download/0.10.0/HvZo5etN2kJru2755g1baLos2sRtLGWk4YAsX8k6Lokp.tar.zst",
 }
-import fuzz.Fuzz
+import star.Fuzz
 import ClassDiagram
 import Drawing
+import FuzzXml
 import Theme
 import Svg
 
@@ -13,7 +14,8 @@ import Svg
 ## alignment, finite geometry, escaping and deterministic native drawing.
 test : List(U8) -> Fuzz.Outcome
 test = |bytes| {
-	source = if (bytes.first() ?? 0) % 2 == 0 {
+	generated = (bytes.first() ?? 0) % 2 == 0
+	source = if generated {
 		generate(bytes)
 	} else {
 		Str.from_utf8_lossy(bytes)
@@ -24,6 +26,7 @@ test = |bytes| {
 	}
 	match parsed {
 		Err([]) => crash "rejected without an explanation"
+		Err(problems) if generated => crash "generated class diagram failed to parse: ${Str.inspect(problems)}"
 		Err(_) => Fuzz.keep
 		Ok(diagram) => {
 			count = diagram.classes.len()
@@ -45,7 +48,10 @@ test = |bytes| {
 			if !svg.starts_with("<svg ") or !svg.ends_with("</svg>\n") {
 				crash "invalid SVG document"
 			}
-			Fuzz.keep
+			match FuzzXml.well_formed(svg.to_utf8()) {
+				Ok({}) => Fuzz.keep
+				Err(why) => crash "class diagram SVG is not well-formed XML: ${why}"
+			}
 		}
 	}
 }

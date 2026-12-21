@@ -1,8 +1,9 @@
 app [target] {
-	fuzz: platform "https://github.com/lukewilliamboswell/roc-fuzz/releases/download/0.6.2/3kyiehxxzwAsjM23uCQGJ3Hx7dAAdzSGtK3k9Jq7Egtu.tar.zst",
+	star: platform "https://github.com/lukewilliamboswell/roc-star/releases/download/0.10.0/HvZo5etN2kJru2755g1baLos2sRtLGWk4YAsX8k6Lokp.tar.zst",
 }
 
-import fuzz.Fuzz
+import star.Fuzz
+import star.Star
 import LayeredFlowFuzz
 import LayeredFlowInput
 import LayeredFlow
@@ -10,9 +11,8 @@ import LayeredFlowGraph
 import LayeredFlowImport
 import LayeredFlowRandom
 
-## The placement and routing phases together (routing needs each inner
-## graph placed and sized first): every edge's bends are finite, and every
-## bend lies inside its graph's box.
+## Place and route each inner graph before its parent. Every bend and
+## graph size must be finite.
 
 Input : { model : LayeredFlowGraph.Model, randoms : List(LayeredFlowRandom.Random) }
 
@@ -50,11 +50,11 @@ test! = |bytes| {
 		(Some(small), Some(large)) => {
 			small_input = input(small)
 			large_input = input(large)
-			small_cost = Fuzz.measure!("allocations", || phase(small_input))
-			large_cost = Fuzz.measure!("allocations", || phase(large_input))
+			small_cost = Star.measure!("allocations", || phase(small_input))
+			large_cost = Star.measure!("allocations", || phase(large_input))
 			# Results are dropped inside each closure: the dev backend keeps a value
 			# bound to `_` alive until its block ends, which would read as a leak.
-			Fuzz.expect_no_leaks!(
+			Star.expect_no_leaks!(
 				|| {
 					_ = phase(large_input)
 					{}
@@ -87,13 +87,23 @@ test = |bytes|
 	}
 
 target = Fuzz.target_with!({
-	examples: [],
+	examples: [
+		Fuzz.example({ name: "separate lane bundles", revision: "1", make: || [10, 42] }),
+	],
 	name: "graph-layout-flow-routing",
 	generator: Fuzz.raw_bytes,
 	test!,
 	show: |bytes| LayeredFlowFuzz.text(bytes, 1),
 })
 
+## fuzz regression: two independent lane bundles grew quadratically when
+## repeated. The named example also runs the allocation check natively.
+expect {
+	_ = test([10, 42])
+	True
+}
+
+## Exercise a generated mix of statements and sizes.
 expect {
 	_ = test([0].concat("abcdefghijklmnopqrstuvwxyz0123456789".to_utf8()))
 	True
@@ -101,5 +111,5 @@ expect {
 
 # The previous counter included both allocation and reallocation calls.
 # Keep the existing growth bounds on that same quantity.
-allocation_calls : Fuzz.Stats -> U64
+allocation_calls : Star.Stats -> U64
 allocation_calls = |stats| stats.allocs + stats.reallocs

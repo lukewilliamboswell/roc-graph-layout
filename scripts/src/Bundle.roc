@@ -53,7 +53,7 @@ Bundle := [].{
 				main = Path.join(staged, "main.roc")
 				Path.write_utf8!(main, Headers.with_dependency(Path.read_utf8!(main)?, Release.shorthand, layout_url)?)?
 				cache = Path.join(temporary, "cache")
-				admit_example_sources!(cache)?
+				admit_sources!(cache, Packages)?
 				server = Loopback.start!([layout], version)?
 				served = Loopback.url(server, layout)?
 				Script.info!("SERVE", "${served} in place of ${layout_url}")?
@@ -154,42 +154,19 @@ Bundle := [].{
 						return Script.fail!("${Path.display(archive)} depends on ${url}, which is not ${Path.display(bundle)}")
 					}
 				}
-				cache = Path.join(temporary, "cache")
-				admit_example_sources!(cache)?
+				# Each check needs an isolated package cache. Release one before
+				# seeding the next so only one copy of the platform is live.
 				server = Loopback.start!([bundles.layout, bundles.mermaid], unpacked.version)?
-				layout = ["--replace-dep", OsStr.from_str(unpacked.urls.layout), OsStr.from_str(Loopback.url(server, bundles.layout)?)]
-				mermaid = ["--replace-dep", OsStr.from_str(unpacked.urls.mermaid), OsStr.from_str(Loopback.url(server, bundles.mermaid)?)]
-				Script.info!("SERVE", "${server.base} in place of ${unpacked.urls.layout} and ${unpacked.urls.mermaid}")?
-				# Roc must fetch both candidate bundles from the server into this fresh cache.
-				fetching = roc.with_empty_package_cache(cache)
-				# Check both namespaces before building any native example. A
-				# versionless replacement used to hide conflicting package ids.
-				pair = check_package_pair!(fetching, server, unpacked.urls, layout.concat(mermaid), Path.join(temporary, "pair"))
-				if pair.is_err() {
-					Loopback.stop!(server)?
-					return pair
-				}
-				check_conflict_control!(roc, bundles, unpacked.urls, unpacked.version, temporary)?
-				ran = Examples.run!(
-					fetching,
-					{
-						root: unpacked.root,
-						source: Served(server),
-						spec: unpacked.cases,
-						mode: Compare,
-						# Roc rejects a replacement for a source nothing declares,
-						# and the Mermaid package declares the layout package.
-						roc_args: |source|
-							if Headers.dependency(source, Release.mermaid_shorthand).is_ok() {
-								layout.concat(mermaid)
-							} else {
-								layout
-							},
-					},
-				)
+				probe = Path.join(temporary, "pair")
+				ran = Env.with_temp_dir!(|cache| check_pair_and_examples!(roc, bundles, unpacked, server, probe, cache))
 				if ran.is_err() {
 					Loopback.stop!(server)?
 					return ran
+				}
+				control = Env.with_temp_dir!(|scratch| check_conflict_control!(roc, bundles, unpacked.urls, unpacked.version, probe, scratch))
+				if control.is_err() {
+					Loopback.stop!(server)?
+					return control
 				}
 				canonical = Loopback.run!(server, Script.command("python3").cmd(["scripts/check_archived_examples.py", Path.to_os_str(unpacked.root), "roc", OsStr.from_str(server.base)]))?
 				Loopback.stop!(server)?
@@ -221,6 +198,36 @@ bundle! = |roc, directory, output, kind|
 		},
 	)
 
+check_pair_and_examples! = |roc, bundles, unpacked, server, probe, cache| {
+	admit_sources!(cache, Examples)?
+	# Check each consumer from source, as the archive launcher does.
+	layout = ["--no-cache", "--replace-dep", OsStr.from_str(unpacked.urls.layout), OsStr.from_str(Loopback.url(server, bundles.layout)?)]
+	mermaid = ["--replace-dep", OsStr.from_str(unpacked.urls.mermaid), OsStr.from_str(Loopback.url(server, bundles.mermaid)?)]
+	Script.info!("SERVE", "${server.base} in place of ${unpacked.urls.layout} and ${unpacked.urls.mermaid}")?
+	# Roc must fetch both candidate bundles from the server into this fresh cache.
+	fetching = roc.with_empty_package_cache(cache)
+	# Check both namespaces before building any native example. A
+	# versionless replacement used to hide conflicting package ids.
+	check_package_pair!(fetching, server, unpacked.urls, layout.concat(mermaid), probe)?
+	Examples.run!(
+		fetching,
+		{
+			root: unpacked.root,
+			source: Served(server),
+			spec: unpacked.cases,
+			mode: Compare,
+			# Roc rejects a replacement for a source nothing declares,
+			# and the Mermaid package declares the layout package.
+			roc_args: |source|
+				if Headers.dependency(source, Release.mermaid_shorthand).is_ok() {
+					layout.concat(mermaid)
+				} else {
+					layout
+				},
+		},
+	)
+}
+
 # A pure package consumer loads both published dependency graphs. No platform
 # or rendering is needed to exercise Roc's global URL/version resolution.
 check_package_pair! = |roc, server, urls, replacements, directory| {
@@ -238,7 +245,7 @@ check_package_pair! = |roc, server, urls, replacements, directory| {
 # Negative control: dropping the two prefixes must reproduce the conflict.
 # This also proves the local server retained version semantics instead of
 # accidentally treating every hash URL as an unrelated, versionless package.
-check_conflict_control! = |roc, bundles, urls, version, temporary| {
+check_conflict_control! = |roc, bundles, urls, version, probe, temporary| {
 	directory = Path.join(temporary, "conflict-control")
 	Path.create_all!(directory)?
 	var $aliases = []
@@ -249,13 +256,12 @@ check_conflict_control! = |roc, bundles, urls, version, temporary| {
 	}
 	aliases = $aliases
 	cache = Path.join(temporary, "conflict-cache")
-	admit_example_sources!(cache)?
+	admit_sources!(cache, Packages)?
 	server = Loopback.start!(aliases.map(|(file, _)| file), version)?
 	var $replacements = []
 	for (file, url) in aliases {
 		$replacements = $replacements.concat(["--replace-dep", OsStr.from_str(url), OsStr.from_str(Loopback.url(server, file)?)])
 	}
-	probe = Path.join(temporary, "pair")
 	checked = Loopback.run!(server, roc.with_empty_package_cache(cache).cmd(["check", "main.roc"].concat($replacements)).cwd(probe))?
 	Loopback.stop!(server)?
 	if checked.status != Exited(0) and Str.from_utf8_lossy(checked.stderr_bytes).contains("same package version") {
@@ -271,7 +277,12 @@ entry_point! = |bundle| {
 	Str.from_utf8(bytes).map_err(|_| BundleEntryPointNotUtf8(Path.display(bundle)))
 }
 
-# Each deliberately fresh cache admits the unchanged example dependencies from
-# verified raw archives. No source tree, .deps sidecar or compiled state is copied.
-admit_example_sources! = |cache|
-	Script.command("python3").run!(["scripts/admit_release_sources.py", "seed", "--source", "font", "--source", "basic-cli", "--source", "legacy-http", "--cache-root", Path.to_os_str(cache)])
+# Mermaid depends on the font package. Only executable examples also
+# need the CLI platform and its HTTP dependency in their fresh cache.
+admit_sources! = |cache, consumer| {
+	sources = match consumer {
+		Packages => ["--source", "font"]
+		Examples => ["--source", "font", "--source", "basic-cli", "--source", "legacy-http"]
+	}
+	Script.command("python3").run!(["scripts/admit_release_sources.py", "seed"].concat(sources).concat(["--cache-root", Path.to_os_str(cache)]))
+}
