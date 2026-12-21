@@ -1,8 +1,8 @@
 # Example gallery
 
 Select a drawing to open the Roc program that produced it. Run the program
-from the repository root with Roc 0.1.0 (or the latest Roc nightly). For
-example, this command rewrites [the build pipeline drawing](build_pipeline/output.svg).
+from the repository root with Roc 0.1.0. For example, this command rewrites
+[the build pipeline drawing](build_pipeline/output.svg).
 
 ```sh
 roc examples/build_pipeline/main.roc

@@ -63,9 +63,8 @@ roc test package-mermaid/OracleFlowchart.roc --main=package-mermaid/main.roc --o
 
 The [flowchart parser target](../../package-mermaid/fuzz_flowchart_parse.roc)
 uses raw bytes. For UTF-8 inputs, the browser and native inspector can
-read the same corpus files. Run these commands in `blueprint shell` to
-use the nightly compiler for the fuzz target and Roc 0.1.0 for the
-corpus inspector.
+read the same corpus files. Run these commands in `blueprint shell` with
+Roc 0.1.0.
 
 ```sh
 roc build --fuzz package-mermaid/fuzz_flowchart_parse.roc --output=fuzz_flowchart_parse

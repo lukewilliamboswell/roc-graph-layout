@@ -30,7 +30,7 @@ class ReleaseInventories(unittest.TestCase):
                 archive.writestr("src/test", name)
         self.command = [
             sys.executable, str(ROOT / "sbom/prepare.py"), "--dist", ".", "--output", "out",
-            "--version", "1.2.3", "--compiler-tag", "nightly-2026-12-13-baadc6a",
+            "--version", "1.2.3", "--compiler-tag", "0.1.0",
             "--compiler-sha256", "a" * 64,
         ]
 
@@ -54,9 +54,14 @@ class ReleaseInventories(unittest.TestCase):
                 item = items["roc-font" if key == "font" else key]
                 self.assertEqual((item["version"], item["download"], item["sha256"]),
                                  (source.tag, source.canonical_url, source.sha256))
-            self.assertEqual("nightly" in items, role in ("layout", "mermaid", "docs"))
-            if "nightly" in items:
-                self.assertEqual(items["nightly"]["sha256"], "a" * 64)
+            self.assertEqual("compiler" in items, role in ("layout", "mermaid", "docs"))
+            if "compiler" in items:
+                self.assertEqual(items["compiler"]["sha256"], "a" * 64)
+                self.assertEqual(items["compiler"]["version"], "0.1.0")
+                self.assertEqual(
+                    items["compiler"]["download"],
+                    "https://github.com/roc-lang/roc/releases/download/0.1.0/roc-linux_x86_64-0.1.0.tar.gz",
+                )
             if role in ("docs", "examples"):
                 self.assertEqual(edges["Subject", "member-1"]["relation"], "contains")
                 self.assertEqual(items["member-1"]["sha256"], hashlib.sha256(role.encode()).hexdigest())

@@ -52,19 +52,17 @@ its own directory. The archive's Python launcher changes to the suite root
 so example paths resolve there. Keep `tests/examples.json`, the launcher's
 arguments and the application's working directory consistent.
 
-Leave `nightly-tag` empty to build with the latest nightly or supply an
-exact `nightly-YYYY-MM-DD-<hash>` tag. The release workflow also resolves
-the [latest stable Roc release](https://github.com/roc-lang/roc/releases/latest)
-once per run. It verifies the compiler archive and checks both packages
-with that version independently of the nightly build. The `roc-stable`
-version in `Blueprint.roc` runs the build scripts and the Mermaid corpus
-inspector. Updating that pin leaves release compatibility checks on the
-latest stable compiler.
+Releases pin the latest versioned Roc release (`0.1.0`), matching `roc-stable`
+in `Blueprint.roc`. Leave `roc-version` at its default (`0.1.0`) or pass an
+exact final `X.Y.Z` tag when upgrading to a newer versioned Roc release. The
+workflow verifies the compiler archive against `roc-lang/roc` release metadata,
+checks and tests both unbundled packages, and tests the archived examples
+against the candidate bundles before publication.
 
-Before publishing, the workflow tests the same candidate bundles and
-archived examples with both compilers. A failure on either compiler
-blocks publication. The scheduled compatibility workflow separately
-checks the published archive on the latest nightly.
+The scheduled *Nightly compatibility* workflow (`.github/workflows/nightly.yml`)
+separately tests the latest published release against the latest Roc nightly so
+we can spot and report upstream regressions on Roc `main` without blocking PRs
+or releases.
 
 ## Admit fixed build inputs
 

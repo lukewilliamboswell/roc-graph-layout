@@ -2,12 +2,14 @@
 = Check a change
 
 Install the https://github.com/lukewilliamboswell/roc-blueprint/releases[Blueprint release]
-named in `Blueprint.roc` and put Roc 0.1.0 (or the latest Roc nightly) on your
-path as `roc`. Blueprint supplies Roc 0.1.0 as `roc-stable` for the build
-scripts, Mermaid corpus inspector, and playground; CI checks both Roc 0.1.0
-and the latest nightly. Run the commands below from the repository root. The
-example checks regenerate the committed SVG drawings, so save any local edits
-to those files first.
+named in `Blueprint.roc` and put Roc 0.1.0 on your path as `roc`. Blueprint
+supplies Roc 0.1.0 as `roc-stable` for the build scripts, Mermaid corpus
+inspector, and playground. Pull requests and releases target the pinned
+versioned Roc release (`0.1.0`); the scheduled *Nightly compatibility* workflow
+tests published releases against the latest Roc nightly separately so upstream
+regressions can be reported. Run the commands below from the repository root.
+The example checks regenerate the committed SVG drawings, so save any local
+edits to those files first.
 
 [source,sh]
 ----

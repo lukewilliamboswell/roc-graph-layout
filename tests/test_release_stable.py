@@ -1,8 +1,13 @@
-"""The versioned compiler must work with both source packages and release archives."""
+"""CI, docs, benchmarks, fuzzing, and releases pin the versioned Roc release.
+
+Nightly compatibility runs separately in nightly.yml to catch upstream Roc
+main regressions without blocking PRs or releases.
+"""
 
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -11,10 +16,17 @@ import unittest
 from scripts import setup_roc_release as stable
 
 
-WORKFLOW = Path(".github/workflows/release.yml")
+CI = Path(".github/workflows/ci.yml")
+RELEASE = Path(".github/workflows/release.yml")
+DOCS = Path(".github/workflows/docs.yml")
+BENCH = Path(".github/workflows/bench.yml")
+FUZZ = Path(".github/workflows/fuzz.yml")
+NIGHTLY = Path(".github/workflows/nightly.yml")
+BLUEPRINT = Path("Blueprint.roc")
+
 TAG = "1.23.4"
 ASSET = {"name": f"roc-linux_x86_64-{TAG}.tar.gz", "size": 17, "digest": "sha256:" + "f" * 64}
-RELEASE = {"tag_name": TAG, "draft": False, "immutable": True, "prerelease": False, "assets": [ASSET]}
+RELEASE_META = {"tag_name": TAG, "draft": False, "immutable": True, "prerelease": False, "assets": [ASSET]}
 
 
 class StableSelectionTests(unittest.TestCase):
@@ -23,7 +35,7 @@ class StableSelectionTests(unittest.TestCase):
             output = Path(temporary) / "output"
             subprocess.run(
                 [sys.executable, "scripts/setup_roc_release.py", "select"],
-                input=json.dumps(RELEASE), text=True, check=True,
+                input=json.dumps(RELEASE_META), text=True, check=True,
                 env={**os.environ, "GITHUB_OUTPUT": str(output)},
             )
             name, selection = output.read_text().split("=", 1)
@@ -40,7 +52,7 @@ class StableSelectionTests(unittest.TestCase):
             {"assets": [dict(ASSET, name="roc-linux_arm64-1.23.4.tar.gz")]},
         ]:
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
-                stable.select({**RELEASE, **invalid})
+                stable.select({**RELEASE_META, **invalid})
         for tag in ["", "nightly", "0.1", "1.2.3-rc1", "01.2.3", "1.2.3\npath=bad", "../rogue"]:
             with self.subTest(tag=tag), self.assertRaises(ValueError):
                 stable.archive_root(tag)
@@ -60,7 +72,7 @@ class StableSelectionTests(unittest.TestCase):
             environment = {
                 **os.environ, "PATH": os.pathsep.join([str(stable_dir), str(root)]),
                 "INSTALLED_TAG": TAG, "INSTALLED_SHA256": ASSET["digest"][7:],
-                "INSTALLED_ROC": str(compiler), "ROC_RELEASE": json.dumps(stable.select(RELEASE)),
+                "INSTALLED_ROC": str(compiler), "ROC_RELEASE": json.dumps(stable.select(RELEASE_META)),
                 "MARKER": str(marker), "VERSION": TAG,
             }
 
@@ -87,35 +99,43 @@ class StableSelectionTests(unittest.TestCase):
             self.assertIn(f"Verified Roc compiler version {TAG} ({ASSET['digest']})", verified.stdout)
 
 
-class StableWorkflowTests(unittest.TestCase):
-    def test_stable_checks_are_required_for_release(self):
-        release = WORKFLOW.read_text()
-        source = release.split("\n  stable:\n", 1)[1].split("\n  build:\n", 1)[0]
-        bundle, publish = release.split("\n  test-bundle:\n", 1)[1].split("\n  publish:\n", 1)
-        self.assertEqual(release.count("repos/roc-lang/roc/releases/latest"), 1)
-        self.assertIn("contents: read", source)
-        self.assertNotIn("needs:", source)
-        self.assertNotIn("workflow_dispatch", source)
-        for name in ("package", "package-mermaid"):
-            self.assertIn(f"roc check {name}/main.roc", source)
-            self.assertIn(f"roc test {name}/main.roc --opt=dev", source)
-        self.assertIn("needs: [build, stable]", bundle)
-        self.assertIn("needs.stable.outputs.compiler", bundle)
+class PinnedVersionedWorkflowTests(unittest.TestCase):
+    def test_all_primary_workflows_pin_the_blueprint_roc_release(self):
+        blueprint = BLUEPRINT.read_text()
+        match = re.search(r'Recipes\.roc_release\("([^"]+)"\)', blueprint)
+        self.assertIsNotNone(match)
+        pinned = match.group(1)
+        stable.archive_root(pinned)
+        for workflow in (CI, RELEASE, DOCS, BENCH, FUZZ):
+            with self.subTest(workflow=workflow):
+                text = workflow.read_text()
+                self.assertIn(f'ROC_VERSION: "{pinned}"', text)
+                self.assertNotIn("repos/roc-lang/nightlies", text)
+                self.assertNotIn("select-nightly.yml", text)
+
+    def test_release_workflow_verifies_pinned_compiler_and_unbundled_packages(self):
+        release = RELEASE.read_text()
+        build, rest = release.split("\n  test-bundle:\n", 1)
+        bundle, publish = rest.split("\n  publish:\n", 1)
+        self.assertIn('repos/roc-lang/roc/releases/tags/${REQUESTED_VERSION}', build)
+        self.assertIn("python3 scripts/setup_roc_release.py select", build)
+        self.assertIn("python3 scripts/setup_roc_release.py verify", build)
+        self.assertIn("needs: [build]", bundle)
+        self.assertIn("python3 scripts/setup_roc_release.py verify", bundle)
         self.assertIn("dist/layout-*.tar.zst dist/mermaid-*.tar.zst", bundle)
-        self.assertIn("if: needs.stable.result != 'success' || ", bundle)
-        verify = "python3 scripts/setup_roc_release.py verify"
-        for job, selected in [(source, "steps.select.outputs.compiler"), (bundle, "needs.stable.outputs.compiler")]:
-            before, install = job.split("id: stable_roc")
-            self.assertIn(f"{selected} == '' || !fromJSON({selected}).tag\n        run: exit 1", before)
-            action, checks = install.split(verify)
-            self.assertRegex(action, r"uses: lukewilliamboswell/roc-automation/actions/setup-roc-nightly@[a-f0-9]{40}\n")
-            self.assertIn("nightly-tag: ${{ fromJSON(" + selected + ").tag }}", action)
-            self.assertIn("ROC_RELEASE: ${{ " + selected + " }}", action)
-            for variable, output in [("TAG", "tag"), ("SHA256", "sha256"), ("ROC", "roc")]:
-                self.assertIn("INSTALLED_" + variable + ": ${{ steps.stable_roc.outputs." + output + " }}", action)
-            self.assertIn("roc test ", checks)
-        nightly, stable_bundle = bundle.split(verify)
-        self.assertIn("blueprint run test-bundle", nightly)
-        self.assertIn("roc test main.roc --opt=dev", stable_bundle)
-        self.assertIn("blueprint run test-bundle", stable_bundle)
-        self.assertIn("needs:\n      - build\n      - stable\n      - test-bundle", publish)
+        self.assertIn("roc check main.roc", bundle)
+        self.assertIn("roc test main.roc --opt=dev", bundle)
+        self.assertIn("blueprint run test-bundle", bundle)
+        self.assertIn("needs:\n      - build\n      - test-bundle", publish)
+        self.assertIn("roc-version: ${{ fromJSON(needs.build.outputs.compiler).tag }}", release)
+
+    def test_ci_keeps_required_status_check_names_and_nightly_stays_separate(self):
+        ci = CI.read_text()
+        self.assertIn("os: [ubuntu-24.04, macos-15]", ci)
+        self.assertIn("name: Check (${{ matrix.os }})", ci)
+        self.assertIn("name: Node editor browser tests", ci)
+        self.assertIn("name: Mermaid independent oracle", ci)
+        self.assertEqual(ci.count("nightly-tag: ${{ env.ROC_VERSION }}"), 3)
+        nightly = NIGHTLY.read_text()
+        self.assertIn("nightly-compatibility.yml@", nightly)
+        self.assertIn("schedule:", nightly)

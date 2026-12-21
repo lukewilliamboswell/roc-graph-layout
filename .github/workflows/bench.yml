@@ -8,6 +8,9 @@ on:
 
 permissions: {}
 
+env:
+  ROC_VERSION: "0.1.0"
+
 jobs:
   scale:
     if: >-
@@ -23,8 +26,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install the latest Roc nightly
+      - name: Install pinned Roc ${{ env.ROC_VERSION }}
         uses: lukewilliamboswell/roc-automation/actions/setup-roc-nightly@c554614bc0fe370558c10845ba94e9ef355fe11e
+        with:
+          nightly-tag: ${{ env.ROC_VERSION }}
 
       - name: Install blueprint
         uses: lukewilliamboswell/roc-automation/actions/setup-blueprint@c554614bc0fe370558c10845ba94e9ef355fe11e

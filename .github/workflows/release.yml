@@ -4,79 +4,33 @@ name: Release
 # build and tests as a dry run, under a version that is never published.
 #
 # Everything a release holds is built once, tested as those exact files, and
-# only then published. Nothing pins the package compiler: the release is built
-# and tested with the latest Roc nightly, and its notes record which one.
-# Both packages and the candidate examples must also work with the latest
-# final release of Roc, independently of the compiler running the scripts.
+# only then published. Releases pin the latest versioned Roc release (`0.1.0`),
+# matching `Blueprint.roc`. Nightly compatibility against Roc `main` runs
+# separately in `nightly.yml`.
 on:
   workflow_dispatch:
     inputs:
       release_version:
-        description: "Release version, e.g. 0.2.0, or 0.2.0-rc1 for a release candidate"
+        description: "Release version, e.g. 0.5.0, or 0.5.0-rc1 for a release candidate"
         required: true
         type: string
-      nightly-tag:
-        description: "Exact Roc nightly; empty resolves the current latest once"
+      roc-version:
+        description: "Exact versioned Roc release (default: 0.1.0)"
         required: false
         type: string
-        default: ''
+        default: '0.1.0'
   pull_request:
 
 permissions: {}
+
+env:
+  ROC_VERSION: "0.1.0"
 
 concurrency:
   group: ${{ github.event_name == 'workflow_dispatch' && format('release-{0}', github.repository) || format('release-dry-run-{0}', github.ref) }}
   cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 jobs:
-  stable:
-    name: Check latest stable Roc
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    permissions:
-      contents: read
-    outputs:
-      compiler: ${{ steps.select.outputs.compiler }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Resolve the latest final Roc release
-        id: select
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          gh api --hostname github.com repos/roc-lang/roc/releases/latest |
-            python3 scripts/setup_roc_release.py select
-
-      # An empty tag would make the installer select a nightly.
-      - name: Require a stable compiler tag
-        if: steps.select.outputs.compiler == '' || !fromJSON(steps.select.outputs.compiler).tag
-        run: exit 1
-
-      - name: Install the selected stable compiler
-        id: stable_roc
-        uses: lukewilliamboswell/roc-automation/actions/setup-roc-nightly@c554614bc0fe370558c10845ba94e9ef355fe11e
-        with:
-          nightly-tag: ${{ fromJSON(steps.select.outputs.compiler).tag }}
-
-      - name: Check and test both packages with stable Roc
-        env:
-          ROC_RELEASE: ${{ steps.select.outputs.compiler }}
-          INSTALLED_TAG: ${{ steps.stable_roc.outputs.tag }}
-          INSTALLED_SHA256: ${{ steps.stable_roc.outputs.sha256 }}
-          INSTALLED_ROC: ${{ steps.stable_roc.outputs.roc }}
-        run: |
-          python3 scripts/setup_roc_release.py verify
-          python3 scripts/admit_release_sources.py seed --source font
-          roc check package/main.roc
-          roc test package/main.roc --opt=dev
-          roc check package-mermaid/main.roc
-          roc test package-mermaid/main.roc --opt=dev
-
   build:
     # This name is a required status check in the branch ruleset.
     name: Build release
@@ -87,7 +41,7 @@ jobs:
     outputs:
       release_version: ${{ steps.validate.outputs.release_version }}
       is_prerelease: ${{ steps.validate.outputs.is_prerelease }}
-      nightly_tag: ${{ steps.nightly.outputs.tag }}
+      compiler: ${{ steps.select.outputs.compiler }}
       attempt: ${{ steps.layout_sbom.outputs.run-attempt }}
       assets: ${{ steps.evidence.outputs.assets }}
       subjects: |-
@@ -109,42 +63,40 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # Resolve the nightly once for the build, archive tests and site.
-      - name: Resolve the release compiler
-        id: nightly
+      - name: Resolve the pinned versioned Roc release
+        id: select
         env:
           GH_TOKEN: ${{ github.token }}
-          REQUESTED_NIGHTLY: ${{ inputs.nightly-tag }}
+          REQUESTED_VERSION: ${{ inputs.roc-version || env.ROC_VERSION }}
+        shell: bash
         run: |
           python3 - <<'PY'
-          import datetime
-          import json
-          import os
-          import re
-          import subprocess
-
-          tag = os.environ["REQUESTED_NIGHTLY"]
-          if not tag:
-              tag = json.loads(subprocess.check_output([
-                  "gh", "api", "--hostname", "github.com",
-                  "repos/roc-lang/nightlies/releases/latest", "--jq", ".tag_name | tojson",
-              ], text=True))
-          if not isinstance(tag, str) or re.fullmatch(r"nightly-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9a-f]{7,40}", tag) is None:
-              raise SystemExit("Invalid canonical Roc nightly tag")
-          try:
-              datetime.date.fromisoformat(tag[8:18])
-          except ValueError:
-              raise SystemExit("Invalid Roc nightly calendar date")
-          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-              output.write(f"tag={tag}\n")
-          print(f"Selected Roc nightly: {tag}")
+          import os, re
+          tag = os.environ["REQUESTED_VERSION"]
+          if not re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", tag):
+              raise SystemExit(f"Expected a final versioned Roc release, got {tag!r}")
           PY
+          gh api --hostname github.com "repos/roc-lang/roc/releases/tags/${REQUESTED_VERSION}" |
+            python3 scripts/setup_roc_release.py select
 
-      - name: Install the latest Roc nightly
+      # An empty tag would make the installer select a nightly.
+      - name: Require a versioned compiler tag
+        if: steps.select.outputs.compiler == '' || !fromJSON(steps.select.outputs.compiler).tag
+        run: exit 1
+
+      - name: Install the pinned Roc release
         id: release_roc
         uses: lukewilliamboswell/roc-automation/actions/setup-roc-nightly@c554614bc0fe370558c10845ba94e9ef355fe11e
         with:
-          nightly-tag: ${{ steps.nightly.outputs.tag }}
+          nightly-tag: ${{ fromJSON(steps.select.outputs.compiler).tag }}
+
+      - name: Verify the installed Roc release
+        env:
+          ROC_RELEASE: ${{ steps.select.outputs.compiler }}
+          INSTALLED_TAG: ${{ steps.release_roc.outputs.tag }}
+          INSTALLED_SHA256: ${{ steps.release_roc.outputs.sha256 }}
+          INSTALLED_ROC: ${{ steps.release_roc.outputs.roc }}
+        run: python3 scripts/setup_roc_release.py verify
 
       - name: Install blueprint
         uses: lukewilliamboswell/roc-automation/actions/setup-blueprint@c554614bc0fe370558c10845ba94e9ef355fe11e
@@ -332,23 +284,34 @@ jobs:
   test-bundle:
     # This name is a required status check in the branch ruleset.
     name: Test release examples
-    needs: [build, stable]
-    # Keep this required status check red if only the stable job fails.
-    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    needs: [build]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       contents: read
     steps:
+      - name: Require a versioned compiler tag
+        if: needs.build.outputs.compiler == '' || !fromJSON(needs.build.outputs.compiler).tag
+        run: exit 1
+
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Install the Roc nightly this run resolved
+      - name: Install the same versioned Roc release
+        id: stable_roc
         uses: lukewilliamboswell/roc-automation/actions/setup-roc-nightly@c554614bc0fe370558c10845ba94e9ef355fe11e
         with:
-          nightly-tag: ${{ needs.build.outputs.nightly_tag }}
+          nightly-tag: ${{ fromJSON(needs.build.outputs.compiler).tag }}
+
+      - name: Verify the installed Roc release
+        env:
+          ROC_RELEASE: ${{ needs.build.outputs.compiler }}
+          INSTALLED_TAG: ${{ steps.stable_roc.outputs.tag }}
+          INSTALLED_SHA256: ${{ steps.stable_roc.outputs.sha256 }}
+          INSTALLED_ROC: ${{ steps.stable_roc.outputs.roc }}
+        run: python3 scripts/setup_roc_release.py verify
 
       - name: Install blueprint
         uses: lukewilliamboswell/roc-automation/actions/setup-blueprint@c554614bc0fe370558c10845ba94e9ef355fe11e
@@ -388,29 +351,8 @@ jobs:
           INPUT_PRODUCING_ATTEMPT: ${{ needs.build.outputs.attempt }}
         run: python3 .roc-automation/actions/sbom-sidecars/verify_transferred.py
 
-      # The archive names the release URLs of the bundles, which do not exist
-      # yet: the bundles are served from a loopback address in their place.
-      - name: Test the examples archive, unchanged, against the bundles
-        run: blueprint run test-bundle
-
-      - name: Require successful stable package checks and the selected tag
-        if: needs.stable.result != 'success' || needs.stable.outputs.compiler == '' || !fromJSON(needs.stable.outputs.compiler).tag
-        run: exit 1
-
-      - name: Install the same stable compiler as the package checks
-        id: stable_roc
-        uses: lukewilliamboswell/roc-automation/actions/setup-roc-nightly@c554614bc0fe370558c10845ba94e9ef355fe11e
-        with:
-          nightly-tag: ${{ fromJSON(needs.stable.outputs.compiler).tag }}
-
-      - name: Check and test the published modules in both bundles with stable Roc
-        env:
-          ROC_RELEASE: ${{ needs.stable.outputs.compiler }}
-          INSTALLED_TAG: ${{ steps.stable_roc.outputs.tag }}
-          INSTALLED_SHA256: ${{ steps.stable_roc.outputs.sha256 }}
-          INSTALLED_ROC: ${{ steps.stable_roc.outputs.roc }}
+      - name: Check and test the published modules in both bundles
         run: |
-          python3 scripts/setup_roc_release.py verify
           export XDG_CACHE_HOME
           XDG_CACHE_HOME="$(mktemp -d)"
           python3 scripts/admit_release_sources.py seed --source font
@@ -428,7 +370,9 @@ jobs:
             )
           done
 
-      - name: Test the same release bundles and examples with stable Roc
+      # The archive names the release URLs of the bundles, which do not exist
+      # yet: the bundles are served from a loopback address in their place.
+      - name: Test the examples archive, unchanged, against the bundles
         run: blueprint run test-bundle
 
   # Only the pinned shared verifier and actions run with write permissions.
@@ -437,7 +381,6 @@ jobs:
     name: Publish GitHub release
     needs:
       - build
-      - stable
       - test-bundle
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
@@ -488,4 +431,4 @@ jobs:
       id-token: write
     uses: ./.github/workflows/docs.yml
     with:
-      nightly-tag: ${{ needs.build.outputs.nightly_tag }}
+      roc-version: ${{ fromJSON(needs.build.outputs.compiler).tag }}

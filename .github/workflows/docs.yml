@@ -12,13 +12,16 @@ on:
   pull_request:
   workflow_call:
     inputs:
-      nightly-tag:
-        description: "Roc nightly already resolved by the release caller; empty uses latest"
+      roc-version:
+        description: "Pinned versioned Roc release (default: 0.1.0)"
         type: string
-        default: ''
+        default: '0.1.0'
   workflow_dispatch:
 
 permissions: {}
+
+env:
+  ROC_VERSION: "0.1.0"
 
 jobs:
   build-site:
@@ -33,10 +36,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install the caller's Roc nightly, or latest
+      - name: Install pinned Roc ${{ inputs.roc-version || env.ROC_VERSION }}
         uses: lukewilliamboswell/roc-automation/actions/setup-roc-nightly@c554614bc0fe370558c10845ba94e9ef355fe11e
         with:
-          nightly-tag: ${{ inputs.nightly-tag }}
+          nightly-tag: ${{ inputs.roc-version || env.ROC_VERSION }}
 
       - name: Install blueprint
         uses: lukewilliamboswell/roc-automation/actions/setup-blueprint@c554614bc0fe370558c10845ba94e9ef355fe11e

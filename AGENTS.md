@@ -218,10 +218,12 @@ For a public API change or new algorithm:
 - test that successfully prepared layout cannot fail; and
 - run `git diff --check`.
 
-`blueprint run check` runs all of the repository's automated checks. The
-package compiler is not pinned: it is the latest Roc nightly on `PATH`, and
-only the scripts name a compiler, the `roc-stable` release in `Blueprint.roc`.
-If the full task cannot run, still run the individual checks that are
+`blueprint run check` runs all of the repository's automated checks. Both the
+package compiler (`roc`) and build tooling (`roc-stable`) pin the latest
+versioned Roc release (`0.1.0`), matching `Blueprint.roc`; nightly compatibility
+against Roc `main` runs separately in `.github/workflows/nightly.yml` so
+upstream regressions can be spotted and reported without blocking PRs or
+releases. If the full task cannot run, still run the individual checks that are
 available and report which ones were skipped and why.
 
 ## Parallel work
@@ -251,8 +253,11 @@ When several agents or sessions work concurrently:
 
 ## Documentation
 
-Documentation serves current users and contributors. Every paragraph must help a
-current task; delete obsolete or duplicated material. Keep implementation history
-in Git, unfinished work in issues, and release changes in release records. Preserve
+Retain only information that serves a current user or maintainer task. Delete
+scratch logs, one-off investigation dumps, superseded snapshots, and unused
+probes rather than leaving them in the repository where they add noise or
+confuse later maintainers. Keep implementation history in Git, unfinished work
+and investigations in issues, and release changes in release records. Preserve
 required public anchors without explaining their history. Follow the
-[shared documentation guidance](https://lukewilliamboswell.github.io/roc-automation/documentation.html#write-project-documentation).
+[shared documentation guidance](https://lukewilliamboswell.github.io/roc-automation/documentation.html#write-project-documentation)
+and the [writing guide](https://gist.github.com/lukewilliamboswell/d233264c1285f907d3442e5a923a9888).

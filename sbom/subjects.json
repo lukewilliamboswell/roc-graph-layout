@@ -1,12 +1,12 @@
 {
   "layout": {
     "dependencies": {
-      "nightly": "The selected Roc nightly bundles the layout sources."
+      "compiler": "The pinned versioned Roc release bundles the layout sources."
     }
   },
   "mermaid": {
     "dependencies": {
-      "nightly": "The selected Roc nightly bundles the Mermaid sources.",
+      "compiler": "The pinned versioned Roc release bundles the Mermaid sources.",
       "layout": "The release rewrites the layout import to the sibling bundle.",
       "roc-font": "Mermaid uses roc-font to measure text."
     }
@@ -23,7 +23,7 @@
   "docs": {
     "archive": "roc-graph-layout-docs-{version}.zip",
     "dependencies": {
-      "nightly": "Roc generates the HTML, styles and scripts for both API references."
+      "compiler": "Roc generates the HTML, styles and scripts for both API references."
     }
   },
   "manual": {

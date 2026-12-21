@@ -26,10 +26,10 @@ import src/Site
 ## The native checks use `--opt=dev`. The playground uses the production
 ## Wasm build. Benchmarks and fuzz targets get smoke runs.
 ##
-## Two compilers take part. `roc-stable`, pinned by Blueprint.roc, runs this
-## script, checks the other scripts and builds the playground. The packages,
-## examples, API references, benchmarks and release artifacts use the latest
-## nightly on PATH.
+## `roc-stable`, pinned to Roc 0.1.0 by Blueprint.roc, runs this script,
+## checks the other scripts, and builds the playground. The packages, examples,
+## API references, benchmarks, and release artifacts use `roc` on PATH, which
+## CI also pins to Roc 0.1.0.
 main! = |args| {
 	if args.map(OsStr.display) == ["policy"] {
 		return check_policy!()

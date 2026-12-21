@@ -7,9 +7,10 @@
 #     blueprint shell        # the environment, to run scripts/*.roc directly
 #     blueprint update       # refresh Blueprint.lock
 #
-# The release named below provides `roc-stable` for the build scripts
-# and the playground. The packages, examples, API references and
-# benchmarks use the latest nightly supplied as `roc` on PATH.
+# The release named below pins `roc-stable` (0.1.0) for the build scripts
+# and the playground. Put Roc 0.1.0 on PATH as `roc` for packages, examples,
+# API references, and benchmarks. Nightly compatibility against Roc `main`
+# runs separately in `.github/workflows/nightly.yml`.
 app [config] { pf: platform "https://github.com/lukewilliamboswell/roc-blueprint/releases/download/0.15.0/5giAmGTfXJEHeG1gewGLv1fCGsF8cWowLJLkk7qij9di.tar.zst" }
 
 import pf.Config

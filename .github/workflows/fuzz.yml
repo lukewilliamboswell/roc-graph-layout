@@ -7,17 +7,14 @@ on:
 
 permissions: {}
 
+env:
+  ROC_VERSION: "0.1.0"
+
 jobs:
-  resolve:
+  routing:
     if: >-
       (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
       github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
-    permissions:
-      contents: read
-    uses: ./.github/workflows/select-nightly.yml
-
-  routing:
-    needs: resolve
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -29,10 +26,6 @@ jobs:
     env:
       TARGET: ${{ matrix.target }}
     steps:
-      - name: Require a selected nightly
-        if: needs.resolve.outputs.nightly_tag == ''
-        run: exit 1
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -40,7 +33,7 @@ jobs:
       - id: roc
         uses: lukewilliamboswell/roc-automation/actions/setup-roc-nightly@c554614bc0fe370558c10845ba94e9ef355fe11e
         with:
-          nightly-tag: ${{ needs.resolve.outputs.nightly_tag }}
+          nightly-tag: ${{ env.ROC_VERSION }}
 
       - name: Restore inputs for this property
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
@@ -52,7 +45,7 @@ jobs:
       - name: Search for five minutes per target
         shell: bash
         env:
-          NIGHTLY: ${{ steps.roc.outputs.tag }}
+          COMPILER: ${{ steps.roc.outputs.tag }}
           SHA256: ${{ steps.roc.outputs.sha256 }}
         run: |
           set -euo pipefail
@@ -60,7 +53,7 @@ jobs:
           exec > >(tee evidence/output.log) 2>&1
           set -x
           git rev-parse HEAD
-          echo "$NIGHTLY $SHA256"
+          echo "$COMPILER $SHA256"
           roc version
           grep 'roc-star/releases/download/' "package/$TARGET.roc"
           roc build --fuzz "package/$TARGET.roc" --output="$RUNNER_TEMP/$TARGET"

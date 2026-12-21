@@ -59,12 +59,12 @@
       "sha256": "e9efaa950e72f6f76cdf6eaf00424572fa69b04ba612732357ac0453678f02b4",
       "producer": "Organization: Roc"
     },
-    "nightly": {
-      "name": "Roc nightly",
+    "compiler": {
+      "name": "Roc",
       "kind": "application",
       "target": "x86_64-linux",
       "license": "UPL-1.0",
-      "gap": "The nightly compiler archive has no reviewed inventory of embedded libraries.",
+      "gap": "Roc releases provide no supplier SBOM for the Linux compiler archive.",
       "producer": "Organization: Roc"
     },
     "roc-docs": {

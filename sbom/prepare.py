@@ -72,7 +72,7 @@ def prepare(args, metadata, subjects, role):
         sibling = subject["transitive"]
         dependencies[sibling] = {
             key: basis for key, basis in subjects[sibling]["dependencies"].items()
-            if key != "nightly"
+            if key != "compiler"
         }
     relationships = [
         {"from": parent, "to": child, "relation": "dependsOn", "scope": "build", "basis": basis}
@@ -132,13 +132,13 @@ def main():
     subjects = read_metadata("subjects.json")
 
     tag = args.compiler_tag
-    if not re.fullmatch(r"nightly-\d{4}-\d{2}-\d{2}-[0-9a-f]+", tag):
-        raise ValueError("Expected a dated Roc nightly tag")
+    if not re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", tag):
+        raise ValueError("Expected a versioned Roc release tag")
     if not re.fullmatch(r"[0-9a-f]{64}", args.compiler_sha256):
         raise ValueError("Expected the downloaded Linux compiler archive SHA-256")
-    archive = f"roc_nightly-linux_x86_64-{tag.removeprefix('nightly-')}.tar.gz"
-    metadata["components"]["nightly"].update(
-        version=tag, download=f"https://github.com/roc-lang/nightlies/releases/download/{tag}/{archive}",
+    archive = f"roc-linux_x86_64-{tag}.tar.gz"
+    metadata["components"]["compiler"].update(
+        version=tag, download=f"https://github.com/roc-lang/roc/releases/download/{tag}/{archive}",
         sha256=args.compiler_sha256,
     )
     for role in ("layout", "mermaid"):

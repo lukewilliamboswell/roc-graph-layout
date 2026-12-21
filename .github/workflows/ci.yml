@@ -1,8 +1,8 @@
 name: CI
 
 # Every pull request runs the checks a contributor runs locally with
-# `blueprint run check`, against the latest Roc nightly: dev builds, with smoke
-# runs of the benchmarks and fuzz targets.
+# `blueprint run check`, pinned to the latest versioned Roc release (`0.1.0`).
+# Nightly compatibility against Roc `main` runs separately in `nightly.yml`.
 on:
   pull_request:
   push:
@@ -11,21 +11,15 @@ on:
 
 permissions: {}
 
+env:
+  ROC_VERSION: "0.1.0"
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  resolve:
-    permissions:
-      contents: read
-    uses: ./.github/workflows/select-nightly.yml
-
-  # Fail the required checks if selection fails. A skipped job would
-  # count as a pass, and an empty tag would trigger a fresh lookup.
   check:
-    needs: resolve
-    if: ${{ !cancelled() }}
     # These names are required status checks in the branch ruleset.
     name: Check (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -37,19 +31,15 @@ jobs:
       matrix:
         os: [ubuntu-24.04, macos-15]
     steps:
-      - name: Require a selected nightly
-        if: needs.resolve.result != 'success' || needs.resolve.outputs.nightly_tag == ''
-        run: exit 1
-
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Install the selected Roc nightly
+      - name: Install pinned Roc ${{ env.ROC_VERSION }}
         uses: lukewilliamboswell/roc-automation/actions/setup-roc-nightly@c554614bc0fe370558c10845ba94e9ef355fe11e
         with:
-          nightly-tag: ${{ needs.resolve.outputs.nightly_tag }}
+          nightly-tag: ${{ env.ROC_VERSION }}
 
       - name: Install blueprint
         uses: lukewilliamboswell/roc-automation/actions/setup-blueprint@c554614bc0fe370558c10845ba94e9ef355fe11e
@@ -71,8 +61,6 @@ jobs:
         run: blueprint run check
 
   editor-e2e:
-    needs: resolve
-    if: ${{ !cancelled() }}
     # This name is a required status check in the branch ruleset.
     name: Node editor browser tests
     runs-on: ubuntu-24.04
@@ -80,19 +68,15 @@ jobs:
     permissions:
       contents: read
     steps:
-      - name: Require a selected nightly
-        if: needs.resolve.result != 'success' || needs.resolve.outputs.nightly_tag == ''
-        run: exit 1
-
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Install the selected Roc nightly
+      - name: Install pinned Roc ${{ env.ROC_VERSION }}
         uses: lukewilliamboswell/roc-automation/actions/setup-roc-nightly@c554614bc0fe370558c10845ba94e9ef355fe11e
         with:
-          nightly-tag: ${{ needs.resolve.outputs.nightly_tag }}
+          nightly-tag: ${{ env.ROC_VERSION }}
 
       - name: Install blueprint
         uses: lukewilliamboswell/roc-automation/actions/setup-blueprint@c554614bc0fe370558c10845ba94e9ef355fe11e
@@ -109,27 +93,21 @@ jobs:
         run: blueprint run editor-e2e
 
   mermaid-oracle:
-    needs: resolve
-    if: ${{ !cancelled() }}
     name: Mermaid independent oracle
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
       contents: read
     steps:
-      - name: Require a selected nightly
-        if: needs.resolve.result != 'success' || needs.resolve.outputs.nightly_tag == ''
-        run: exit 1
-
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Install the selected Roc nightly
+      - name: Install pinned Roc ${{ env.ROC_VERSION }}
         uses: lukewilliamboswell/roc-automation/actions/setup-roc-nightly@c554614bc0fe370558c10845ba94e9ef355fe11e
         with:
-          nightly-tag: ${{ needs.resolve.outputs.nightly_tag }}
+          nightly-tag: ${{ env.ROC_VERSION }}
 
       - name: Admit the fixed dependencies for the native oracle
         run: python3 scripts/admit_release_sources.py seed --source font --source basic-cli --source legacy-http

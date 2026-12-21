@@ -35,9 +35,9 @@ Their seeds drive the fuzzer independently of the browser generator.
 ## Build the playground
 
 Run `blueprint run site` from the repository root to build the guides,
-playground and API references together. Use `blueprint run serve` for
+playground, and API references together. Use `blueprint run serve` for
 a local preview. The site build uses Roc 0.1.0 for the playground's
-startup frame and WebAssembly module and nightly for the API references.
+startup frame, WebAssembly module, and API references.
 The startup frame requires a native roc-signals runner. Use x86-64 Linux
 or macOS for this build.
 

@@ -1,7 +1,7 @@
 # Measure layout performance
 
-Run these commands from the repository root with Roc 0.1.0 (or the latest Roc
-nightly) on your path. Blueprint supplies Zig and the compiler for the scripts.
+Run these commands from the repository root with Roc 0.1.0 on your path.
+Blueprint supplies Zig and the compiler for the scripts.
 Use [roc-star workloads](#roc-star-workloads) to isolate a phase and
 the native harness to compare revisions on the same fixtures.
 
