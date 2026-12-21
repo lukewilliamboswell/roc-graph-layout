@@ -1,7 +1,7 @@
 # Measure layout performance
 
-Run these commands from the repository root with the latest Roc nightly
-on your path. Blueprint supplies Zig and the compiler for the scripts.
+Run these commands from the repository root with Roc 0.1.0 (or the latest Roc
+nightly) on your path. Blueprint supplies Zig and the compiler for the scripts.
 Use [roc-star workloads](#roc-star-workloads) to isolate a phase and
 the native harness to compare revisions on the same fixtures.
 
@@ -180,9 +180,10 @@ routes use horizontal and vertical segments and leave eight units of
 space around unrelated nodes. It also checks the total bends and
 crossings against the reference drawing for that size. If a check fails,
 inspect the reported edge or totals and run the
-[routing quality tests](../TODO_INVESTIGATE_PERF.md#routing-quality-and-cost).
+[routing quality tests](../package/fuzz_route_quality.roc) (see
+[Check routing quality](../docs/contributing.adoc#check-routing-quality)).
 
-The native harness uses Zig’s debug allocator to detect leaks. Its
+The native harness uses Zig's debug allocator to detect leaks. Its
 bookkeeping can cause abrupt increases in elapsed time as a graph grows.
 Check the same shapes with `blueprint run star -- growth` before attributing
 a timing jump to layout work. Compare instruction counts there, and compare
@@ -219,9 +220,10 @@ The targets check detours, ports, lanes, obstacle indexing, search and
 route geometry. The [search oracle](../package/fuzz_route_search.roc)
 compares A* with a separate Dijkstra search on small grids. It checks
 the cost of joining both port segments as well as the path between
-them. A valid path can still be hard to read. For examples
-of checks on bends, approach lengths and crossings, see the
-[routing quality tests](../TODO_INVESTIGATE_PERF.md#routing-quality-and-cost).
+them. A valid path can still be hard to read. For examples of checks on bends,
+approach lengths, and crossings, see the
+[routing quality tests](../package/fuzz_route_quality.roc) and
+[Check routing quality](../docs/contributing.adoc#check-routing-quality).
 
 ## roc-star workloads
 

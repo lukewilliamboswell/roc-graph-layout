@@ -1,30 +1,40 @@
 [#choosing-a-layout]
 = Choosing a layout
 
-Start with the structure your application already knows. A hierarchy
-gives each child one parent. A dependency graph can have several edges
-into the same node. A network may have no preferred direction at all.
+Start with the structure your application already knows. A hierarchy gives each
+child one parent, a dependency graph lets several edges converge on one node,
+and a general network may have no preferred direction at all.
+
+.Matching input structure to a layout family
+[mermaid]
+....
+flowchart LR
+    Start[Input structure] -->|One parent per child| Tree[Tree]
+    Start -->|Directed flow| Layered[Layered]
+    Start -->|Axis or band rules| Constrained[Constrained]
+    Start -->|Nested groups| Compound[Compound]
+    Start -->|General network| Graph[Graph]
+....
 
 [#directed-flows-layered]
 == Directed flows with Layered
 
-Use `Layered.layout` for pipelines, dependencies and processes. It places
-nodes in layers and reports which edges run against the flow, including
-when a graph contains cycles. Change `direction` to rotate the flow. Use
-`node_gap` to separate neighbors on a layer and `layer_gap` to separate
-stages. The default router draws right angles. Choose `Straight` to connect
-the points along each edge yourself or to skip the cost of obstacle routing.
+Use `Layered.layout` for pipelines, dependencies, and processes. It assigns
+nodes to layers and reports which edges run against the flow, including cycles.
+Change `direction` to rotate the flow, `node_gap` to separate neighbors on a
+layer, and `layer_gap` to separate stages. The default router draws right
+angles; switch to `Straight` to draw segments yourself or skip obstacle
+routing.
 
-If an arrowhead hides the last turn, give the edge a longer straight
-approach. For a left-to-right pipeline, use `On(Right)` at the source
-and `On(Left)` at the target in `attachments`. With 74 units between
-layers, try `Orthogonal({ ..Route.default_settings, obstacle_gap: 37 })`.
-This puts the turns halfway across an open gap between facing nodes.
-When several edges leave the same side, that setting can force their
-turns onto one track. Reserve some space for separate lanes. For example,
-try `obstacle_gap: 31` and `edge_gap: 12` in the same 74-unit gap.
-Check for shared segments as well as crossings. Two lines can run together
-without crossing.
+If an arrowhead hides the last turn, give the edge a longer straight approach
+by pinning source and target sides in `attachments` (for example, `On(Right)`
+to `On(Left)` in a left-to-right pipeline). With a 74-unit layer gap,
+`Orthogonal({ ..Route.default_settings, obstacle_gap: 37 })` places bends
+halfway across an open gap between facing nodes. When several edges share a
+side, that midpoint can collapse their turns onto one track; reserve room for
+parallel lanes instead (such as `obstacle_gap: 31` with `edge_gap: 12` in the
+same 74-unit gap) and check for shared segments alongside crossings, since two
+paths can overlap without crossing.
 
 Use `Layered.layout_grouped` if a child flow has its own direction or a group
 needs padding and a minimum size. See the
@@ -71,6 +81,7 @@ of nodes in each connected component. Doubling the size of one large
 component roughly quadruples the number of pairs per iteration.
 Use `Pivots(k)` to measure distances from at most `k` selected nodes.
 
+[#domain-rules-and-nested-groups]
 == Domain rules and nested groups
 
 Use `Constrained.layout` to keep nodes aligned, require a minimum distance
@@ -86,6 +97,7 @@ Use `Compound.layout` when each group arranges its own children and the
 parent needs the finished child boxes. Edges can cross group boundaries.
 See the https://github.com/lukewilliamboswell/roc-graph-layout/blob/main/examples/cloud_deployment/main.roc[cloud deployment example].
 
+[#geometry-after-placement]
 == Geometry after placement
 
 Use `Pack` to arrange disconnected drawings and `Overlap` to move

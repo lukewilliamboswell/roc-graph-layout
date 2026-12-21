@@ -1456,10 +1456,10 @@ pair distances can take quadratic space. Doubling nodes in a dense graph
 can quadruple the edge count before any layout work starts.
 
 Scale targets are 100,000 nodes for trees, 10,000 for layered drawings
-and 10,000 to 100,000 for force and pivot stress layouts. Use increasingly
-large cases and phase controls to test those targets.
-[Performance measurements](TODO_INVESTIGATE_PERF.md) record which sizes
-and shapes have actually run.
+and 10,000 to 100,000 for force and pivot stress layouts. Run
+`blueprint run bench -- scale` and `blueprint run star -- growth` to check
+those targets against the recorded fixtures (see
+[the benchmark guide](benchmarks/README.md)).
 
 ## Degenerate inputs and the failure posture
 

@@ -160,8 +160,8 @@ When changing a hot path:
 - retain at least three practical rungs in `benchmarks/cases/scale.jsonl` after
   the fix, extending the ladder only as each preceding rung completes reliably.
 
-Keep current measurements, compiler-specific observations, and investigation
-status in performance notes such as `TODO_INVESTIGATE_PERF.md`; keep only these
+Track ongoing performance investigations and compiler-specific observations in
+issues rather than adding scratch logs to the repository; keep only these
 enduring practices in this file.
 
 ## Preserve totality, determinism, and numerical safety

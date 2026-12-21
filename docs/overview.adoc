@@ -48,23 +48,40 @@ draw = |nodes, edges| {
 }
 ----
 
-Preparation reports independent input and settings problems together.
-For example, a missing edge endpoint and a negative gap can appear in the
-same list. Use `Layered.problem_to_str` to explain each one.
+Preparation reports all independent input and settings problems together, so
+a missing edge endpoint and a negative gap can appear in the same list. Pass
+each problem to `Layered.problem_to_str` to display an actionable message, and
+fix every listed problem before calling `prepare` again.
 
+.Preparation and layout lifecycle
+[mermaid]
+....
+flowchart LR
+    Input[Graph, sizes, settings] --> Prepare[prepare]
+    Prepare -->|Err| Problems[All validation problems]
+    Prepare -->|Ok| Prepared[Prepared value]
+    Prepared --> Layout[layout_prepared]
+    Layout --> Result[Positions, routes, bounds]
+....
+
+[#read-the-result]
 == Read the result
 
-On `Ok(result)`, center each box at `result.layout.positions`. Positions and
-`result.layers` follow the input node order. Draw `result.layout.routes` in
-edge order. Depending on the layout, a route can be a line, a polyline or
-a chain of cubic curves. Use both the origin and extent of
-`result.layout.bounds` to frame the drawing. Pinned nodes can put part of
-it at negative coordinates.
+On `Ok(result)`, center each box at `result.layout.positions`. Both positions
+and `result.layers` follow input node order, while `result.layout.routes`
+follows edge order. Depending on the layout, each route is a line, a polyline,
+or a chain of cubic curves. Frame the drawing with both the origin and extent
+of `result.layout.bounds`, since pinned nodes can place part of the graph at
+negative coordinates.
 
 If you only need one drawing, `Layered.layout(input, settings, Layered.default_run)`
-checks the input and returns the same result in one call. Reuse `prepared`
-when changing only the run arguments, such as position hints. Prepare again
-after editing the graph, sizes or settings.
+validates the input and returns the same result in one call. Reuse `prepared`
+when changing only run arguments such as position hints; call `prepare` again
+after editing the graph, box sizes, or settings.
+
+Each release on GitHub publishes SBOM sidecars and attestations alongside its
+package bundles. Verify a downloaded archive with
+`gh attestation verify FILE --repo lukewilliamboswell/roc-graph-layout`.
 
 [#draw-mermaid-text]
 == Draw Mermaid text
@@ -78,6 +95,11 @@ root to replace `examples/mermaid_svg/output.svg`.
 [source,sh]
 ----
 roc examples/mermaid_svg/main.roc
+----
+
+[source,text]
+----
+Drew a Mermaid flowchart -> examples/mermaid_svg/output.svg
 ----
 
 `Mermaid.svg(source)` selects a diagram family from its declaration and

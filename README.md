@@ -53,5 +53,5 @@ Share a flagged seed to reproduce the drawing. You can also
 ## Development
 
 Run `blueprint run check` before submitting changes.
-[Contributing](CONTRIBUTING.md) · [License](LICENSE) ·
+[Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [License](LICENSE) ·
 [Inter font license](package-mermaid/FontInter-OFL.txt)
