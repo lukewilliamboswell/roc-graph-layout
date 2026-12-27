@@ -1,8 +1,8 @@
 name: Nightly compatibility
 
-# Does the latest published release work with the latest Roc nightly? The
-# shared runner tests the examples archive of that release, exactly as
-# published, and keeps one tracking issue open while it does not.
+# Run the published examples on Roc nightly to spot upstream breaking
+# changes and compiler bugs. Failures stay in the run report and do not
+# block pull requests or releases.
 on:
   schedule:
     - cron: '17 13 * * *'
@@ -23,10 +23,11 @@ jobs:
   compatibility:
     permissions:
       contents: read
+      # Required by the shared workflow even when it skips issue reporting.
       issues: write
-    uses: lukewilliamboswell/roc-automation/.github/workflows/nightly-compatibility.yml@c554614bc0fe370558c10845ba94e9ef355fe11e
+    uses: lukewilliamboswell/roc-automation/.github/workflows/release-compatibility.yml@5972e4b0211283afbe4dc159477dc81e0975ac76
     with:
-      nightly-tag: ${{ inputs.nightly-tag || '' }}
+      roc-version: ${{ inputs.nightly-tag || 'latest-nightly' }}
       release-tag: ${{ inputs.release-tag || '' }}
       runners: '["ubuntu-24.04"]'
       setup-command: '["python3","scripts/admit_release_sources.py","seed","--source","font","--source","basic-cli","--source","legacy-http"]'

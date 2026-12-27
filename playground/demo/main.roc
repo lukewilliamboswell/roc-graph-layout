@@ -1,6 +1,6 @@
 app [main] {
 	layout: "../../package/main.roc",
-	pf: platform "https://github.com/lukewilliamboswell/roc-signals/releases/download/0.10.1/J6Dq7kXvGEmY7EeG4fTz5A2Zz5PNmZn2yk6qaTrqUtVY.tar.zst",
+	pf: platform "https://github.com/lukewilliamboswell/roc-signals/releases/download/0.11.0/5AhS5bAmYak6AUMZuL31ggVCWPXkoM3oTAp6dJ38k3kH.tar.zst",
 }
 import pf.Engine
 import pf.Html
@@ -26,25 +26,31 @@ solve = |q| {
 	{ id: q.id, result }
 }
 
-Out : Engine.Outbox(Answer)
+Context : Engine.In(Engine.Root, Engine.Posts(Answer))
 
-view : Engine.State(Engine.In(Engine.Root, Out), Out) -> Engine.Elem(Engine.In(Engine.Root, Out))
-view = |st| Html.div(
+view : Engine.Outbox(Context, Answer) -> Engine.Elem(Context)
+view = |box| Html.div(
 	"engine",
 	[
 		Engine.watch(
 			Engine.const({}),
 			|_| [ports.graph.ask({})],
-			st.on_result(
-				|box, _, res| match res {
-					Ok(q) => box.post(solve(q))
-					Err(e) => box.post({ id: 0, result: Err([Str.inspect(e)]) })
+			box.on_result(
+				|_, res| match res {
+					Ok(q) => [solve(q)]
+					Err(e) => [{ id: 0, result: Err([Str.inspect(e)]) }]
 				},
 			),
 		),
-		Engine.on_post(st.signal(), |answer| [Engine.command(ports.render.send(answer))], Engine.ignore({})),
 	],
 )
 
 main : Engine.Program
-main = Engine.program_startup({}, Engine.entries({ fallback: Some("/") }, [{ path: "/", route: 0.U8 }]), |_route| Engine.state(Engine.outbox({}), view)).with_ports(Port.registrations(ports))
+main = Engine.program_startup(
+	{},
+	Engine.entries({ fallback: Some("/") }, [{ path: "/", route: 0.U8 }]),
+	|_route| Engine.outbox(
+		Engine.on_post(|answer| [Engine.command(ports.render.send(answer))], Engine.ignore({})),
+		view,
+	),
+).with_ports(Port.registrations(ports))

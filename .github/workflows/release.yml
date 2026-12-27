@@ -79,16 +79,16 @@ jobs:
           gh api --hostname github.com "repos/roc-lang/roc/releases/tags/${REQUESTED_VERSION}" |
             python3 scripts/setup_roc_release.py select
 
-      # An empty tag would make the installer select a nightly.
+      # An empty tag would let the installer select a different release.
       - name: Require a versioned compiler tag
         if: steps.select.outputs.compiler == '' || !fromJSON(steps.select.outputs.compiler).tag
         run: exit 1
 
       - name: Install the pinned Roc release
         id: release_roc
-        uses: lukewilliamboswell/roc-automation/actions/setup-roc-nightly@c554614bc0fe370558c10845ba94e9ef355fe11e
+        uses: lukewilliamboswell/roc-automation/actions/setup-roc@5972e4b0211283afbe4dc159477dc81e0975ac76
         with:
-          nightly-tag: ${{ fromJSON(steps.select.outputs.compiler).tag }}
+          version: ${{ fromJSON(steps.select.outputs.compiler).tag }}
 
       - name: Verify the installed Roc release
         env:
@@ -99,7 +99,7 @@ jobs:
         run: python3 scripts/setup_roc_release.py verify
 
       - name: Install blueprint
-        uses: lukewilliamboswell/roc-automation/actions/setup-blueprint@c554614bc0fe370558c10845ba94e9ef355fe11e
+        uses: lukewilliamboswell/roc-automation/actions/setup-blueprint@5972e4b0211283afbe4dc159477dc81e0975ac76
         with:
           cache: 'true'
           cache-workload: dev
@@ -182,7 +182,7 @@ jobs:
       # The manual uses both locked programs. Refuse stale coverage gaps
       # when either supplier starts publishing its own inventory.
       - name: Check upstream SBOM availability
-        uses: lukewilliamboswell/roc-automation/actions/fetch-dependency-sboms@c554614bc0fe370558c10845ba94e9ef355fe11e
+        uses: lukewilliamboswell/roc-automation/actions/fetch-dependency-sboms@5972e4b0211283afbe4dc159477dc81e0975ac76
         with:
           target: source
           composition: .sbom/manual.json
@@ -190,7 +190,7 @@ jobs:
 
       - name: Bind the layout inventory to the release file
         id: layout_sbom
-        uses: lukewilliamboswell/roc-automation/actions/sbom-sidecars@c554614bc0fe370558c10845ba94e9ef355fe11e
+        uses: lukewilliamboswell/roc-automation/actions/sbom-sidecars@5972e4b0211283afbe4dc159477dc81e0975ac76
         with:
           files: ${{ steps.files.outputs.layout }}
           version: ${{ steps.validate.outputs.release_version }}
@@ -201,7 +201,7 @@ jobs:
 
       - name: Bind the mermaid inventory to the release file
         id: mermaid_sbom
-        uses: lukewilliamboswell/roc-automation/actions/sbom-sidecars@c554614bc0fe370558c10845ba94e9ef355fe11e
+        uses: lukewilliamboswell/roc-automation/actions/sbom-sidecars@5972e4b0211283afbe4dc159477dc81e0975ac76
         with:
           files: ${{ steps.files.outputs.mermaid }}
           version: ${{ steps.validate.outputs.release_version }}
@@ -212,7 +212,7 @@ jobs:
 
       - name: Bind the examples inventory to the release file
         id: examples_sbom
-        uses: lukewilliamboswell/roc-automation/actions/sbom-sidecars@c554614bc0fe370558c10845ba94e9ef355fe11e
+        uses: lukewilliamboswell/roc-automation/actions/sbom-sidecars@5972e4b0211283afbe4dc159477dc81e0975ac76
         with:
           files: ${{ steps.files.outputs.examples }}
           version: ${{ steps.validate.outputs.release_version }}
@@ -223,7 +223,7 @@ jobs:
 
       - name: Bind the docs inventory to the release file
         id: docs_sbom
-        uses: lukewilliamboswell/roc-automation/actions/sbom-sidecars@c554614bc0fe370558c10845ba94e9ef355fe11e
+        uses: lukewilliamboswell/roc-automation/actions/sbom-sidecars@5972e4b0211283afbe4dc159477dc81e0975ac76
         with:
           files: ${{ steps.files.outputs.docs }}
           version: ${{ steps.validate.outputs.release_version }}
@@ -234,7 +234,7 @@ jobs:
 
       - name: Bind the manual inventory to the release file
         id: manual_sbom
-        uses: lukewilliamboswell/roc-automation/actions/sbom-sidecars@c554614bc0fe370558c10845ba94e9ef355fe11e
+        uses: lukewilliamboswell/roc-automation/actions/sbom-sidecars@5972e4b0211283afbe4dc159477dc81e0975ac76
         with:
           files: ${{ steps.files.outputs.manual }}
           version: ${{ steps.validate.outputs.release_version }}
@@ -301,9 +301,9 @@ jobs:
 
       - name: Install the same versioned Roc release
         id: stable_roc
-        uses: lukewilliamboswell/roc-automation/actions/setup-roc-nightly@c554614bc0fe370558c10845ba94e9ef355fe11e
+        uses: lukewilliamboswell/roc-automation/actions/setup-roc@5972e4b0211283afbe4dc159477dc81e0975ac76
         with:
-          nightly-tag: ${{ fromJSON(needs.build.outputs.compiler).tag }}
+          version: ${{ fromJSON(needs.build.outputs.compiler).tag }}
 
       - name: Verify the installed Roc release
         env:
@@ -314,7 +314,7 @@ jobs:
         run: python3 scripts/setup_roc_release.py verify
 
       - name: Install blueprint
-        uses: lukewilliamboswell/roc-automation/actions/setup-blueprint@c554614bc0fe370558c10845ba94e9ef355fe11e
+        uses: lukewilliamboswell/roc-automation/actions/setup-blueprint@5972e4b0211283afbe4dc159477dc81e0975ac76
         with:
           cache: 'true'
           cache-workload: dev
@@ -337,7 +337,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: lukewilliamboswell/roc-automation
-          ref: c554614bc0fe370558c10845ba94e9ef355fe11e
+          ref: 5972e4b0211283afbe4dc159477dc81e0975ac76
           path: .roc-automation
           sparse-checkout: actions
           persist-credentials: false
@@ -410,7 +410,7 @@ jobs:
       # Stages a draft, downloads every asset back and compares it with the
       # tested file, and only then publishes the release.
       - name: Publish the tested assets
-        uses: lukewilliamboswell/roc-automation/actions/publish-release@c554614bc0fe370558c10845ba94e9ef355fe11e
+        uses: lukewilliamboswell/roc-automation/actions/publish-release@5972e4b0211283afbe4dc159477dc81e0975ac76
         with:
           version: ${{ needs.build.outputs.release_version }}
           prerelease: ${{ needs.build.outputs.is_prerelease }}
