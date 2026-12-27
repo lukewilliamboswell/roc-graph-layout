@@ -5,7 +5,7 @@ or [review generated routes](https://lukewilliamboswell.github.io/roc-graph-layo
 
 Explore nine editable graphs and seven diagrams from the [examples](../examples).
 The browser runs [the layout engine](demo/main.roc) against the local package
-through roc-signals 0.10.1. Edit [presets.json](presets.json) to change the
+through roc-signals 0.11.0. Edit [presets.json](presets.json) to change the
 starting graphs.
 
 ## Review routing by seed

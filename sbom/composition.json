@@ -69,11 +69,11 @@
     },
     "roc-docs": {
       "name": "roc-docs",
-      "version": "tools-0.14.0",
+      "version": "tools-0.15.0",
       "license": "UPL-1.0",
       "origin": "program:roc-docs:x86_64-linux",
       "kind": "application",
-      "gap": "The tools-0.14.0 release provides no supplier SBOM for this renderer executable.",
+      "gap": "The tools-0.15.0 release provides no supplier SBOM for this renderer executable.",
       "contact": "https://github.com/lukewilliamboswell/roc-automation/issues",
       "producer": "Person: Luke Boswell"
     },

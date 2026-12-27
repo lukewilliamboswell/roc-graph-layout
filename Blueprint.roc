@@ -11,7 +11,7 @@
 # and the playground. Put Roc 0.1.0 on PATH as `roc` for packages, examples,
 # API references, and benchmarks. Nightly compatibility against Roc `main`
 # runs separately in `.github/workflows/nightly.yml`.
-app [config] { pf: platform "https://github.com/lukewilliamboswell/roc-blueprint/releases/download/0.15.0/5giAmGTfXJEHeG1gewGLv1fCGsF8cWowLJLkk7qij9di.tar.zst" }
+app [config] { pf: platform "https://github.com/lukewilliamboswell/roc-blueprint/releases/download/0.16.0/AaHvGQD7YiPWwCoFP2yodtMvyXCX7paXPngb6gCFCtG3.tar.zst" }
 
 import pf.Config
 import pf.Recipes
@@ -28,8 +28,8 @@ config = [
 				# Builds the benchmark platform's host library.
 				Fetch("zig", zig),
 				# The shared documentation renderer: the guides as a site and a PDF.
-				Fetch("roc-docs", Recipes.file("https://github.com/lukewilliamboswell/roc-automation/releases/download/tools-0.14.0/roc-docs-{system}")),
-				Fetch("roc-policy", Recipes.file("https://github.com/lukewilliamboswell/roc-automation/releases/download/tools-0.14.0/roc-policy-{system}")),
+				Fetch("roc-docs", Recipes.file("https://github.com/lukewilliamboswell/roc-automation/releases/download/tools-0.15.0/roc-docs-{system}")),
+				Fetch("roc-policy", Recipes.file("https://github.com/lukewilliamboswell/roc-automation/releases/download/tools-0.15.0/roc-policy-{system}")),
 			]),
 			# Every bundle the scripts depend on, including dependencies of
 			# dependencies: `roc-stable deps scripts/check.roc` lists them.
