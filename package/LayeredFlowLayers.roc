@@ -113,22 +113,23 @@ LayeredFlowLayers :: {}.{
 		for n in $remaining {
 			node = LayeredFlowGraph.node($m, n)
 			if node.port_constraints != FreePorts and !node.ports.is_empty() {
+				m = $m
 				all_reversed = node.ports.all(
 					|p| {
-						port = LayeredFlowGraph.port($m, p)
+						port = LayeredFlowGraph.port(m, p)
 						flow = LayeredFlowGraph.net_flow(port)
 						inverted = (port.side == East and flow > 0) or (port.side == West and flow < 0)
 						inverted
 							and port.outgoing.all(
 								|e|
-									match LayeredFlowGraph.node($m, LayeredFlowGraph.target_node($m, e)).layer_constraint {
+									match LayeredFlowGraph.node(m, LayeredFlowGraph.target_node(m, e)).layer_constraint {
 										Last | LastSeparate => False
 										_ => True
 									},
 							)
 							and port.incoming.all(
 								|e|
-									match LayeredFlowGraph.node($m, LayeredFlowGraph.source_node($m, e)).layer_constraint {
+									match LayeredFlowGraph.node(m, LayeredFlowGraph.source_node(m, e)).layer_constraint {
 										First | FirstSeparate => False
 										_ => True
 									},
@@ -356,7 +357,8 @@ LayeredFlowLayers :: {}.{
 							# Count remaining ends after the first detachment.
 							# Subsequent detachments each remove exactly one.
 							remaining = if old.value == 0 {
-								on.ports.fold(0.U64, |deg, p| deg + LayeredFlowGraph.degree(LayeredFlowGraph.port($m, p)))
+								m = $m
+								on.ports.fold(0.U64, |deg, p| deg + LayeredFlowGraph.degree(LayeredFlowGraph.port(m, p)))
 							} else {
 								old.remaining - 1
 							}
@@ -567,8 +569,9 @@ LayeredFlowLayers :: {}.{
 		}
 		hidden = LayeredFlowGraph.graph($m, g).hidden
 		if !hidden.is_empty() {
-			firsts = hidden.keep_if(|n| LayeredFlowGraph.node($m, n).layer_constraint == FirstSeparate)
-			lasts = hidden.keep_if(|n| LayeredFlowGraph.node($m, n).layer_constraint == LastSeparate)
+			m = $m
+			firsts = hidden.keep_if(|n| LayeredFlowGraph.node(m, n).layer_constraint == FirstSeparate)
+			lasts = hidden.keep_if(|n| LayeredFlowGraph.node(m, n).layer_constraint == LastSeparate)
 			graph = LayeredFlowGraph.graph($m, g)
 			layers = (if (firsts.is_empty()) [] else [firsts]).concat(graph.layers).concat(if (lasts.is_empty()) [] else [lasts])
 			$m = LayeredFlowGraph.set_graph($m, g, { ..graph, layers, hidden: [] })
@@ -738,7 +741,8 @@ LayeredFlowLayers :: {}.{
 		for l in LayeredFlowGraph.graph(m0, g).layers {
 			for n in l {
 				node = LayeredFlowGraph.node($m, n)
-				side_of = |p| LayeredFlowGraph.side_index(LayeredFlowGraph.port($m, p).side).to_i64_wrap()
+				m = $m
+				side_of = |p| LayeredFlowGraph.side_index(LayeredFlowGraph.port(m, p).side).to_i64_wrap()
 				by_side = |a, b| side_of(a) - side_of(b)
 				sorted = match node.port_constraints {
 					FixedOrder | FixedPos =>
@@ -749,8 +753,8 @@ LayeredFlowLayers :: {}.{
 								if d != 0 {
 									d
 								} else {
-									pa = LayeredFlowGraph.port($m, a)
-									pb = LayeredFlowGraph.port($m, b)
+									pa = LayeredFlowGraph.port(m, a)
+									pb = LayeredFlowGraph.port(m, b)
 									cmp = |x, y| if (x < y) -1 else if (x > y) 1 else 0
 									match pa.side {
 										North => cmp(pa.x, pb.x)
@@ -762,7 +766,7 @@ LayeredFlowLayers :: {}.{
 								}
 							},
 						)
-					FixedSide => LayeredFlowLayers.reverse_west_and_south(LayeredFlowGraph.sort_by(node.ports, by_side), |p| LayeredFlowGraph.port($m, p).side)
+					FixedSide => LayeredFlowLayers.reverse_west_and_south(LayeredFlowGraph.sort_by(node.ports, by_side), |p| LayeredFlowGraph.port(m, p).side)
 					FreePorts => node.ports
 				}
 				$m = LayeredFlowGraph.set_node($m, n, { ..node, ports: sorted })
@@ -1062,10 +1066,11 @@ LayeredFlowLayers :: {}.{
 						}
 					}
 					mm = $m
+					orders = $orders
 					items = node.ports
 					# Read all minima before clearing the touched targets, since
 					# parallel edges can share one target.
-					target_order = items.map(|p| $orders.get(LayeredFlowGraph.port(mm, p).long_edge_target_node) ?? None)
+					target_order = items.map(|p| orders.get(LayeredFlowGraph.port(mm, p).long_edge_target_node) ?? None)
 					for p in items {
 						t = LayeredFlowGraph.port(mm, p).long_edge_target_node
 						if t < $orders.len() {

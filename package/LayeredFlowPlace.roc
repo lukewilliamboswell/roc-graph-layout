@@ -51,7 +51,8 @@ LayeredFlowPlace :: {}.{
 				node = LayeredFlowGraph.node($m, n)
 				if node.kind == Normal and node.port_constraints != FixedPos {
 					for side in [East, West] {
-						on_side = node.ports.keep_if(|p| LayeredFlowGraph.port($m, p).side == side)
+						m = $m
+						on_side = node.ports.keep_if(|p| LayeredFlowGraph.port(m, p).side == side)
 						# West ports are placed from the bottom of the list.
 						ordered = if (side == West) on_side.rev() else on_side
 						count = ordered.len()
@@ -75,7 +76,8 @@ LayeredFlowPlace :: {}.{
 					}
 					# North and south ports (self-loops only), clockwise.
 					for side in [North, South] {
-						on_side = node.ports.keep_if(|p| LayeredFlowGraph.port($m, p).side == side)
+						m = $m
+						on_side = node.ports.keep_if(|p| LayeredFlowGraph.port(m, p).side == side)
 						ordered = if (side == South) on_side.rev() else on_side
 						count = ordered.len()
 						available = node.width - 2 * spacing.ports_surrounding

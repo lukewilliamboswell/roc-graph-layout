@@ -119,7 +119,8 @@ LayeredFlowSimplex :: {}.{
 				$remaining = $remaining.set(v, ($remaining.get(v) ?? 0).bitwise_xor(e)) ?? []
 			}
 		}
-		var $leaves = nodes.keep_if(|v| ($degree.get(v) ?? 0) == 1)
+		degree = $degree
+		var $leaves = nodes.keep_if(|v| (degree.get(v) ?? 0) == 1)
 		var $head = 0
 		var $stack = []
 		var $removed = List.repeat(False, n)
@@ -210,8 +211,9 @@ LayeredFlowSimplex :: {}.{
 			}
 		}
 		# Normalise and balance.
-		lowest = $s.nodes.fold(LayeredFlowSimplex.big, |m, v| m.min(LayeredFlowSimplex.lay($s, v)))
-		highest = $s.nodes.fold(0 - LayeredFlowSimplex.big, |m, v| m.max(LayeredFlowSimplex.lay($s, v)))
+		s = $s
+		lowest = s.nodes.fold(LayeredFlowSimplex.big, |m, v| m.min(LayeredFlowSimplex.lay(s, v)))
+		highest = s.nodes.fold(0 - LayeredFlowSimplex.big, |m, v| m.max(LayeredFlowSimplex.lay(s, v)))
 		span = (highest - lowest + 1).max(1).to_u64_wrap()
 		var $filling = List.repeat(0, span)
 		var $layer = $s.layer

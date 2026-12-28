@@ -195,13 +195,15 @@ LayeredPlace :: {}.{
 				if $first != size {
 					sorted = LayeredPlace.by_position($neighbors, at.pos)
 					d = sorted.len().max(1)
+					flag = $flag
+					first = $first
 					chosen = LayeredBalance.select_median(
 						d,
 						True,
 						$taken,
 						|index| {
-							u = sorted.get(index) ?? $first
-							{ node: u, position: (at.pos.get(u) ?? 0).to_i64_wrap(), blocked: $flag.get(u) ?? False }
+							u = sorted.get(index) ?? first
+							{ node: u, position: (at.pos.get(u) ?? 0).to_i64_wrap(), blocked: flag.get(u) ?? False }
 						},
 					)
 					match chosen {

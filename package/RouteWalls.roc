@@ -30,10 +30,11 @@ RouteWalls :: {}.{
 			$ranks = $ranks.set(i, $rank) ?? []
 		}
 		base = $rank + 1
+		ranks = $ranks
 		ranges = spans.map_with_index(
 			|s, i| {
-				lo: base + ($ranks.get(i) ?? crash "missing low"),
-				hi: base + ($ranks.get(i + n) ?? crash "missing high"),
+				lo: base + (ranks.get(i) ?? crash "missing low"),
+				hi: base + (ranks.get(i + n) ?? crash "missing high"),
 				wall: s.wall,
 			},
 		)
