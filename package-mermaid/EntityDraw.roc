@@ -334,6 +334,7 @@ EntityDraw :: {}.{
 								box = EntityDraw.label_box(mirrored, spec.block.width, spec.block.height)
 								nodes_hit = geometry.nodes.any(|r| EntityDraw.boxes_overlap(box, { x1: r.x, y1: r.y, x2: r.x + r.width, y2: r.y + r.height }))
 								routes_hit = geometry.edges.map_with_index(|edge, e| edge.points.map_with_index(|p, j| j + 1 < edge.points.len() and !(e == spec.edge and j == segment) and FlowLayoutAdjust.segment_hits_box(p, edge.points.get(j + 1) ?? p, box)).any(|hit| hit)).any(|hit| hit)
+								current_points = $points
 								labels_hit = labels.map_with_index(
 									|other, j| {
 										pad = if other.placement == Center {
@@ -341,7 +342,7 @@ EntityDraw :: {}.{
 										} else {
 											0
 										}
-										j != i and EntityDraw.boxes_overlap(box, EntityDraw.label_box($points.get(j) ?? { x: 0, y: 0 }, other.block.width + pad, other.block.height + pad))
+										j != i and EntityDraw.boxes_overlap(box, EntityDraw.label_box(current_points.get(j) ?? { x: 0, y: 0 }, other.block.width + pad, other.block.height + pad))
 									},
 								).any(|hit| hit)
 								if !nodes_hit and !routes_hit and !labels_hit {

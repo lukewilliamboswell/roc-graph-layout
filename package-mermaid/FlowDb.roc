@@ -409,11 +409,12 @@ FlowDb :: {}.{
 			}
 		}
 
+		node_slot = $node_slot
 		endpoint = |id|
 			match state.subgraph_index.get(id) {
 				Ok(sub) => Ok(Group(group_slot.get(sub) ?? 0))
 				Err(_) =>
-					match $node_slot.get(id) {
+					match node_slot.get(id) {
 						Ok(slot) => Ok(Node(slot))
 						Err(_) => Err(Unsupported("an edge to an id that is not a node"))
 					}
