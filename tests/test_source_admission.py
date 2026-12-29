@@ -106,7 +106,7 @@ class DescriptorTests(unittest.TestCase):
         mkdir.assert_not_called()
 
     def test_inventory_counts_and_sizes(self):
-        for name, count, content in (("font", 53, 8077753),
+        for name, count, content in (("font", 53, 8077749),
                                      ("basic-cli", 218, 89652930), ("legacy-http", 5, 5991)):
             source = admission.SOURCES[name]
             self.assertEqual(len(source.members), count)
@@ -114,7 +114,7 @@ class DescriptorTests(unittest.TestCase):
 
     def test_published_url_and_bare_unbundle_name_bind_to_same_fixed_source(self):
         for name, repository, tag in (
-                ("font", "roc-font", "0.3.0"),
+                ("font", "roc-font", "0.3.2"),
                 ("basic-cli", "basic-cli", "0.29.0"),
                 ("legacy-http", "http", "1.0.0")):
             source = admission.SOURCES[name]
@@ -209,7 +209,7 @@ class RawTests(Fixture):
             with self.assertRaises(admission.AdmissionError) as failure:
                 admission.prepare(source, self.root / "raw")
         message = str(failure.exception)
-        self.assertIn("prepare source=font asset=872344528", message)
+        self.assertIn("prepare source=font asset=963040327", message)
         self.assertIn("code=56", message)
         self.assertIn("HTTP 403", message)
         self.assertIn("[REDACTED]", message)

@@ -73,14 +73,14 @@ class Source:
 
 _APPROVED = (
     Source(
-        'font', 'lukewilliamboswell/roc-font', '0.3.0', 872344528,
-        '2ofTgesjS6payq9QQBJF3azSxoDW4EEjmvLVYDC8xJN8', 3528089,
-        '7f007de06031413bb02f1fb33b50f1c3d80fe29611827e1976899fbfca95fdcc',
-        8119296, 'af99aaedaeada5dc7c84bca50ca891206352c5175df0ca5a47b2aa6f7f612853',
+        'font', 'lukewilliamboswell/roc-font', '0.3.2', 963040327,
+        'AGkpnwasDhWwweWoXdpB5VJqAwx83Gho4VsfW6Mv52RM', 3528078,
+        '105ee4db130f663d1486c0b815060d5ab107da1cb1be8a1da0a00445fa0f9e96',
+        8119296, 'c7335f19165bb31b8b6dce6f3b921eb205eb215d0b81a98aa9fd32d391e09598',
         (
             ('main.roc', 26, 'b9485d62d15ecd36e34de8871aef7ac537f67f79609f41087bb4de2e47fc25dd'),
             ('Bytes.roc', 1369, '68bc4576544314280441768b132f33f47b55dc484deaf38fc54ce857d531dc29'),
-            ('Face.roc', 42832, '03f100d621fa6a2449c412ac8a47e6d82d9423897668e0487681b5b01a293ef3'),
+            ('Face.roc', 42828, '71d600d3debdd49625ad284f6ed93ecc02623eb97f86c5e90ccdf9334232d4c8'),
             ('Font.roc', 46681, '91b503eabfd2f12c898bd1a0be18a57333a918d99bab9245de8271d19b16e607'),
             ('LayoutAnchor.roc', 2257, 'fb9162f4841e1b2a67b5d1acfa1e0cd258a8dc0bf5a339b62a8da5e0b13db6c4'),
             ('LayoutAttachment.roc', 5127, '71ea5cce80bea74d3b625cbf49a664b11309fb1e0f9e86c880ec3b1982f73a8a'),
