@@ -70,8 +70,9 @@ LayeredFlowRoute :: {}.{
 		var $m = m0
 		for n in layer {
 			node = LayeredFlowGraph.node($m, n)
-			ins_value = node.ports.count_if(|p| !LayeredFlowGraph.port($m, p).incoming.is_empty())
-			outs_value = node.ports.count_if(|p| !LayeredFlowGraph.port($m, p).outgoing.is_empty())
+			m = $m
+			ins_value = node.ports.count_if(|p| !LayeredFlowGraph.port(m, p).incoming.is_empty())
+			outs_value = node.ports.count_if(|p| !LayeredFlowGraph.port(m, p).outgoing.is_empty())
 			ratio = if (ins_value + outs_value == 0) 0.5 else outs_value.to_f64() / (ins_value + outs_value).to_f64()
 			var $x = (width - node.width) * ratio
 			if ratio > 0.5 {
@@ -142,8 +143,9 @@ LayeredFlowRoute :: {}.{
 			$mapped = r.mapped
 			$random = r.random
 			slots = r.slots
-			left_external = left == None or left_nodes.all(|n| LayeredFlowRoute.is_external_east_west($m, n))
-			right_external = right == None or right_nodes.all(|n| LayeredFlowRoute.is_external_east_west($m, n))
+			m = $m
+			left_external = left == None or left_nodes.all(|n| LayeredFlowRoute.is_external_east_west(m, n))
+			right_external = right == None or right_nodes.all(|n| LayeredFlowRoute.is_external_east_west(m, n))
 			if slots > 0 {
 				var $w = (slots - 1).to_f64() * spacing.edge_edge_between_layers
 				if left != None {
@@ -2364,11 +2366,12 @@ LayeredFlowRoute :: {}.{
 					$gap = { ..$gap, segs: segs.set(split, { ..s, split_by: causing }) ?? [] }
 				}
 			}
+			gap = $gap
 			ordered = LayeredFlowGraph.sort_by(
 				$to_split,
 				|a, b| {
-					la = LayeredFlowRoute.seg($gap, a)
-					lb = LayeredFlowRoute.seg($gap, b)
+					la = LayeredFlowRoute.seg(gap, a)
+					lb = LayeredFlowRoute.seg(gap, b)
 					da = la.end - la.start
 					db = lb.end - lb.start
 					if (da < db) -1 else if (da > db) 1 else 0
@@ -2729,7 +2732,8 @@ LayeredFlowRoute :: {}.{
 					$m = LayeredFlowRoute.join_at($m, n, unnecessary)
 				}
 			}
-			$new_layers = $new_layers.append(layer.keep_if(|n| LayeredFlowGraph.node($m, n).kind != LongEdge))
+			m = $m
+			$new_layers = $new_layers.append(layer.keep_if(|n| LayeredFlowGraph.node(m, n).kind != LongEdge))
 		}
 		LayeredFlowGraph.set_graph($m, g, { ..LayeredFlowGraph.graph($m, g), layers: $new_layers })
 	}
@@ -2768,7 +2772,8 @@ LayeredFlowRoute :: {}.{
 					$m = LayeredFlowRoute.join_at($m, n, False)
 				}
 			}
-			$new_layers = $new_layers.append(layer.keep_if(|n| LayeredFlowGraph.node($m, n).kind != Label))
+			m = $m
+			$new_layers = $new_layers.append(layer.keep_if(|n| LayeredFlowGraph.node(m, n).kind != Label))
 		}
 		LayeredFlowGraph.set_graph($m, g, { ..LayeredFlowGraph.graph($m, g), layers: $new_layers })
 	}

@@ -147,7 +147,8 @@ LayeredFlowOrder :: {}.{
 			random0 = if (g == root) $s.minimizer_random else LayeredFlowRandom.from_seed(seed_arg)
 			(random1, relative) = LayeredFlowRandom.next_bool(random0)
 			$s = LayeredFlowOrder.note($s, "rand 1 ${if (relative) "1" else "0"}")
-			children = order.fold([], |acc, layer| acc.concat(layer.keep_if(|n| LayeredFlowGraph.node($s.model, n).nested != LayeredFlowOrder.nil).map(|n| LayeredFlowGraph.node($s.model, n).nested)))
+			s = $s
+			children = order.fold([], |acc, layer| acc.concat(layer.keep_if(|n| LayeredFlowGraph.node(s.model, n).nested != LayeredFlowOrder.nil).map(|n| LayeredFlowGraph.node(s.model, n).nested)))
 			parent = if (g == root) LayeredFlowOrder.nil else LayeredFlowGraph.graph($s.model, g).parent
 			(independent, paths) = if g == root {
 				(True, $paths)
@@ -724,10 +725,11 @@ LayeredFlowOrder :: {}.{
 			}
 			$s
 		} else {
+			s = $s
 			max_bary = nodes.fold(
 				0.0,
 				|acc, n|
-					match $s.bary.get(n) ?? None {
+					match s.bary.get(n) ?? None {
 						Some(v) => acc.max(v)
 						None => acc
 					},
@@ -755,7 +757,8 @@ LayeredFlowOrder :: {}.{
 		for n in layer {
 			ports = LayeredFlowGraph.node($s.model, n).ports
 			if outputs {
-				outs = ports.keep_if(|p| !LayeredFlowGraph.port($s.model, p).outgoing.is_empty())
+				s = $s
+				outs = ports.keep_if(|p| !LayeredFlowGraph.port(s.model, p).outgoing.is_empty())
 				match distributor {
 					NodeRelative => {
 						incr = 1.0 / (outs.len().to_f64() + 1)
@@ -776,8 +779,9 @@ LayeredFlowOrder :: {}.{
 					}
 				}
 			} else {
-				ins = ports.keep_if(|p| !LayeredFlowGraph.port($s.model, p).incoming.is_empty())
-				north = ins.count_if(|p| LayeredFlowGraph.port($s.model, p).side == North)
+				s = $s
+				ins = ports.keep_if(|p| !LayeredFlowGraph.port(s.model, p).incoming.is_empty())
+				north = ins.count_if(|p| LayeredFlowGraph.port(s.model, p).side == North)
 				match distributor {
 					NodeRelative => {
 						incr = 1.0 / (ins.len().to_f64() + 1)
@@ -912,7 +916,8 @@ LayeredFlowOrder :: {}.{
 			layer_size = layer_nodes.len() + 1
 			for p in $in_layer {
 				port = LayeredFlowGraph.port($s.model, p)
-				ends = port.incoming.map(|e| LayeredFlowGraph.edge($s.model, e).source).concat(port.outgoing.map(|e| LayeredFlowGraph.edge($s.model, e).target))
+				s = $s
+				ends = port.incoming.map(|e| LayeredFlowGraph.edge(s.model, e).source).concat(port.outgoing.map(|e| LayeredFlowGraph.edge(s.model, e).target))
 				var $sum = 0
 				var $count = 0.U64
 				for q in ends {

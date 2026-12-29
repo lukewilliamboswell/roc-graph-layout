@@ -296,15 +296,16 @@ SequenceLayout :: {}.{
 					from = $centers.get(m.from) ?? 0
 					to = $centers.get(m.to) ?? 0
 					model_width = (TextMeasure.round(b.width) + padding * 2).max((from - to).abs() + padding * 2).max(minimum_width)
+					headers = $headers
 					$spans = $spans.map(
 						|span| {
 							left = if m.from == m.to {
-								span.left.min(($headers.get(m.from) ?? SequenceLayout.zero_rect).x - model_width / 2).min(($headers.get(m.from) ?? SequenceLayout.zero_rect).x - (widths.get(m.from) ?? 0) / 2)
+								span.left.min((headers.get(m.from) ?? SequenceLayout.zero_rect).x - model_width / 2).min((headers.get(m.from) ?? SequenceLayout.zero_rect).x - (widths.get(m.from) ?? 0) / 2)
 							} else {
 								span.left.min(from + 1)
 							}
 							right = if m.from == m.to {
-								span.right.max(($headers.get(m.to) ?? SequenceLayout.zero_rect).x + model_width / 2)
+								span.right.max((headers.get(m.to) ?? SequenceLayout.zero_rect).x + model_width / 2)
 							} else {
 								span.right.max(to - 1)
 							}

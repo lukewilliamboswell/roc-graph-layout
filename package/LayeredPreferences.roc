@@ -218,7 +218,8 @@ LayeredPreferences :: {}.{
 				}
 			}
 		}
-		labels = forest.end.map_with_index(|end, i| { chain: $id.get(end) ?? 64, at: end - (forest.first.get(i) ?? crash "missing position") })
+		id = $id
+		labels = forest.end.map_with_index(|end, i| { chain: id.get(end) ?? 64, at: end - (forest.first.get(i) ?? crash "missing position") })
 		Some({ labels, widths: $widths, count: $count })
 	}
 
@@ -499,9 +500,10 @@ LayeredPreferences :: {}.{
 		parent = (hard.first() ?? crash "missing hard rule").before
 		if $step == preferred.len() + 1 and hard.all(|rule| rule.before == parent) {
 			position = $at.get(parent) ?? 0
+			at = $at
 			if position > 1 and hard.any(
 				|rule| {
-					child = $at.get(rule.after) ?? 0
+					child = at.get(rule.after) ?? 0
 					child > 0 and child < position
 				},
 			) {

@@ -389,7 +389,8 @@ code_points = |bytes| {
 	var $at = 0
 	while $at < bytes.len() {
 		b0 = (bytes.get($at) ?? 0).to_u32()
-		cont = |i| (bytes.get($at + i) ?? 0x80).to_u32().bitwise_and(0x3F)
+		at = $at
+		cont = |i| (bytes.get(at + i) ?? 0x80).to_u32().bitwise_and(0x3F)
 		if b0 < 0x80 {
 			$out = $out.append(b0)
 			$at = $at + 1
