@@ -91,10 +91,10 @@
     },
     "roc-font": {
       "name": "roc-font",
-      "version": "0.3.0",
+      "version": "0.3.2",
       "license": "UPL-1.0 AND OFL-1.1 AND Unicode-3.0",
-      "download": "https://github.com/lukewilliamboswell/roc-font/releases/download/0.3.0/2ofTgesjS6payq9QQBJF3azSxoDW4EEjmvLVYDC8xJN8.tar.zst",
-      "sha256": "7f007de06031413bb02f1fb33b50f1c3d80fe29611827e1976899fbfca95fdcc",
+      "download": "https://github.com/lukewilliamboswell/roc-font/releases/download/0.3.2/AGkpnwasDhWwweWoXdpB5VJqAwx83Gho4VsfW6Mv52RM.tar.zst",
+      "sha256": "105ee4db130f663d1486c0b815060d5ab107da1cb1be8a1da0a00445fa0f9e96",
       "gap": "The bundle includes typefaces and Unicode data without a reviewed component inventory.",
       "producer": "Person: Luke Boswell"
     },

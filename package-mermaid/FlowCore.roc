@@ -59,10 +59,11 @@ FlowCore :: {}.{
 		var $built = List.repeat(Layered.default_group, diagram.groups.len())
 		for g in preorder.rev() {
 			items = children_of(Group(g))
+			built = $built
 			children = items.map(
 				|item| match item {
 					NodeItem(n) => Node(n)
-					GroupItem(child) => Nested($built.get(child) ?? crash "child completed before parent")
+					GroupItem(child) => Nested(built.get(child) ?? crash "child completed before parent")
 				},
 			)
 			title = sizes.group_titles.get(g) ?? { lines: [], width: 0, height: 0 }
@@ -81,10 +82,11 @@ FlowCore :: {}.{
 			})
 			$built = $built.set(g, value) ?? []
 		}
+		built = $built
 		root_children = children_of(Root).map(
 			|item| match item {
 				NodeItem(n) => Node(n)
-				GroupItem(g) => Nested($built.get(g) ?? crash "registered root group")
+				GroupItem(g) => Nested(built.get(g) ?? crash "registered root group")
 			},
 		)
 		endpoint = |end| match end {

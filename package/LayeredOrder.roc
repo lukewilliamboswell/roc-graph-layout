@@ -560,7 +560,8 @@ LayeredOrder :: {}.{
 					if !$ordered {
 						keys = $keys
 						moved = LayeredOrder.sort_by(LayeredOrder.indices(keys.len()), |a, b| (keys.get(a) ?? 0) < (keys.get(b) ?? 0))
-						nodes = moved.map(|p| $flat.get(start + p) ?? 0)
+						flat = $flat
+						nodes = moved.map(|p| flat.get(start + p) ?? 0)
 						for p in 0..<nodes.len() {
 							v = nodes.get(p) ?? 0
 							$flat = $flat.set(start + p, v) ?? []

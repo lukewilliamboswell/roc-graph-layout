@@ -106,7 +106,8 @@ RouteChannel :: {}.{
 			} else Merge
 			match choice {
 				Sweep(last_direction) => {
-					component = List.repeat({}, count).map_with_index(|_, i| at($start + i))
+					start = $start
+					component = List.repeat({}, count).map_with_index(|_, i| at(start + i))
 					match place_runs($out, { turns: component, shifts: [], horizontal, opening, gap }, last_direction) {
 						General => return General
 						Placed(paths) => {
@@ -168,7 +169,8 @@ RouteChannel :: {}.{
 								Cycle => {
 									# A new first track changes the spacing of the
 									# whole component, including any placed prefix.
-									component = if (rank == 0) $remaining else List.repeat({}, count).map_with_index(|_, i| at($start + i))
+									start = $start
+									component = if (rank == 0) $remaining else List.repeat({}, count).map_with_index(|_, i| at(start + i))
 									match doglegs($out, { turns: component, shifts, horizontal, opening, gap }) {
 										General => return General
 										Placed(paths) => {

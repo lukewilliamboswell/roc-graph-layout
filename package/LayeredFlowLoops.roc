@@ -143,7 +143,8 @@ LayeredFlowLoops :: {}.{
 		var $m = m0
 		for n in LayeredFlowLoops.holders(m0, g) {
 			ks = LayeredFlowLoops.loops_of($m, n)
-			any_hidden = ks.any(|k| LayeredFlowLoops.loop_at($m, k).hidden)
+			m = $m
+			any_hidden = ks.any(|k| LayeredFlowLoops.loop_at(m, k).hidden)
 			if any_hidden {
 				# Spread loops over all sides. The policy is attached to the
 				# drawing, where the engine does not read it for nodes, so every
@@ -322,7 +323,8 @@ LayeredFlowLoops :: {}.{
 					$active
 				}
 			}
-			loops = ks.map(|k| LayeredFlowLoops.loop_at($m, k))
+			m = $m
+			loops = ks.map(|k| LayeredFlowLoops.loop_at(m, k))
 			activities = loops.map(activity)
 			crossings = |upper, lower_index| {
 				lower = activities.get(lower_index) ?? []
@@ -350,7 +352,8 @@ LayeredFlowLoops :: {}.{
 			var $slot = List.repeat(0, count_l)
 			deps = $deps
 			var $out_w = LayeredFlowLoops.upto(count_l).map(|i| deps.count_if(|d| d.source == i))
-			var $queue = LayeredFlowLoops.upto(count_l).keep_if(|i| ($out_w.get(i) ?? 0) == 0)
+			out_w = $out_w
+			var $queue = LayeredFlowLoops.upto(count_l).keep_if(|i| (out_w.get(i) ?? 0) == 0)
 			var $head = 0
 			while $head < $queue.len() {
 				i = $queue.get($head) ?? 0

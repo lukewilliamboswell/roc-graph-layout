@@ -191,9 +191,10 @@ LayeredGrouped :: {}.{
 				}
 			}
 		}
+		groups = $groups
 		endpoint_valid = |end| match end {
 			Node(n) => n < input.nodes.len()
-			Group(g) => g > 0 and g <= $groups.len()
+			Group(g) => g > 0 and g <= groups.len()
 		}
 		for (edge, i) in input.edges.map_with_index(|edge, i| (edge, i)) {
 			if !endpoint_valid(edge.from) {

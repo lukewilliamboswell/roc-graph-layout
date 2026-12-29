@@ -87,9 +87,12 @@ read_geometry = |diagram, text| {
 	}
 	find = |list, key| list.find_first(|e| e.id == key)
 	empty = { box: { x: 0, y: 0, width: 0, height: 0 }, text: { width: 0, height: 0 }, rows: Diagram, label: None, points: [] }
-	node_entries = diagram.nodes.map(|n| (find($nodes, n.id) ?? { id: n.id, value: empty }).value)
-	group_entries = diagram.groups.map(|g| (find($groups, g.id) ?? { id: g.id, value: empty }).value)
-	edge_entries = diagram.edges.map(|e| (find($edges, e.id) ?? { id: e.id, value: empty }).value)
+	nodes = $nodes
+	groups = $groups
+	edges = $edges
+	node_entries = diagram.nodes.map(|n| (find(nodes, n.id) ?? { id: n.id, value: empty }).value)
+	group_entries = diagram.groups.map(|g| (find(groups, g.id) ?? { id: g.id, value: empty }).value)
+	edge_entries = diagram.edges.map(|e| (find(edges, e.id) ?? { id: e.id, value: empty }).value)
 	block = |label, e|
 		match e.rows {
 			Diagram => { lines: label.split_on("\n"), width: e.text.width, height: e.text.height }
